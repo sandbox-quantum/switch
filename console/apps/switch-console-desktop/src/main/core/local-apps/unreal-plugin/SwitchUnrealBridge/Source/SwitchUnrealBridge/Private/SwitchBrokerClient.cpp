@@ -75,7 +75,9 @@ void FSwitchBrokerClient::Stop()
         Socket.Reset();
     }
 
+#if WITH_SWITCH_FAB_TOOLSET
     PendingFabCalls.Empty();
+#endif
 
     bConnected = false;
     bConnecting = false;
@@ -150,7 +152,9 @@ bool FSwitchBrokerClient::TickReconnect(float DeltaTime)
         return false;
     }
 
+#if WITH_SWITCH_FAB_TOOLSET
     TickPendingFabCalls();
+#endif
 
     if (bConnected || bConnecting)
     {
@@ -293,6 +297,7 @@ void FSwitchBrokerClient::SendToolResponse(const FString& RequestId, const TShar
     SendJson(Response);
 }
 
+#if WITH_SWITCH_FAB_TOOLSET
 void FSwitchBrokerClient::TickPendingFabCalls()
 {
     if (PendingFabCalls.IsEmpty())
@@ -355,6 +360,7 @@ void FSwitchBrokerClient::TickPendingFabCalls()
         PendingFabCalls.RemoveAtSwap(Index);
     }
 }
+#endif
 
 void FSwitchBrokerClient::HandleIncomingMessage(const FString& Message)
 {
@@ -397,6 +403,7 @@ void FSwitchBrokerClient::HandleIncomingMessage(const FString& Message)
             // else is answered synchronously by the dispatcher.
             TSharedPtr<FJsonObject> Immediate;
             UAsyncFunctionResultString* FabResult = Dispatcher->TryStartFabCall(ParamsCopy, Immediate);
+#if WITH_SWITCH_FAB_TOOLSET
             if (FabResult)
             {
                 PendingFabCalls.Add(FPendingFabCall{
@@ -405,6 +412,9 @@ void FSwitchBrokerClient::HandleIncomingMessage(const FString& Message)
                     FPlatformTime::Seconds()});
                 return false;
             }
+#else
+            (void)FabResult;
+#endif
 
             TSharedRef<FJsonObject> Result = Immediate.IsValid()
                 ? Immediate.ToSharedRef()

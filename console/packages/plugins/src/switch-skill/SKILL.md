@@ -1837,7 +1837,7 @@ connecting the app cannot add them — a fresh session picks them up. Absence of
 the tools says nothing about whether the app is running.
 
 When your owner asks you to connect an app (for example, "connect Unreal for
-my project in `../code/geb`") and the tools are missing, you can usually make
+my project in `../projects/my-game`") and the tools are missing, you can usually make
 the connection yourself from your shell. Say so plainly first, including that
 their editor or Blender will need to restart.
 
@@ -1856,7 +1856,8 @@ Unreal, per project:
    `.uproject` — it compiles nothing and changes nothing in a running editor.
 3. Close the editor gracefully (close its main window; never kill the
    process), then build:
-   `<Engine>/Engine/Build/BatchFiles/Build.bat <Project>Editor Win64 Development -Project=<path-to-uproject> -WaitMutex -NoHotReload`.
+   `<Engine>/Engine/Build/BatchFiles/Build.bat <Project>Editor Win64 Development -Project=<path-to-uproject> -WaitMutex -NoHotReload`
+   (on macOS/Linux use `Engine/Build/BatchFiles/Mac/Build.sh` with `Mac` or `Linux/Build.sh` with `Linux`).
 4. Relaunch the editor on the project. `<Project>/Saved/Logs/<Project>.log`
    should then show `Connected to Switch Console Local Tool Broker`.
 5. Verify from a fresh session: `unreal_get_state` must report the intended

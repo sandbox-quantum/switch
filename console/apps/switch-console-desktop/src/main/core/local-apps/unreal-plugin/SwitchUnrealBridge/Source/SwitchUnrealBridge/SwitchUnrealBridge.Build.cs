@@ -27,7 +27,17 @@ public class SwitchUnrealBridge : ModuleRules
             "ContentBrowser",
             "PythonScriptPlugin",
             "ImageWrapper",
-            "AsyncFunctionResult",
         });
+
+        if (Target.Version.MajorVersion > 5 ||
+            (Target.Version.MajorVersion == 5 && Target.Version.MinorVersion >= 9))
+        {
+            PrivateDependencyModuleNames.Add("AsyncFunctionResult");
+            PrivateDefinitions.Add("WITH_SWITCH_FAB_TOOLSET=1");
+        }
+        else
+        {
+            PrivateDefinitions.Add("WITH_SWITCH_FAB_TOOLSET=0");
+        }
     }
 }

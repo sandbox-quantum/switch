@@ -303,22 +303,7 @@ export function planReconcile(input: {
     }
     if (observation.alive) {
       const desiredMcpSignature = input.localMcpSignatures?.get(agentId);
-      if (
-        desiredMcpSignature !== undefined &&
-        observation.configured !== null &&
-        observation.configured.localMcpSignature !== desiredMcpSignature
-      )
-        // The broker's endpoints moved (a Console restart rebinds them): the
-        // host's saved servers are already dead, so it restarts at once rather
-        // than waiting out a turn that can no longer reach its local tools.
-        actions.push({
-          ...base,
-          restart: true,
-          replaceIdentity: false,
-          clearTakenOver: false,
-          why: 'its local tool broker endpoints changed',
-        });
-      else if (observation.flags?.enabled === false)
+      if (observation.flags?.enabled === false)
         actions.push({
           ...base,
           restart: true,
@@ -357,6 +342,28 @@ export function planReconcile(input: {
               owedSince !== undefined && input.nowMs - owedSince >= CREDENTIAL_RESTART_WAIT_MS
                 ? 'its relay endpoint or token changed; a session was still mid-turn after the wait'
                 : 'its relay endpoint or token changed',
+          });
+      } else if (
+        desiredMcpSignature !== undefined &&
+        observation.configured !== null &&
+        observation.configured.localMcpSignature !== desiredMcpSignature
+      ) {
+        // Wait for an active turn to finish: a local-app connect/disconnect or
+        // policy change also refreshes discovery while keeping the previous
+        // bundle open, so restarting mid-turn would cut off an in-flight reply.
+        if (!noSessionMidTurn([observation]))
+          actions.push({
+            kind: 'hold',
+            agentId,
+            why: 'a session is mid-turn; it restarts for its local tool broker endpoints once the turn ends',
+          });
+        else
+          actions.push({
+            ...base,
+            restart: true,
+            replaceIdentity: false,
+            clearTakenOver: false,
+            why: 'its local tool broker endpoints changed',
           });
       } else if (
         observation.configured !== null &&
@@ -904,14 +911,16 @@ export async function reconcile(
   }
   // What a start would attach for each live agent now, so a host still holding
   // the previous broker's endpoints (a Console restart rebinds them) is restarted.
+  // Skip agents whose discovery read returned undefined (file absent during
+  // Console startup/shutdown or unreadable) so we do not bounce hosts to empty
+  // servers and back.
   const localMcpSignatures = new Map<string, string>();
   if (deps.localAppMcp) {
     for (const entry of assignment.agents) {
       if (entry.desired_state !== 'running' || !observations.get(entry.agent_id)?.alive) continue;
-      localMcpSignatures.set(
-        entry.agent_id,
-        localAppMcpSignature(await deps.localAppMcp(entry.agent_id))
-      );
+      const servers = await deps.localAppMcp(entry.agent_id);
+      if (servers === undefined) continue;
+      localMcpSignatures.set(entry.agent_id, localAppMcpSignature(servers));
     }
   }
   const actions = planReconcile({

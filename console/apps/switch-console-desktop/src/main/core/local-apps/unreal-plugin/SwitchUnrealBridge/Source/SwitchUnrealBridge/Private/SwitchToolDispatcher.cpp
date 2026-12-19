@@ -1,7 +1,9 @@
 #include "SwitchToolDispatcher.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
+#if WITH_SWITCH_FAB_TOOLSET
 #include "AsyncFunctionResult/AsyncFunctionResultString.h"
+#endif
 #include "ContentBrowserModule.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Editor.h"
@@ -30,6 +32,8 @@
 #include "UnrealClient.h"
 
 #define LOCTEXT_NAMESPACE "SwitchUnrealBridge"
+
+DEFINE_LOG_CATEGORY_STATIC(LogSwitchToolDispatcher, Log, All);
 
 namespace
 {
@@ -422,6 +426,12 @@ UAsyncFunctionResultString* FSwitchToolDispatcher::TryStartFabCall(
         return nullptr;
     }
 
+#if !WITH_SWITCH_FAB_TOOLSET
+    OutImmediate = MakeError(
+        TEXT("FAB_UNAVAILABLE"),
+        TEXT("Fab tools require Unreal Engine 5.9 or newer."));
+    return nullptr;
+#else
     TSharedPtr<FJsonObject> ArgsObj;
     const TSharedPtr<FJsonObject>* ArgsPtr = nullptr;
     if (CallParams->TryGetObjectField(TEXT("args"), ArgsPtr) && ArgsPtr && ArgsPtr->IsValid())
@@ -476,22 +486,34 @@ UAsyncFunctionResultString* FSwitchToolDispatcher::TryStartFabCall(
     uint8* ParamsMemory = (uint8*)FMemory::Malloc(Fn->GetStructureSize());
     Fn->InitializeStruct(ParamsMemory);
 
-    auto SetStr = [Fn, ParamsMemory](const TCHAR* Name, const FString& Value) {
+    auto SetStr = [Fn, ParamsMemory, &FunctionName](const TCHAR* Name, const FString& Value) {
         if (FStrProperty* Prop = FindFProperty<FStrProperty>(Fn, Name))
         {
             Prop->SetPropertyValue(Prop->ContainerPtrToValuePtr<FString>(ParamsMemory), Value);
         }
-    };
-    auto SetBool = [Fn, ParamsMemory](const TCHAR* Name, bool Value) {
-        if (FBoolProperty* Prop = FindFProperty<FBoolProperty>(Fn, Name))
+        else
         {
-            Prop->SetPropertyValue(Prop->ContainerPtrToValuePtr<bool>(ParamsMemory), Value);
+            UE_LOG(LogSwitchToolDispatcher, Warning, TEXT("UFabToolset::%s missing string parameter %s"), *FunctionName, Name);
         }
     };
-    auto SetInt = [Fn, ParamsMemory](const TCHAR* Name, int32 Value) {
+    auto SetBool = [Fn, ParamsMemory, &FunctionName](const TCHAR* Name, bool Value) {
+        if (FBoolProperty* Prop = FindFProperty<FBoolProperty>(Fn, Name))
+        {
+            Prop->SetPropertyValue_InContainer(ParamsMemory, Value);
+        }
+        else
+        {
+            UE_LOG(LogSwitchToolDispatcher, Warning, TEXT("UFabToolset::%s missing bool parameter %s"), *FunctionName, Name);
+        }
+    };
+    auto SetInt = [Fn, ParamsMemory, &FunctionName](const TCHAR* Name, int32 Value) {
         if (FIntProperty* Prop = FindFProperty<FIntProperty>(Fn, Name))
         {
             Prop->SetPropertyValue(Prop->ContainerPtrToValuePtr<int32>(ParamsMemory), Value);
+        }
+        else
+        {
+            UE_LOG(LogSwitchToolDispatcher, Warning, TEXT("UFabToolset::%s missing int parameter %s"), *FunctionName, Name);
         }
     };
 
@@ -564,6 +586,7 @@ UAsyncFunctionResultString* FSwitchToolDispatcher::TryStartFabCall(
         return nullptr;
     }
     return Result;
+#endif
 }
 
 TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleGetState()

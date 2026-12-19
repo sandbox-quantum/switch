@@ -57,7 +57,9 @@ When `@blender-artist` posts an export manifest at
      `.uproject` yourself (back it up first).
   3. Close the editor gracefully (main window; never kill the process) and
      build: `<Engine>/Engine/Build/BatchFiles/Build.bat <Project>Editor Win64
-     Development -Project=<path-to-uproject> -WaitMutex -NoHotReload`.
+     Development -Project=<path-to-uproject> -WaitMutex -NoHotReload`
+     (on macOS/Linux use `Engine/Build/BatchFiles/Mac/Build.sh` with `Mac` or
+     `Linux/Build.sh` with `Linux`).
   4. Relaunch the editor on the project; `Saved/Logs/<Project>.log` should
      show `Connected to Switch Console Local Tool Broker`.
   5. Verify read-only with `unreal_get_state` (intended `uprojectPath` and
