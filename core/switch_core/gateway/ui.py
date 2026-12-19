@@ -97,6 +97,7 @@ PAGE_PATHS: tuple[str, ...] = (
     "/settings/room-graph",
     "/settings/messaging-apps",
     "/settings/connectors",
+    "/settings/apps",
     "/settings/api-keys",
     "/settings/guardrails",
     "/settings/message-routing",
