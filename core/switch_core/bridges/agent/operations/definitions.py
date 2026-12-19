@@ -600,6 +600,32 @@ async def list_room_items(room_id: str | None = None) -> dict[str, Any]:
 
 
 @operation
+async def add_room_item(
+    plugin: str, type: str, title: str, room_id: str | None = None
+) -> dict[str, Any]:
+    """Add a new item to a room: one more of a type a plugin keeps there, such
+    as another page of a design. Switch makes the pointer and the room's
+    people see it at once; its content is empty until you write it through
+    the plugin with a pass from `get_item_pass`.
+
+    Args:
+        plugin: The plugin's slug, as `list_room_items` names it.
+        type: The item's type, one the plugin keeps.
+        title: What people see the item called, such as the page's name.
+        room_id: The Switch room id (UUID string). Omit for the room this
+            session is connected to. You must be in the room.
+
+    Returns:
+        The new item, shaped like an entry of `list_room_items`'s `items`,
+        with `revision` 0.
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    resolved = room_id if room_id is not None else await require_connected_room()
+    return await protocol.add_room_item(agent_id, resolved, plugin, type, title)
+
+
+@operation
 async def get_item_pass(item_id: str, access: str) -> dict[str, Any]:
     """Get a pass to one of a room's items, to hand to the plugin that keeps
     it. You must be in the item's room; any participant of the room may have

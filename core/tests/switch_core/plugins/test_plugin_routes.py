@@ -75,6 +75,7 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Iterator[Harne
         declared=[],
     )
     harness.gateway_app.state.room_items = items
+    harness.protocol.room_items = items
     harness.gateway_app.add_exception_handler(PluginError, plugin_error_response)
     harness.gateway_app.include_router(plugins_router, prefix="/plugins")
     harness.app.include_router(create_plugin_notice_router(items))
@@ -519,3 +520,54 @@ async def test_an_agent_outside_the_room_gets_neither_items_nor_a_pass(
     )
     assert issued.status_code == 403, issued.text
     assert "pass" not in issued.json().get("result", {})
+    added = await _op(
+        client,
+        agent_id,
+        as_agent,
+        "add_room_item",
+        {"room_id": room_id, "plugin": "store", "type": "design", "title": "Menu"},
+    )
+    assert added.status_code == 403, added.text
+
+
+async def test_an_agent_in_the_room_adds_an_item(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    admin = await add_admin(harness.session_factory, "ada")
+    registered = await _register(client, admin)
+    room_id, item_id = await _room_with_item(harness, registered["plugin"]["pluginId"])
+    agent_id, as_agent = await _agent(harness, admin, room_id)
+
+    added = await _op(
+        client,
+        agent_id,
+        as_agent,
+        "add_room_item",
+        {"room_id": room_id, "plugin": "store", "type": "design", "title": "Menu"},
+    )
+    assert added.status_code == 200, added.text
+    new = added.json()["result"]
+    assert (new["plugin"], new["type"], new["title"], new["revision"]) == (
+        "store",
+        "design",
+        "Menu",
+        0,
+    )
+
+    listed = await _op(
+        client, agent_id, as_agent, "list_room_items", {"room_id": room_id}
+    )
+    titles = {
+        item["item_id"]: item["title"] for item in listed.json()["result"]["items"]
+    }
+    assert titles == {item_id: "Home", new["item_id"]: "Menu"}
+
+    refused = await _op(
+        client,
+        agent_id,
+        as_agent,
+        "add_room_item",
+        {"room_id": room_id, "plugin": "store", "type": "dataset", "title": "Nope"},
+    )
+    assert refused.status_code >= 400
+    assert "keeps no items of type" in refused.text

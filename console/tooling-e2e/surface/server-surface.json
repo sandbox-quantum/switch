@@ -1,6 +1,7 @@
 {
   "_generated": "by scripts/e2e_surface.py; do not edit. Run `just e2e-surface`.",
   "operations": [
+    "add_room_item",
     "add_users_to_room",
     "archive_room",
     "assume_role",
@@ -519,6 +520,11 @@
     },
     {
       "route": "GET /gateway/apps/{slug}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/apps/{slug}/manifest",
       "auth": "session",
       "flags": []
     },

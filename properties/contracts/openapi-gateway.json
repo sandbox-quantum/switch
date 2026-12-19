@@ -834,6 +834,22 @@
         ]
       }
     },
+    "/apps/{slug}/manifest": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/auth/config": {
       "GET": {
         "has_request_body": false,
@@ -6961,5 +6977,5 @@
       }
     }
   },
-  "route_count": 473
+  "route_count": 474
 }

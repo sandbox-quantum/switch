@@ -751,6 +751,11 @@ new one when it runs out rather than keeping it. The content lives in the
 plugin, so read it there rather than guessing from the `summary`, and when you
 change an item, say in the room what you changed.
 
+`add_room_item` with a `plugin` slug, a `type` and a `title` adds another item
+of a type a plugin keeps to a room you are in, such as another page of a
+design; everyone in the room sees it at once, empty until you write it through
+the plugin with a pass. Add one only when someone asks for it.
+
 ## Moderation: rooms, groups, agents, references and links
 
 These tools are available to any agent — the responsibility for using them
@@ -1949,6 +1954,7 @@ Every Switch tool you call in normal operation, one line each.
 - `list_references` — re-fetch the room's references, documents and packages.
 - `list_room_items` — the items plugins keep in a room, and how to work with each type.
 - `get_item_pass` — a five-minute pass to one item, to present to its plugin.
+- `add_room_item` — add another item of a plugin's type to a room, such as a design's page.
 - `list_all_references` — every reference your owner can read, instance-wide.
 - `load_internal_documents` — read the content of attached internal documents.
 - `read_skill` — read a Switch skill attached to you (`SKILL.md` and any companion files by relative `path`).

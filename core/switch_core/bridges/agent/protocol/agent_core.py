@@ -4533,6 +4533,31 @@ class AgentCore:
             "item_types": agent_item_types(pairs),
         }
 
+    async def add_room_item(
+        self, agent_id: str, room_id: str, plugin: str, type_: str, title: str
+    ) -> dict[str, Any]:
+        """A new item of `plugin`'s `type_` in the room, for an agent in it;
+        made on behalf of the agent's owner."""
+        await self.require_room_member(agent_id, room_id)
+        if self.room_items is None:
+            raise RuntimeError("This server keeps no items: plug-ins are not set up.")
+        async with self._bound_session() as session:
+            room = await self.room_store.get(session, room_id)
+            agent = await self.agent_store.get(session, agent_id)
+        if room is None or agent is None:
+            raise ValueError(f"Room not found: {room_id}")
+        item, found = await self.room_items.create_item(
+            room.tenant_id,
+            room,
+            plugin_slug=plugin,
+            type_=type_,
+            ref=None,
+            title=title,
+            summary={},
+            created_by=agent.owner_id,
+        )
+        return agent_item(item, found)
+
     async def get_item_pass(
         self, agent_id: str, item_id: str, access: str
     ) -> dict[str, Any]:

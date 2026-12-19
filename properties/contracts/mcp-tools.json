@@ -1,7 +1,46 @@
 {
   "contract_version": 1,
-  "tool_count": 83,
+  "tool_count": 84,
   "tools": [
+    {
+      "description": "Add a new item to a room: one more of a type a plugin keeps there, such\nas another page of a design. Switch makes the pointer and the room's\npeople see it at once; its content is empty until you write it through\nthe plugin with a pass from `get_item_pass`.\n\nArgs:\n    plugin: The plugin's slug, as `list_room_items` names it.\n    type: The item's type, one the plugin keeps.\n    title: What people see the item called, such as the page's name.\n    room_id: The Switch room id (UUID string). Omit for the room this\n        session is connected to. You must be in the room.\n\nReturns:\n    The new item, shaped like an entry of `list_room_items`'s `items`,\n    with `revision` 0.",
+      "name": "add_room_item",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "plugin": {
+            "title": "Plugin",
+            "type": "string"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Room Id"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin",
+          "type",
+          "title"
+        ],
+        "type": "object"
+      }
+    },
     {
       "description": "Add one or more people to an existing room by name.\n\nUnlike `invite_agent_to_room` (which adds agents), this adds people. How\na person is named depends on where the room lives (`get_room_detail`\nsays):\n\n- A room on a messaging app: each person is added to its channel there\n  and joined to the Switch room. Name them by their username on that app,\n  or the e-mail address of their account there (not on Discord, which\n  never shares e-mail addresses); their Switch name does not resolve. They\n  must already be known to that bridge, e.g. have signed into the\n  workspace. Your owner's usernames are in `get_my_context`\n  (`messaging_apps`, `your_usernames`).\n- A room on no messaging app, read in Switch Console and the dashboard:\n  each person must already be a member of the workspace. Name them by the\n  e-mail address of their Switch account, or their Switch name exactly.\n  Someone not in the workspace yet has to be invited to it first.\n\nA direct or group conversation on a messaging app is refused: who is in\nit is fixed there. A one-to-one Switch chat you are in takes people, and\nbecomes a group chat.\n\nArgs:\n    room_id: The Switch room id (UUID string).\n    user_names: The people to add, named as above.\n\nReturns:\n    `{\"ok\": bool, \"added\": [...], \"unresolved\": [...]}`. `unresolved`\n    lists names that matched nobody, or in a room on no messaging app more\n    than one person — they were skipped, not added. `ok` is true only when\n    every requested name was added.",
       "name": "add_users_to_room",
