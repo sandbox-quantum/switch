@@ -35,16 +35,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useBlocker, useNavigate } from "react-router";
 import AgentIconPicker from "../../components/AgentIconPicker";
 import { useAuth } from "../../data/AuthContext";
-import {
-  type AgentDetail,
-  deleteAgent,
-  fetchAgent,
-  updateAgentCanManageAgents,
-  updateAgentDescription,
-  updateAgentDisplayName,
-  updateAgentIcon,
-  updateAgentMidTurnDelivery,
-} from "../../data/api";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
 import {
   type WorkspaceManagedAgent,
   fetchProviders,
@@ -224,7 +216,7 @@ export function AgentSettingsView({
   const agentQuery = useQuery({
     queryKey: ["agent-settings", agentId],
     queryFn: async () => {
-      const found = await fetchAgent(agentId);
+      const found = await agentDirectory.get(agentId);
       if (!found) throw new Error("Agent not found");
       return found;
     },
@@ -318,15 +310,15 @@ function AgentSettings({
         done.push("its settings");
       }
       if (displayNameChanged) {
-        await updateAgentDisplayName(agent.id, draft.displayName.trim() || null);
+        await agentDirectory.setDisplayName(agent.id, draft.displayName.trim() || null);
         done.push("its display name");
       }
       if (descriptionChanged) {
-        await updateAgentDescription(agent.id, draft.description.trim());
+        await agentDirectory.setDescription(agent.id, draft.description.trim());
         done.push("its description");
       }
       if (iconChanged) {
-        await updateAgentIcon(agent.id, draft.iconUrl);
+        await agentDirectory.setIcon(agent.id, draft.iconUrl);
         done.push("its icon");
       }
       await reload();
@@ -363,7 +355,7 @@ function AgentSettings({
     setDeleting(true);
     setError(null);
     try {
-      await deleteAgent(agent.id);
+      await agentDirectory.delete(agent.id);
       setConfirmingDelete(false);
       navigate("/agents");
     } catch (failure) {
@@ -474,7 +466,7 @@ function AgentSettings({
                 disabled={!agent.can_change_manage_agents || canManageAgents.pending}
                 onChange={(checked) =>
                   void canManageAgents.run(
-                    () => updateAgentCanManageAgents(agent.id, checked),
+                    () => agentDirectory.setCanManageAgents(agent.id, checked),
                     "Could not change whether this agent can manage agents.",
                   )
                 }
@@ -488,7 +480,7 @@ function AgentSettings({
                 disabled={!canEdit || saveNow.pending}
                 onChange={(mode) =>
                   void saveNow.run(
-                    () => updateAgentMidTurnDelivery(agent.id, mode),
+                    () => agentDirectory.setMidTurnDelivery(agent.id, mode),
                     "Could not save the message delivery setting.",
                   )
                 }
@@ -579,7 +571,7 @@ export function AgentConnectorsView({ agentId }: { agentId: string }) {
   const agentQuery = useQuery({
     queryKey: ["agent-settings", agentId],
     queryFn: async () => {
-      const found = await fetchAgent(agentId);
+      const found = await agentDirectory.get(agentId);
       if (!found) throw new Error("Agent not found");
       return found;
     },

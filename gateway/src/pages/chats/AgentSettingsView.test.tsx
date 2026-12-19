@@ -4,23 +4,23 @@ import { userEvent } from "@testing-library/user-event";
 import { Link, RouterProvider, createMemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ManagedAgentView } from "@switch-console/chat-ui/client/agents-client";
-import type { AgentDetail } from "../../data/api";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
 import type { WorkspaceManagedAgent } from "../../data/management";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
 import { servedProvider } from "../../test/servedProviders";
 
-const api = vi.hoisted(() => ({
-  fetchAgent: vi.fn(),
-  updateAgentDisplayName: vi.fn(),
-  updateAgentDescription: vi.fn(),
-  updateAgentCanManageAgents: vi.fn(),
-  updateAgentMidTurnDelivery: vi.fn(),
-  updateAgentIcon: vi.fn(),
-  fetchAvatarSettings: vi.fn(),
-  fetchAgentIconChoices: vi.fn(),
-  deleteAgent: vi.fn(),
+const agents = vi.hoisted(() => ({
+  get: vi.fn(),
+  setDisplayName: vi.fn(),
+  setDescription: vi.fn(),
+  setCanManageAgents: vi.fn(),
+  setMidTurnDelivery: vi.fn(),
+  setIcon: vi.fn(),
+  avatarSettings: vi.fn(),
+  iconChoices: vi.fn(),
+  delete: vi.fn(),
 }));
-vi.mock("../../data/api", () => api);
+vi.mock("../../data/clients", () => ({ agentDirectory: agents }));
 
 const management = vi.hoisted(() => ({ fetchProviders: vi.fn(), fetchControllers: vi.fn() }));
 vi.mock("../../data/management", async (importOriginal) => ({
@@ -119,7 +119,7 @@ function renderSettings(
   changePlacement: (() => void) | null = onChangePlacement,
   runForOwner: WorkspaceManagedAgent | null = null,
 ) {
-  api.fetchAgent.mockResolvedValue(agent);
+  agents.get.mockResolvedValue(agent);
   const router = createMemoryRouter(
     [
       {
@@ -168,7 +168,7 @@ beforeEach(() => {
     },
   );
   features.value = { agent_management: true };
-  for (const fn of Object.values(api)) fn.mockReset().mockResolvedValue({});
+  for (const fn of Object.values(agents)) fn.mockReset().mockResolvedValue({});
   management.fetchProviders.mockReset().mockResolvedValue(PROVIDERS);
   management.fetchControllers.mockReset().mockResolvedValue([]);
   agentsClient.getManagedAgent.mockReset().mockResolvedValue(managed());
@@ -231,8 +231,8 @@ describe("AgentSettingsView", () => {
         },
       }),
     );
-    expect(api.updateAgentDescription).toHaveBeenCalledWith("agent-1", "Writes specs");
-    expect(api.updateAgentDisplayName).not.toHaveBeenCalled();
+    expect(agents.setDescription).toHaveBeenCalledWith("agent-1", "Writes specs");
+    expect(agents.setDisplayName).not.toHaveBeenCalled();
     // Once on opening, and again after the save.
     expect(onManagedChanged.mock.calls.length).toBeGreaterThanOrEqual(2);
     await waitFor(() => expect(screen.queryByText("Unsaved changes")).toBeNull());
@@ -246,16 +246,16 @@ describe("AgentSettingsView", () => {
 
   it("changes the agent's icon from its picture, saved from the bar", async () => {
     const user = userEvent.setup();
-    api.fetchAvatarSettings.mockResolvedValue({ third_party_avatars_enabled: true });
-    api.fetchAgentIconChoices.mockResolvedValue(["https://icons.example/a.png", "https://icons.example/b.png"]);
+    agents.avatarSettings.mockResolvedValue({ third_party_avatars_enabled: true });
+    agents.iconChoices.mockResolvedValue(["https://icons.example/a.png", "https://icons.example/b.png"]);
     renderSettings(detail(), managed());
     await user.click(await screen.findByRole("button", { name: "Change the agent's icon" }));
     const choices = await screen.findAllByRole("button", { name: "Use this icon" });
-    expect(api.fetchAgentIconChoices).toHaveBeenCalledWith("pm-agent", 0);
+    expect(agents.iconChoices).toHaveBeenCalledWith("pm-agent", 0);
     await user.click(choices[1]!);
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(api.updateAgentIcon).toHaveBeenCalledWith("agent-1", "https://icons.example/b.png"));
-    expect(api.updateAgentDescription).not.toHaveBeenCalled();
+    await waitFor(() => expect(agents.setIcon).toHaveBeenCalledWith("agent-1", "https://icons.example/b.png"));
+    expect(agents.setDescription).not.toHaveBeenCalled();
   });
 
   it("shows the picture of an agent the viewer may not change, with nothing to change it with", async () => {
@@ -273,7 +273,7 @@ describe("AgentSettingsView", () => {
     await user.click(screen.getByRole("switch", { name: "Bypass permissions" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Claude Code is not signed in on laptop.");
-    expect(api.updateAgentDescription).not.toHaveBeenCalled();
+    expect(agents.setDescription).not.toHaveBeenCalled();
     expect(screen.getByText("Unsaved changes")).toBeTruthy();
   });
 
@@ -399,7 +399,7 @@ describe("AgentSettingsView", () => {
     const dialog = await screen.findByRole("dialog");
     expect((dialog).textContent).toContain("Delete pm-agent?");
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(api.deleteAgent).toHaveBeenCalledWith("agent-1"));
+    await waitFor(() => expect(agents.delete).toHaveBeenCalledWith("agent-1"));
     expect(await screen.findByText("Agents list")).toBeTruthy();
   });
 
@@ -414,7 +414,7 @@ describe("AgentSettingsView", () => {
     await user.click(screen.getByRole("button", { name: "Edit display name" }));
     await user.type(screen.getByRole("textbox", { name: "Display name" }), "PM");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(api.updateAgentDisplayName).toHaveBeenCalledWith("agent-1", "PM"));
+    await waitFor(() => expect(agents.setDisplayName).toHaveBeenCalledWith("agent-1", "PM"));
     expect(agentsClient.updateManagedAgent).not.toHaveBeenCalled();
   });
 
@@ -422,7 +422,7 @@ describe("AgentSettingsView", () => {
     const user = userEvent.setup();
     renderSettings(detail(), null);
     await user.click(await screen.findByRole("switch", { name: "Steer messages sent while it works" }));
-    await waitFor(() => expect(api.updateAgentMidTurnDelivery).toHaveBeenCalledWith("agent-1", "queue"));
+    await waitFor(() => expect(agents.setMidTurnDelivery).toHaveBeenCalledWith("agent-1", "queue"));
   });
 
   it("is read-only for someone who cannot change the agent", async () => {
@@ -473,7 +473,7 @@ describe("AgentSettingsView for the platform operator and someone else's agent",
     expect(screen.getByRole("button", { name: "Edit description" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Delete agent…" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(api.deleteAgent).toHaveBeenCalledWith("agent-1"));
+    await waitFor(() => expect(agents.delete).toHaveBeenCalledWith("agent-1"));
     expect(agentsClient.getManagedAgent).not.toHaveBeenCalled();
   });
 
@@ -488,7 +488,7 @@ describe("AgentSettingsView for the platform operator and someone else's agent",
     expect(screen.queryByText("Directory")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Delete agent…" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(api.deleteAgent).toHaveBeenCalledWith("agent-1"));
+    await waitFor(() => expect(agents.delete).toHaveBeenCalledWith("agent-1"));
   });
 
   it("names Switch rather than a device for a managed agent placed on none", async () => {
@@ -509,7 +509,7 @@ describe("AgentSettingsView for the platform operator and someone else's agent",
 
 describe("AgentConnectorsView", () => {
   it("shows only the agent's service access", async () => {
-    api.fetchAgent.mockResolvedValue(detail());
+    agents.get.mockResolvedValue(detail());
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>

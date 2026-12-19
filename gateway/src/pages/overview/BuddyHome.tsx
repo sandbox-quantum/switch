@@ -10,7 +10,8 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { fetchBridges, loadAgents } from "../../data/api";
+import { fetchBridges } from "../../data/api";
+import { agentDirectory } from "../../data/clients";
 import { roomsClient } from "../../data/clients";
 import { useBuddyPending, useOwnManagedAgents } from "../get-started/buddyPresence";
 import { pendingBuddyPath } from "../get-started/paths";
@@ -19,6 +20,8 @@ import { askBuddy, buddyChatPath } from "../chats/askBuddy";
 import { warn } from "../chats/webChatClient";
 import type { WebChats } from "../chats/webChats";
 import { report } from "../../telemetry/report";
+
+const listAgentEntries = () => agentDirectory.listEntries();
 
 function failureText(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
@@ -31,7 +34,7 @@ function failureText(cause: unknown, fallback: string): string {
  */
 function useHomeChips(web: WebChats, buddyId: string | null, userId: string, isAdmin: boolean): HomeChipId[] | null {
   const bridges = useQuery({ queryKey: ["home-bridges"], queryFn: fetchBridges, enabled: buddyId !== null });
-  const agents = useQuery({ queryKey: ["home-agents"], queryFn: loadAgents, enabled: buddyId !== null });
+  const agents = useQuery({ queryKey: ["home-agents"], queryFn: listAgentEntries, enabled: buddyId !== null });
   const rooms = useQuery({ queryKey: ["home-rooms"], queryFn: () => roomsClient.list({ includeArchived: false }), enabled: buddyId !== null });
 
   useEffect(() => {

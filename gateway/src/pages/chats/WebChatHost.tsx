@@ -18,7 +18,8 @@ import { type ReactNode, createContext, useContext, useEffect, useMemo, useState
 import { useLocation, useNavigate } from "react-router";
 import AgentPicture, { agentPictureSrc } from "../../components/AgentPicture";
 import { useAuth } from "../../data/AuthContext";
-import { fetchAvatarSettings, fetchServiceConnections } from "../../data/api";
+import { fetchServiceConnections } from "../../data/api";
+import { agentDirectory } from "../../data/clients";
 import { agentsClient } from "../../data/useManagedAgent";
 import { platformLabel } from "../../theme/format";
 import { askBuddy, buddyChatPath } from "./askBuddy";
@@ -29,6 +30,8 @@ import { type WebChats, createWebChats } from "./webChats";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RenameChatDialog } from "./RenameChatDialog";
 import { WebSecretRequest } from "./WebSecretRequest";
+
+const loadAvatarSettings = () => agentDirectory.avatarSettings();
 
 configureFailures(webFailures);
 
@@ -43,7 +46,7 @@ export function useWebChats(): WebChats | null {
 function useThirdPartyAvatars(): boolean | null {
   const settings = useQuery({
     queryKey: ["avatar-settings"],
-    queryFn: fetchAvatarSettings,
+    queryFn: loadAvatarSettings,
     staleTime: Infinity,
   });
   return settings.data?.third_party_avatars_enabled ?? null;

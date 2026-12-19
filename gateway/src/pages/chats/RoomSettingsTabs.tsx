@@ -41,10 +41,12 @@ import { observer } from "mobx-react-lite";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { loadAgents } from "../../data/api";
+import { agentDirectory } from "../../data/clients";
 import { roomsClient } from "../../data/clients";
 import { ROOMS_LIST_PATH } from "../rooms/roomsListPath";
 import { callGateway, webFailures } from "./webChatClient";
+
+const listAgentEntries = () => agentDirectory.listEntries();
 
 export const webRoomSettingsClient = createRoomSettingsClient({ call: callGateway });
 
@@ -251,7 +253,7 @@ const FullRoomConfiguration = observer(function FullRoomConfiguration({
   const [deleting, setDeleting] = useState<RoomSettingsRoom | null>(null);
   const host = useWebRoomSettingsHost(roomId, setDeleting);
   const query = useRoomSettings(roomId, true);
-  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents });
+  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: listAgentEntries });
 
   if (!query.data) return <RoomReadState query={query} />;
   const room = query.data;

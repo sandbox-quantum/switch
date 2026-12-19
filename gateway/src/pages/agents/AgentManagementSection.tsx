@@ -7,7 +7,8 @@ import {
   Typography,
 } from "@mui/material";
 import { useState } from "react";
-import { type AgentDetail, updateAgentCanManageAgents } from "../../data/api";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 
 /**
@@ -39,7 +40,7 @@ export default function AgentManagementSection({
     setSaving(true);
     setError(null);
     try {
-      await updateAgentCanManageAgents(agent.id, enabled);
+      await agentDirectory.setCanManageAgents(agent.id, enabled);
       onUpdated();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

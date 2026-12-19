@@ -7,6 +7,7 @@ import {
   roomSummarySchema,
 } from '../contracts/rooms';
 import type { ChatsClientDeps } from './chats-client';
+import { allPages } from './paged';
 
 const roomPath = (roomId: string) => `/rooms/${encodeURIComponent(roomId)}`;
 
@@ -28,13 +29,15 @@ export class RoomsClient {
     return schema.parse(await (await this.deps.call(path, request)).json());
   }
 
-  /** The rooms the person may read; archived ones only when asked for, and only those whose name matches `search`. */
+  /** The rooms the person may read, every page; archived ones only when asked for, and only those whose name matches `search`. */
   async list(options: { includeArchived: boolean; search?: string }): Promise<RoomSummary[]> {
     const params = new URLSearchParams();
     if (options.search) params.set('search', options.search);
     if (options.includeArchived) params.set('include_archived', 'true');
     const query = params.toString();
-    return this.json(`/rooms${query ? `?${query}` : ''}`, z.array(roomSummarySchema));
+    return z
+      .array(roomSummarySchema)
+      .parse(await allPages(this.deps.call, `/rooms${query ? `?${query}` : ''}`, 'the room list'));
   }
 
   async get(roomId: string): Promise<RoomDetail> {

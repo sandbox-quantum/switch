@@ -16,7 +16,8 @@ import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router";
-import { type BridgeDetail, fetchBridges, fetchMyIdentities, loadAgents } from "../../data/api";
+import { type BridgeDetail, fetchBridges, fetchMyIdentities } from "../../data/api";
+import { agentDirectory } from "../../data/clients";
 import { roomGroupsClient, roomsClient } from "../../data/clients";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { useAuth } from "../../data/AuthContext";
@@ -24,6 +25,8 @@ import { accountName } from "../messaging-apps/chatAccounts";
 import { WEB_PARTICIPANT_MARKS, useWebBridgeIcons } from "./WebChatHost";
 import { callGateway, webChatsClient } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
+
+const listAgentEntries = () => agentDirectory.listEntries();
 
 /** Someone Switch knows on a messaging app, as `/collaborations/{id}/users` lists them. */
 type BridgeUserJson = {
@@ -131,7 +134,7 @@ function NewRoom({
   });
 
   function useAgents(bridged: boolean, groupId: string | null): CreateRoomAgents {
-    const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents });
+    const agents = useQuery({ queryKey: ["chat-agents"], queryFn: listAgentEntries });
     const allowed = useQuery({
       queryKey: ["new-room", "agent-candidates", groupId],
       queryFn: () => webChatsClient.listAgentCandidates(null, groupId),

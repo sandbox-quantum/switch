@@ -1,7 +1,7 @@
 import { type MachineRest, type MachineAtRest, deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentListEntry } from "../../data/api";
+import type { AgentListEntry } from "@switch-console/switch-client/contracts/agents";
 import { useAuth } from "../../data/AuthContext";
 import { HOSTED_AGENTS } from "../../data/featureFlags";
 import { type WorkspaceDevice, type WorkspaceManagedAgent, fetchCloudMachines } from "../../data/management";

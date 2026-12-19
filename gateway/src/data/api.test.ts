@@ -15,12 +15,11 @@ import {
   logout,
   oidcLoginUrl,
   ownedRefusal,
-  registerKnownAgent,
-  registerOtherAgent,
   removeBridgeFromTeam,
   revealApiKey,
   setDefaultTeamsTeam,
 } from "./api";
+import { agentDirectory } from "./clients";
 import { roomsClient } from "./clients";
 import { ApiError, errorText } from "./gatewayCall";
 
@@ -366,8 +365,8 @@ describe("a write refused as invalid", () => {
   const invalid = { detail: [{ msg: "String should have at most 200 characters" }] };
 
   it.each([
-    ["registerKnownAgent", () => registerKnownAgent("claude-code", "n", "d")],
-    ["registerOtherAgent", () => registerOtherAgent("n", "d")],
+    ["registerKnownAgent", () => agentDirectory.registerKnown("claude-code", "n", "d", {})],
+    ["registerOtherAgent", () => agentDirectory.registerOther("n", "d")],
     ["createApiKey", () => createApiKey("l", 90)],
     ["revealApiKey", () => revealApiKey("k")],
     ["createBridge", () => createBridge("slack", "n", {}, true, false)],

@@ -22,7 +22,7 @@ import AgentPicture from "../../components/AgentPicture";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { agentPath } from "../../data/agentPaths";
-import { fetchAvatarSettings } from "../../data/api";
+import { agentDirectory } from "../../data/clients";
 import {
   type CloudMachine,
   type Controller,
@@ -46,6 +46,8 @@ import { PROVIDERS_KEY, REFRESH_MS, providerReport } from "../ai-providers/Devic
 import EditMachineDialog from "../machines/EditMachineDialog";
 import { type RestOf, agentDeviceRest, withListedRests } from "./cloudRests";
 import { actualState } from "./ManagedAgentsTable";
+
+const loadAvatarSettings = () => agentDirectory.avatarSettings();
 
 /** Where a device's own page is. */
 export function devicePath(deviceId: string): string {
@@ -545,7 +547,7 @@ export function useWebDevicesHost({
 }
 
 function DeviceAgentPicture({ agent, size }: { agent: DeviceAgent; size: number }) {
-  const settings = useQuery({ queryKey: ["avatar-settings"], queryFn: fetchAvatarSettings, staleTime: Infinity });
+  const settings = useQuery({ queryKey: ["avatar-settings"], queryFn: loadAvatarSettings, staleTime: Infinity });
   return (
     <AgentPicture
       name={agent.name}

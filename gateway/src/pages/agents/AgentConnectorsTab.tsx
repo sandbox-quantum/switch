@@ -9,13 +9,13 @@ import {
   fetchServiceConnections,
   fetchServiceGrants,
   fetchToolLevels,
-  OWNER_ONLY_POLICY,
   removeServiceGrant,
   type ServiceConnection,
   type ServiceGrants,
   setServiceGrant,
-  updateAgentAddressingPolicy,
 } from "../../data/api";
+import { OWNER_ONLY_POLICY } from "@switch-console/switch-client/contracts/addressing";
+import { agentDirectory } from "../../data/clients";
 import { ApiError } from "../../data/gatewayCall";
 import ConnectorIcon from "../connectors/ConnectorIcon";
 import { FixAccessDialog } from "../connectors/GrantReach";
@@ -114,7 +114,7 @@ export default function AgentConnectorsTab({
         return warning;
       }}
       makeOwnerOnly={async () => {
-        await updateAgentAddressingPolicy(agentId, OWNER_ONLY_POLICY);
+        await agentDirectory.setAddressingPolicy(agentId, OWNER_ONLY_POLICY);
         onAgentUpdated();
         await reread();
       }}

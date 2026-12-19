@@ -3,9 +3,12 @@ import { useCallback } from "react";
 import { Link as RouterLink } from "react-router";
 import { agentPath } from "../../data/agentPaths";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import { type Member, loadAgents, previewMemberRemoval } from "../../data/api";
+import { type Member, previewMemberRemoval } from "../../data/api";
+import { agentDirectory } from "../../data/clients";
 import { removalDescription } from "./memberRemoval";
 import { useLoad } from "./useLoad";
+
+const listAgentEntries = () => agentDirectory.listEntries();
 
 interface Props {
   tenantId: string;
@@ -31,7 +34,7 @@ export default function RemoveMemberDialog({
   onClose,
 }: Props) {
   const leaving = member.user_id === selfId;
-  const agents = useLoad(loadAgents);
+  const agents = useLoad(listAgentEntries);
   const loadPreview = useCallback(
     () => previewMemberRemoval(tenantId, member.user_id),
     [tenantId, member.user_id],

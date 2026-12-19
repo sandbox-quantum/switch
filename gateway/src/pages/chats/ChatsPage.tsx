@@ -52,7 +52,8 @@ import {
   useParams,
   useSearchParams,
 } from "react-router";
-import { type AgentListEntry, fetchAgent, loadAgents } from "../../data/api";
+import type { AgentListEntry } from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
 import type { RoomSummary } from "@switch-console/switch-client/contracts/rooms";
 import { roomsClient } from "../../data/clients";
 import { ApiError } from "../../data/gatewayCall";
@@ -85,6 +86,8 @@ import {
 import { AgentSecretsView } from "./AgentSecretsView";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
 import AgentSkillsSection from "../agents/AgentSkillsSection";
+
+const listAgentEntries = () => agentDirectory.listEntries();
 
 const serverId = WEB_SERVER_ID;
 
@@ -472,7 +475,7 @@ function useAgentRooms(agentId: string) {
   return useQuery({
     queryKey: ["chat-agent-rooms", agentId],
     queryFn: async () => {
-      const detail = await fetchAgent(agentId);
+      const detail = await agentDirectory.get(agentId);
       if (detail === null) throw new Error("The agent's rooms could not be read.");
       return detail.rooms.map((room) => ({
         roomId: room.room_id,
@@ -1026,7 +1029,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
  * agent's page, or said not to be one of the person's chats.
  */
 const ChatByRoom = observer(function ChatByRoom({ roomId }: { roomId: string }) {
-  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents });
+  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: listAgentEntries });
   const { chats } = useChatHost();
   if (roomId === "agents" || roomId === "rooms") return <Navigate replace to="/chats" />;
   const chat = chats.chat(roomId);
@@ -1073,7 +1076,7 @@ const Chats = observer(function Chats() {
   }, [location.state, location.pathname, location.search, navigate]);
   const roomId = inRooms ? null : (linkedRoomId ?? null);
   const shownRoom = inRooms ? (linkedRoomId ?? null) : null;
-  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents, ...KEEP_FRESH });
+  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: listAgentEntries, ...KEEP_FRESH });
   const { chats } = useChatHost();
   const { user, session } = useAuth();
   const userId = user?.id ?? null;

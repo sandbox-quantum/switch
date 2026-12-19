@@ -35,17 +35,16 @@ import {
   dropSignIn,
   fetchCustomConnectorTools,
   fetchGitHubConnection,
-  fetchAvatarSettings,
   fetchServiceAgents,
   fetchServiceConnections,
   fetchServiceInWorkspace,
   fetchSignInOutcome,
-  loadAgents,
   removeCustomConnector,
   revokeServiceConnection,
   setWorkspaceService,
   githubThroughApp,
 } from "../../data/api";
+import { agentDirectory } from "../../data/clients";
 import { ApiError } from "../../data/gatewayCall";
 import { useAuth } from "../../data/AuthContext";
 import { connectLevels } from "./levels";
@@ -84,6 +83,8 @@ import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
 import SignInChoicesDialog from "./SignInChoicesDialog";
 import { type Back, takeBackAfterSignIn, useLeaveToSignIn } from "./signIn";
+
+const loadAvatarSettings = () => agentDirectory.avatarSettings();
 
 /** Where the back button goes: the page that opened this one, when it said,
  * else the connector catalogue. */
@@ -299,7 +300,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
   // Each agent's type and picture, by id, for the agent cards and picker: the
   // connector's own lists name the agents but not what they are or look like.
   const [agentLooks, setAgentLooks] = useState<ReadonlyMap<string, AgentLook>>(new Map());
-  const avatars = useLoad(fetchAvatarSettings);
+  const avatars = useLoad(loadAvatarSettings);
   // Whether the agents and the people connected were read: until they are,
   // or when reading them failed, neither list is drawn, so a failure never
   // reads as "nobody uses it".
@@ -384,7 +385,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
       const [agents, workspace, listed] = await Promise.all([
         fetchServiceAgents(connectorId),
         admin ? fetchServiceInWorkspace(connectorId) : Promise.resolve(null),
-        loadAgents(),
+        agentDirectory.listEntries(),
       ]);
       setOwn(agents);
       setInWorkspace(workspace);

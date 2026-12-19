@@ -28,22 +28,22 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate } from "react-router";
 import {
-  type AgentDetail,
   fetchGitHubConnection,
   fetchServiceConnections,
   fetchServiceGrants,
   fetchToolLevels,
   type GitHubConnection,
   type GitHubInstallation,
-  OWNER_ONLY_POLICY,
   removeServiceGrant,
   type ServiceConnection,
   type ServiceGrant,
   type ServiceGrants,
   setServiceGrant,
-  updateAgentAddressingPolicy,
   githubThroughApp,
 } from "../../data/api";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
+import { OWNER_ONLY_POLICY } from "@switch-console/switch-client/contracts/addressing";
+import { agentDirectory } from "../../data/clients";
 import { ApiError } from "../../data/gatewayCall";
 import { useAuth } from "../../data/AuthContext";
 import { cardWarning, reachWarning } from "../connectors/ConnectorAgents";
@@ -222,7 +222,7 @@ export default function ServiceAccessSection({
                 disabled={busy}
                 onClick={() =>
                   void act(async () => {
-                    await updateAgentAddressingPolicy(agent.id, OWNER_ONLY_POLICY);
+                    await agentDirectory.setAddressingPolicy(agent.id, OWNER_ONLY_POLICY);
                     onAgentUpdated();
                   })
                 }

@@ -21,11 +21,10 @@ vi.mock("../../data/AuthContext", () => ({
   }),
 }));
 
-const api = vi.hoisted(() => ({
-  loadAgents: vi.fn(),
-  fetchAvatarSettings: vi.fn(async () => ({ third_party_avatars_enabled: false })),
+const agents = vi.hoisted(() => ({
+  listEntries: vi.fn(),
+  avatarSettings: vi.fn(async () => ({ third_party_avatars_enabled: false })),
 }));
-vi.mock("../../data/api", () => api);
 const rooms = vi.hoisted(() => ({
   get: vi.fn(),
   addAgents: vi.fn(),
@@ -33,7 +32,7 @@ const rooms = vi.hoisted(() => ({
   removeAgent: vi.fn(),
   list: vi.fn(async () => []),
 }));
-vi.mock("../../data/clients", () => ({ roomsClient: rooms }));
+vi.mock("../../data/clients", () => ({ agentDirectory: agents, roomsClient: rooms }));
 
 const client = vi.hoisted(() => ({
   listChatMembers: vi.fn(),
@@ -105,7 +104,7 @@ function renderRoom(chat: ChatSummary) {
 }
 
 beforeEach(() => {
-  api.loadAgents.mockResolvedValue([
+  agents.listEntries.mockResolvedValue([
     { id: "a1", name: "triage", display_name: "Triage Assistant", owner_id: "me" },
   ]);
   rooms.get.mockResolvedValue({
@@ -152,7 +151,7 @@ describe("RoomChat", () => {
   });
 
   it("offers adding participants to a group chat made in Switch, and adds the picks together", async () => {
-    api.loadAgents.mockResolvedValue([
+    agents.listEntries.mockResolvedValue([
       { id: "a1", name: "triage", display_name: "Triage Assistant", owner_id: "me" },
       { id: "a2", name: "scribe", display_name: "Scribe", owner_id: "me" },
       { id: "a3", name: "other", display_name: "Not Allowed", owner_id: "x" },
@@ -181,7 +180,7 @@ describe("RoomChat", () => {
   });
 
   it("keeps a refused pick picked and says why", async () => {
-    api.loadAgents.mockResolvedValue([
+    agents.listEntries.mockResolvedValue([
       { id: "a1", name: "triage", display_name: "Triage Assistant", owner_id: "me" },
       { id: "a2", name: "scribe", display_name: "Scribe", owner_id: "me" },
     ]);
@@ -199,7 +198,7 @@ describe("RoomChat", () => {
   });
 
   it("adds to a room on a messaging app only the agents the viewer may invite", async () => {
-    api.loadAgents.mockResolvedValue([
+    agents.listEntries.mockResolvedValue([
       { id: "a1", name: "triage", display_name: "Triage Assistant", owner_id: "me" },
       { id: "a2", name: "scribe", display_name: "Scribe", owner_id: "me" },
       { id: "a3", name: "other", display_name: "Not Allowed", owner_id: "x" },

@@ -3,8 +3,6 @@ import {
   type ConnectorAppScope,
   type ConnectorApps,
   fetchConnectorApps,
-  type AgentDetail,
-  type AgentSummary,
   type Budget,
   type CurrentTenant,
   type UsageTotal,
@@ -14,7 +12,6 @@ import {
   type DocumentSummary,
   type InstallablePlatforms,
   type InstalledApp,
-  type KnownAgentType,
   type EcosystemGraphData,
   type PackageDetail,
   type PackageDocument,
@@ -24,8 +21,6 @@ import {
   type ReferenceTypeInfo,
   type ResourceRoom,
   type TemplateSummary,
-  fetchAgent,
-  fetchAgents,
   fetchBudgets,
   fetchCurrentTenant,
   fetchUsage,
@@ -38,7 +33,6 @@ import {
   fetchDocuments,
   fetchInstallablePlatforms,
   fetchInstalledApps,
-  fetchKnownAgentTypes,
   fetchEcosystemGraph,
   fetchPackage,
   fetchPackageDocuments,
@@ -53,10 +47,19 @@ import {
   type TemplateFilter,
   type LinkedIdentity,
 } from "./api";
+import type {
+  AgentDetail,
+  AgentSummary,
+  KnownAgentType,
+} from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "./clients";
 import type { RoomGroupDetail, RoomSummary } from "@switch-console/switch-client/contracts/rooms";
 import type { RoomDocument } from "@switch-console/switch-client/contracts/room-settings";
 import { roomGroupsClient, roomSettingsClient, roomsClient } from "./clients";
 import { ApiError } from "./gatewayCall";
+
+const listAgentEntries = () => agentDirectory.listEntries();
+const listKnownAgentTypes = () => agentDirectory.knownTypes();
 
 export interface UseQueryResult<T> {
   data: T | null;
@@ -119,14 +122,14 @@ export function useRooms(): UseQueryResult<RoomSummary[]> {
 }
 
 export function useAgents(): UseQueryResult<AgentSummary[]> {
-  return useQuery(fetchAgents);
+  return useQuery(listAgentEntries);
 }
 
 export function useAgent(
   agentId: string | undefined,
 ): UseQueryResult<AgentDetail> {
   const fetcher = useCallback(
-    () => (agentId ? fetchAgent(agentId) : Promise.resolve(null)),
+    () => (agentId ? agentDirectory.get(agentId) : Promise.resolve(null)),
     [agentId],
   );
   return useQuery(fetcher);
@@ -175,7 +178,7 @@ export function useInstalledApps(): UseQueryResult<InstalledApp[]> {
 }
 
 export function useKnownAgentTypes(): UseQueryResult<KnownAgentType[]> {
-  return useQuery(fetchKnownAgentTypes);
+  return useQuery(listKnownAgentTypes);
 }
 
 /** The connector apps of `scope`: the server's, which only its operator

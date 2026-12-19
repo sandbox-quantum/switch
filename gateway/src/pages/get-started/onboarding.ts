@@ -20,7 +20,8 @@ import {
   managementError,
   operationOutcome,
 } from "../../data/management";
-import { deleteAgent, startOverTestAccount } from "../../data/api";
+import { startOverTestAccount } from "../../data/api";
+import { agentDirectory } from "../../data/clients";
 import { gatewayFetch, ServerTimeout } from "../../data/gatewayFetch";
 import { webChatsClient } from "../chats/webChatClient";
 
@@ -248,7 +249,7 @@ export async function startOver(input: {
       throw caught;
     });
     if (progress?.finished) {
-      if (input.buddyId) await deleteAgent(input.buddyId);
+      if (input.buddyId) await agentDirectory.delete(input.buddyId);
       const controller = input.controller;
       if (controller)
         for (const status of controller.status?.providers ?? [])

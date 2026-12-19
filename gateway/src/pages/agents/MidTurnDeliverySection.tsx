@@ -8,7 +8,8 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import { MID_TURN_CANNOT_STEER as CANNOT_STEER_NOTE } from "@switch-console/chat-ui/components/agent-permissions";
-import { type AgentDetail, updateAgentMidTurnDelivery } from "../../data/api";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
 
 /**
  * What a message sent while the agent is working does: steer into the running
@@ -35,7 +36,7 @@ export default function MidTurnDeliverySection({
     setSaving(true);
     setError(null);
     try {
-      await updateAgentMidTurnDelivery(agent.id, steer ? "steer" : "queue");
+      await agentDirectory.setMidTurnDelivery(agent.id, steer ? "steer" : "queue");
       onUpdated();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

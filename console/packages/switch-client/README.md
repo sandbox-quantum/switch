@@ -62,6 +62,13 @@ its own cookie, from its own origins.
 
 - `listAgents()`: the workspace's agents the person can see, every page.
 - `agentNamed(name)`: one of them by its unique name, or an error.
+- `listEntries()`: the same agents in full, as an agent list shows them,
+  with what the person may do and where each runs; `get(agentId)`: one in
+  full.
+- `registerKnown`, `registerOther`, `rename`, `delete`; `setDisplayName`,
+  `setDescription`, `setIcon`, `setOptions`, `setAddressingPolicy`
+  (`OWNER_ONLY_POLICY` in `contracts/addressing`), `setMidTurnDelivery`,
+  `setCanManageAgents`; `knownTypes`, `avatarSettings`, `iconChoices`.
 
 `RoomsClient` (`client/rooms-client`), the workspace's rooms
 
