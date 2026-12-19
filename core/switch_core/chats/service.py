@@ -1405,6 +1405,28 @@ class ChatService:
         )
         return room
 
+    async def post_as(
+        self, tenant_id: str, author: User, room_id: str, body: str
+    ) -> None:
+        """Post `body` as `author` in a room they are in, naming nobody, as
+        if they had sent it themselves: a template's brief, the first message
+        of a room made for them."""
+        await self.send(
+            tenant_id,
+            author,
+            room_id,
+            request_id=uuid.uuid4().hex,
+            body=body,
+            thread_root_id=None,
+            upload_ids=[],
+            mention_agent_id=None,
+            mention_agent_ids=[],
+            mention_user_ids=[],
+            mention_spans=[],
+            command=None,
+            card_press=None,
+        )
+
     async def _admit(
         self,
         tenant_id: str,

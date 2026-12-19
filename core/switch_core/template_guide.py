@@ -139,6 +139,15 @@ existing agent may stand in for it.
                                  # exist, attached as they are
   kickoff: text                  # posted once the room exists
   group: <group key>             # when the template has a group
+  people: [user ids]             # Switch Console rooms: members put in it
+  let_people_in: true | false    # each of people may address, in this room,
+                                 # the room's agents the deployer owns
+  brief: text                    # Switch Console rooms: the first message,
+                                 # as the deployer (empty for none)
+  routing: {mode: one_agent | mentions_only | follow_ups | auto,
+            agent: <agent key or name>}   # agent only for one_agent
+  kind: <room kind>              # app actions only
+  items: [{plugin, type, title}] # app actions only
 
 roles are hats for the room's agents: one assumes a role with assume_role,
 works under its instructions and releases it; exclusive: true (default
@@ -169,6 +178,22 @@ references by id:
         instructions: Work through it for each change.
         content: "Tests pass. Errors are handled. The docs say what changed."
 
+routing is what a message that names nobody does, set once the room's
+agents are in it, as !routing would; a room of a kind starts in Mentions
+only without it. Choose it from a param with if: in its value:
+    routing:
+      - {if: "{route_to_designer}", value: {mode: one_agent, agent: "{designer}"}}
+      - {value: {mode: mentions_only}}
+people, let_people_in and brief go in a Switch Console room. brief is
+posted as the person running the template once the room is set up (when you
+run it, as your kickoff); a room has a kickoff or a brief, not both. A room
+whose people, routing, items or brief cannot be set up is deleted again.
+
+kind and items are for an app's action (list_apps, run_app_action): kind is
+one of the room kinds the app owns, which no other template, create_room or
+chat may make, and each item, placed once the room exists, is of one of the
+app's plugins. An app's rooms are Switch Console rooms.
+
 Without bridge the room goes on the server's default messaging app; users
 needs one (make them depend on it: [{if: "{bridge}", value: [...]},
 {value: []}]). bridge "Switch Console" makes a room on no messaging app
@@ -187,7 +212,7 @@ deployer can attach by hand; a missing or ambiguous one stops the run.
 
   <name>:
     type: string | number | boolean | enum | agent | bridge | room | user
-          | provider | machine | directory
+          | person | provider | machine | directory
     description: text
     label: text                  # the input's name on the form
     default: a value, or for agent/bridge/room/provider/machine a list of
@@ -199,7 +224,14 @@ deployer can attach by hand; a missing or ambiguous one stops the run.
     pattern: regex               # string only, whole value must match
     min: number, max: number     # number only
     multiline: true | false      # string only, a text area
+    multiple: true | false       # agent or person only: a list of them,
+                                 # spliced into the list it is written in
+                                 # (agents: [lead, "{helpers}"]); its default,
+                                 # if any, is that list
     if: condition                # asked only while it holds
+
+An agent param takes an agent's name, a user param a username on the room's
+messaging app, a person param a workspace member's user id (for people:).
 
 Give values in run_template's inputs argument; a required param with no value
 is refused with its name.

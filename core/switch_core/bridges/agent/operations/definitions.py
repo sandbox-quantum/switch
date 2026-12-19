@@ -75,7 +75,15 @@ from switch_core.db.session_scope import shared_tenant_session
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.names import refuse_hidden_characters
 from switch_core.providers.registry import offered_provider_ids
-from switch_core.rooms_yaml import GroupSpec, RoomReader, template_json_schema
+from switch_core.rooms_yaml import (
+    AppRun,
+    GroupSpec,
+    RoomReader,
+    brief_of,
+    check_room_setup,
+    room_specs_of,
+    template_json_schema,
+)
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.session_activity.reply_status import HOST_SESSION_STARTING_LINE
 from switch_core.telemetry.milestones import making_from_template
@@ -2113,10 +2121,15 @@ async def create_room_from_yaml(
     async with _refusals_reported("create_room_from_yaml"):
         if is_v2_text(yaml):
             return await _run_document(
-                yaml, inputs, {}, template_name=None, source=None
+                yaml, inputs, {}, template_name=None, source=None, app=None
             )
         return await _provision_as_agent(
-            yaml, inputs, template_name=None, new_agents=[], room_addressing={}
+            yaml,
+            inputs,
+            template_name=None,
+            new_agents=[],
+            room_addressing={},
+            app=None,
         )
 
 
@@ -2166,10 +2179,12 @@ async def _provision_as_agent(
     template_name: str | None,
     new_agents: Sequence[NewAgentPlan],
     room_addressing: dict[str, list[str]],
+    app: AppRun | None,
 ) -> dict[str, Any]:
     """Create the agents and rooms a document describes, as the calling
-    agent: the one path for a document an agent writes and a template it
-    runs, so the run guards in ``agent_runs`` apply the same to both.
+    agent: the one path for a document an agent writes, a template it runs
+    and an app's action (``app``), so the run guards in ``agent_runs`` apply
+    the same to all.
 
     ``new_agents`` are created first, as managed agents of the owner, once
     every check of the agents and the rooms has passed; when the rooms then
@@ -2229,10 +2244,11 @@ async def _provision_as_agent(
         require_group_filing(False)
     await rooms_yaml.check_entity_params(parsed, reader=reader)
     await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
+    check_room_setup(room_specs_of(parsed), kickoff=parsed.kickoff, app=app)
     room_specs = (
-        [(r, r.kickoff) for r in parsed.spec.rooms]
+        [(r, r.kickoff or brief_of(r)) for r in parsed.spec.rooms]
         if isinstance(parsed.spec, GroupSpec)
-        else [(parsed.spec, parsed.kickoff)]
+        else [(parsed.spec, parsed.kickoff or brief_of(parsed.spec))]
     )
     await _require_agents_exist(
         [n for spec, _ in room_specs for n in spec.agents if n not in created_names]
@@ -2267,6 +2283,7 @@ async def _provision_as_agent(
                     origin=origin,
                     template_name=template_name,
                     on_room_made=room_made,
+                    app=app,
                 )
                 result = group_result.model_dump()
             else:
@@ -2280,6 +2297,7 @@ async def _provision_as_agent(
                     origin=origin,
                     template_name=template_name,
                     on_room_made=room_made,
+                    app=app,
                 )
                 result = room_result.model_dump()
             if creator is not None and room_addressing:
@@ -2484,6 +2502,7 @@ async def run_template(
             agents or {},
             template_name=name,
             source=source_of(template),
+            app=None,
         )
         report_template_run(
             protocol.telemetry,
@@ -2514,10 +2533,12 @@ async def _run_document(
     *,
     template_name: str | None,
     source: InstallSource | None,
+    app: AppRun | None,
 ) -> dict[str, Any]:
     """Work a template's agents and rooms out of its document and create
     them, as the calling agent. With a `source`, the agents it creates are
-    recorded as that template's install, to be updated from it."""
+    recorded as that template's install, to be updated from it. `app` is
+    the app whose action this is."""
     protocol = get_protocol()
     acting = await _acting_for()
     rooms_yaml = protocol.room_yaml_service()
@@ -2563,6 +2584,7 @@ async def _run_document(
                 template_name=template_name,
                 new_agents=plan.new_agents,
                 room_addressing=plan.room_addressing,
+                app=app,
             )
         if source is not None:
             await record_install(

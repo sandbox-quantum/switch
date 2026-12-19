@@ -42,13 +42,17 @@ import regex
 import yaml
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
 
+from switch_core.addressing import parse_policy, with_person_in_room
 from switch_core.agent_runs import AgentOrigin, kickoff_fingerprint
 from switch_core.authz import Principal, require_group_filing
 from switch_core.bridges.collaboration.models import ChannelType
 from switch_core.bridges.resource.registry import validate_reference_value
+from switch_core.chats import require_room_kind
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
 from switch_core.db.models import User, require_tenant_id
+from switch_core.decision.room import AutoRouteRefused, room_agent, set_room_routing
+from switch_core.decision.routing import RoutingMode
 from switch_core.names import Name
 from switch_core.room_invites import (
     require_agent_may_add_to_new_room,
@@ -73,6 +77,8 @@ if TYPE_CHECKING:
     from switch_core.db.stores.room_group_store import RoomGroupStore
     from switch_core.db.stores.room_role_store import RoomRoleStore
     from switch_core.db.stores.room_store import RoomStore
+    from switch_core.decision.settings import DecisionAvailability
+    from switch_core.plugins.items import RoomItems
     from switch_core.room_service import RoomService
 
 logger = logging.getLogger(__name__)
@@ -98,8 +104,13 @@ PARAM_PATTERN_TIMEOUT_SECONDS = 0.1
 # interpolate as plain strings; the difference is that the server checks the
 # name before provisioning and the Console offers a picker instead of a text
 # box. The value is the name a template would write: an agent's name, a
-# bridge's display name, a room's name, a platform username.
-ENTITY_PARAM_TYPES = ("agent", "bridge", "room", "user")
+# bridge's display name, a room's name, a platform username, or for a
+# `person` (a member of the workspace, put in a Switch Console room's
+# `people`) their user id.
+ENTITY_PARAM_TYPES = ("agent", "bridge", "room", "user", "person")
+# Param types that may take a list of values (`multiple: true`), spliced into
+# the list they are written in.
+MULTIPLE_PARAM_TYPES = ("agent", "person")
 
 
 @dataclass(frozen=True)
@@ -150,6 +161,7 @@ ParamType = Literal[
     "bridge",
     "room",
     "user",
+    "person",
     "provider",
     "location",
     "machine",
@@ -161,6 +173,9 @@ ParamType = Literal[
 # ``fixed`` is the default, shown but not editable: the template author has
 # decided, and wrote it as a param to name and describe the value.
 ParamInput = Literal["ask", "advanced", "fixed"]
+
+# A param's value: a list only for a `multiple` param.
+ParamValue = str | int | float | bool | list[str]
 
 
 class ParamSpec(BaseModel):
@@ -188,16 +203,30 @@ class ParamSpec(BaseModel):
     # Bounds of a number param, inclusive.
     min: float | None = None
     max: float | None = None
+    # An agent or person param whose value is a list of them, spliced into
+    # the list it is written in (`agents: [lead, "{helpers}"]`). Its default,
+    # when it has one, is that list, not candidates.
+    multiple: bool = False
 
     @property
     def is_required(self) -> bool:
         if self.required is not None:
             return self.required
+        if self.multiple:
+            return self.default is None
         return self.default is None or isinstance(self.default, list)
 
     @model_validator(mode="after")
     def _fields_fit_the_type(self) -> ParamSpec:
-        if isinstance(self.default, list):
+        if self.multiple:
+            if self.type not in MULTIPLE_PARAM_TYPES:
+                raise ValueError(
+                    "'multiple' applies to params of type "
+                    + ", ".join(MULTIPLE_PARAM_TYPES)
+                )
+            if self.default is not None and not isinstance(self.default, list):
+                raise ValueError("a multiple param's default is a list of values")
+        elif isinstance(self.default, list):
             if self.type not in CHAIN_PARAM_TYPES:
                 raise ValueError(
                     "a list default applies to params of type "
@@ -212,6 +241,7 @@ class ParamSpec(BaseModel):
         if (
             self.required is False
             and self.default is None
+            and not self.multiple
             and self.type not in OPTIONAL_WITHOUT_DEFAULT_TYPES
         ):
             raise ValueError(
@@ -259,8 +289,19 @@ def _check_pattern(pattern: str, value: str, name: str) -> None:
         )
 
 
-def coerce_param(value: Any, spec: ParamSpec, name: str) -> str | int | float | bool:
-    """Coerce a raw input value to the declared type."""
+def coerce_param(value: Any, spec: ParamSpec, name: str) -> ParamValue:
+    """Coerce a raw input value to the declared type: for a `multiple`
+    param, a list of names."""
+    if spec.multiple:
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ValueError(
+                f"param {name!r}: expected a list of {spec.type} names, got {value!r}"
+            )
+        return list(dict.fromkeys(value))
+    return _coerce_one(value, spec, name)
+
+
+def _coerce_one(value: Any, spec: ParamSpec, name: str) -> str | int | float | bool:
     t = spec.type
     if t == "string":
         s = str(value)
@@ -308,7 +349,7 @@ def coerce_param(value: Any, spec: ParamSpec, name: str) -> str | int | float | 
 def resolve_params(
     declared: dict[str, ParamSpec],
     inputs: dict[str, Any] | None,
-) -> dict[str, str | int | float | bool]:
+) -> dict[str, ParamValue]:
     """Merge inputs over defaults, enforce required, coerce types.
 
     A list default is a chain that ``resolve_defaults`` turns into an input
@@ -323,17 +364,21 @@ def resolve_params(
     undeclared = set(inputs) - set(declared)
     if undeclared:
         raise ValueError(f"Undeclared input(s): {', '.join(sorted(undeclared))}")
-    resolved: dict[str, str | int | float | bool] = {}
+    resolved: dict[str, ParamValue] = {}
     missing: list[str] = []
     for name, spec in declared.items():
         if name in inputs and inputs[name] is not None:
             resolved[name] = coerce_param(inputs[name], spec, name)
-        elif spec.default is not None and not isinstance(spec.default, list):
+        elif spec.default is not None and (
+            spec.multiple or not isinstance(spec.default, list)
+        ):
             resolved[name] = coerce_param(spec.default, spec, name)
         elif spec.is_required:
             missing.append(name)
         elif spec.type == "string":
             resolved[name] = ""
+        elif spec.multiple:
+            resolved[name] = []
     if missing:
         chains = [n for n in missing if isinstance(declared[n].default, list)]
         if chains:
@@ -380,17 +425,18 @@ def drop_unset(node: Any, names: set[str]) -> Any:
     return node
 
 
-def interpolate(
-    node: Any,
-    values: dict[str, str | int | float | bool],
-) -> Any:
+def interpolate(node: Any, values: dict[str, ParamValue]) -> Any:
     """Recursively substitute ``{name}`` placeholders in *node*.
 
     If an entire string is exactly one placeholder for a declared param the
     typed value is returned unchanged (so a boolean/enum param can fill a
     non-string field).  Otherwise each declared placeholder in the string is
     replaced with ``str(value)``.  Undeclared ``{word}`` patterns are left
-    untouched so that JSON braces and other non-param patterns survive.
+    untouched so that JSON braces and other non-param patterns survive. A
+    list entry that is exactly one placeholder for a list (a `multiple`
+    param's value) is replaced by its values, so `[lead, "{helpers}"]` reads
+    as one list; written inside a longer string, a list reads as its values
+    joined by ", ".
     """
     if isinstance(node, str):
         # Whole-field substitution: the entire string is one placeholder.
@@ -402,7 +448,8 @@ def interpolate(
         def _replace(m: re.Match[str]) -> str:
             key = m.group(1)
             if key in values:
-                return str(values[key])
+                value = values[key]
+                return ", ".join(value) if isinstance(value, list) else str(value)
             return m.group(0)  # leave undeclared placeholders intact
 
         return PLACEHOLDER_RE.sub(_replace, node)
@@ -411,7 +458,14 @@ def interpolate(
         # `"{bot}": helper`, where the key is the agent name a param provides.
         return {interpolate(k, values): interpolate(v, values) for k, v in node.items()}
     if isinstance(node, list):
-        return [interpolate(item, values) for item in node]
+        out: list[Any] = []
+        for item in node:
+            whole = PLACEHOLDER_RE.fullmatch(item) if isinstance(item, str) else None
+            if whole is not None and isinstance(values.get(whole.group(1)), list):
+                out.extend(values[whole.group(1)])  # type: ignore[arg-type]
+            else:
+                out.append(interpolate(item, values))
+        return out
     return node
 
 
@@ -500,6 +554,43 @@ class DocSpec(BaseModel):
 # the request that asked.
 GROUP_ROOMS_MAX = 50
 ROOM_USERS_MAX = 200
+ROOM_ITEMS_MAX = 20
+
+# A room's routing modes as a template writes them, and the mode each is.
+ROUTING_MODES: dict[str, RoutingMode] = {
+    "one_agent": RoutingMode.ONE_AGENT,
+    "mentions_only": RoutingMode.MENTIONS_ONLY,
+    "follow_ups": RoutingMode.FOLLOW_UPS,
+    "auto": RoutingMode.AUTO_ROUTE,
+}
+
+
+class RoutingSpec(BaseModel):
+    """What a message that names nobody does in the room (`!routing`):
+    `one_agent` sends it to `agent`, one of the room's agents by name; no
+    other mode names one."""
+
+    model_config = {"extra": "forbid"}
+    mode: Literal["one_agent", "mentions_only", "follow_ups", "auto"]
+    agent: str | None = None
+
+    @model_validator(mode="after")
+    def _agent_fits_the_mode(self) -> RoutingSpec:
+        if self.mode == "one_agent" and not self.agent:
+            raise ValueError("routing one_agent names the agent: agent: <name>")
+        if self.mode != "one_agent" and self.agent:
+            raise ValueError("only routing one_agent names an agent")
+        return self
+
+
+class ItemSpec(BaseModel):
+    """An item placed in the room once it exists: a new one of `plugin`'s
+    `type`, titled `title` (`plugins/items.py`)."""
+
+    model_config = {"extra": "forbid"}
+    plugin: str
+    type: str
+    title: str
 
 
 class RoomSpec(BaseModel):
@@ -531,6 +622,24 @@ class RoomSpec(BaseModel):
     # has its own kickoff. A single-room document puts ``kickoff:`` at the
     # top level, next to ``room:``.
     kickoff: str | None = None
+    # The room's kind (`chats.ROOM_KIND_KEY`): only an app's action sets it,
+    # to one of the kinds the app owns (`require_app_rooms`).
+    kind: str | None = None
+    # Applied once the room's agents are in it. Without it a room of a kind
+    # starts in Mentions only, and any other room follows its workspace.
+    routing: RoutingSpec | None = None
+    # Placed once the room exists; only by an app's action, from its plugins.
+    items: list[ItemSpec] = Field(default=[], max_length=ROOM_ITEMS_MAX)
+    # Members of the workspace, by user id, put in a Switch Console room as
+    # its creator is.
+    people: list[str] = Field(default=[], max_length=ROOM_USERS_MAX)
+    # Each of `people` may address the room's agents that whoever runs the
+    # template owns, in this room ("this person, in this room").
+    let_people_in: bool = False
+    # The room's first message, posted as the person who runs the template
+    # once the room is set up; empty for none. When an agent runs it, it is
+    # posted as a kickoff is, with the agent's authority.
+    brief: str | None = None
 
 
 # ── Group document models ────────────────────────────────────────────────
@@ -592,7 +701,7 @@ class ParsedTemplate:
     #: The template's declared params, by name.
     params: dict[str, ParamSpec]
     #: The value each declared param resolved to (input or default), coerced.
-    values: dict[str, str | int | float | bool]
+    values: dict[str, ParamValue]
 
 
 class ProvisionResult(BaseModel):
@@ -639,15 +748,101 @@ CONSOLE_ROOM = "Switch Console"
 @dataclass(frozen=True)
 class ConsoleRooms:
     """What a template needs to put a room in Switch Console: the chat
-    service's way to add a person to a room (``add_member``) and to say
-    beforehand why it would refuse them (``require_can_join``)."""
+    service's way to add a person to a room (``add_member``), to say
+    beforehand why it would refuse them (``require_can_join``), and to post
+    a message as a person in a room they are in (``post_as``)."""
 
     add_member: Callable[[str, User, str, str], Awaitable[Room]]
     require_can_join: Callable[[str, str], Awaitable[None]]
+    post_as: Callable[[str, User, str, str], Awaitable[None]]
 
 
 def is_console_room(bridge: str | None) -> bool:
     return bridge == CONSOLE_ROOM
+
+
+@dataclass(frozen=True)
+class AppRun:
+    """The app whose action a template runs as (`apps/`): the kinds of room
+    it owns, which only its actions make, and the plugins its rooms keep
+    items in."""
+
+    slug: str
+    action: str
+    room_kinds: frozenset[str]
+    plugins: frozenset[str]
+
+
+def room_specs_of(parsed: ParsedTemplate) -> list[RoomSpec]:
+    if isinstance(parsed.spec, GroupSpec):
+        return list(parsed.spec.rooms)
+    return [parsed.spec]
+
+
+def brief_of(spec: RoomSpec) -> str | None:
+    """The room's brief, or None for an empty one (an optional param left
+    without a value)."""
+    return (spec.brief or "").strip() or None
+
+
+def check_room_setup(
+    specs: list[RoomSpec], *, kickoff: str | None, app: AppRun | None
+) -> None:
+    """Refuse what the rooms ask to be set up with that they may not have,
+    before anything is created: a kind or an item outside an action of the
+    app that owns it, an app's room outside Switch Console, people or a
+    brief in a room on a messaging app, a routing agent the room does not
+    hold, and a kickoff beside a brief. `kickoff` is a single-room
+    document's."""
+    for spec in specs:
+        console = is_console_room(spec.bridge)
+        if app is not None and not console:
+            raise ValueError(
+                f"Room {spec.name!r}: an app's action makes its rooms in Switch "
+                f"Console, with whoever runs it in them: give it bridge: "
+                f"{CONSOLE_ROOM}"
+            )
+        if spec.kind is not None:
+            require_room_kind(spec.kind)
+            if app is None:
+                raise ValueError(
+                    f"Room {spec.name!r} sets kind {spec.kind!r}: a room of a kind "
+                    "is made only by an action of the app that owns the kind "
+                    "(list_apps lists them), not by a template of its own"
+                )
+            if spec.kind not in app.room_kinds:
+                raise ValueError(
+                    f"Room {spec.name!r} sets kind {spec.kind!r}, which app "
+                    f"{app.slug!r} does not own; it owns "
+                    f"{', '.join(sorted(app.room_kinds)) or 'no kind'}"
+                )
+        for item in spec.items:
+            if app is None:
+                raise ValueError(
+                    f"Room {spec.name!r} places a {item.type} item: only an app's "
+                    "action places items, from the app's own plugins"
+                )
+            if item.plugin not in app.plugins:
+                raise ValueError(
+                    f"Room {spec.name!r} places an item of plugin {item.plugin!r}, "
+                    f"which is not one of app {app.slug!r}'s plugins"
+                )
+        if (spec.people or brief_of(spec)) and not console:
+            raise ValueError(
+                f"Room {spec.name!r} names people or a brief, which only a room "
+                f"in Switch Console has: give it bridge: {CONSOLE_ROOM}"
+            )
+        if brief_of(spec) and (kickoff or spec.kickoff):
+            raise ValueError(
+                f"Room {spec.name!r} has both a kickoff and a brief; give it one "
+                "first message"
+            )
+        agent = spec.routing.agent if spec.routing is not None else None
+        if agent is not None and agent not in spec.agents:
+            raise ValueError(
+                f"Room {spec.name!r} sends every message to {agent}, which is not "
+                "one of its agents"
+            )
 
 
 def _refuse_console_users(spec: RoomSpec, creator: str) -> None:
@@ -680,10 +875,14 @@ class RoomYamlService:
         session_factory: async_sessionmaker[AsyncSession],
         room_group_store: RoomGroupStore,
         console_rooms: ConsoleRooms | None,
+        room_items: RoomItems | None,
+        decisions: DecisionAvailability | None,
         client_lifecycle: ClientLifecycleService | None = None,
         telemetry: TelemetryService | None,
     ) -> None:
         self._rooms = room_service
+        self._room_items = room_items
+        self._decisions = decisions
         self._telemetry = telemetry
         self._resources = resource_service
         self._room_store = room_store
@@ -782,8 +981,8 @@ class RoomYamlService:
             raise ValueError("Inputs supplied but the template declares no params")
 
         # Build the interpolation values: builtins first, then params override
-        values: dict[str, str | int | float | bool] = dict(builtins or {})
-        resolved: dict[str, str | int | float | bool] = {}
+        values: dict[str, ParamValue] = dict(builtins or {})
+        resolved: dict[str, ParamValue] = {}
         if declared:
             resolved = resolve_params(declared, inputs)
             values.update(resolved)
@@ -896,11 +1095,22 @@ class RoomYamlService:
         for name, spec in parsed.params.items():
             # An optional entity param left empty names nothing to check.
             if spec.type in ENTITY_PARAM_TYPES and name in parsed.values:
-                wanted.setdefault(spec.type, []).append(
-                    (name, str(parsed.values[name]))
-                )
+                value = parsed.values[name]
+                for one in value if isinstance(value, list) else [value]:
+                    wanted.setdefault(spec.type, []).append((name, str(one)))
         if not wanted:
             return
+
+        for param, value in wanted.get("person", []):
+            try:
+                await self._require_console_rooms().require_can_join(
+                    require_tenant_id(), value
+                )
+            except Exception as e:
+                raise ValueError(
+                    f"param {param!r}: {value!r} cannot be put in a room here: "
+                    f"{getattr(e, 'message', e)}"
+                ) from e
 
         async with self._session_factory() as session:
             if "agent" in wanted:
@@ -999,6 +1209,7 @@ class RoomYamlService:
             name: spec
             for name, spec in declared.items()
             if isinstance(spec.default, list)
+            and not spec.multiple
             and spec.type in ENTITY_PARAM_TYPES
             and given.get(name) is None
         }
@@ -1175,6 +1386,7 @@ class RoomYamlService:
         origin: AgentOrigin | None = None,
         template_name: str | None = None,
         on_room_made: Callable[[str, str], Awaitable[None]] | None = None,
+        app: AppRun | None = None,
     ) -> ProvisionResult:
         """Create the room and everything the spec attaches to it.
 
@@ -1198,10 +1410,21 @@ class RoomYamlService:
         ``is_admin`` and ``is_operator`` are the person's standing: filing the
         room in a group takes an admin, and attaching someone else's private
         reference or package takes the operator, as it does by hand.
+
+        ``app`` is the app whose action this is, which a room's kind and items
+        need (``check_room_setup``). The room's people, routing, items, the
+        rule letting its people in and its brief are set up once it exists;
+        a failure in any of them deletes the room again. A brief is posted as
+        the person, or with an agent's ``origin`` as the kickoff.
         """
+        check_room_setup([spec], kickoff=kickoff, app=app)
+        brief = brief_of(spec)
+        if brief is not None and origin is not None:
+            kickoff, brief = brief, None
         acting = Principal(user_id, is_admin=is_admin, is_operator=is_operator)
         console = is_console_room(spec.bridge)
         owner: User | None = None
+        people: list[User] = []
         if console:
             console_rooms = self._require_console_rooms()
             async with self._session_factory() as session:
@@ -1216,6 +1439,7 @@ class RoomYamlService:
                     f"{owner.name} cannot join a Switch Console room here: "
                     f"{getattr(e, 'message', e)}"
                 ) from e
+            people = await self._people_of(spec, owner, console_rooms)
             bridge_id = None
         else:
             bridge_id = await self._resolve_bridge_id(spec.bridge)
@@ -1224,6 +1448,10 @@ class RoomYamlService:
                 "Cannot attach users to a room with no bridge "
                 "(users live on a collaboration bridge)"
             )
+        if spec.routing is not None:
+            self._require_decisions()
+        if spec.items:
+            self._require_room_items()
         await self._require_invitable(
             spec,
             user_id=user_id,
@@ -1266,6 +1494,8 @@ class RoomYamlService:
             reference_ids=attached_ref_ids or None,
             package_ids=attached_package_ids or None,
             aliases=spec.aliases,
+            room_kind=spec.kind,
+            follow_ups_off=spec.kind is not None,
         )
         result = await self._rooms.create_room(config)
         room_id = result.room.id
@@ -1276,6 +1506,16 @@ class RoomYamlService:
             await self._rooms.tell_made_by_agent(result.room, origin.agent_id)
         if on_room_made is not None:
             await on_room_made(result.room.name, room_id)
+        try:
+            await self._set_up(
+                result.room, spec, user_id=user_id, owner=owner, people=people
+            )
+        except Exception as e:
+            await self._rooms.delete_room(room_id, retire_channel=False)
+            raise ValueError(
+                f"Room {result.room.name!r} not created: setting it up failed: "
+                f"{getattr(e, 'message', e)}"
+            ) from e
         failures: list[dict[str, Any]] = list(result.failed_attachments)
 
         created_ref_ids = await self._create_inline_references(
@@ -1308,6 +1548,18 @@ class RoomYamlService:
                 )
             except Exception as e:  # noqa: BLE001 - reported on the result
                 failures.append({"kind": "kickoff", "id": "kickoff", "error": str(e)})
+        if brief is not None:
+            assert owner is not None and self._console_rooms is not None
+            try:
+                await self._console_rooms.post_as(
+                    result.room.tenant_id, owner, room_id, brief
+                )
+            except Exception as e:
+                await self._rooms.delete_room(room_id, retire_channel=False)
+                raise ValueError(
+                    f"Room {result.room.name!r} not created: its brief could not "
+                    f"be posted: {getattr(e, 'message', e)}"
+                ) from e
 
         return ProvisionResult(
             room_id=room_id,
@@ -1320,6 +1572,106 @@ class RoomYamlService:
             failed_attachments=failures,
         )
 
+    async def _people_of(
+        self, spec: RoomSpec, owner: User, console_rooms: ConsoleRooms
+    ) -> list[User]:
+        """The people a Switch Console room names beside its creator, each
+        one who may join it; refused, naming who and why, otherwise."""
+        wanted = [p for p in dict.fromkeys(spec.people) if p != owner.id]
+        people: list[User] = []
+        async with self._session_factory() as session:
+            for user_id in wanted:
+                person = await session.get(User, user_id)
+                if person is None:
+                    raise ValueError(f"Room {spec.name!r} names no person {user_id!r}")
+                people.append(person)
+        for person in people:
+            try:
+                await console_rooms.require_can_join(require_tenant_id(), person.id)
+            except Exception as e:
+                raise ValueError(
+                    f"{person.name} cannot join room {spec.name!r}: "
+                    f"{getattr(e, 'message', e)}"
+                ) from e
+        return people
+
+    async def _set_up(
+        self,
+        room: Room,
+        spec: RoomSpec,
+        *,
+        user_id: str,
+        owner: User | None,
+        people: list[User],
+    ) -> None:
+        """What a room is set up with once it exists: its people, its routing,
+        its items, and the rule letting its people in on the agents `user_id`
+        owns."""
+        if people:
+            assert owner is not None and self._console_rooms is not None
+            for person in people:
+                await self._console_rooms.add_member(
+                    room.tenant_id, owner, room.id, person.id
+                )
+        if spec.routing is not None:
+            await self._set_routing(room, spec.routing)
+        for item in spec.items:
+            await self._require_room_items().create_item(
+                room.tenant_id,
+                room,
+                plugin_slug=item.plugin,
+                type_=item.type,
+                ref=None,
+                title=item.title,
+                summary={},
+                created_by=user_id,
+            )
+        if spec.let_people_in and people:
+            await self._let_people_in(room, [p.id for p in people], owner_id=user_id)
+
+    async def _set_routing(self, room: Room, routing: RoutingSpec) -> None:
+        decisions = self._require_decisions()
+        async with self._session_factory() as session:
+            current = await self._room_store.get(session, room.id)
+            assert current is not None, "the room was just created"
+            agent = None
+            if routing.agent is not None:
+                agent = await room_agent(session, room.id, routing.agent)
+                if agent is None:
+                    raise ValueError(f"{routing.agent} is not in the room")
+            try:
+                await set_room_routing(
+                    session,
+                    decisions,
+                    self._room_store,
+                    current,
+                    ROUTING_MODES[routing.mode],
+                    agent,
+                )
+            except AutoRouteRefused as refused:
+                raise ValueError(f"routing {routing.mode}: {refused}") from refused
+            await session.commit()
+
+    async def _let_people_in(
+        self, room: Room, user_ids: list[str], *, owner_id: str
+    ) -> None:
+        """Each person may address each of the room's agents `owner_id` owns,
+        in this room; another person's agent is left as its owner set it."""
+        async with self._session_factory() as session:
+            for agent_id in await self._room_store.get_agent_ids(session, room.id):
+                agent = await self._agent_store.get(session, agent_id)
+                if agent is None or agent.owner_id != owner_id:
+                    continue
+                before = parse_policy(agent.addressing_policy)
+                policy = before
+                for user_id in user_ids:
+                    policy = with_person_in_room(policy, room.id, user_id)
+                if policy is not before:
+                    await self._agent_store.update(
+                        session, agent.id, addressing_policy=policy.model_dump()
+                    )
+            await session.commit()
+
     async def provision_group(
         self,
         spec: GroupSpec,
@@ -1331,6 +1683,7 @@ class RoomYamlService:
         origin: AgentOrigin | None = None,
         template_name: str | None = None,
         on_room_made: Callable[[str, str], Awaitable[None]] | None = None,
+        app: AppRun | None = None,
     ) -> GroupProvisionResult:
         """Provision a room group, its rooms, and the links between them.
 
@@ -1344,6 +1697,7 @@ class RoomYamlService:
         is made.
         """
         require_group_filing(is_admin)
+        check_room_setup(spec.rooms, kickoff=None, app=app)
         for room_spec in spec.rooms:
             await self._require_invitable(
                 room_spec,
@@ -1382,6 +1736,7 @@ class RoomYamlService:
                     template_name=template_name,
                     group_id=group_id,
                     on_room_made=on_room_made,
+                    app=app,
                 )
             except Exception as e:  # noqa: BLE001 - reported, not swallowed
                 errors.append(
@@ -1510,6 +1865,16 @@ class RoomYamlService:
 
     def _console_offered(self) -> bool:
         return self._console_rooms is not None
+
+    def _require_decisions(self) -> DecisionAvailability:
+        if self._decisions is None:
+            raise ValueError("this server cannot set a room's routing from a template")
+        return self._decisions
+
+    def _require_room_items(self) -> RoomItems:
+        if self._room_items is None:
+            raise ValueError("this server cannot place items from a template")
+        return self._room_items
 
     def _require_console_rooms(self) -> ConsoleRooms:
         if self._console_rooms is None:

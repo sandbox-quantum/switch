@@ -223,6 +223,7 @@ from switch_core.decision.routing_gauge import (
     ROUTING_SAMPLE_SECONDS,
     RoomRoutingGauge,
 )
+from switch_core.decision.settings import DecisionAvailability
 from switch_core.decision.setup import build_decision_client
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.fan_out import FanOutLimits
@@ -1557,7 +1558,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     room_service.on_room_agents_changed(chat_service.sync_rooms)
     protocol.set_room_agents_listener(room_service.room_agents_changed)
     protocol.set_agent_profile_listener(chat_service.agent_changed)
-    protocol.set_member_adder(chat_service.admit_member, chat_service.require_can_join)
+    protocol.set_member_adder(
+        chat_service.admit_member, chat_service.require_can_join, chat_service.post_as
+    )
     chat_service.on_agent_room_changed(room_changes.rooms_changed)
     room_service.on_room_changed(chat_service.room_changed, chat_service.rooms_changed)
 
@@ -1680,6 +1683,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         declared=config.switch_plugins,
     )
     gateway_app.state.room_items = room_items
+    protocol.room_items = room_items
+    protocol.decisions = DecisionAvailability.from_config(config)
     # A workspace made from now on has the declared plugins from the start;
     # the ones there are get them below, at boot.
     client_lifecycle.add_tenant_provisioner(room_items.declare_in)

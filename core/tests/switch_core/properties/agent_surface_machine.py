@@ -195,7 +195,7 @@ def _wire(protocol: AgentCore, factory: Any) -> None:
     )
     protocol.room_service.use_chats(chats)
     protocol.room_service.on_room_agents_changed(chats.sync_rooms)
-    protocol.set_member_adder(chats.admit_member, chats.require_can_join)
+    protocol.set_member_adder(chats.admit_member, chats.require_can_join, chats.post_as)
 
 
 @dataclass

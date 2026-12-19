@@ -241,9 +241,11 @@ if TYPE_CHECKING:
     )
     from switch_core.db.stores.external_user_store import ExternalUserStore
     from switch_core.db.stores.room_store import RoomStore
+    from switch_core.decision.settings import DecisionAvailability
     from switch_core.gateway.invite_mail import InviteMailer
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
     from switch_core.organization_directory import OrganizationDirectory
+    from switch_core.plugins.items import RoomItems
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
     from switch_core.session_activity.outcomes import ApprovalOutcomes
@@ -577,6 +579,16 @@ class AgentCore:
     # Raises the ChatError `_member_adder` would refuse that person with:
     # (tenant_id, user_id). Wired with it.
     _member_join_check: Callable[[str, str], Awaitable[None]] | None = None
+    # Posts a person's message in a room they are in: (tenant_id, author,
+    # room_id, body). Wired with them.
+    _member_poster: Callable[[str, User, str, str], Awaitable[None]] | None = None
+    # Places rooms' items (`plugins/items.py`), set by the process wiring;
+    # None where nothing set it, and a template's items are refused.
+    room_items: RoomItems | None = None
+    # How a room's routing is checked and set (`decision/settings.py`), set by
+    # the process wiring; None where nothing set it, and a template's routing
+    # is refused.
+    decisions: DecisionAvailability | None = None
 
     def __init__(
         self,
@@ -1167,9 +1179,11 @@ class AgentCore:
         self,
         adder: Callable[[str, User, str, str], Awaitable[Room]],
         join_check: Callable[[str, str], Awaitable[None]],
+        poster: Callable[[str, User, str, str], Awaitable[None]],
     ) -> None:
         self._member_adder = adder
         self._member_join_check = join_check
+        self._member_poster = poster
 
     def set_agent_profile_listener(
         self, listener: Callable[[str, str], Awaitable[None]]
@@ -4096,8 +4110,11 @@ class AgentCore:
             ConsoleRooms(
                 add_member=self._member_adder,
                 require_can_join=self._member_join_check,
+                post_as=self._member_poster,
             )
-            if self._member_adder is not None and self._member_join_check is not None
+            if self._member_adder is not None
+            and self._member_join_check is not None
+            and self._member_poster is not None
             else None
         )
         return RoomYamlService(
@@ -4111,6 +4128,8 @@ class AgentCore:
             session_factory=self.session_factory,
             room_group_store=self.room_group_store,
             console_rooms=console_rooms,
+            room_items=self.room_items,
+            decisions=self.decisions,
             client_lifecycle=self.client_lifecycle,
             telemetry=self.telemetry,
         )
