@@ -128,7 +128,7 @@ export interface BridgeUpdateInput {
 //
 // Which account in each messaging app is the signed-in person. A link waits
 // until the account itself confirms it, by posting a one-time code from it,
-// and counts for nothing before then. Every call here throws `ApiError` with
+// and counts for nothing before then. Every call here raises the refusal with
 // the server's words: they say what to do next (the app is not running, the
 // account is a bot nobody can link, the code has already been used).
 /** An account linked to the signed-in person, from `GET /auth/me/identities`. */

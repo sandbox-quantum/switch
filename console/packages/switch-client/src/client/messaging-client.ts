@@ -201,7 +201,7 @@ export class MessagingClient {
   }
 
   /** Make a team the connection's default for new channels, which also turns
-   *  channel creation on. Throws `ApiError` with the server's reason — the team
+   *  channel creation on. Raises the server's reason — the team
    *  is not one Switch is in, the connection is restarting, Microsoft could not
    *  be asked — rather than returning null, so the dialog can say which. */
   async setDefaultTeamsTeam(bridgeId: string, teamId: string): Promise<BridgeDetail> {
