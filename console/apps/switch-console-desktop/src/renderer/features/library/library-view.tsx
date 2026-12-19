@@ -25,11 +25,16 @@ import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
 import { homeRedirect } from '@renderer/features/switch-servers/home-target';
+import { ServerStatusPill } from '@renderer/features/switch-servers/server-presentation';
 import { ServerSectionTitlebar } from '@renderer/features/switch-servers/server-section-titlebar';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { administersWorkspaceInScope } from '@renderer/features/switch-servers/workspace-admin';
+import { WorkspaceAvatar } from '@renderer/features/workspaces/workspace-avatar';
+import { breadcrumbTitle } from '@renderer/features/workspaces/workspace-title';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { FilterSelect } from '@renderer/lib/components/filter-select';
+import { Titlebar } from '@renderer/lib/components/titlebar/Titlebar';
+import { TitlebarBreadcrumb } from '@renderer/lib/components/titlebar/titlebar-breadcrumb';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
@@ -54,6 +59,7 @@ import {
 } from './library-model';
 import { libraryItemsKey } from './library-queries';
 import { ReferenceTypesPanel } from './reference-types';
+import { skillDetailQueryOptions } from './skill-queries';
 import { type SkillPageOrigin, SkillsPanel } from './skills-panel';
 
 function useViewParams() {
@@ -61,8 +67,66 @@ function useViewParams() {
 }
 
 const LibraryTitlebar = observer(function LibraryTitlebar() {
+  const { serverId, kind, skillId } = useViewParams();
+  const { navigate } = useNavigate();
+  const workspaceId = workspacesStore.idOnServerInScope(serverId);
+  const serverDeclaration = switchServersStore.statusFor(serverId)?.user?.server;
+  const skillsSupported =
+    useFeatureFlags(serverId).skills === true && serverSupportsSkills(serverDeclaration);
+  const onSkillDetail = skillsSupported && kind === 'skills' && Boolean(skillId);
+  const skillQuery = useQuery(skillDetailQueryOptions(workspaceId, skillId, onSkillDetail));
+
+  if (!onSkillDetail) {
+    return <ServerSectionTitlebar serverId={serverId} icon={Library} label="Resources" />;
+  }
+
+  const server = switchServersStore.servers.find((s) => s.id === serverId);
+  const serverTitle = server ? breadcrumbTitle(server) : null;
+  const goTo = (nextKind: LibraryTab) => {
+    void appState.navigation.whenLeaveAllowed('library', { serverId, kind: nextKind }, () => {
+      navigate('library', { serverId, kind: nextKind });
+    });
+  };
+
   return (
-    <ServerSectionTitlebar serverId={useViewParams().serverId} icon={Library} label="Resources" />
+    <Titlebar
+      leftSlot={
+        <TitlebarBreadcrumb
+          crumbs={[
+            {
+              key: 'server',
+              icon: serverTitle && <WorkspaceAvatar name={serverTitle} size="sm" active />,
+              label: serverTitle ?? 'Workspace',
+              maxWidthClassName: 'max-w-40',
+            },
+            {
+              key: 'resources',
+              icon: <Library className="size-3.5 shrink-0" />,
+              label: 'Resources',
+              onClick: () => goTo('references'),
+            },
+            {
+              key: 'skills',
+              icon: <Sparkles className="size-3.5 shrink-0" />,
+              label: 'Skills',
+              onClick: () => goTo('skills'),
+            },
+            {
+              key: 'skill',
+              label: skillQuery.data?.title ?? 'Skill',
+              maxWidthClassName: 'max-w-64',
+            },
+          ]}
+        />
+      }
+      rightSlot={
+        server && (
+          <div className="mr-1 flex items-center gap-1.5">
+            <ServerStatusPill server={server} />
+          </div>
+        )
+      }
+    />
   );
 });
 
@@ -108,6 +172,7 @@ const LibraryPanel = observer(function LibraryPanel() {
   const [skillCreateNonce, setSkillCreateNonce] = useState(0);
   const [skillImportNonce, setSkillImportNonce] = useState(0);
   const [skillResetNonce, setSkillResetNonce] = useState(0);
+  const [skillQuery, setSkillQuery] = useState('');
   // Coming back from an item's page lands on that item's kind.
   useEffect(() => {
     if (initialKind) {
@@ -152,6 +217,31 @@ const LibraryPanel = observer(function LibraryPanel() {
     else showNew({ workspaceId, kind, onSuccess: (created: LibraryItem) => open(created) });
   };
   const listLabel = onSkills ? 'skills' : onTypes ? 'reference types' : text.title.toLowerCase();
+
+  // Skill detail pages drop the Resources title and tabs; the breadcrumb says where you are.
+  if (onSkills && skillId) {
+    return (
+      <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto px-8 py-6">
+        <div className="mx-auto w-full max-w-[1280px]">
+          <SkillsPanel
+            serverId={serverId}
+            workspaceId={workspaceId}
+            skillId={skillId}
+            createNonce={skillCreateNonce}
+            importNonce={skillImportNonce}
+            resetNonce={skillResetNonce}
+            supportsImport={skillsImportSupported}
+            sharing={skillsSharingSupported}
+            mineOnly={filter.mineOnly}
+            onMineOnlyChange={(mineOnly) => setFilter({ ...filter, mineOnly })}
+            query={skillQuery}
+            onQueryChange={setSkillQuery}
+            fromAgent={fromAgent}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <ServerPage
@@ -294,6 +384,8 @@ const LibraryPanel = observer(function LibraryPanel() {
               sharing={skillsSharingSupported}
               mineOnly={filter.mineOnly}
               onMineOnlyChange={(mineOnly) => setFilter({ ...filter, mineOnly })}
+              query={skillQuery}
+              onQueryChange={setSkillQuery}
               fromAgent={fromAgent}
             />
           ) : onTypes ? (

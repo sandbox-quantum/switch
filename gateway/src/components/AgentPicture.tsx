@@ -34,25 +34,34 @@ export default function AgentPicture({
 }) {
   const src = agentPictureSrc(iconUrl, name, thirdParty);
   const [failed, setFailed] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<string | null>(null);
   const shape = "inline-flex shrink-0 items-center justify-center rounded-full";
+  const fontSize = Math.max(8, Math.round(size * 0.4));
   if (src === null || failed === src)
     return (
       <span
         className={`${shape} bg-background-2 font-medium text-foreground-muted`}
-        style={{ width: size, height: size, fontSize: Math.max(8, Math.round(size * 0.4)) }}
+        style={{ width: size, height: size, fontSize }}
         title={name}
       >
         {agentInitials(name)}
       </span>
     );
+  const ready = loaded === src;
   return (
-    <span className={shape} style={{ width: size, height: size }}>
+    <span
+      className={`${shape} relative overflow-hidden ${ready ? "" : "bg-background-2 font-medium text-foreground-muted"}`}
+      style={{ width: size, height: size, fontSize }}
+      title={ready ? undefined : name}
+    >
+      {!ready && agentInitials(name)}
       <img
         src={src}
         alt=""
         width={size}
         height={size}
-        className="size-full rounded-full object-cover"
+        className={`absolute inset-0 size-full rounded-full object-cover ${ready ? "" : "opacity-0"}`}
+        onLoad={() => setLoaded(src)}
         onError={() => setFailed(src)}
       />
     </span>
