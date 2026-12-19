@@ -37,11 +37,8 @@ import AgentIconPicker from "../../components/AgentIconPicker";
 import { useAuth } from "../../data/AuthContext";
 import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
 import { agentDirectory } from "../../data/clients";
-import {
-  type WorkspaceManagedAgent,
-  providerAutoModeUnreviewed,
-  providerHasAutoMode,
-} from "../../data/management";
+import { providerAutoModeUnreviewed, providerHasAutoMode } from "../../data/management";
+import type { WorkspaceManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { managementClient } from "../../data/clients";
 import AgentAddressingSetting from "../agents/AgentAddressingSetting";
 import AgentConnectorsTab from "../agents/AgentConnectorsTab";

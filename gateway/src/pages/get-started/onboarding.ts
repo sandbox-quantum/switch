@@ -9,12 +9,8 @@ import {
   isBuddyWelcomeChatName,
 } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { type ProviderLogin, sealProviderLogin } from "@switch-console/chat-ui/model/seal-login";
-import {
-  type CloudMachine,
-  type OperationOutcome,
-  cloudMachineLifecycle,
-  operationOutcome,
-} from "../../data/management";
+import { type OperationOutcome, operationOutcome } from "../../data/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
 import type { Controller, ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { ManagementApiError, managementError } from "../../data/gatewayCall";
 import { managementClient } from "../../data/clients";
@@ -101,7 +97,7 @@ export function needsWaking(machine: CloudMachine): boolean {
 /** Starts the device again when it is asleep or its owner stopped it; otherwise does nothing. */
 export async function wakeCloudMachine(machine: CloudMachine): Promise<void> {
   if (needsWaking(machine))
-    await cloudMachineLifecycle(machine.machine_id, "start", machine.revision);
+    await managementClient.cloudMachineLifecycle(machine.machine_id, "start", machine.revision);
 }
 
 /**

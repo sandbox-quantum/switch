@@ -75,12 +75,7 @@ import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, us
 import { useNavigate, useSearchParams } from "react-router";
 import { fetchAuthConfig } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import {
-  cloudMachineLifecycle,
-  providerSupport,
-  removeGivenLogin,
-  sendSignInCode,
-} from "../../data/management";
+import { providerSupport } from "../../data/management";
 import type { Controller, ProviderInfo } from "@switch-console/switch-client/contracts/management";
 import { managementClient } from "../../data/clients";
 import {
@@ -124,6 +119,7 @@ import { signedIn } from "./readyProvider";
 import BuddyFrame from "../onboarding/BuddyFrame";
 import { type CloudSnapshot, deviceReady, useCloudDevice } from "./useCloudDevice";
 import { type LocalDeviceSnapshot, useLocalDevice, localDeviceReady } from "./useLocalDevice";
+
 
 /** Where Skip goes, so an AI provider can be connected later. */
 const AI_PROVIDERS = "/settings/ai-providers";
@@ -1202,7 +1198,7 @@ function ProviderPage({
                         queryKey={PROVIDERS_KEY}
                         give={(login) => giveMachineLogin(controller, selected.id, providerLogin(login))}
                         outcome={(operationId) => loginOutcome(controller.id, operationId)}
-                        withdraw={() => removeGivenLogin(controller.id, selected.id)}
+                        withdraw={() => managementClient.removeProviderLogin(controller.id, selected.id)}
                         failureText={failureText}
                         sealing={null}
                         onClose={() => {
@@ -1691,7 +1687,7 @@ function SettingUpPage({
     if (!needsWaking(machine) && !putAway) return;
     woken.current = true;
     (putAway
-      ? cloudMachineLifecycle(machine.machine_id, "start", machine.revision)
+      ? managementClient.cloudMachineLifecycle(machine.machine_id, "start", machine.revision)
       : wakeCloudMachine(machine)
     )
       .then(() => refresh())
@@ -1906,7 +1902,7 @@ function SettingUpPage({
               onClick={() => {
                 step("device_retry");
                 setError(null);
-                cloudMachineLifecycle(machine!.machine_id, "retry", machine!.revision)
+                managementClient.cloudMachineLifecycle(machine!.machine_id, "retry", machine!.revision)
                   .then(() => refresh())
                   .catch((caught: unknown) =>
                     setError(message(caught, `${deviceName} could not be started again.`)),
@@ -1954,7 +1950,7 @@ function SettingUpPage({
                   providerName={name}
                   account={account}
                   state={signInState}
-                  sendCode={(code) => sendSignInCode(signInId, code)}
+                  sendCode={(code) => managementClient.sendSignInCode(signInId, code)}
                   openPage={null}
                   failureText={failureText}
                   centered

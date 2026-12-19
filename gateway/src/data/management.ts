@@ -1,53 +1,22 @@
-// Agent management: the machines (agent controllers) that run managed agents,
-// the agents placed on them, and the operations sent to them. Served under
-// /gateway/management, except the provider list and advanced-configuration fields, which are always
-// served; every failure comes back as {"error": {"code", "message", "retryable"}}.
+// What the dashboard makes of agent management, on top of the library's
+// ManagementClient (`managementClient` in ./clients): providers as the forms
+// offer them, where an operation sent to a device stands, a device's logins and
+// browser sign-in, updating a Switch Cloud device, and the commands that
+// install and enroll a machine.
 
 import type { BrowserSignInState } from "@switch-console/chat-ui/contracts/machine-logins";
-import type { CloudMachine as CloudMachineContract } from "@switch-console/chat-ui/contracts/switch-servers";
 import { browserSignInState } from "@switch-console/chat-ui/model/browser-sign-in";
 import type { ListedLogin } from "@switch-console/chat-ui/model/box-model-logins";
-import type { MachineAtRest } from "@switch-console/chat-ui/model/cloud-machine-state";
-import {
-  type CloudUpdateOutcome,
-  type CloudUpdateRequest,
-  type CloudVersion,
-  refusalCode,
-  updateRefusal,
-} from "@switch-console/chat-ui/model/cloud-update";
+import type { CloudUpdateRequest } from "@switch-console/switch-client/contracts/cloud-machines";
+import { type CloudUpdateOutcome, updateRefusal } from "@switch-console/chat-ui/model/cloud-update";
 import {
   noProviderSupport,
   type ProviderSupport,
   providerSupportFromServer,
 } from "@switch-console/chat-ui/model/provider-catalogue";
-import type {
-  Controller,
-  ControllerConnection,
-  ControllerReleaseState,
-  ControllerState,
-  ControllerUpdate,
-  DesiredState,
-  Operation,
-  Platform,
-  Provider,
-  ProviderInfo,
-  ProviderStatus,
-} from "@switch-console/switch-client/contracts/management";
+import type { Provider, ProviderInfo } from "@switch-console/switch-client/contracts/management";
 import { managementClient } from "./clients";
-import { ManagementApiError, managementError } from "./gatewayCall";
-import { gatewayFetch } from "./gatewayFetch";
-
-const BASE = "/gateway/management";
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await gatewayFetch(`${BASE}${path}`, {
-    ...init,
-    credentials: "include",
-    headers: init?.body ? { "Content-Type": "application/json" } : undefined,
-  });
-  if (!res.ok) throw await managementError(res);
-  return (await res.json()) as T;
-}
+import { ManagementApiError } from "./gatewayCall";
 
 export const MAX_MACHINE_NAME = 200;
 export const MAX_MACHINE_DESCRIPTION = 500;
@@ -131,31 +100,11 @@ export async function operationOutcome(
  * given. Never what they hold.
  */
 export async function fetchListedLogins(controllerId: string): Promise<ListedLogin[]> {
-  const listed = await request<{ provider: string; revision: number; updated_at?: string | null }[]>(
-    `/controllers/${encodeURIComponent(controllerId)}/provider-logins`,
-  );
-  return listed.map((login) => ({
+  return (await managementClient.providerLogins(controllerId)).map((login) => ({
     provider: login.provider,
     revision: login.revision,
     updatedAt: login.updated_at ?? null,
   }));
-}
-
-/** Takes back the login Switch gave the device for `provider`; the device then checks the provider again. */
-export async function removeGivenLogin(controllerId: string, provider: string): Promise<void> {
-  await request<{ ok: boolean }>(
-    `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}`,
-    { method: "DELETE" },
-  );
-}
-
-/** Starts signing `provider` in on the device through a browser; answers the operation it runs as. */
-export async function startBrowserSignIn(controllerId: string, provider: string): Promise<string> {
-  const answer = await request<{ operation: Operation }>(
-    `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}/browser`,
-    { method: "POST" },
-  );
-  return answer.operation.id;
 }
 
 /** Where a browser sign-in on the device stands, by its operation's id. */
@@ -171,196 +120,6 @@ export async function browserSignIn(
   );
 }
 
-/** Sends a browser sign-in the code its page showed. */
-export async function sendSignInCode(operationId: string, code: string): Promise<void> {
-  await request<{ ok: boolean }>(`/operations/${encodeURIComponent(operationId)}/sign-in-code`, {
-    method: "POST",
-    body: JSON.stringify({ code }),
-  });
-}
-
-/** What a device is, as people tell them apart. */
-export type DeviceType = "computer" | "remote_ssh" | "cloud";
-
-/** A device in the workspace's list, as the caller may see it: everyone's to
- *  an admin, their own to anyone else. Removed devices are left out. */
-export interface WorkspaceDevice {
-  id: string;
-  name: string;
-  description: string | null;
-  kind: Controller["kind"];
-  type: DeviceType;
-  platform: Platform | null;
-  version: string | null;
-  state: ControllerState;
-  last_seen_at: string | null;
-  created_at: string;
-  owner_id: string;
-  owner_name: string;
-  /** The providers it last reported, by id. */
-  providers: Provider[];
-  agents_total: number;
-  agents_running: number;
-  /** Null when it has never connected. */
-  connection: ControllerConnection | null;
-  /** Null when Switch names no release for it (`updated_by_console`). */
-  release: ControllerReleaseState | null;
-  /** Where it last said it stands in moving to the release; null when it said nothing. */
-  update: ControllerUpdate | null;
-  /** Switch Console updates its controller, so it follows no release Switch names. */
-  updated_by_console: boolean;
-  /** Each provider as it last reported it: installed or not, and its sign-in. */
-  provider_reports: ProviderStatus[];
-  /** Rename and describe it; ask it to re-check its providers; remove it.
-   *  Its owner does the first two, and its owner or an admin removes it, but
-   *  nobody renames or removes a cloud device: Switch does. */
-  can_edit: boolean;
-  can_recheck: boolean;
-  can_remove: boolean;
-  /** For a Switch Cloud device, what of its machine says whether it rests
-   *  (`cloudMachineRest`), whoever's it is. Null for any other device, and
-   *  for a cloud device on no machine serving the workspace. */
-  cloud_rest: MachineAtRest | null;
-  /** A Switch Cloud device's version, for whoever sees it; only its owner
-   *  may update it. Absent for any other device, and from older servers. */
-  cloud_version?: CloudVersion;
-}
-
-/** A managed agent in the workspace's list, as the caller may see it. */
-export interface WorkspaceManagedAgent {
-  agent_id: string;
-  name: string;
-  display_name: string | null;
-  provider: Provider;
-  controller_id: string | null;
-  controller_name: string | null;
-  controller_kind: Controller["kind"] | null;
-  controller_state: ControllerState | null;
-  desired_state: DesiredState;
-  /** What its device last reported of it; null before it has, and for one
-   *  placed nowhere. */
-  process: string | null;
-  /** Why it is in that state, and more on it, when its device said. */
-  process_reason: string | null;
-  process_detail: string | null;
-  /** Its device runs an older revision of its definition than the latest. */
-  updating: boolean;
-  owner_id: string;
-  owner_name: string;
-  /** Start, stop, restart and edit it: its owner. Stop managing it, or delete
-   *  it: its owner or an admin. */
-  can_edit: boolean;
-  can_delete: boolean;
-}
-
-export interface WorkspaceDevices {
-  devices: WorkspaceDevice[];
-  managed_agents: WorkspaceManagedAgent[];
-  operations: Operation[];
-}
-
-export function fetchWorkspaceDevices(): Promise<WorkspaceDevices> {
-  return request<WorkspaceDevices>("/workspace");
-}
-
-/** Which of the organization's workspaces a row of Organization › Devices is in. */
-interface InWorkspace {
-  workspace_id: string;
-  workspace_name: string;
-}
-
-/** Every device and managed agent in the organization's workspaces, as an
- *  admin of each sees them, each saying which workspace it is in. */
-export interface OrganizationDevices {
-  devices: (WorkspaceDevice & InWorkspace)[];
-  managed_agents: (WorkspaceManagedAgent & InWorkspace)[];
-}
-
-const ORGANIZATION = "/gateway/organizations/current";
-
-/** A refusal from an Organization › Devices route: the gateway's `detail`
- *  from the checks made first (not an organization admin, a workspace
- *  elsewhere), or the management envelope from the route's own. */
-async function organizationError(res: Response): Promise<ManagementApiError> {
-  const body: unknown = await res
-    .clone()
-    .json()
-    .catch(() => null);
-  const detail = body && typeof body === "object" && "detail" in body ? (body as { detail: unknown }).detail : null;
-  if (typeof detail === "string") return new ManagementApiError(res.status, "http_error", detail);
-  return managementError(res);
-}
-
-async function organizationRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await gatewayFetch(`${ORGANIZATION}${path}`, { ...init, credentials: "include" });
-  if (!res.ok) throw await organizationError(res);
-  return (await res.json()) as T;
-}
-
-export function fetchOrganizationDevices(): Promise<OrganizationDevices> {
-  return organizationRequest<OrganizationDevices>("/devices");
-}
-
-/** Remove a device in one of the organization's workspaces. */
-export async function removeOrganizationDevice(workspaceId: string, controllerId: string): Promise<void> {
-  await organizationRequest<{ ok: boolean }>(
-    `/workspaces/${encodeURIComponent(workspaceId)}/devices/${encodeURIComponent(controllerId)}`,
-    { method: "DELETE" },
-  );
-}
-
-/** Stop managing an agent in one of the organization's workspaces. */
-export async function unmanageOrganizationAgent(workspaceId: string, agentId: string): Promise<void> {
-  await organizationRequest<{ ok: boolean }>(
-    `/workspaces/${encodeURIComponent(workspaceId)}/managed-agents/${encodeURIComponent(agentId)}`,
-    { method: "DELETE" },
-  );
-}
-
-/** The caller's cloud machine, as its owner sees it from this workspace. */
-export type CloudMachine = CloudMachineContract;
-
-export type CloudMachineAction = "stop" | "start" | "retry";
-
-const HOSTED = "/gateway/hosted-machines";
-
-async function hostedRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await gatewayFetch(`${HOSTED}${path}`, {
-    ...init,
-    credentials: "include",
-    headers: init?.body ? { "Content-Type": "application/json" } : undefined,
-  });
-  if (!res.ok) {
-    const body: unknown = await res.json().catch(() => null);
-    const detail = body && typeof body === "object" && "detail" in body ? (body as { detail: unknown }).detail : null;
-    throw new ManagementApiError(
-      res.status,
-      "http_error",
-      typeof detail === "string" ? detail : `${res.status} ${res.statusText}`,
-    );
-  }
-  return (await res.json()) as T;
-}
-
-/** The caller's cloud machine, when it serves this workspace. */
-export async function fetchCloudMachines(): Promise<CloudMachine[]> {
-  return (await hostedRequest<{ available: boolean; machines: CloudMachine[] }>("")).machines;
-}
-
-/** Stop, start or retry the caller's cloud machine, at the revision they saw. */
-export async function cloudMachineLifecycle(
-  machineId: string,
-  action: CloudMachineAction,
-  revision: number,
-): Promise<CloudMachine> {
-  return (
-    await hostedRequest<{ machine: CloudMachine }>(`/${encodeURIComponent(machineId)}/lifecycle`, {
-      method: "POST",
-      body: JSON.stringify({ action, revision }),
-    })
-  ).machine;
-}
-
 /** The refusals the update route answers with: not the owner (404, as the lifecycle route), nothing to install,
  *  already under way, and too many today or across Switch Cloud at once. */
 const UPDATE_REFUSAL_STATUSES = new Set([403, 404, 409, 429]);
@@ -374,20 +133,14 @@ export async function updateCloudMachine(
   machineId: string,
   request: CloudUpdateRequest,
 ): Promise<CloudUpdateOutcome> {
-  const res = await gatewayFetch(`${HOSTED}/${encodeURIComponent(machineId)}/update`, {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(request),
-  });
-  if (!res.ok) {
-    const body: unknown = await res.json().catch(() => null);
-    if (UPDATE_REFUSAL_STATUSES.has(res.status))
-      return { kind: "refused", refusal: updateRefusal(res.status, refusalCode(body)) };
-    throw new ManagementApiError(res.status, "http_error", `${res.status} ${res.statusText}`);
+  try {
+    const answer = await managementClient.updateCloudMachine(machineId, request);
+    return { kind: "started", version: answer.version, downgraded: answer.downgraded };
+  } catch (error) {
+    if (error instanceof ManagementApiError && UPDATE_REFUSAL_STATUSES.has(error.status))
+      return { kind: "refused", refusal: updateRefusal(error.status, error.code === "http_error" ? null : error.code) };
+    throw error;
   }
-  const answer = (await res.json()) as { version: CloudVersion; downgraded: boolean };
-  return { kind: "started", version: answer.version, downgraded: answer.downgraded };
 }
 
 /** One word for a POSIX shell: as it is when nothing in it is special, else single-quoted. */

@@ -35,13 +35,13 @@ import { agentDirectory } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import { ADDITIONAL_AGENT_PROVIDERS } from "../../data/featureFlags";
 import {
-  type CloudMachine,
   fetchListedLogins,
   providerAutoModeUnreviewed,
   providerNewAgentAutoApprove,
   providerSupport,
   providerHasAutoMode,
 } from "../../data/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
 import type { Controller } from "@switch-console/switch-client/contracts/management";
 import { managementClient } from "../../data/clients";
 import {

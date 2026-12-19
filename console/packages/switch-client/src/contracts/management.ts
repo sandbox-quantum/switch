@@ -1,3 +1,4 @@
+import type { CloudVersion, MachineAtRest } from './cloud-machines';
 import type { ServedProviderSupport } from './providers';
 
 /*
@@ -274,4 +275,97 @@ export interface ServiceGrant {
   access: 'read' | 'write';
   repos: string[];
   granted_at: string;
+}
+
+/** What a device is, as people tell them apart. */
+export type DeviceType = 'computer' | 'remote_ssh' | 'cloud';
+
+/** A device in the workspace's list, as the caller may see it: everyone's to
+ *  an admin, their own to anyone else. Removed devices are left out. */
+export interface WorkspaceDevice {
+  id: string;
+  name: string;
+  description: string | null;
+  kind: Controller['kind'];
+  type: DeviceType;
+  platform: Platform | null;
+  version: string | null;
+  state: ControllerState;
+  last_seen_at: string | null;
+  created_at: string;
+  owner_id: string;
+  owner_name: string;
+  /** The providers it last reported, by id. */
+  providers: Provider[];
+  agents_total: number;
+  agents_running: number;
+  /** Null when it has never connected. */
+  connection: ControllerConnection | null;
+  /** Null when Switch names no release for it (`updated_by_console`). */
+  release: ControllerReleaseState | null;
+  /** Where it last said it stands in moving to the release; null when it said nothing. */
+  update: ControllerUpdate | null;
+  /** Switch Console updates its controller, so it follows no release Switch names. */
+  updated_by_console: boolean;
+  /** Each provider as it last reported it: installed or not, and its sign-in. */
+  provider_reports: ProviderStatus[];
+  /** Rename and describe it; ask it to re-check its providers; remove it.
+   *  Its owner does the first two, and its owner or an admin removes it, but
+   *  nobody renames or removes a cloud device: Switch does. */
+  can_edit: boolean;
+  can_recheck: boolean;
+  can_remove: boolean;
+  /** For a Switch Cloud device, what of its machine says whether it rests
+   *  (`cloudMachineRest`), whoever's it is. Null for any other device, and
+   *  for a cloud device on no machine serving the workspace. */
+  cloud_rest: MachineAtRest | null;
+  /** A Switch Cloud device's version, for whoever sees it; only its owner
+   *  may update it. Absent for any other device, and from older servers. */
+  cloud_version?: CloudVersion;
+}
+
+/** A managed agent in the workspace's list, as the caller may see it. */
+export interface WorkspaceManagedAgent {
+  agent_id: string;
+  name: string;
+  display_name: string | null;
+  provider: Provider;
+  controller_id: string | null;
+  controller_name: string | null;
+  controller_kind: Controller['kind'] | null;
+  controller_state: ControllerState | null;
+  desired_state: DesiredState;
+  /** What its device last reported of it; null before it has, and for one
+   *  placed nowhere. */
+  process: string | null;
+  /** Why it is in that state, and more on it, when its device said. */
+  process_reason: string | null;
+  process_detail: string | null;
+  /** Its device runs an older revision of its definition than the latest. */
+  updating: boolean;
+  owner_id: string;
+  owner_name: string;
+  /** Start, stop, restart and edit it: its owner. Stop managing it, or delete
+   *  it: its owner or an admin. */
+  can_edit: boolean;
+  can_delete: boolean;
+}
+
+export interface WorkspaceDevices {
+  devices: WorkspaceDevice[];
+  managed_agents: WorkspaceManagedAgent[];
+  operations: Operation[];
+}
+
+/** Which of the organization's workspaces a row of Organization › Devices is in. */
+export interface InWorkspace {
+  workspace_id: string;
+  workspace_name: string;
+}
+
+/** Every device and managed agent in the organization's workspaces, as an
+ *  admin of each sees them, each saying which workspace it is in. */
+export interface OrganizationDevices {
+  devices: (WorkspaceDevice & InWorkspace)[];
+  managed_agents: (WorkspaceManagedAgent & InWorkspace)[];
 }

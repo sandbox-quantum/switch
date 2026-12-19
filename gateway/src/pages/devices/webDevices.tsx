@@ -24,16 +24,16 @@ import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { agentPath } from "../../data/agentPaths";
 import { agentDirectory } from "../../data/clients";
 import {
-  type CloudMachine,
   type OperationOutcome,
-  type WorkspaceDevice,
-  type WorkspaceManagedAgent,
-  fetchCloudMachines,
-  fetchWorkspaceDevices,
   operationOutcome,
   providerLabel,
   updateCloudMachine,
 } from "../../data/management";
+import type {
+  WorkspaceDevice,
+  WorkspaceManagedAgent,
+} from "@switch-console/switch-client/contracts/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
 import type {
   Controller,
   ManagedAgent,
@@ -44,6 +44,9 @@ import { PROVIDERS_KEY, REFRESH_MS, providerReport } from "../ai-providers/Devic
 import EditMachineDialog from "../machines/EditMachineDialog";
 import { type RestOf, agentDeviceRest, withListedRests } from "./cloudRests";
 import { actualState } from "./ManagedAgentsTable";
+
+const listCloudMachines = async () => (await managementClient.cloudMachines()).machines;
+const listWorkspaceDevices = () => managementClient.workspaceDevices();
 
 const listControllers = () => managementClient.controllers();
 const listManagedAgents = () => managementClient.managedAgents();
@@ -255,7 +258,7 @@ export interface WebDevice {
 export function useDevicesData(user: { id: string; name: string }) {
   const workspace = useQuery({
     queryKey: [...PROVIDERS_KEY, "workspace"],
-    queryFn: fetchWorkspaceDevices,
+    queryFn: listWorkspaceDevices,
     refetchInterval: REFRESH_MS,
   });
   const controllers = useQuery({
@@ -265,7 +268,7 @@ export function useDevicesData(user: { id: string; name: string }) {
   });
   const clouds = useQuery({
     queryKey: [...PROVIDERS_KEY, "cloud"],
-    queryFn: fetchCloudMachines,
+    queryFn: listCloudMachines,
     refetchInterval: (query) => machinesPollMs(query.state.data, REFRESH_MS),
   });
   const ownAgents = useQuery({

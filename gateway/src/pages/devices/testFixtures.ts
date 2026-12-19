@@ -1,4 +1,8 @@
-import type { CloudMachine, WorkspaceDevice, WorkspaceManagedAgent } from "../../data/management";
+import type {
+  WorkspaceDevice,
+  WorkspaceManagedAgent,
+} from "@switch-console/switch-client/contracts/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
 import type { Controller } from "@switch-console/switch-client/contracts/management";
 import { answer } from "../../test/signedIn";
 

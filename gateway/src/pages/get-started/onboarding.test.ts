@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CloudMachine } from "../../data/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
 import type { Controller } from "@switch-console/switch-client/contracts/management";
 import { LONG_REQUEST_TIMEOUT_MS } from "../../data/gatewayFetch";
 import { answerFetch } from "../../test/answerFetch";

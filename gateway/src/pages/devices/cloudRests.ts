@@ -4,8 +4,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentListEntry } from "@switch-console/switch-client/contracts/agents";
 import { useAuth } from "../../data/AuthContext";
 import { HOSTED_AGENTS } from "../../data/featureFlags";
-import { type WorkspaceDevice, type WorkspaceManagedAgent, fetchCloudMachines } from "../../data/management";
+import type {
+  WorkspaceDevice,
+  WorkspaceManagedAgent,
+} from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import { providersQueryClient } from "../ai-providers/DeviceProviders";
+
+const listCloudMachines = async () => (await managementClient.cloudMachines()).machines;
 
 /** Often enough that a cloud device waking or going to sleep shows while the page is looked at. */
 const CLOUD_REST_REFRESH_MS = 15_000;
@@ -31,7 +37,7 @@ export function useCloudRests(): RestOf {
   const machines = useQuery(
     {
       queryKey: ["cloud-rests"],
-      queryFn: fetchCloudMachines,
+      queryFn: listCloudMachines,
       enabled: hosted,
       refetchInterval: CLOUD_REST_REFRESH_MS,
     },

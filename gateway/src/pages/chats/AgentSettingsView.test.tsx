@@ -5,7 +5,7 @@ import { Link, RouterProvider, createMemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
-import type { WorkspaceManagedAgent } from "../../data/management";
+import type { WorkspaceManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
 import { servedProvider } from "../../test/servedProviders";
 

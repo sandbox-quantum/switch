@@ -94,6 +94,27 @@ export async function managementError(res: Response): Promise<ManagementApiError
 }
 
 /**
+ * Reads a refusal from the routes beside management (Organization › Devices,
+ * Switch Cloud machines): the gateway's `detail` sentence, with the route's
+ * `code` where it names one, as the Switch Cloud update route does; else the
+ * management envelope.
+ */
+async function besideManagementError(res: Response): Promise<ManagementApiError> {
+  const body: unknown = await res
+    .clone()
+    .json()
+    .catch(() => null);
+  const record = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
+  if (typeof record?.detail === "string")
+    return new ManagementApiError(
+      res.status,
+      typeof record.code === "string" ? record.code : "http_error",
+      record.detail,
+    );
+  return managementError(res);
+}
+
+/**
  * The `call` the library's `ManagementClient` takes: a gateway route through
  * `gatewayFetch`, throwing a `ManagementApiError` with the route's reason
  * code for any refusal.
@@ -105,6 +126,7 @@ export async function managementCall(path: string, request: ChatsRequest): Promi
     headers: json ? { "Content-Type": "application/json" } : undefined,
     body: json ? JSON.stringify(request.body) : undefined,
   });
-  if (!res.ok) throw await managementError(res);
+  if (!res.ok)
+    throw await (path.startsWith("/management/") ? managementError(res) : besideManagementError(res));
   return res;
 }

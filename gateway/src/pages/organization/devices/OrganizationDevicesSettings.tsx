@@ -7,13 +7,8 @@ import InfoTip from "../../../components/InfoTip";
 import SuccessSnackbar from "../../../components/SuccessSnackbar";
 import PageBanner from "../../../components/PageBanner";
 import type { RowAction } from "../../../components/RowActionsMenu";
-import {
-  type OrganizationDevices,
-  fetchOrganizationDevices,
-  providerLabel,
-  removeOrganizationDevice,
-  unmanageOrganizationAgent,
-} from "../../../data/management";
+import { providerLabel } from "../../../data/management";
+import type { OrganizationDevices } from "@switch-console/switch-client/contracts/management";
 import type { ProviderInfo } from "@switch-console/switch-client/contracts/management";
 import { managementClient } from "../../../data/clients";
 import { type RestOf, useCloudRests, withListedRests } from "../../devices/cloudRests";
@@ -73,7 +68,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
   const load = useCallback(async () => {
     const mine = ++latest.current;
     try {
-      const loaded = await fetchOrganizationDevices();
+      const loaded = await managementClient.organizationDevices();
       if (mine !== latest.current) return;
       setData(loaded);
       setLoadError(null);
@@ -272,7 +267,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
         onConfirm={async () => {
           if (!removing) return;
           try {
-            await removeOrganizationDevice(removing.workspace_id, removing.id);
+            await managementClient.removeOrganizationDevice(removing.workspace_id, removing.id);
           } finally {
             void load();
           }
@@ -295,7 +290,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
         onConfirm={async () => {
           if (!unmanaging) return;
           try {
-            await unmanageOrganizationAgent(unmanaging.workspace_id, unmanaging.agent_id);
+            await managementClient.unmanageOrganizationAgent(unmanaging.workspace_id, unmanaging.agent_id);
           } finally {
             void load();
           }

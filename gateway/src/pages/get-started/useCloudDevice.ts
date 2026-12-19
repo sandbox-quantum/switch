@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type CloudMachine } from "../../data/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
 import type { Controller, ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { ManagementApiError } from "../../data/gatewayCall";
 import { managementClient } from "../../data/clients";

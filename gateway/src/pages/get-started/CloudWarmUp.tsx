@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { AGENT_MANAGEMENT, HOSTED_AGENTS } from "../../data/featureFlags";
-import { type CloudMachine } from "../../data/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
 import { managementClient } from "../../data/clients";
 import { ensureCloudMachine, fetchHostedMachines, wakeCloudMachine, wakeOnReturn } from "./onboarding";
 import { GET_STARTED, sentKey } from "./paths";

@@ -89,9 +89,19 @@ its own cookie, from its own origins.
 - `managedAgents()`, `managedAgent(id)`, `createManagedAgent`,
   `updateManagedAgent`; `createOperation` and `operations(controllerId)` for
   what is sent to a machine.
+- A machine's logins: `providerLogins`, `removeProviderLogin`,
+  `startBrowserSignIn`, `sendSignInCode`.
+- What an admin sees: `workspaceDevices()`, and for an organization admin
+  `organizationDevices()`, `removeOrganizationDevice`,
+  `unmanageOrganizationAgent`.
+- The person's Switch Cloud machine: `cloudMachines()`,
+  `cloudMachineLifecycle`, `updateCloudMachine` (types in
+  `contracts/cloud-machines`).
 - Types in `contracts/management`; the provider support the server lists in
   `contracts/providers`. A management route refuses with
-  `{"error": {"code", "message"}}`, so an app's `call` reads that envelope.
+  `{"error": {"code", "message"}}`, and the organization and Switch Cloud
+  routes with the gateway's `{"detail", "code"}`, so an app's `call` reads
+  both.
 
 `createRoomSettingsClient` (`client/room-settings-client`), one room's settings
 

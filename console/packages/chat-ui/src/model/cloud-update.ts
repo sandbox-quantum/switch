@@ -5,89 +5,15 @@
  * answers, and how each of those reads to the person.
  */
 
-export type CloudUpdateMode = 'when_idle' | 'now';
+import type {
+  CloudUpdate,
+  CloudUpdateMode,
+  CloudUpdateRequest,
+  CloudUpdateState,
+  CloudVersion,
+} from '@switch-console/switch-client/contracts/cloud-machines';
 
-export type CloudUpdateState =
-  | 'waiting'
-  | 'still_busy'
-  | 'restarting'
-  | 'starting'
-  /** Moved while asleep: checked to start on the new version when it next wakes. */
-  | 'ready_on_wake'
-  | 'done'
-  | 'failed';
-
-/** An update the owner asked for, as far as it has gone. */
-export type CloudUpdate = {
-  /**
-   * The release it moves the device to; null where Switch has no name for
-   * it. Absent from a server that predates it.
-   */
-  target?: string | null;
-  mode: CloudUpdateMode;
-  state: CloudUpdateState;
-  started_at: string;
-  /** How long a `when_idle` update waits for agents before asking again; null otherwise. */
-  wait_until: string | null;
-  /**
-   * Why it didn't finish, as a fixed word: never shown as it is. The card
-   * picks its sentence from it (`failedReason`).
-   */
-  error: string | null;
-  /**
-   * Switch is waiting for an agent that began replying though the person was
-   * shown none busy. Absent from a server that predates it.
-   */
-  downgraded?: boolean;
-  /**
-   * Waiting on a reply that started after the person chose to stop replies:
-   * never cut, since nobody was warned of it. Absent from a server that
-   * predates it.
-   */
-  late_reply?: boolean;
-  /** It was moved while asleep, so it starts on the new version next time. */
-  was_asleep?: boolean;
-};
-
-/**
- * A cloud device's version, on its machine in the machines list. Absent from
- * servers from before it could be updated on request.
- */
-export type CloudVersion = {
-  /** The release it runs; null when Switch has no name for it. */
-  current: string | null;
-  /** The release the rollout is moving devices to, while it is behind; null otherwise. */
-  target: string | null;
-  /** It runs the rollout's target. Absent from a server that predates it. */
-  up_to_date?: boolean;
-  /** The rollout is paused or stopped. Absent from a server that predates it. */
-  on_hold?: boolean;
-  /**
-   * The target didn't start on this device and it was moved back: not offered
-   * again until a new version is out. Absent from a server that predates it.
-   */
-  held_back?: boolean;
-  update_available: boolean;
-  /** Whether the person looking may update it now. */
-  can_update: boolean;
-  /** How many of its agents are in the middle of a reply. */
-  busy_agents: number;
-  update: CloudUpdate | null;
-};
-
-/** What the update route takes. */
-export type CloudUpdateRequest = {
-  mode: CloudUpdateMode;
-  /** The person was told agents were busy when they chose. */
-  seen_busy: boolean;
-  /** Keep waiting for agents after Switch said they are still busy. */
-  keep_waiting?: boolean;
-  /**
-   * The release the page offered: if the server's target has changed since,
-   * it refuses (`target_changed`) and the page shows the new one.
-   */
-  target?: string | null;
-};
+export type { CloudUpdate, CloudUpdateMode, CloudUpdateRequest, CloudUpdateState, CloudVersion };
 
 /** Why the server would not start an update. */
 export type CloudUpdateRefusal =

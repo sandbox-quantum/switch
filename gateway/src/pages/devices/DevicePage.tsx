@@ -18,7 +18,9 @@ import { Link, useNavigate, useParams } from "react-router";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { useAuth } from "../../data/AuthContext";
 import { ADDITIONAL_AGENT_PROVIDERS } from "../../data/featureFlags";
-import { type CloudMachine, cloudMachineLifecycle, providerSupport } from "../../data/management";
+import { providerSupport } from "../../data/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
+import { managementClient } from "../../data/clients";
 import { listScopeOf } from "../../data/listScope";
 import { absoluteTitle, formatRelative } from "../../theme/format";
 import { DeviceProviders, providersQueryClient } from "../ai-providers/DeviceProviders";
@@ -249,7 +251,7 @@ function CloudMachinePanel({
   const act = async (action: MachineAction) => {
     setBusy(true);
     try {
-      await cloudMachineLifecycle(machine.machine_id, action, machine.revision);
+      await managementClient.cloudMachineLifecycle(machine.machine_id, action, machine.revision);
       setNotice({ severity: "success", text: CLOUD_ACTIONS[action].done });
     } catch (err) {
       setNotice({ severity: "error", text: failureText(err, "Couldn't change your cloud device.") });

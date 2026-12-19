@@ -4,7 +4,7 @@
  * each provider's install and sign-in. The table says it in a line; the
  * device's details dialog says all of it.
  */
-import type { WorkspaceDevice } from "../../data/management";
+import type { WorkspaceDevice } from "@switch-console/switch-client/contracts/management";
 import type { ProviderStatus } from "@switch-console/switch-client/contracts/management";
 import { absoluteTitle, formatRelative } from "../../theme/format";
 

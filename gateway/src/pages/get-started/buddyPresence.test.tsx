@@ -5,15 +5,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../data/AuthContext";
 import { capabilitiesOf } from "../../data/capabilities";
 import { ALL_OFF, type FeatureFlags } from "../../data/featureFlags";
-import { fetchWorkspaceDevices } from "../../data/management";
 import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { managementClient } from "../../data/clients";
 import { MANAGED_AGENTS_QUERY_KEY, buddyPresenceOf, useBuddyPending } from "./buddyPresence";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
-vi.mock("../../data/management", () => ({ fetchWorkspaceDevices: vi.fn() }));
 vi.mock("../../data/clients", () => ({
-  managementClient: { managedAgents: vi.fn() },
+  managementClient: { managedAgents: vi.fn(), workspaceDevices: vi.fn() },
 }));
 
 const OFFERED: FeatureFlags = { ...ALL_OFF, hosted_agents: true, agent_management: true };
@@ -120,15 +118,15 @@ describe("useBuddyPending", () => {
 
   it("stays pending for them when another person in the workspace has a buddy", async () => {
     // An admin's workspace listing holds everyone's agents; the person's own list holds theirs alone.
-    vi.mocked(fetchWorkspaceDevices).mockResolvedValue({
+    vi.mocked(managementClient.workspaceDevices).mockResolvedValue({
       devices: [],
       managed_agents: [{ ...BUDDY, agent_id: "grace-buddy", name: "switch-buddy-grace", owner_id: "u2" }],
-    } as unknown as Awaited<ReturnType<typeof fetchWorkspaceDevices>>);
+    } as unknown as Awaited<ReturnType<typeof managementClient.workspaceDevices>>);
     vi.mocked(managementClient.managedAgents).mockResolvedValue([agent({})]);
     const { result } = renderHook(() => useBuddyPending(), withClient());
     await waitFor(() => expect(result.current.state).toBe("pending"));
     expect(result.current.expectedName).toBe("switch-buddy-ada-lovelace");
-    expect(fetchWorkspaceDevices).not.toHaveBeenCalled();
+    expect(managementClient.workspaceDevices).not.toHaveBeenCalled();
   });
 
   it("says why when the agents cannot be read, never claiming the buddy is missing", async () => {

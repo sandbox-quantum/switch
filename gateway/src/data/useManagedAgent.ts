@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import { managementClient } from "./clients";
-import { fetchWorkspaceDevices } from "./management";
 
 export function useManagedAgent(agentId: string | null) {
   return useQuery({
@@ -26,7 +25,7 @@ export function useWorkspaceManagedAgent(agentId: string | null) {
   return useQuery({
     queryKey: ["workspaceManagedAgent", agentId],
     queryFn: async () =>
-      (await fetchWorkspaceDevices()).managed_agents.find((managed) => managed.agent_id === agentId) ?? null,
+      (await managementClient.workspaceDevices()).managed_agents.find((managed) => managed.agent_id === agentId) ?? null,
     enabled: agentId !== null,
     staleTime: 5000,
   });
