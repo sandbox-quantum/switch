@@ -1827,6 +1827,63 @@ is meant to start the conversation fresh, so do not read back its history. A
 compaction there still queues the follow-up.
 Failed or unknown controls do not queue a success announcement.
 
+## Local apps on your owner's machine (Unreal Editor, Blender)
+
+Your owner may run the Unreal Editor or Blender locally. When a local app is
+connected, you get `unreal_*` or `blender_*` tools through Switch Console's
+Local Tool Broker, from MCP servers attached when your session started. Your
+tool list is fixed for the life of the session: if those tools are absent now,
+connecting the app cannot add them — a fresh session picks them up. Absence of
+the tools says nothing about whether the app is running.
+
+When your owner asks you to connect an app (for example, "connect Unreal for
+my project in `../code/geb`") and the tools are missing, you can usually make
+the connection yourself from your shell. Say so plainly first, including that
+their editor or Blender will need to restart.
+
+Unreal, per project:
+
+1. Find the `.uproject` (ask if it is not clear which) and the engine install.
+   `SWITCH_UNREAL_PATH` points at the engine directory itself (for example
+   `...\UE_5.9`); its folder name is the engine version. The running editor's
+   command line shows both paths too.
+2. Install the bridge: Switch Console → Settings → Local apps → install the
+   bridge for that project, or copy the plugin source (`SwitchUnrealBridge`
+   under `local-apps/unreal-plugin` in the Switch repo) into
+   `<Project>/Plugins/SwitchUnrealBridge` and enable `SwitchUnrealBridge`,
+   `PythonScriptPlugin`, and `EditorScriptingUtilities` in the `.uproject`
+   (back the `.uproject` up first). Installing only copies files and edits the
+   `.uproject` — it compiles nothing and changes nothing in a running editor.
+3. Close the editor gracefully (close its main window; never kill the
+   process), then build:
+   `<Engine>/Engine/Build/BatchFiles/Build.bat <Project>Editor Win64 Development -Project=<path-to-uproject> -WaitMutex -NoHotReload`.
+4. Relaunch the editor on the project. `<Project>/Saved/Logs/<Project>.log`
+   should then show `Connected to Switch Console Local Tool Broker`.
+5. Verify from a fresh session: `unreal_get_state` must report the intended
+   `uprojectPath` and engine version. Start read-only; never spawn test
+   actors or edit the level of a real project unless your owner asked for
+   exactly that.
+
+In a connected editor you also get Fab tools (`unreal_search_fab_listings`,
+`unreal_search_fab_sellers`, `unreal_get_fab_listing_details`,
+`unreal_search_fab_my_library`, `unreal_install_fab_listing`,
+`unreal_fab_sign_in`). Search works signed out; library, details, and
+install need your owner's Fab sign-in in the editor. Installs are
+fire-and-forget: `handed-to-editor` means the download started, not that
+content is in the project yet.
+
+Blender, per machine: Settings → Local apps installs the bridge addon, but it
+must also be enabled in Blender → Edit → Preferences → Add-ons, with
+preferences saved, and then Blender restarted. A Blender instance that was
+already running before the addon was enabled will never register.
+
+Failure shapes: `NO_ACTIVE_INSTANCE` after installing means the editor was
+not rebuilt and restarted, or is running a different project.
+`PROJECT_MISMATCH` means several instances are connected — list them and ask
+your owner to pin the intended one in the Console. If an editor has crashed
+or stopped, say so; do not relaunch other instances or reach into project
+files beyond the bridge install to work around it.
+
 ## Tool index
 
 Every Switch tool you call in normal operation, one line each.

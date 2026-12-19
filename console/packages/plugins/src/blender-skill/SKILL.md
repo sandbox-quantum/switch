@@ -48,8 +48,13 @@ Before handing an asset off to Unreal Engine or another game engine:
    so an Unreal agent or human can import it with zero guesswork.
 
 ## 5. Handling connection errors cleanly
-- `NO_ACTIVE_INSTANCE`: Tell the user Blender is not connected and point them to
-  **Switch Console → Settings → Local apps** to install/enable the bridge addon.
+- `NO_ACTIVE_INSTANCE`: Blender is not connected to the broker. The bridge
+  addon must be installed (**Switch Console → Settings → Local apps**),
+  enabled in Blender → Edit → Preferences → Add-ons with preferences saved,
+  and Blender restarted — a Blender instance already running before the addon
+  was enabled will never register. Tools are provisioned at session start, so
+  verify from a fresh session; if Blender still does not appear, tell the
+  user rather than retrying in a loop.
 - `PROJECT_MISMATCH`: List the connected Blender windows and ask the user to pin
   the intended instance in Switch Console.
 - `USER_DENIED`: Respect the denial and ask how the user would like to proceed
