@@ -37,6 +37,7 @@ import {
 } from "./skillSharing";
 import {
   detachKeptQuestion,
+  removeFromAgentQuestion,
   SkillAccessChip,
   SkillCallout,
   SkillWhen,
@@ -258,7 +259,7 @@ export default function SkillReadOnlyView({
             agents={panelAgents}
             canAttach={!kept && !hidden}
             onOpenAttach={() => setAttachOpen(true)}
-            onRemoveAgent={kept ? setDetaching : (agent) => void handleDetachAgent(agent)}
+            onRemoveAgent={setDetaching}
             renderAgentName={(agent) => (
               <RouterLink
                 to={agentPath(agent.id)}
@@ -287,13 +288,21 @@ export default function SkillReadOnlyView({
       {detaching && (
         <ConfirmDialog
           open
-          {...detachKeptQuestion({ ...skill, attached_agents_count: skill.attached_agents.length })}
+          {...(kept
+            ? detachKeptQuestion({ ...skill, attached_agents_count: skill.attached_agents.length })
+            : removeFromAgentQuestion(skill, detaching.name))}
           onConfirm={async () => {
-            await detachAgentSkill(detaching.id, skill.id);
-            setDetaching(null);
-            // Off its last agent the copy is gone, and so is this page.
-            if (skill.attached_agents.length <= 1) navigate(SKILLS_PATH, { replace: true });
-            else onChanged();
+            const target = detaching;
+            if (kept) {
+              await detachAgentSkill(target.id, skill.id);
+              setDetaching(null);
+              // Off its last agent the copy is gone, and so is this page.
+              if (skill.attached_agents.length <= 1) navigate(SKILLS_PATH, { replace: true });
+              else onChanged();
+            } else {
+              setDetaching(null);
+              await handleDetachAgent(target);
+            }
           }}
           onClose={() => setDetaching(null)}
         />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { cn } from '../model/cn';
 import { MENU_SURFACE_CLASS } from '../model/menu-surface';
 import { pickerKey } from '../model/participant-search';
@@ -77,8 +77,10 @@ export function SkillAttachPicker({
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const [lockedListHeight, setLockedListHeight] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const fieldRef = useRef<HTMLInputElement>(null);
+  const listboxRef = useRef<HTMLDivElement>(null);
   const activeOptionRef = useRef<HTMLDivElement>(null);
 
   const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
@@ -100,6 +102,18 @@ export function SkillAttachPicker({
       activeOptionRef.current?.scrollIntoView?.({ block: 'nearest' });
     }
   }, [menuOpen, current]);
+
+  // Lock the results box to its full-list height (already capped by max-h-60)
+  // while the dialog stays open, so typing or picking never bounces the dialog.
+  useLayoutEffect(() => {
+    if (!menuOpen || query !== '' || pickedIds.length > 0 || candidates.length === 0) return;
+    const el = listboxRef.current;
+    if (!el) return;
+    const measured = Math.round(el.getBoundingClientRect().height);
+    if (measured > 0) {
+      setLockedListHeight((prev) => (prev === null || measured > prev ? measured : prev));
+    }
+  }, [menuOpen, query, pickedIds.length, candidates.length]);
 
   const add = (id: string) => {
     if (busy || fieldDisabled || pickedIds.includes(id)) return;
@@ -241,10 +255,12 @@ export function SkillAttachPicker({
         {/* Rendered inline so the list stays inside the dialog and scrolls within it. */}
         {menuOpen && (
           <div
+            ref={listboxRef}
             id={`${inputId}-results`}
             role="listbox"
             aria-label="Your agents"
             onMouseDown={(event) => event.preventDefault()}
+            style={lockedListHeight !== null ? { height: `${lockedListHeight}px` } : undefined}
             className={cn('mt-1 max-h-60 overflow-y-auto p-1 outline-hidden', MENU_SURFACE_CLASS)}
           >
             {grouped.pickable.length === 0 &&

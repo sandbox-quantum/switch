@@ -111,6 +111,7 @@ import {
   makePrivateQuestion,
   LoadFailure,
   RemovalNoticeLines,
+  removeFromAgentQuestion,
   removeQuestion,
   shareQuestion,
   useSharingState,
@@ -993,6 +994,12 @@ function SkillDetailView({
     }
   };
 
+  const askDetachAgent = (agent: SkillPanelAgent) =>
+    confirm({
+      ...removeFromAgentQuestion(skill, agent.name),
+      run: () => handleDetachAgent(agent),
+    });
+
   const panelAgents = toPanelAgents(skill.attachedAgents, managed.data ?? []);
   const menuActions: SkillMenuAction[] = [
     ...(supportsImport
@@ -1176,7 +1183,7 @@ function SkillDetailView({
             agents={panelAgents}
             canAttach
             onOpenAttach={openAttachPicker}
-            onRemoveAgent={(agent) => void handleDetachAgent(agent)}
+            onRemoveAgent={askDetachAgent}
             removingAgentId={removingAgentId}
             removeError={removeAgentError}
             detailsError={managed.isError ? 'Could not load machine details.' : null}
@@ -1349,6 +1356,12 @@ function ReadOnlySkillPage({
     </Button>
   );
   const toAgent = kept ? fromAgent : undefined;
+  const askDetachAgent = (agent: SkillPanelAgent) =>
+    confirm({
+      ...removeFromAgentQuestion(skill, agent.name),
+      run: () => handleDetachAgent(agent),
+    });
+
   const panelAgents = toPanelAgents(skill.attachedAgents, managed.data ?? []);
   const handleBack = toAgent
     ? () =>
@@ -1452,7 +1465,7 @@ function ReadOnlySkillPage({
           agents={panelAgents}
           canAttach={!kept && !hidden}
           onOpenAttach={openAttachPicker}
-          onRemoveAgent={kept ? askDetachKept : (agent) => void handleDetachAgent(agent)}
+          onRemoveAgent={kept ? askDetachKept : askDetachAgent}
           removingAgentId={removingAgentId}
           removeError={removeAgentError}
           detailsError={managed.isError ? 'Could not load machine details.' : null}

@@ -225,6 +225,21 @@ export function detachKeptQuestion(
   };
 }
 
+/** Asked before removing a skill from an agent via the skill page's panel. */
+export function removeFromAgentQuestion(
+  skill: Pick<LibrarySkillSummary, 'title'>,
+  agentName: string
+): Question {
+  return {
+    title: `Remove \u201c${skill.title}\u201d from ${agentName}?`,
+    description: `${agentName} stops getting this skill from its next turn.`,
+    cancelLabel: 'Cancel',
+    confirmLabel: 'Remove',
+    pendingLabel: 'Removing…',
+    variant: 'destructive',
+  };
+}
+
 /**
  * Copy a skill the caller can read into their own Library, and say so. The
  * copy is theirs and private; it is returned so the caller can open it.

@@ -250,6 +250,19 @@ export function detachKeptQuestion(skill: Pick<SkillSummary, "title" | "attached
   };
 }
 
+/** Asked before removing a skill from an agent via the skill page's panel. */
+export function removeFromAgentQuestion(
+  skill: Pick<SkillSummary, "title">,
+  agentName: string,
+): SkillQuestion {
+  return {
+    title: `Remove \u201c${skill.title}\u201d from ${agentName}?`,
+    description: `${agentName} stops getting this skill from its next turn.`,
+    confirmLabel: "Remove",
+    tone: "destructive",
+  };
+}
+
 /** Whether the workspace has sharing off, and the viewer's notices of skills a
  * workspace admin removed. A failed read is said, never taken for "sharing
  * on" or "no notices". `reload` reads both again. */

@@ -121,4 +121,27 @@ describe('SkillAttachPicker', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(screen.queryByRole('listbox')).toBeNull();
   });
+
+  it('locks the results listbox height to the full-list height while typing', () => {
+    const origRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.getAttribute('role') === 'listbox') {
+        return { height: 192, width: 320, top: 0, left: 0, bottom: 192, right: 320, x: 0, y: 0, toJSON: () => {} };
+      }
+      return origRect.call(this);
+    };
+    try {
+      render(<Harness />);
+      const input = screen.getByRole('combobox', { name: 'Add agents' });
+      fireEvent.focus(input);
+      const listbox = screen.getByRole('listbox', { name: 'Your agents' });
+      expect(listbox.style.height).toBe('192px');
+
+      fireEvent.change(input, { target: { value: 'zzzz-no-match' } });
+      expect(listbox.textContent).toContain('None of your agents matches');
+      expect(listbox.style.height).toBe('192px');
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origRect;
+    }
+  });
 });

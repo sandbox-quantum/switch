@@ -880,6 +880,8 @@ describe("sticky save bar on own skill", () => {
     const router = openSkill("s1");
     await screen.findByText("Scout");
     fireEvent.click(screen.getByRole("button", { name: "Remove from Scout" }));
+    const confirmDlg = await screen.findByRole("dialog", { name: "Remove \u201cAlpha skill\u201d from Scout?" });
+    fireEvent.click(within(confirmDlg).getByRole("button", { name: "Remove" }));
 
     // Navigate to skill B while skill A's detach is still in flight.
     await router.navigate("/resources/skills/s2");
@@ -977,5 +979,46 @@ describe("sticky save bar on own skill", () => {
     const bar = screen.getByRole("status");
     expect(within(bar).getByText(/Use lowercase letters, digits, hyphens/i)).toBeTruthy();
     expect(save().disabled).toBe(true);
+  });
+
+  it("asks to confirm before removing an agent via ×, does nothing on Cancel, and detaches on Remove", async () => {
+    const owned = skill({
+      attached_agents: [{ id: "a1", name: "scout", display_name: "Scout" }],
+      attached_agents_count: 1,
+    });
+    const calls = answer({
+      "GET /skills/s1": [
+        [200, owned],
+        [200, skill({ attached_agents: [], attached_agents_count: 0 })],
+      ],
+      "GET /management/agents": [200, []],
+      "DELETE /agents/a1/skills/s1": [204, null],
+    });
+    openSkill("s1");
+    await screen.findByText("Scout");
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove from Scout" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove \u201cRelease notes\u201d from Scout?",
+    });
+    expect(dialog.textContent).toContain("Scout stops getting this skill from its next turn.");
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+
+    // Cancel leaves the agent attached.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+
+    // Confirming detaches the agent.
+    fireEvent.click(screen.getByRole("button", { name: "Remove from Scout" }));
+    const dialog2 = await screen.findByRole("dialog", {
+      name: "Remove \u201cRelease notes\u201d from Scout?",
+    });
+    fireEvent.click(within(dialog2).getByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === "DELETE" && c.path === "/agents/a1/skills/s1")).toBe(
+        true,
+      ),
+    );
   });
 });

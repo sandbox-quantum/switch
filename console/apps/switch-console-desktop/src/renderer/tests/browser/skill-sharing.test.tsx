@@ -971,6 +971,11 @@ describe('sticky save bar on own skill', () => {
     await act(async () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Remove from Scout"]')?.click();
     });
+    const firstConfirm = showModal.mock.calls.find(([id]) => id === 'confirmActionModal');
+    expect(firstConfirm).toBeDefined();
+    await act(async () => {
+      await (firstConfirm![1] as ConfirmActionDialogArgs).run?.();
+    });
     await act(async () => {});
     expect(container.textContent).toContain('boom');
 
@@ -980,8 +985,14 @@ describe('sticky save bar on own skill', () => {
     expect(container.textContent).not.toContain('boom');
 
     // Trigger the detach failure again, then verify a successful attach clears it too.
+    showModal.mockClear();
     await act(async () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Remove from Scout"]')?.click();
+    });
+    const secondConfirm = showModal.mock.calls.find(([id]) => id === 'confirmActionModal');
+    expect(secondConfirm).toBeDefined();
+    await act(async () => {
+      await (secondConfirm![1] as ConfirmActionDialogArgs).run?.();
     });
     await act(async () => {});
     expect(container.textContent).toContain('boom');
@@ -995,5 +1006,101 @@ describe('sticky save bar on own skill', () => {
     });
     await act(async () => {});
     expect(container.textContent).not.toContain('boom');
+  });
+
+  it('asks before removing an agent via × on own and shared skills, and only detaches on confirm', async () => {
+    const owned = skill({
+      attachedAgentsCount: 1,
+      attachedAgents: [{ id: 'a1', name: 'scout', displayName: 'Scout' }],
+    });
+    rpcMock.getSkill.mockResolvedValue(owned);
+    rpcMock.detachAgentSkill.mockResolvedValue(undefined);
+    await mount(page('sk-1'));
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Remove from Scout"]')?.click();
+    });
+    expect(rpcMock.detachAgentSkill).not.toHaveBeenCalled();
+    const ask = asked();
+    expect(ask.title).toBe('Remove \u201cRelease notes\u201d from Scout?');
+    expect(ask.description).toBe('Scout stops getting this skill from its next turn.');
+    expect(ask.confirmLabel).toBe('Remove');
+    await act(async () => {
+      await ask.run?.();
+    });
+    expect(rpcMock.detachAgentSkill).toHaveBeenCalledWith({
+      workspaceId: 'ws',
+      agentId: 'a1',
+      skillId: 'sk-1',
+    });
+  });
+
+  it('keeps the attach picker listbox and dialog at one fixed height while typing', async () => {
+    const owned = skill({ id: 'sk-1', title: 'Release notes' });
+    managedAgents.list = [
+      {
+        agentId: 'a1',
+        name: 'writer',
+        displayName: 'Release writer',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: true,
+        machine: { id: 'm1', name: 'build-box', kind: 'controller', state: 'online' },
+      },
+      {
+        agentId: 'a2',
+        name: 'scout',
+        displayName: 'Scout',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: true,
+        machine: { id: 'm2', name: 'mac-mini', kind: 'controller', state: 'online' },
+      },
+      {
+        agentId: 'a3',
+        name: 'ops',
+        displayName: 'Ops helper',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: false,
+        machine: { id: 'm3', name: 'studio', kind: 'console', state: 'online' },
+      },
+      {
+        agentId: 'a4',
+        name: 'docs',
+        displayName: 'Docs helper',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: true,
+        machine: { id: 'm1', name: 'build-box', kind: 'controller', state: 'online' },
+      },
+    ];
+    rpcMock.listAgentSkills.mockResolvedValue([]);
+    await mount(
+      <Dialog open>
+        <AttachSkillModal
+          serverId="srv"
+          workspaceId="ws"
+          skill={owned}
+          onClose={() => {}}
+          onSuccess={() => {}}
+        />
+      </Dialog>
+    );
+    const input = container.querySelector<HTMLInputElement>('[role="combobox"]')!;
+    expect(input).not.toBeNull();
+    await act(async () => input.focus());
+    await act(async () => {});
+    const listbox = container.querySelector<HTMLElement>('[role="listbox"]')!;
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]') ?? container;
+    const initialListHeight = Math.round(listbox.getBoundingClientRect().height);
+    const initialDialogHeight = Math.round(dialog.getBoundingClientRect().height);
+    expect(initialListHeight).toBeGreaterThan(50);
+
+    await setInputValue(input, 'zzzz-no-match');
+    await act(async () => {});
+    expect(listbox.textContent).toContain('None of your agents matches');
+    expect(Math.round(listbox.getBoundingClientRect().height)).toBe(initialListHeight);
+    expect(Math.round(dialog.getBoundingClientRect().height)).toBe(initialDialogHeight);
   });
 });

@@ -82,6 +82,7 @@ import {
   SkillWhen,
   deleteQuestion,
   makePrivateQuestion,
+  removeFromAgentQuestion,
   shareQuestion,
   useRemoveFromWorkspace,
   useSkillSharingState,
@@ -141,6 +142,7 @@ export default function SkillDetailPage() {
   const [attachOpen, setAttachOpen] = useState(false);
   const [removingAgentId, setRemovingAgentId] = useState<string | null>(null);
   const [removeAgentError, setRemoveAgentError] = useState<string | null>(null);
+  const [removingConfirm, setRemovingConfirm] = useState<SkillPanelAgent | null>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
   const currentIdRef = useRef(id);
@@ -205,6 +207,7 @@ export default function SkillDetailPage() {
     setDiscardOpen(false);
     setRemoveAgentError(null);
     setRemovingAgentId(null);
+    setRemovingConfirm(null);
     void fetchDetail();
   }, [fetchDetail]);
 
@@ -742,7 +745,7 @@ export default function SkillDetailPage() {
             agents={panelAgents}
             canAttach
             onOpenAttach={() => setAttachOpen(true)}
-            onRemoveAgent={(agent) => void handleDetachAgent(agent)}
+            onRemoveAgent={setRemovingConfirm}
             renderAgentName={(agent) => (
               <RouterLink
                 to={agentPath(agent.id)}
@@ -807,6 +810,19 @@ export default function SkillDetailPage() {
           tone={asked.question.tone}
           onConfirm={handleAnswer}
           onClose={() => setAskOpen(false)}
+        />
+      )}
+
+      {removingConfirm && (
+        <ConfirmDialog
+          open
+          {...removeFromAgentQuestion(skill, removingConfirm.name)}
+          onConfirm={async () => {
+            const target = removingConfirm;
+            setRemovingConfirm(null);
+            await handleDetachAgent(target);
+          }}
+          onClose={() => setRemovingConfirm(null)}
         />
       )}
 
