@@ -1526,6 +1526,63 @@ class TestTheCreatorAtSignIn:
         assert user.created_directory_organization_id == "org_THEIRS"
 
 
+_APP_URL = "https://designs.example.test/"
+_APP_PAGE = "https://designs.example.test/design/r1"
+
+
+class TestHandingTheSignInBackToAnApp:
+    """An app installed in a workspace, served on its own address, signs in
+    the way Switch Console does: the code comes back to its page, and the
+    page trades it through its own forwarder for a cookie on its address."""
+
+    async def test_the_code_comes_back_to_the_apps_page_and_trades_for_a_cookie(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _installed(monkeypatch, _APP_URL)
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(
+                client, "?" + urlencode({**_CONSOLE_HANDOFF, "return_to": _APP_PAGE})
+            )
+            back = await _come_back(client, authorize)
+            assert "switch_auth" not in back.cookies
+            assert back.status_code == 303, back.text
+            location = urlsplit(back.headers["location"])
+            assert f"{location.scheme}://{location.netloc}{location.path}" == _APP_PAGE
+            handed = {k: v[0] for k, v in parse_qs(location.query).items()}
+            assert handed["state"] == _CONSOLE_STATE
+            exchanged = await client.post(
+                "/gateway/auth/oidc/exchange",
+                json={"code": handed["code"], "verifier": _CONSOLE_VERIFIER},
+                headers={"Origin": "https://designs.example.test"},
+            )
+        assert exchanged.status_code == 200, exchanged.text
+        assert "switch_auth" in exchanged.cookies
+        _, row = await _signed_in_as(session_factory, exchanged)
+        assert row.session_id == "session_ONE"
+
+    async def test_a_sign_in_that_fails_tells_the_app_why(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _installed(monkeypatch, _APP_URL)
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(
+                client, "?" + urlencode({**_CONSOLE_HANDOFF, "return_to": _APP_PAGE})
+            )
+            response = await client.get(
+                "/gateway/auth/oidc/callback",
+                params={"error": "access_denied", "state": authorize["state"]},
+            )
+        location = urlsplit(response.headers["location"])
+        assert f"{location.scheme}://{location.netloc}{location.path}" == _APP_PAGE
+        assert parse_qs(location.query)["error"] == ["cancelled"]
+
+
 class TestHandingTheSignInBackToConsole:
     async def test_the_code_carries_the_session_into_consoles_cookie(
         self, session_factory: async_sessionmaker[AsyncSession]

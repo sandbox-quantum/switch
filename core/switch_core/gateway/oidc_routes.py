@@ -194,6 +194,9 @@ def _callback_host_hop(request: Request, redirect_url: str | None) -> str | None
 # couple of minutes, so a code seen by anything else on the way is useless.
 # A sign-in that does not finish goes back there too, with the reason in
 # place of the code (`_sign_in_failed`), so the app stops waiting and says why.
+# An app installed in a workspace and served on its own address signs in the
+# same way, with the code handed back to one of its pages, which trades it
+# through its own forwarder to Switch and so gets the cookie on its address.
 
 _HANDOFF_SESSION_KEY = "oidc_handoff"
 _HANDOFF_PATH = "/switch-sign-in"
@@ -508,7 +511,34 @@ def _sign_in_failed(
 # ── Starting a sign-in ───────────────────────────────────────────────────────
 
 
-def _handoff_from(
+async def _handoff_return_to(value: str) -> str:
+    """`value` if the code may go there, else a refusal: Switch Console's
+    listener on this computer (`_loopback_return_to`), or a page of an app
+    installed in a workspace, under one of its `urls` (`apps/urls.py`), which
+    trades the code through its own forwarder to Switch and so gets its
+    session cookie on its own address. Nowhere else, so a code never goes to
+    an address someone else chose."""
+    try:
+        return _loopback_return_to(value)
+    except HTTPException:
+        pass
+    try:
+        located = client_app_location(value, list(await get_app_urls().urls()))
+    except ValueError as refused:
+        logger.info("Sign-in hand-back refused: %s", refused)
+        located = None
+    if located is None or located != value or "?" in value or "#" in value:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"return_to must be http://127.0.0.1:<port>{_HANDOFF_PATH}, or a "
+                "page of an installed app with no query"
+            ),
+        )
+    return value
+
+
+async def _handoff_from(
     return_to: str | None, state: str | None, challenge: str | None
 ) -> dict[str, str] | None:
     handoff = (return_to, state, challenge)
@@ -522,7 +552,7 @@ def _handoff_from(
     if not _TOKEN.match(state) or not _CHALLENGE.match(challenge):
         raise HTTPException(status_code=400, detail="Malformed state or challenge")
     return {
-        "return_to": _loopback_return_to(return_to),
+        "return_to": await _handoff_return_to(return_to),
         "state": state,
         "challenge": challenge,
     }
@@ -563,7 +593,8 @@ async def oidc_login(
 ):
     """Start a sign-in. `provider` picks one of the configured login options;
     `return_to`, `state` and `challenge` together hand the result back to an
-    app on this computer rather than setting a cookie in this browser; `next`
+    app (Switch Console on this computer, or a page of an installed app on its
+    own address) rather than setting a cookie here (`_handoff_return_to`); `next`
     is where to land, a page of the dashboard or an address in a configured
     client app (`_landing`); `referral`, where the link that brought
     the person here came from, for product telemetry if this makes an account.
@@ -589,7 +620,9 @@ async def oidc_login(
     if hop is not None:
         return RedirectResponse(url=hop, status_code=302)
     params = _login_option_params(config, provider)
-    pending = Pending(_handoff_from(return_to, state, challenge), await _landing(next))
+    pending = Pending(
+        await _handoff_from(return_to, state, challenge), await _landing(next)
+    )
     if referral is not None and referral in HEARD_FROM.values:
         request.session[_REFERRAL_SESSION_KEY] = referral
     else:

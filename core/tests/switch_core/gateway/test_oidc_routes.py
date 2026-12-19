@@ -1629,6 +1629,91 @@ class TestLoginOptionsAndHandoff:
             )
         assert exc.value.status_code == 400
 
+    @pytest.mark.parametrize(
+        "return_to",
+        [
+            # A lookalike host, and the app's host inside another's path.
+            "https://switch.example.com.evil.example/playground/",
+            "https://evil.example/switch.example.com/playground/",
+            # Another scheme or port than the app's.
+            "http://switch.example.com/playground/",
+            "https://switch.example.com:8443/playground/",
+            # The right host, outside the app's address.
+            "https://switch.example.com/",
+            "https://switch.example.com/admin",
+            "https://switch.example.com/playgroundx/",
+            "https://switch.example.com/playground/../admin",
+            # A query, a fragment or a user: the code is added as the query.
+            "https://switch.example.com/playground/?next=x",
+            "https://switch.example.com/playground/#x",
+            "https://user@switch.example.com/playground/",
+        ],
+    )
+    async def test_the_code_only_goes_to_an_installed_apps_own_pages(
+        self, monkeypatch: pytest.MonkeyPatch, return_to: str
+    ) -> None:
+        _installed(monkeypatch, "https://switch.example.com/playground/")
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeAuthorizeClient())
+        with pytest.raises(HTTPException) as exc:
+            await oidc_routes.oidc_login(
+                request=_login_request(),  # type: ignore[arg-type]
+                config=_config(),
+                return_to=return_to,
+                state="s" * 32,
+                challenge=challenge_of(_VERIFIER),
+            )
+        assert exc.value.status_code == 400
+
+    async def test_an_installed_apps_page_takes_the_code_and_trades_it(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _installed(monkeypatch, "https://switch.example.com/playground/")
+        config = _config()
+        request = _login_request()
+        authorize = _FakeAuthorizeClient()
+        monkeypatch.setattr(oidc_routes, "_client", lambda: authorize)
+        await oidc_routes.oidc_login(
+            request=request,  # type: ignore[arg-type]
+            config=config,
+            return_to="https://switch.example.com/playground/design/r1",
+            state="s" * 32,
+            challenge=challenge_of(_VERIFIER),
+        )
+        _came_back(request, authorize)
+        token = _verified_token("app@example.com", "okta|app")
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
+        async with session_factory() as session:
+            response = await oidc_routes.oidc_callback(
+                request=request,  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=config,
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+            assert response.headers.get("set-cookie") is None
+            location = response.headers["location"]
+            assert location.startswith(
+                "https://switch.example.com/playground/design/r1?code="
+            )
+            code = httpx.URL(location).params["code"]
+            exchanged = await oidc_routes.oidc_exchange(
+                req=oidc_routes.HandoffExchange(code=code, verifier=_VERIFIER),
+                request=request,  # type: ignore[arg-type]
+                config=config,
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+            )
+        set_cookie = exchanged.headers.get("set-cookie")
+        assert set_cookie is not None and "switch_auth=" in set_cookie
+        assert "domain=" not in set_cookie.lower()
+
     async def test_a_handed_back_sign_in_trades_its_code_for_a_session(
         self,
         session_factory: async_sessionmaker[AsyncSession],
