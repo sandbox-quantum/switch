@@ -9,17 +9,9 @@ import {
   type BridgeDetail,
   type BridgeTypeInfo,
   type ExternalUserSummary,
-  type DocumentSummary,
   type InstallablePlatforms,
   type InstalledApp,
   type EcosystemGraphData,
-  type PackageDetail,
-  type PackageDocument,
-  type PackageReference,
-  type ReferenceDetail,
-  type ReferenceTypeDetail,
-  type ReferenceTypeInfo,
-  type ResourceRoom,
   fetchBudgets,
   fetchCurrentTenant,
   fetchUsage,
@@ -28,22 +20,22 @@ import {
   fetchMyIdentities,
   fetchBridgeTypes,
   fetchBridgeUsers,
-  fetchDocumentRooms,
-  fetchDocuments,
   fetchInstallablePlatforms,
   fetchInstalledApps,
   fetchEcosystemGraph,
-  fetchPackage,
-  fetchPackageDocuments,
-  fetchPackageReferences,
-  fetchPackageRooms,
-  fetchPackages,
-  fetchOwnedReferenceTypes,
-  fetchReferenceRooms,
-  fetchReferenceTypes,
-  fetchReferences,
   type LinkedIdentity,
 } from "./api";
+import type {
+  DocumentSummary,
+  PackageDetail,
+  PackageDocument,
+  PackageReference,
+  ReferenceDetail,
+  ReferenceTypeDetail,
+  ReferenceTypeInfo,
+  ResourceRoom,
+} from "@switch-console/switch-client/contracts/resources";
+import { resourcesClient } from "./clients";
 import type { TemplateFilter, TemplateSummary } from "@switch-console/switch-client/contracts/templates";
 import { templateLibrary } from "./clients";
 import type {
@@ -56,6 +48,12 @@ import type { RoomGroupDetail, RoomSummary } from "@switch-console/switch-client
 import type { RoomDocument } from "@switch-console/switch-client/contracts/room-settings";
 import { roomGroupsClient, roomSettingsClient, roomsClient } from "./clients";
 import { ApiError } from "./gatewayCall";
+
+const listDocuments = () => resourcesClient.documents();
+const listPackages = () => resourcesClient.packages();
+const listOwnedReferenceTypes = () => resourcesClient.ownedReferenceTypes();
+const listReferenceTypes = () => resourcesClient.referenceTypes();
+const listReferences = () => resourcesClient.references();
 
 const listAgentEntries = () => agentDirectory.listEntries();
 const listKnownAgentTypes = () => agentDirectory.knownTypes();
@@ -217,19 +215,19 @@ export function useConnectorApps(scope: ConnectorAppScope): UseQueryResult<Conne
 }
 
 export function useReferences(): UseQueryResult<ReferenceDetail[]> {
-  return useQuery(fetchReferences);
+  return useQuery(listReferences);
 }
 
 export function useDocuments(): UseQueryResult<DocumentSummary[]> {
-  return useQuery(fetchDocuments);
+  return useQuery(listDocuments);
 }
 
 export function useReferenceTypes(): UseQueryResult<ReferenceTypeInfo[]> {
-  return useQuery(fetchReferenceTypes);
+  return useQuery(listReferenceTypes);
 }
 
 export function useOwnedReferenceTypes(): UseQueryResult<ReferenceTypeDetail[]> {
-  return useQuery(fetchOwnedReferenceTypes);
+  return useQuery(listOwnedReferenceTypes);
 }
 
 export function useEcosystemGraph(): UseQueryResult<EcosystemGraphData> {
@@ -254,7 +252,7 @@ export function useReferenceRooms(
   referenceId: string | undefined,
 ): UseQueryResult<ResourceRoom[]> {
   const fetcher = useCallback(
-    () => (referenceId ? fetchReferenceRooms(referenceId) : Promise.resolve(null)),
+    () => (referenceId ? resourcesClient.rooms("references", referenceId) : Promise.resolve(null)),
     [referenceId],
   );
   return useQuery(fetcher);
@@ -264,21 +262,21 @@ export function useDocumentRooms(
   documentId: string | undefined,
 ): UseQueryResult<ResourceRoom[]> {
   const fetcher = useCallback(
-    () => (documentId ? fetchDocumentRooms(documentId) : Promise.resolve(null)),
+    () => (documentId ? resourcesClient.rooms("documents", documentId) : Promise.resolve(null)),
     [documentId],
   );
   return useQuery(fetcher);
 }
 
 export function usePackages(): UseQueryResult<PackageDetail[]> {
-  return useQuery(fetchPackages);
+  return useQuery(listPackages);
 }
 
 export function usePackage(
   packageId: string | undefined,
 ): UseQueryResult<PackageDetail> {
   const fetcher = useCallback(
-    () => (packageId ? fetchPackage(packageId) : Promise.resolve(null)),
+    () => (packageId ? resourcesClient.getPackage(packageId) : Promise.resolve(null)),
     [packageId],
   );
   return useQuery(fetcher);
@@ -288,7 +286,7 @@ export function usePackageRooms(
   packageId: string | undefined,
 ): UseQueryResult<ResourceRoom[]> {
   const fetcher = useCallback(
-    () => (packageId ? fetchPackageRooms(packageId) : Promise.resolve(null)),
+    () => (packageId ? resourcesClient.rooms("packages", packageId) : Promise.resolve(null)),
     [packageId],
   );
   return useQuery(fetcher);
@@ -298,7 +296,7 @@ export function usePackageReferences(
   packageId: string | undefined,
 ): UseQueryResult<PackageReference[]> {
   const fetcher = useCallback(
-    () => (packageId ? fetchPackageReferences(packageId) : Promise.resolve(null)),
+    () => (packageId ? resourcesClient.packageReferences(packageId) : Promise.resolve(null)),
     [packageId],
   );
   return useQuery(fetcher);
@@ -308,7 +306,7 @@ export function usePackageDocuments(
   packageId: string | undefined,
 ): UseQueryResult<PackageDocument[]> {
   const fetcher = useCallback(
-    () => (packageId ? fetchPackageDocuments(packageId) : Promise.resolve(null)),
+    () => (packageId ? resourcesClient.packageDocuments(packageId) : Promise.resolve(null)),
     [packageId],
   );
   return useQuery(fetcher);

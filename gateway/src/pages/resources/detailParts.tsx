@@ -3,12 +3,14 @@ import { Alert, Box, Button, Chip, CircularProgress, Stack, Typography } from "@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import PageBanner from "../../components/PageBanner";
-import { loadPackages } from "../../data/api";
+import { resourcesClient } from "../../data/clients";
 import { ApiError } from "../../data/gatewayCall";
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import { EM_DASH, MONO_SX } from "../../theme/format";
 import { formerMember } from "../templates/templateRows";
 import { useLoad } from "../workspace/useLoad";
+
+const listPackages = () => resourcesClient.packages();
 
 /** One resource for its page: loaded by id, replaced after a save, and the
  * server's reason kept when it cannot be read. */
@@ -191,7 +193,7 @@ export function InfoLine({
  * counted, never named, as private rooms are. */
 export function InPackagesSection({ packageIds }: { packageIds: string[] }) {
   const navigate = useNavigate();
-  const { data: packages, error, loading } = useLoad(loadPackages);
+  const { data: packages, error, loading } = useLoad(listPackages);
   const nameById = useMemo(
     () => new Map((packages ?? []).map((p) => [p.id, p.name || p.description])),
     [packages],

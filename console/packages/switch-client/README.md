@@ -8,8 +8,8 @@ calls.
 The chats, rooms, agents and apps the server answers are parsed against the
 zod contracts in `src/contracts/` before the app sees them; a reply that
 does not match is an error, not a quiet gap. The rest (agent management,
-cloud machines, templates, room settings) is typed in `src/contracts/` but
-not yet checked.
+cloud machines, templates, skills, library resources, room settings) is
+typed in `src/contracts/` but not yet checked.
 
 ## Calling the gateway
 
@@ -121,6 +121,11 @@ raising it, since a refused run explains itself.
 sharing setting and removals, and an agent's skills (`agentSkills`,
 `attachToAgent`, `detachFromAgent`). An upload is marked `slow` on its
 request, so an app can wait longer for it.
+
+`ResourcesClient` (`client/resources-client`): the library's reference
+types, references, documents and packages (list, get, create, update,
+delete each), the rooms each is attached to (`rooms(kind, id)`), and a
+package's members. Types in `contracts/resources`.
 
 `createRoomSettingsClient` (`client/room-settings-client`), one room's settings
 

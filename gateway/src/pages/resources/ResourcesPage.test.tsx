@@ -1,7 +1,13 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DocumentSummary, PackageDetail, ReferenceDetail, ReferenceTypeDetail, Session } from "../../data/api";
+import type { Session } from "../../data/api";
+import type {
+  DocumentSummary,
+  PackageDetail,
+  ReferenceDetail,
+  ReferenceTypeDetail,
+} from "@switch-console/switch-client/contracts/resources";
 import { useAuth } from "../../data/AuthContext";
 import { answerFetch as answer } from "../../test/answerFetch";
 import ResourcesPage from "./ResourcesPage";

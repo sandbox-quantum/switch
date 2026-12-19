@@ -11,12 +11,8 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import SearchablePickerDialog, {
   type PickerOption,
 } from "../../components/SearchablePickerDialog";
-import {
-  type ResourceRoom,
-  loadDocumentRooms,
-  loadPackageRooms,
-  loadReferenceRooms,
-} from "../../data/api";
+import type { ResourceRoom } from "@switch-console/switch-client/contracts/resources";
+import { resourcesClient } from "../../data/clients";
 import type { RoomResourceKind } from "@switch-console/switch-client/contracts/room-settings";
 import { roomSettingsClient } from "../../data/clients";
 import { useRooms } from "../../data/hooks";
@@ -25,12 +21,6 @@ import { useLoad } from "../workspace/useLoad";
 import { privateRoomsLabel } from "./privateRooms";
 
 type Kind = "reference" | "document" | "package";
-
-const LOAD_ROOMS: Record<Kind, (id: string) => Promise<ResourceRoom[]>> = {
-  reference: loadReferenceRooms,
-  document: loadDocumentRooms,
-  package: loadPackageRooms,
-};
 
 const ROOM_KIND: Record<Kind, RoomResourceKind> = {
   reference: "references",
@@ -55,7 +45,7 @@ export default function ResourceAttachmentsSection({
   hiddenRoomsCount,
   canAttach,
 }: Props) {
-  const load = useCallback(() => LOAD_ROOMS[kind](resourceId), [kind, resourceId]);
+  const load = useCallback(() => resourcesClient.rooms(ROOM_KIND[kind], resourceId), [kind, resourceId]);
   const { data: attached, loading, error, refetch } = useLoad(load);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [unlinking, setUnlinking] = useState<ResourceRoom | null>(null);
