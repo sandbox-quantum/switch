@@ -44,6 +44,20 @@ export class SessionClient {
     return state;
   }
 
+  /**
+   * Trades the one-time code a single sign-on handed back to this page
+   * (`startSsoHandoff`) for a session, with the verifier kept when it began,
+   * and answers the new session. The cookie is set on the address the page
+   * calls the gateway through, so an app on its own address gets its own.
+   */
+  async exchangeSsoCode(code: string, verifier: string): Promise<SessionState> {
+    await this.deps.call('/auth/oidc/exchange', { method: 'POST', body: { code, verifier } });
+    const state = await this.session();
+    if (state === null)
+      throw new Error('Switch accepted the sign-in, but the session it made is not readable.');
+    return state;
+  }
+
   async signOut(): Promise<void> {
     await this.deps.call('/auth/logout', { method: 'POST' });
   }
@@ -88,4 +102,56 @@ export function ssoReturnsTo(config: AuthConfig, href: string): boolean {
     const app = new URL(base);
     return app.origin === here.origin && here.pathname.startsWith(app.pathname);
   });
+}
+
+/** A single sign-on started from a page, kept until the browser comes back to it. */
+export type SsoHandoff = { state: string; verifier: string };
+
+function base64Url(bytes: Uint8Array): string {
+  let text = '';
+  for (const byte of bytes) text += String.fromCharCode(byte);
+  return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Starts a single sign-on that comes back to the page at `here` with a
+ * one-time code rather than a cookie: the gateway path to open (with the
+ * gateway's base before it), and what to keep (in session storage) until it
+ * does. The code is good only with the verifier, which never leaves the
+ * page; trade it with `SessionClient.exchangeSsoCode`. The server hands back
+ * only to a page of an installed app (`ssoReturnsTo`).
+ */
+export async function startSsoHandoff(
+  provider: string | null,
+  here: string
+): Promise<{ path: string; handoff: SsoHandoff }> {
+  const page = new URL(here);
+  const verifier = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const state = base64Url(crypto.getRandomValues(new Uint8Array(24)));
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
+  );
+  const params = new URLSearchParams();
+  if (provider) params.set('provider', provider);
+  params.set('return_to', `${page.origin}${page.pathname}`);
+  params.set('state', state);
+  params.set('challenge', base64Url(digest));
+  return { path: `/auth/oidc/login?${params.toString()}`, handoff: { state, verifier } };
+}
+
+/**
+ * What a single sign-on brought back to the page at `href`: its code, or why
+ * it did not finish, with the state it was started with; null when the
+ * address carries neither.
+ */
+export function ssoReturn(
+  href: string
+): { state: string; code: string } | { state: string; error: string } | null {
+  const params = new URL(href).searchParams;
+  const state = params.get('state');
+  if (!state) return null;
+  const code = params.get('code');
+  if (code) return { state, code };
+  const error = params.get('error');
+  return error ? { state, error } : null;
 }
