@@ -395,4 +395,3 @@ async def test_add_people_to_new_channel_does_not_join_refused_creator_via_user_
 
     assert [f["id"] for f in failures] == ["ada", "ada@example.com"]
     assert core.ensured_names == [["alice"]]
-

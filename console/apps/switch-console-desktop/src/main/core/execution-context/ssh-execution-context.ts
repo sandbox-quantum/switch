@@ -10,7 +10,7 @@ import {
   isSshTransportGone,
 } from '@main/core/ssh/lifecycle/ssh-channel-open-failure';
 import type { SshClientProxy } from '@main/core/ssh/lifecycle/ssh-client-proxy';
-import { quoteNestedShellArg } from '@main/utils/shellEscape';
+import { quoteShellArg } from '@main/utils/shellEscape';
 import { NON_INTERACTIVE_GIT_ENV } from './non-interactive-git-env';
 import type { ExecOptions, ExecResult, IExecutionContext } from './types';
 
@@ -35,10 +35,10 @@ function isTransportShaped(error: unknown): boolean {
 }
 
 function withNonInteractiveGitEnv(command: string): string {
-  const quoted = quoteNestedShellArg(command);
+  const quoted = quoteShellArg(command);
   if (command !== 'git') return quoted;
   const envPrefix = Object.entries(NON_INTERACTIVE_GIT_ENV)
-    .map(([key, value]) => `${key}=${quoteNestedShellArg(value)}`)
+    .map(([key, value]) => `${key}=${quoteShellArg(value)}`)
     .join(' ');
   return `${envPrefix} ${quoted}`;
 }
@@ -77,11 +77,11 @@ export function buildSshCommand(
   profile?: RemoteShellProfile,
   marker?: string
 ): string {
-  const escaped = args.map(quoteNestedShellArg).join(' ');
+  const escaped = args.map(quoteShellArg).join(' ');
   const executable = withNonInteractiveGitEnv(command);
   const inner = args.length ? `${executable} ${escaped}` : executable;
-  const prefixed = marker ? `printf '%s\\n' ${quoteNestedShellArg(marker)} && ${inner}` : inner;
-  const body = root ? `cd ${quoteNestedShellArg(root)} && ${prefixed}` : prefixed;
+  const prefixed = marker ? `printf '%s\\n' ${quoteShellArg(marker)} && ${inner}` : inner;
+  const body = root ? `cd ${quoteShellArg(root)} && ${prefixed}` : prefixed;
   return buildRemoteShellCommand(profile ?? FALLBACK_REMOTE_SHELL_PROFILE, body);
 }
 

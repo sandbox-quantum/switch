@@ -196,7 +196,7 @@ describe('remote shell profile command building', () => {
     );
   });
 
-  it('escapes embedded single quotes safely in buildRemoteShellCommand without nested backslash quoting', () => {
+  it('escapes embedded single quotes safely in buildRemoteShellCommand', () => {
     const command = buildRemoteShellCommand(
       {
         shell: '/bin/bash',
@@ -208,16 +208,13 @@ describe('remote shell profile command building', () => {
       { INJECT: "';id;'" }
     );
 
-    expect(command).toContain(
-      "export INJECT='\\'''\\''\"'\\''\"'\\'';id;'\\''\"'\\''\"'\\'''\\''"
-    );
     if (process.platform !== 'win32') {
       const output = execFileSync('/bin/sh', ['-c', command], { encoding: 'utf-8' });
       expect(output).toBe("';id;':done");
     }
   });
 
-  it('escapes embedded single quotes safely in POSIX exports without nested backslash quoting', () => {
+  it('escapes embedded single quotes safely in buildRemoteShellCommandWithPathLookup', () => {
     const command = buildRemoteShellCommandWithPathLookup(
       {
         shell: '/bin/bash',
@@ -230,9 +227,6 @@ describe('remote shell profile command building', () => {
       { INJECT: "';id;'" }
     );
 
-    expect(command).toContain(
-      "export INJECT='\\'''\\''\"'\\''\"'\\'';id;'\\''\"'\\''\"'\\'''\\''"
-    );
     if (process.platform !== 'win32') {
       const output = execFileSync('/bin/sh', ['-c', command], { encoding: 'utf-8' });
       expect(output).toBe("';id;':done");
@@ -246,9 +240,7 @@ describe('remote shell profile command building', () => {
         unsafeShell,
         'echo ok'
       );
-      expect(command).toBe(
-        "'/usr/bin/env' '/bin/sh' -c 'export SHELL='\\''/bin/sh'\\''; echo ok'"
-      );
+      expect(command).toBe("'/usr/bin/env' '/bin/sh' -c 'export SHELL='\\''/bin/sh'\\''; echo ok'");
     }
   });
 

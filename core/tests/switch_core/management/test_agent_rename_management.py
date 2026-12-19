@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.db.models import TENANT_ZERO_ID, Agent, AgentDefinition
+from switch_core.management.schemas import DefinitionV1
 from switch_core.management.service import (
     _inside_workspaces,
     default_directory,
@@ -465,8 +466,6 @@ class TestAMoveAfterARename:
     def test_default_directory_refuses_path_traversal_and_absolute_names(
         self, unsafe_name: str
     ) -> None:
-        from switch_core.management.schemas import DefinitionV1
-
         laptop = self._controller("/Users/ada/.switch/workspaces")
         pc = self._controller("C:\\Users\\ada\\workspaces", os_name="windows")
         for ctrl in (laptop, pc, None):

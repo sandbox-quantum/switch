@@ -1,11 +1,6 @@
 import type { ClientCallback, ClientChannel } from 'ssh2';
 import type { IExecutionContext } from '@main/core/execution-context/types';
-import {
-  isValidEnvVarName,
-  quoteCshArg,
-  quoteNestedShellArg,
-  quoteShellArg,
-} from '@main/utils/shellEscape';
+import { isValidEnvVarName, quoteCshArg, quoteShellArg } from '@main/utils/shellEscape';
 import { parseRemoteEnvOutput, SHELL_ENV_CAPTURE_GUARD } from '@main/utils/userEnv';
 import {
   isCshShell,
@@ -80,7 +75,7 @@ function buildRemoteShellEnvPrefix(shell: string, env: Record<string, string>): 
     .map(([key, value]) =>
       isCshShell(shell)
         ? `setenv ${key} ${quoteCshArg(value)}`
-        : `export ${key}=${quoteNestedShellArg(value)}`
+        : `export ${key}=${quoteShellArg(value)}`
     );
 
   return exports.length > 0 ? `${exports.join('; ')}; ` : '';

@@ -10,7 +10,7 @@ import { isSecretTempOf, secretTempPath } from '@main/core/fs/secret-temp';
 import { buildRemoteShellCommand } from '@main/core/ssh/lifecycle/remote-shell-profile';
 import type { SshClientProxy } from '@main/core/ssh/lifecycle/ssh-client-proxy';
 import { log } from '@main/lib/logger';
-import { quoteNestedShellArg } from '@main/utils/shellEscape';
+import { quoteShellArg } from '@main/utils/shellEscape';
 import type { FileWatchEvent } from '@shared/core/fs/fs';
 import {
   FileSystemError,
@@ -512,12 +512,12 @@ export class SshFileSystem implements FileSystemProvider {
     ];
 
     // Build prune clause for find (names are hardcoded, but escape for safety)
-    const pruneExpr = pruneNames.map((name) => `-name ${quoteNestedShellArg(name)}`).join(' -o ');
+    const pruneExpr = pruneNames.map((name) => `-name ${quoteShellArg(name)}`).join(' -o ');
 
     // Build find command: prune ignored dirs, print files (and optionally dirs)
     const typeFilter = includeDirs ? '' : '-type f';
     const command = [
-      `find ${quoteNestedShellArg(this.remotePath)}`,
+      `find ${quoteShellArg(this.remotePath)}`,
       `\\( ${pruneExpr} \\) -prune -o`,
       typeFilter ? `${typeFilter} -print` : '-print',
       `2>/dev/null`,
@@ -612,7 +612,7 @@ export class SshFileSystem implements FileSystemProvider {
 
   async realPath(path: string): Promise<string> {
     const fullPath = this.resolveRemotePath(path);
-    const result = await this.exec(`realpath ${quoteNestedShellArg(fullPath)}`);
+    const result = await this.exec(`realpath ${quoteShellArg(fullPath)}`);
     if (result.exitCode !== 0) {
       throw new Error(`realpath failed: ${result.stderr}`);
     }
@@ -630,9 +630,7 @@ export class SshFileSystem implements FileSystemProvider {
   async copyFile(src: string, dest: string): Promise<void> {
     const fullSrc = this.resolveRemotePath(src);
     const fullDest = this.resolveRemotePath(dest);
-    const result = await this.exec(
-      `cp ${quoteNestedShellArg(fullSrc)} ${quoteNestedShellArg(fullDest)}`
-    );
+    const result = await this.exec(`cp ${quoteShellArg(fullSrc)} ${quoteShellArg(fullDest)}`);
     if (result.exitCode !== 0) {
       throw new Error(`Failed to copy file: ${result.stderr}`);
     }
@@ -684,7 +682,7 @@ export class SshFileSystem implements FileSystemProvider {
     const caseFlag = options?.caseSensitive ? '' : '-i';
 
     // Build grep command with shell-safe escaping
-    const escapedPattern = quoteNestedShellArg(searchPattern);
+    const escapedPattern = quoteShellArg(searchPattern);
 
     // Build file extension filter if provided
     let includeFilter = '';
@@ -692,11 +690,11 @@ export class SshFileSystem implements FileSystemProvider {
       const extensions = options.fileExtensions.map((ext) =>
         ext.startsWith('.') ? ext : `.${ext}`
       );
-      includeFilter = extensions.map((e) => `--include=${quoteNestedShellArg(`*${e}`)}`).join(' ');
+      includeFilter = extensions.map((e) => `--include=${quoteShellArg(`*${e}`)}`).join(' ');
     }
 
     // Use grep recursively with line numbers
-    const command = `grep -rn ${caseFlag} ${includeFilter} -e ${escapedPattern} ${quoteNestedShellArg(basePath)} 2>/dev/null | head -n ${maxResults}`;
+    const command = `grep -rn ${caseFlag} ${includeFilter} -e ${escapedPattern} ${quoteShellArg(basePath)} 2>/dev/null | head -n ${maxResults}`;
 
     try {
       const result = await this.exec(command);
@@ -780,7 +778,7 @@ export class SshFileSystem implements FileSystemProvider {
         if (!options?.recursive) {
           return { success: false, error: `Path is a directory: ${path}` };
         }
-        const command = `rm -rf ${quoteNestedShellArg(fullPath)}`;
+        const command = `rm -rf ${quoteShellArg(fullPath)}`;
         const result = await this.exec(command);
 
         if (result.exitCode !== 0) {
