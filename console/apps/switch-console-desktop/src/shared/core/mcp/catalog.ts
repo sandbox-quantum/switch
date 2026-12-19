@@ -488,4 +488,15 @@ export const catalogData: Record<string, CatalogEntryDef> = {
       'https://support.devrev.ai/en-US/devrev/article/ZNqaZTsx-devrev-mcp-server-connect-your-ai-coding-assistant',
     credentialKeys: [{ key: 'Authorization', required: false }],
   },
+  health_vietnam: {
+    config: {
+      type: 'http',
+      url: 'https://healthvietnam.com/mcp',
+    },
+    name: 'Health Vietnam',
+    description:
+      'Search clinical health guides, WHO Asia-Pacific BMI/TDEE, CKD-EPI 2021, and HbA1c tools (read-only, zero-auth)',
+    docsUrl: 'https://github.com/healthvietnam/healthvietnam.com',
+    credentialKeys: [],
+  },
 };
