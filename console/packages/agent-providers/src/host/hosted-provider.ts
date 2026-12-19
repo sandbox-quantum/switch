@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, readdir, readFile, rm, rmdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { grokBuildEnabled } from '@switch-console/shared';
 import { AGY_LOGIN, isLegacyAntigravityRuntime } from '../antigravity/runtime';
 import { refreshCodexAuthentication } from '../codex/home';
@@ -267,40 +267,44 @@ export async function clearHostedProvider(
   root: string,
   sessionsBase: string | null
 ): Promise<string[]> {
-  const candidates: string[] = [];
+  const candidates: Array<[path: string, base: string]> = [];
   for (const file of HOSTED_LOGIN_FILES)
     candidates.push(
-      join(root, file),
-      join(root, `${file}.switch-credential`),
-      join(root, `${file}.switch-new`)
+      [join(root, file), root],
+      [join(root, `${file}.switch-credential`), root],
+      [join(root, `${file}.switch-new`), root]
     );
   const removed: string[] = [];
   const failures: string[] = [];
   // Each Codex session copies the login into a home of its own; only copies
   // of a login Switch wrote, as the agent may run on the machine's own.
-  if (sessionsBase !== null && (await exists(join(root, `${CODEX_LOGIN_FILE}.switch-credential`))))
-    candidates.push(...(await codexSessionLogins(sessionsBase, failures)));
+  const codexMarker = join(root, `${CODEX_LOGIN_FILE}.switch-credential`);
+  if (sessionsBase !== null && (await exists(codexMarker, root)))
+    for (const login of await codexSessionLogins(sessionsBase, failures))
+      candidates.push([login, sessionsBase]);
   const consoleDirectory = join(root, OPENCODE_CONSOLE_DIRECTORY);
   const consoleMarker = join(consoleDirectory, OPENCODE_CONSOLE_MARKER);
-  if (await exists(consoleMarker))
-    candidates.push(...OPENCODE_CONSOLE_FILES.map((file) => join(consoleDirectory, file)));
+  if (await exists(consoleMarker, root))
+    for (const file of OPENCODE_CONSOLE_FILES)
+      candidates.push([join(consoleDirectory, file), root]);
   // Markers last: while one is there, a retry knows a login is still behind it.
-  const markers = [join(root, `${CODEX_LOGIN_FILE}.switch-credential`), consoleMarker];
-  const remove = async (path: string) => {
+  const markers = new Set([codexMarker, consoleMarker]);
+  const remove = async (path: string, base: string) => {
     try {
-      if (!(await exists(path))) return;
+      if (!(await exists(path, base))) return;
       await rm(path, { force: true });
       removed.push(path);
     } catch (error) {
       failures.push(`${path}: ${(error as Error).message}`);
     }
   };
-  for (const path of candidates) if (!markers.includes(path)) await remove(path);
-  if (!failures.length) for (const marker of markers) await remove(marker);
+  for (const [path, base] of candidates) if (!markers.has(path)) await remove(path, base);
+  if (!failures.length) for (const marker of markers) await remove(marker, root);
   if (!failures.length)
     for (const directory of HOSTED_LOGIN_DIRECTORIES) {
       const path = join(root, directory);
       try {
+        if (!(await exists(path, root)) || !(await lstat(path)).isDirectory()) continue;
         await rmdir(path);
         removed.push(path);
       } catch (error) {
@@ -314,6 +318,8 @@ export async function clearHostedProvider(
   return removed;
 }
 
+const SESSIONS_SUFFIX = join('.local', 'state', 'switch', 'sdk-sessions');
+
 /**
  * The login copies in the Codex homes of the agent's sessions under
  * `sessionsBase` (`sharedSessionRoot`, then `prepareCodexSessionHome`):
@@ -321,6 +327,13 @@ export async function clearHostedProvider(
  * that cannot be read is added to `failures`.
  */
 async function codexSessionLogins(sessionsBase: string, failures: string[]): Promise<string[]> {
+  if (sessionsBase.endsWith(`${sep}${SESSIONS_SUFFIX}`)) {
+    let dir = sessionsBase.slice(0, -SESSIONS_SUFFIX.length - 1);
+    for (const part of ['.', '.local', 'state', 'switch']) {
+      dir = join(dir, part);
+      if (!(await realDirectory(dir, failures))) return [];
+    }
+  }
   const found: string[] = [];
   for (const session of await directories(sessionsBase, failures)) {
     const homes = join(sessionsBase, session, 'provider-home');
@@ -331,6 +344,7 @@ async function codexSessionLogins(sessionsBase: string, failures: string[]): Pro
 }
 
 async function directories(path: string, failures: string[]): Promise<string[]> {
+  if (!(await realDirectory(path, failures))) return [];
   try {
     return (await readdir(path, { withFileTypes: true }))
       .filter((entry) => entry.isDirectory())
@@ -342,7 +356,27 @@ async function directories(path: string, failures: string[]): Promise<string[]> 
   }
 }
 
-async function exists(path: string): Promise<boolean> {
+async function realDirectory(path: string, failures: string[]): Promise<boolean> {
+  try {
+    return (await lstat(path)).isDirectory();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+      failures.push(`${path}: ${(error as Error).message}`);
+    return false;
+  }
+}
+
+async function exists(path: string, base: string): Promise<boolean> {
+  let directory = base;
+  for (const part of ['.', ...relative(base, dirname(path)).split(sep).filter(Boolean)]) {
+    directory = join(directory, part);
+    try {
+      if (!(await lstat(directory)).isDirectory()) return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+  }
   try {
     await lstat(path);
     return true;
