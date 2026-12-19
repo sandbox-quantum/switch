@@ -11,7 +11,8 @@ import { buddyChannelOpener } from "@switch-console/chat-ui/model/buddy-welcome-
 import { Alert, Button, Stack } from "@mui/material";
 import { useEffect, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
-import { type BridgeDetail, fetchRoom } from "../../data/api";
+import type { BridgeDetail } from "../../data/api";
+import { roomsClient } from "../../data/clients";
 import { openChannelLink } from "../../data/channelLinks";
 import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { fetchManagedAgents } from "../../data/management";
@@ -89,7 +90,7 @@ export async function buddyChannelIn(
     if (!(cause instanceof GatewayRequestError && cause.apiCode === "LINKED_ACCOUNT_CHANGED")) throw cause;
     chat = await make(buddyRestartedHandoffRequestId(agentId, app.bridge_id, externalUserId));
   }
-  const url = (await fetchRoom(chat.roomId))?.external_channel_url ?? null;
+  const url = (await roomsClient.get(chat.roomId)).external_channel_url ?? null;
   if (url === null) {
     throw new Error(
       `Your channel with switch-buddy is ready, but Switch has no link to it. Look for it in ${app.display_name}.`,

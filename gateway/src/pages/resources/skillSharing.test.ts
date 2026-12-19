@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type SkillKept } from "../../data/api";
+import { type SkillKept } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import {
   attachBlock,
   attachSuccessNotice,

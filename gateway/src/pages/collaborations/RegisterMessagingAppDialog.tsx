@@ -19,7 +19,6 @@ import { type ReactNode, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
 import { openInstallTab } from "../../data/installTab";
 import {
-  ApiError,
   beginAppInstall,
   beginChatClaim,
   checkSlackTokens,
@@ -29,6 +28,7 @@ import {
   fetchInstallablePlatforms,
   fetchSlackOwnAppSetup,
 } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { platformLabel } from "../../theme/format";
 import { useWebBridgeIcons } from "../chats/WebChatHost";
 

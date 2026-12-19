@@ -31,7 +31,6 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import { TransferOwnershipDialog } from "../../components/TransferOwnershipSection";
 import { useAuth } from "../../data/AuthContext";
 import {
-  ApiError,
   type TemplateDetail,
   type TemplateUseCase,
   deleteTemplate,
@@ -39,6 +38,7 @@ import {
   fetchTemplateContent,
   updateTemplate,
 } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { formatDateTime } from "../../theme/format";
 import { duplicateDraft } from "../templates/duplicate";
 import TemplateRunDialog from "../templates/TemplateRunDialog";

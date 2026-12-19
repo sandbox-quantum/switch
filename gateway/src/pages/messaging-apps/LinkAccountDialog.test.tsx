@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../data/AuthContext";
 import * as api from "../../data/api";
+import { roomsClient } from "../../data/clients";
 import type { LinkCode } from "../../data/api";
 import { openChannelLink } from "../../data/channelLinks";
 import { ALL_OFF, AGENT_MANAGEMENT } from "../../data/featureFlags";
@@ -29,8 +30,8 @@ vi.mock("../../data/api", async (importOriginal) => ({
   cancelLinkRequest: vi.fn(),
   fetchMyIdentities: vi.fn(),
   fetchMyPendingIdentities: vi.fn(),
-  fetchRoom: vi.fn(),
 }));
+vi.mock("../../data/clients", () => ({ roomsClient: { get: vi.fn() } }));
 
 /** Signed in as Ada, on a server that manages agents (and so hands switch-buddy off to messaging apps) or not. */
 function signedIn(agentManagement: boolean) {
@@ -229,9 +230,9 @@ describe("LinkAccountDialog", () => {
       signedIn(true);
       vi.mocked(api.fetchMyIdentities).mockResolvedValue([linkedIdentity({ id: "acct-1" })]);
       vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([]);
-      vi.mocked(api.fetchRoom).mockResolvedValue({
+      vi.mocked(roomsClient.get).mockResolvedValue({
         external_channel_url: "https://acme.slack.com/archives/C42",
-      } as Awaited<ReturnType<typeof api.fetchRoom>>);
+      } as Awaited<ReturnType<typeof roomsClient.get>>);
       vi.mocked(webChatsClient.createChat).mockResolvedValue({ roomId: "r-42" } as Awaited<
         ReturnType<typeof webChatsClient.createChat>
       >);
@@ -257,7 +258,7 @@ describe("LinkAccountDialog", () => {
       expect(webChatsClient.createChat).toHaveBeenCalledWith(
         expect.objectContaining({ agentIds: ["a-buddy"], bridgeId: "b1", requestId: "buddy-handoff:a-buddy:b1" }),
       );
-      expect(api.fetchRoom).toHaveBeenCalledWith("r-42");
+      expect(roomsClient.get).toHaveBeenCalledWith("r-42");
       expect(openChannelLink).toHaveBeenCalledWith("https://acme.slack.com/archives/C42");
     });
 
@@ -273,7 +274,7 @@ describe("LinkAccountDialog", () => {
       expect(vi.mocked(webChatsClient.createChat).mock.calls[1]?.[0]).toMatchObject({
         requestId: "buddy-handoff:a-buddy:b1:U1",
       });
-      expect(api.fetchRoom).toHaveBeenCalledWith("r-43");
+      expect(roomsClient.get).toHaveBeenCalledWith("r-43");
     });
 
     it("says why when the channel can't be had, and keeps the button", async () => {

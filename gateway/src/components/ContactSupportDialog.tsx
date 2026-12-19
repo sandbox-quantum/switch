@@ -14,7 +14,8 @@ import {
 } from "@mui/material";
 import { ExternalLink } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import { ApiError, sendSupportRequest } from "../data/api";
+import { sendSupportRequest } from "../data/api";
+import { ApiError } from "../data/gatewayCall";
 import { useAuth } from "../data/AuthContext";
 
 /** Where to write when the dialog can't send, when the session does not say

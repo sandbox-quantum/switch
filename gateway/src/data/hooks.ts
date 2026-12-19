@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  ApiError,
   type ConnectorAppScope,
   type ConnectorApps,
   fetchConnectorApps,
@@ -26,15 +25,11 @@ import {
   type ReferenceTypeDetail,
   type ReferenceTypeInfo,
   type ResourceRoom,
-  type RoomDetail,
   type RoomDocumentDetail,
   type RoomDocumentSummary,
-  type RoomGroupDetail,
-  type RoomSummary,
   type TemplateSummary,
   fetchAgent,
   fetchAgents,
-  fetchRoomAgentCandidates,
   fetchBudgets,
   fetchCurrentTenant,
   fetchUsage,
@@ -60,17 +55,17 @@ import {
   fetchReferenceRooms,
   fetchReferenceTypes,
   fetchReferences,
-  fetchRoom,
-  fetchRoomGroups,
   fetchRoomDocument,
   fetchRoomDocuments,
   fetchRoomPackages,
   fetchRoomReferences,
-  fetchRooms,
   fetchTemplates,
   type TemplateFilter,
   type LinkedIdentity,
 } from "./api";
+import type { RoomGroupDetail, RoomSummary } from "@switch-console/switch-client/contracts/rooms";
+import { roomGroupsClient, roomsClient } from "./clients";
+import { ApiError } from "./gatewayCall";
 
 export interface UseQueryResult<T> {
   data: T | null;
@@ -126,31 +121,10 @@ function useQuery<T>(fetcher: () => Promise<T | null>): UseQueryResult<T> {
   return { data, loading, error, errorStatus, refetch };
 }
 
-export function useRooms(
-  search?: string,
-  includeArchived?: boolean,
-): UseQueryResult<RoomSummary[]> {
-  const fetcher = useCallback(
-    () => fetchRooms(search, includeArchived),
-    [search, includeArchived],
-  );
-  return useQuery(fetcher);
-}
+const listRooms = () => roomsClient.list({ includeArchived: false });
 
-export function useRoom(roomId: string | undefined): UseQueryResult<RoomDetail> {
-  const fetcher = useCallback(
-    () => (roomId ? fetchRoom(roomId) : Promise.resolve(null)),
-    [roomId],
-  );
-  return useQuery(fetcher);
-}
-
-/** The agents the viewer may invite into `roomId`, or into a new room when it is absent. */
-export function useRoomAgentCandidates(
-  roomId?: string,
-): UseQueryResult<{ agent_ids: string[] | null }> {
-  const fetcher = useCallback(() => fetchRoomAgentCandidates(roomId), [roomId]);
-  return useQuery(fetcher);
+export function useRooms(): UseQueryResult<RoomSummary[]> {
+  return useQuery(listRooms);
 }
 
 export function useAgents(): UseQueryResult<AgentSummary[]> {
@@ -167,8 +141,10 @@ export function useAgent(
   return useQuery(fetcher);
 }
 
+const listRoomGroups = () => roomGroupsClient.list();
+
 export function useRoomGroups(): UseQueryResult<RoomGroupDetail[]> {
-  return useQuery(fetchRoomGroups);
+  return useQuery(listRoomGroups);
 }
 
 export function useBridges(): UseQueryResult<BridgeDetail[]> {

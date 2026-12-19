@@ -25,7 +25,6 @@ import {
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import {
-  ApiError,
   type SkillDetail,
   type SkillImportConfirmation,
   type SkillImportPreviewFile,
@@ -36,6 +35,7 @@ import {
   importSkill,
   reimportSkill,
 } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import {
   SKILL_HEADER_MISSING_MESSAGE,
   isFallbackSkillName,

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import type { LinkCode } from "../../data/api";
 import { openChannelLink } from "../../data/channelLinks";
 import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations/testFixtures";
@@ -152,7 +153,7 @@ describe("LinkConfirmation", () => {
   });
 
   it("does not report a cancel when the code was posted a moment before", async () => {
-    vi.mocked(api.cancelLinkRequest).mockRejectedValue(new api.ApiError(404, "gone", "gone"));
+    vi.mocked(api.cancelLinkRequest).mockRejectedValue(new ApiError(404, "gone", "gone"));
     const { onCancelled } = show({ initialCode: code() });
     await waitFor(() => expect(api.fetchMyIdentities).toHaveBeenCalled());
     vi.mocked(api.fetchMyIdentities).mockResolvedValue([linkedIdentity({ id: "acct-1" })]);
@@ -165,7 +166,7 @@ describe("LinkConfirmation", () => {
   });
 
   it("says the app is gone when it was deleted while the code was up", async () => {
-    vi.mocked(api.issueLinkCode).mockRejectedValue(new api.ApiError(404, "Bridge not found", "Bridge not found"));
+    vi.mocked(api.issueLinkCode).mockRejectedValue(new ApiError(404, "Bridge not found", "Bridge not found"));
     show();
 
     expect(await screen.findByText("Acme Slack is no longer connected to this workspace, so this link can't be finished.", SHOWN)).toBeTruthy();
@@ -194,7 +195,7 @@ describe("LinkConfirmation", () => {
 
   it("starts again with Switch's words when the link went before the screen asked", async () => {
     vi.mocked(api.issueLinkCode).mockRejectedValue(
-      new api.ApiError(404, "You have not started linking this account. Link it first.", "You have not started linking this account. Link it first."),
+      new ApiError(404, "You have not started linking this account. Link it first.", "You have not started linking this account. Link it first."),
     );
     const { onStartAgain } = show();
 
@@ -205,7 +206,7 @@ describe("LinkConfirmation", () => {
 
   it("gives Switch's reason, not a guess, when an account turns out unlinkable", async () => {
     const reason = "This account cannot be linked to anyone. It is a bot. Your earlier link to it has been removed.";
-    vi.mocked(api.issueLinkCode).mockRejectedValue(new api.ApiError(409, reason, reason));
+    vi.mocked(api.issueLinkCode).mockRejectedValue(new ApiError(409, reason, reason));
     vi.mocked(api.fetchMyIdentities).mockResolvedValue([]);
     show({ target: older });
 
@@ -315,7 +316,7 @@ describe("LinkConfirmation", () => {
   it("does not spin when the first code is refused, and Cancel still closes", async () => {
     vi.mocked(api.issueLinkCode).mockRejectedValue(new Error("Bridge is not running — cannot check this account"));
     vi.mocked(api.cancelLinkRequest).mockRejectedValue(
-      new api.ApiError(404, "That user has no link to this account waiting to be confirmed", "That user has no link to this account waiting to be confirmed"),
+      new ApiError(404, "That user has no link to this account waiting to be confirmed", "That user has no link to this account waiting to be confirmed"),
     );
     vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([]);
     vi.mocked(api.fetchMyIdentities).mockResolvedValue([linkedIdentity({ id: "acct-1", verified: false })]);

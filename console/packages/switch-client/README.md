@@ -63,6 +63,17 @@ its own cookie, from its own origins.
 - `listAgents()`: the workspace's agents the person can see, every page.
 - `agentNamed(name)`: one of them by its unique name, or an error.
 
+`RoomsClient` (`client/rooms-client`), the workspace's rooms
+
+- `list({ includeArchived, search })`: every room the person may read, with
+  what they may do in each; `get(roomId)`: one in full.
+- `create({...})`, `addAgents`, `removeAgent`, and `agentCandidates(roomId)`:
+  the agents the person may bring in (null from a server that cannot say).
+- Types in `contracts/rooms`.
+
+`RoomGroupsClient` (`client/room-groups-client`): `list`, `create`, `update`,
+`delete`, and `assignRooms` to file many rooms at once.
+
 `createRoomSettingsClient` (`client/room-settings-client`), one room's settings
 
 - The room as its settings show it (`getRoom`), with what the person may do

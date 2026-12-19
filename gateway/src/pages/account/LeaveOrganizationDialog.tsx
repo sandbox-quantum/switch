@@ -19,7 +19,6 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import {
-  ApiError,
   type LeavePreview,
   type LeaveWorkspace,
   type OwnedBelongings,
@@ -27,6 +26,7 @@ import {
   leaveOrganization,
   ownedRefusal,
 } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { handedOverSummary } from "../workspace/memberRemoval";
 
 interface Props {

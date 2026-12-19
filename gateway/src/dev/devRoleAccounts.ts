@@ -1,4 +1,5 @@
-import { ApiError, type TenantMembership, fetchSession, login, switchTenant } from "../data/api";
+import { type TenantMembership, fetchSession, login, switchTenant } from "../data/api";
+import { ApiError } from "../data/gatewayCall";
 import { clearPendingInvite } from "../data/sessionState";
 
 /** One of the accounts `just seed-dev-roles` makes, one per permission level. */

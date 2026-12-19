@@ -24,7 +24,6 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import LinkedText from "../../components/LinkedText";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import {
-  ApiError,
   type ConnectedPerson,
   type GitHubAppUsed,
   type GitHubConnection,
@@ -47,6 +46,7 @@ import {
   setWorkspaceService,
   githubThroughApp,
 } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { useAuth } from "../../data/AuthContext";
 import { connectLevels } from "./levels";
 import { formatDate } from "../../theme/format";

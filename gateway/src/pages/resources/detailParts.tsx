@@ -3,7 +3,8 @@ import { Alert, Box, Button, Chip, CircularProgress, Stack, Typography } from "@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import PageBanner from "../../components/PageBanner";
-import { ApiError, loadPackages } from "../../data/api";
+import { loadPackages } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import { EM_DASH, MONO_SX } from "../../theme/format";
 import { formerMember } from "../templates/templateRows";

@@ -52,16 +52,10 @@ import {
   useParams,
   useSearchParams,
 } from "react-router";
-import {
-  type AgentListEntry,
-  ApiError,
-  type RoomSummary,
-  fetchAgent,
-  fetchRoom,
-  loadAgents,
-  loadRooms,
-  loadRoomsWithArchived,
-} from "../../data/api";
+import { type AgentListEntry, fetchAgent, loadAgents } from "../../data/api";
+import type { RoomSummary } from "@switch-console/switch-client/contracts/rooms";
+import { roomsClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { useAuth } from "../../data/AuthContext";
 import { chatsScope, forgetChatsLocation, rememberChatsLocation } from "../../data/chatsLanding";
 import { linkTargetFor } from "../../data/channelLinks";
@@ -242,7 +236,7 @@ function listedRoom(room: RoomSummary): ListedRoom {
 function useArchivedRooms(chats: ChatsStore) {
   const rooms = useQuery({
     queryKey: ["chat-rooms", "archived"],
-    queryFn: loadRoomsWithArchived,
+    queryFn: () => roomsClient.list({ includeArchived: true }),
     ...KEEP_FRESH,
   });
   const archived = (rooms.data ?? [])
@@ -262,7 +256,7 @@ function useArchivedRooms(chats: ChatsStore) {
  * each agent).
  */
 function useListedRooms(chats: ChatsStore): ListedRoom[] | null {
-  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: loadRooms, ...KEEP_FRESH });
+  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: () => roomsClient.list({ includeArchived: false }), ...KEEP_FRESH });
   if (!rooms.data) return null;
   const listed: ListedRoom[] = rooms.data
     .filter(
@@ -469,7 +463,7 @@ function agentLine(agent: AgentListEntry, userId: string | null, rest: MachineRe
 
 /** The rooms the person owns or is in themselves, as the server's room list says. */
 function useYourRoomIds(): ReadonlySet<string> {
-  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: loadRooms, ...KEEP_FRESH });
+  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: () => roomsClient.list({ includeArchived: false }), ...KEEP_FRESH });
   return new Set((rooms.data ?? []).filter((room) => room.viewer_is_member).map((room) => room.id));
 }
 
@@ -501,7 +495,7 @@ function OtherRoom({ roomId }: { roomId: string }) {
   const tab = (searchParams.get("tab") as RoomTab) || "chat";
   const room = useQuery({
     queryKey: ["chat-room", roomId],
-    queryFn: () => fetchRoom(roomId),
+    queryFn: () => roomsClient.get(roomId),
     retry: (failures, caught) => !(caught instanceof ApiError && caught.status === 404) && failures < 3,
   });
   // Not read yet, or not a room to see: there is nothing to put tabs on.
@@ -572,7 +566,7 @@ function NotYourChat({ roomId, named }: { roomId: string; named: boolean }) {
   const userId = useAuth().user?.id ?? null;
   const room = useQuery({
     queryKey: ["chat-room", roomId],
-    queryFn: () => fetchRoom(roomId),
+    queryFn: () => roomsClient.get(roomId),
     // A room that isn't there, or isn't one to see, stays that way: asking again only delays saying so.
     retry: (failures, caught) => !(caught instanceof ApiError && caught.status === 404) && failures < 3,
   });

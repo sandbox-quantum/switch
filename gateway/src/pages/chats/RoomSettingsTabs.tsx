@@ -41,7 +41,8 @@ import { observer } from "mobx-react-lite";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { loadAgents, loadRooms } from "../../data/api";
+import { loadAgents } from "../../data/api";
+import { roomsClient } from "../../data/clients";
 import { ROOMS_LIST_PATH } from "../rooms/roomsListPath";
 import { callGateway, webFailures } from "./webChatClient";
 
@@ -70,7 +71,7 @@ function useWebRoomSettingsHost(
   const navigate = useNavigate();
   const { session } = useAuth();
   const chatHost = useChatHost();
-  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: loadRooms });
+  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: () => roomsClient.list({ includeArchived: false }) });
   const client = webRoomSettingsClient;
   const store = (room: RoomSettingsDetail, renamed: boolean) => {
     queryClient.setQueryData(roomSettingsKey(roomId), room);

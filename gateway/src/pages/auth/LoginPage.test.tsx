@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearPendingInvite, storePendingInvite } from "../../data/sessionState";
-import { ApiError } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { report } from "../../telemetry/report";
 import LoginPage from "./LoginPage";
 

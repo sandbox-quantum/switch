@@ -29,14 +29,8 @@ import { observer } from "mobx-react-lite";
 import { type ComponentProps, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import {
-  type AgentListEntry,
-  addRoomAgents,
-  fetchRoom,
-  fetchRoomAgentCandidates,
-  loadAgents,
-  removeRoomAgent,
-} from "../../data/api";
+import { type AgentListEntry, loadAgents } from "../../data/api";
+import { roomsClient } from "../../data/clients";
 import { RoomConfigurationTab, RoomResourcesTab } from "./RoomSettingsTabs";
 import { useInvitePeople } from "../../layout/useInvitePeople";
 import { webChatsClient, webFailures } from "./webChatClient";
@@ -190,7 +184,7 @@ export const WebRoomRoster = observer(function WebRoomRoster({
 
   const room = useQuery({
     queryKey: ["chat-room-roster", roomId],
-    queryFn: () => fetchRoom(roomId),
+    queryFn: () => roomsClient.get(roomId),
     refetchInterval: 15_000,
   });
   const members = useQuery({
@@ -259,7 +253,7 @@ export const WebRoomRoster = observer(function WebRoomRoster({
           }
         : manageRoom || (ownedHere && !inSwitch)
           ? async () => {
-              await removeRoomAgent(roomId, agentId);
+              await roomsClient.removeAgent(roomId, agentId);
               await refresh();
             }
           : null,
@@ -425,7 +419,7 @@ function AddToRoom({
   });
   const invitable = useQuery({
     queryKey: ["room-agent-candidates", roomId],
-    queryFn: () => fetchRoomAgentCandidates(roomId),
+    queryFn: () => roomsClient.agentCandidates(roomId),
     enabled: !inSwitch,
   });
   const people = useQuery({
@@ -435,9 +429,9 @@ function AddToRoom({
   });
   const offered = inSwitch
     ? new Set(allowed.data ?? [])
-    : invitable.data?.agent_ids === null
+    : invitable.data === null
       ? null
-      : new Set(invitable.data?.agent_ids ?? []);
+      : new Set(invitable.data ?? []);
   const candidates: Participant[] = [
     ...(agents ?? [])
       .filter((agent) => !agentIds.has(agent.id) && (offered === null || offered.has(agent.id)))
@@ -482,7 +476,7 @@ function AddToRoom({
         add={async (participant) => {
           if (participant.kind === "person") await webChatsClient.addChatMember(roomId, participant.id);
           else if (inSwitch) await webChatsClient.addChatAgent(roomId, participant.id);
-          else await addRoomAgents(roomId, [participant.id]);
+          else await roomsClient.addAgents(roomId, [participant.id], []);
           await onAdded();
         }}
         describe={describe}

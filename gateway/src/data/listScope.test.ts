@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { AgentSummary, CurrentTenant, RoomSummary, Session } from "./api";
+import type { AgentSummary, CurrentTenant, Session } from "./api";
+import type { RoomSummary } from "@switch-console/switch-client/contracts/rooms";
 import { capabilitiesOf } from "./capabilities";
 import { ALL_OFF } from "./featureFlags";
 import { agentsInScope, listScopeOf, roomsInScope } from "./listScope";

@@ -29,7 +29,6 @@ import { useCallback, useEffect, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate } from "react-router";
 import {
   type AgentDetail,
-  ApiError,
   fetchGitHubConnection,
   fetchServiceConnections,
   fetchServiceGrants,
@@ -45,6 +44,7 @@ import {
   updateAgentAddressingPolicy,
   githubThroughApp,
 } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { useAuth } from "../../data/AuthContext";
 import { cardWarning, reachWarning } from "../connectors/ConnectorAgents";
 import { AccountChangedDialog, FixAccessDialog, GrantStatus, reachNames, RepositoryChips } from "../connectors/GrantReach";

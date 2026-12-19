@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import ImportSkillDialog from "./ImportSkillDialog";
 
 const loadSkillLimitsMock = vi.fn();

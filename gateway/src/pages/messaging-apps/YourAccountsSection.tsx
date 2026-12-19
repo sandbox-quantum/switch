@@ -6,7 +6,8 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import BrandTile from "../../components/connectors/BrandTile";
 import InfoTip from "../../components/InfoTip";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
-import { ApiError, type BridgeDetail, cancelLinkRequest, releaseBridgeIdentity } from "../../data/api";
+import { type BridgeDetail, cancelLinkRequest, releaseBridgeIdentity } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { linkTargetFor } from "../../data/channelLinks";
 import { formatDate, platformLabel, sentenceCase } from "../../theme/format";
 import {

@@ -20,16 +20,8 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import SearchablePickerDialog, {
   type PickerOption,
 } from "../../components/SearchablePickerDialog";
-import {
-  type RoomGroupDetail,
-  type RoomSummary,
-  assignRoomsToGroup,
-  createRoomGroup,
-  deleteRoomGroup,
-  loadRooms,
-  setRoomGroup,
-  updateRoomGroup,
-} from "../../data/api";
+import type { RoomGroupDetail, RoomSummary } from "@switch-console/switch-client/contracts/rooms";
+import { roomGroupsClient, roomSettingsClient, roomsClient } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import { useRoomGroups } from "../../data/hooks";
 import { listScopeOf, roomsInScope } from "../../data/listScope";
@@ -41,6 +33,9 @@ import {
   flattenTree,
   groupPathName,
 } from "./groupTree";
+
+/** Module-level, so `useLoad` gets the same loader on every render. */
+const listRooms = () => roomsClient.list({ includeArchived: false });
 
 const STANDALONE = "__standalone__";
 
@@ -105,13 +100,13 @@ function GroupFormDialog({
     setError(null);
     try {
       if (editing && group) {
-        await updateRoomGroup(group.id, {
+        await roomGroupsClient.update(group.id, {
           name: name.trim(),
           color,
           parent_group_id: parentId || null,
         });
       } else {
-        await createRoomGroup({
+        await roomGroupsClient.create({
           name: name.trim(),
           color,
           parent_group_id: parentId || null,
@@ -352,7 +347,7 @@ function MembershipPanel({
       if (!selectedId || isStandalone) return;
       setError(null);
       try {
-        await assignRoomsToGroup(selectedId, roomIds);
+        await roomGroupsClient.assignRooms(selectedId, roomIds);
         onChanged();
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to add rooms");
@@ -366,7 +361,7 @@ function MembershipPanel({
     async (roomId: string) => {
       setError(null);
       try {
-        await setRoomGroup(roomId, null);
+        await roomSettingsClient.setGroup(roomId, null);
         onChanged();
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to remove room");
@@ -471,7 +466,7 @@ export default function GroupsPage() {
   // take it out.
   const { canAdminTenant: canManageGroups, capabilities } = useAuth();
   const { data: groups, loading, error: groupsError, refetch } = useRoomGroups();
-  const { data: rooms, error: roomsError, refetch: refetchRooms } = useLoad(loadRooms);
+  const { data: rooms, error: roomsError, refetch: refetchRooms } = useLoad(listRooms);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -509,7 +504,7 @@ export default function GroupsPage() {
   // Failing, it throws, and the dialog stays open with the server's reason.
   const handleDelete = useCallback(async () => {
     if (!deleteTarget) return;
-    await deleteRoomGroup(deleteTarget.id);
+    await roomGroupsClient.delete(deleteTarget.id);
     if (selectedId === deleteTarget.id) setSelectedId(null);
     refetchAll();
   }, [deleteTarget, selectedId, refetchAll]);

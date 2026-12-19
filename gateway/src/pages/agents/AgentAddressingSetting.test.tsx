@@ -4,6 +4,7 @@ import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentDetail, OWNER_ONLY_POLICY } from "../../data/api";
 import AgentAddressingSetting from "./AgentAddressingSetting";
+import { roomSummary } from "../../test/roomFixtures";
 
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({ user: { id: "u1", name: "ada", email: "ada@example.com", is_operator: false } }),
@@ -216,7 +217,7 @@ describe("AgentAddressingSetting", () => {
     const { sent } = show(
       {},
       true,
-      { "GET /gateway/rooms": [200, [{ id: "r1", name: "general" }]] },
+      { "GET /gateway/rooms": [200, [roomSummary({ id: "r1", name: "general" })]] },
       "/chats/agents/a1?section=settings&allow_agent=a2&in_room=r1",
     );
     expect((await screen.findByRole("region", { name: "Suggested rule" })).textContent).toContain(

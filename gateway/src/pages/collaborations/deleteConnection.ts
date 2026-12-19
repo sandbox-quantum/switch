@@ -1,11 +1,11 @@
 import {
-  ApiError,
   type BridgeDetail,
   type InstalledApp,
   deleteBridge,
   disconnectApp,
   fetchInstalledApps,
 } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 
 /**
  * Platforms whose app connection holds many chats, each an install of its

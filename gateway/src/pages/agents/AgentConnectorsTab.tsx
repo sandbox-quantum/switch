@@ -5,7 +5,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import {
-  ApiError,
   fetchGitHubConnection,
   fetchServiceConnections,
   fetchServiceGrants,
@@ -17,6 +16,7 @@ import {
   setServiceGrant,
   updateAgentAddressingPolicy,
 } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import ConnectorIcon from "../connectors/ConnectorIcon";
 import { FixAccessDialog } from "../connectors/GrantReach";
 import { GitHubGrantForm } from "./ServiceAccessSection";

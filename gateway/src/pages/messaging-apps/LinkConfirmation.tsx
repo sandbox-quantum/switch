@@ -3,7 +3,6 @@ import { ChevronDown, ChevronRight, CircleCheck, Copy, ExternalLink } from "luci
 import { Alert, Box, Button, CircularProgress, Collapse, Link, Stack, Typography } from "@mui/material";
 import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
-  ApiError,
   type BridgeDetail,
   cancelLinkRequest,
   fetchMyIdentities,
@@ -11,6 +10,7 @@ import {
   type LinkCode,
   type LinkedIdentity,
 } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { openChannelLink } from "../../data/channelLinks";
 import { MONO_SX, platformLabel } from "../../theme/format";
 import {

@@ -15,7 +15,8 @@ import { KeyRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { brandSvg } from "../../components/connectors/brandMarks";
-import { ApiError, type AuthConfig, fetchAuthConfig, oidcLoginUrl } from "../../data/api";
+import { type AuthConfig, fetchAuthConfig, oidcLoginUrl } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { useAuth } from "../../data/AuthContext";
 import {
   clearSignOutNotice,

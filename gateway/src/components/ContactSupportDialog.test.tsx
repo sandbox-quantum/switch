@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "../data/api";
+import { ApiError } from "../data/gatewayCall";
 import ContactSupportDialog, {
   MAILTO_MAX,
   SUPPORT_EMAIL,

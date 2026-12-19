@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import type { BridgeDetail, LinkedIdentity, PendingIdentity } from "../../data/api";
 import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations/testFixtures";
 import type { MyAccounts } from "./useMyAccounts";
@@ -277,7 +278,7 @@ describe("YourAccountsSection", () => {
 
   it("cancels a link confirmed from a phone since the row was read without calling it an error", async () => {
     vi.mocked(api.cancelLinkRequest).mockRejectedValue(
-      new api.ApiError(404, "That user has no link to this account waiting to be confirmed", "That user has no link to this account waiting to be confirmed"),
+      new ApiError(404, "That user has no link to this account waiting to be confirmed", "That user has no link to this account waiting to be confirmed"),
     );
     const mine = accounts([], [pendingIdentity({ id: "a3" })]);
     section([slack], mine);

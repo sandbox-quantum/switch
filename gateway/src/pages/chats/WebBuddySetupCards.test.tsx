@@ -20,9 +20,10 @@ vi.mock("../../data/AuthContext", () => ({
 const api = vi.hoisted(() => ({
   fetchBridges: vi.fn(),
   fetchMyIdentities: vi.fn(),
-  fetchRoom: vi.fn(),
 }));
 vi.mock("../../data/api", () => api);
+const rooms = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock("../../data/clients", () => ({ roomsClient: rooms }));
 
 const client = vi.hoisted(() => ({ createChat: vi.fn() }));
 vi.mock("./webChatClient", async (importOriginal) => ({

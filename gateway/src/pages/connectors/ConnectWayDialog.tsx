@@ -36,12 +36,12 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import {
-  ApiError,
   type ConnectLevel,
   finishManualSignIn,
   type ServiceConnection,
   startManualSignIn,
 } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { GET_SWITCH_CONSOLE_URL } from "../templates/OpenInConsoleDialog";
 import { AllowListSteps } from "./AllowListSteps";
 import ConnectorIcon from "./ConnectorIcon";

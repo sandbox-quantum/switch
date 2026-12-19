@@ -19,13 +19,13 @@ import {
 import { useEffect, useId, useRef, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
 import {
-  ApiError,
   type CloudKind,
   type OwnOrganization,
   accountDeletionCheck,
   deleteMyAccount,
   resetTestAccount,
 } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 
 /** How often a deletion or reset still removing the cloud machine is asked
  * again, by itself; when the dialog says it's taking longer than usual; and

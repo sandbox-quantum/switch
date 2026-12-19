@@ -1,13 +1,8 @@
 import { Alert, Box, Button, Card, CircularProgress, Stack, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { Link as RouterLink } from "react-router";
-import {
-  ApiError,
-  type BrowserHandoffPeek,
-  errorText,
-  peekBrowserHandoff,
-  redeemBrowserHandoff,
-} from "../../data/api";
+import { type BrowserHandoffPeek, peekBrowserHandoff, redeemBrowserHandoff } from "../../data/api";
+import { ApiError, errorText } from "../../data/gatewayCall";
 
 /** Where Switch Console's sign-in link opens. */
 export const HANDOFF_PATH = "/auth/handoff";

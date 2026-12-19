@@ -1,4 +1,5 @@
-import { ApiError, type SkillKept, type SkillSummary } from "../../data/api";
+import { type SkillKept, type SkillSummary } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { formatDate, formatRelative } from "../../theme/format";
 
 /**

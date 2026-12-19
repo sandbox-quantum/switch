@@ -19,15 +19,9 @@ const api = vi.hoisted(() => ({
   loadAgents: vi.fn(),
   fetchAgent: vi.fn(),
   fetchAgents: vi.fn(async () => []),
-  fetchRoom: vi.fn(async () => null),
-  fetchRooms: vi.fn(async () => []),
-  loadRooms: vi.fn(),
-  loadRoomsWithArchived: vi.fn(async (): Promise<unknown[]> => []),
-  fetchRoomGroups: vi.fn(async () => []),
   fetchAllExternalUsers: vi.fn(async () => []),
   fetchBridges: vi.fn(async () => []),
   fetchMyIdentities: vi.fn(async () => []),
-  fetchRoomAgentCandidates: vi.fn(async () => ({ agent_ids: null })),
   OWNER_ONLY_POLICY: {
     rules: [
       {
@@ -41,9 +35,20 @@ const api = vi.hoisted(() => ({
     ],
   },
 }));
-vi.mock("../../data/api", async (importOriginal) => ({
-  ...api,
-  ApiError: (await importOriginal<typeof import("../../data/api")>()).ApiError,
+vi.mock("../../data/api", () => api);
+const rooms = vi.hoisted(() => ({
+  get: vi.fn(async (): Promise<unknown> => null),
+  listActive: vi.fn(),
+  listWithArchived: vi.fn(async (): Promise<unknown[]> => []),
+}));
+vi.mock("../../data/clients", () => ({
+  roomsClient: {
+    get: rooms.get,
+    list: (options: { includeArchived: boolean }) =>
+      options.includeArchived ? rooms.listWithArchived() : rooms.listActive(),
+    agentCandidates: vi.fn(async () => null),
+  },
+  roomGroupsClient: { list: vi.fn(async () => []) },
 }));
 const features = vi.hoisted(() => ({ value: {} as Record<string, boolean> }));
 const auth = vi.hoisted(() => ({ canAdminTenant: false }));
@@ -251,7 +256,7 @@ function firstRoomsButton(): string | null {
 beforeEach(() => {
   localStorage.clear();
   features.value = {};
-  api.fetchRoom.mockResolvedValue(null);
+  rooms.get.mockResolvedValue(null);
   auth.canAdminTenant = false;
   ready.value = { state: "none", provider: null };
   managed.fetchManagedAgents.mockResolvedValue([]);
@@ -262,7 +267,7 @@ beforeEach(() => {
     agent("a3", "someone-elses", "u2"),
     agent("a4", "shared-helper", "u2"),
   ]);
-  api.loadRooms.mockResolvedValue([
+  rooms.listActive.mockResolvedValue([
     room("ops", "Ops room", { last_message_at: "2026-01-03T00:00:00Z", bridge_type: "slack" }),
     room("old", "Old room", { last_message_at: "2026-01-01T00:00:00Z" }),
     room("theirs", "Not mine", { viewer_is_member: false }),
@@ -346,15 +351,15 @@ describe("ChatsPage", () => {
   });
 
   it("says a room the server will not show them is not found, rather than someone else's", async () => {
-    const { ApiError } = await import("../../data/api");
-    api.fetchRoom.mockRejectedValue(new ApiError(404, { detail: "Room not found" }, "Room not found"));
+    const { ApiError } = await import("../../data/gatewayCall");
+    rooms.get.mockRejectedValue(new ApiError(404, { detail: "Room not found" }, "Room not found"));
     renderAt("/chats/rooms/private-room", storeWith([]));
     expect(screen.queryByText("This room isn't one of your chats")).toBeNull();
     expect(await screen.findByText("Room not found")).toBeTruthy();
     expect(screen.queryByText("This room isn't one of your chats")).toBeNull();
     expect(screen.queryByRole("link", { name: "Open the room's page" })).toBeNull();
     // Not asked again: a room that isn't there stays that way.
-    expect(api.fetchRoom).toHaveBeenCalledTimes(1);
+    expect(rooms.get).toHaveBeenCalledTimes(1);
   });
 
   it("starts an agent with no direct chat on an unsaved one, made only on its first message", async () => {
@@ -504,7 +509,7 @@ describe("ChatsPage", () => {
   });
 
   it("opens a room on a messaging app in a room's layout, with where its conversation is in place of the chat", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       name: "Slack Team",
       can_manage: false,
       bridge_id: "b1",
@@ -529,7 +534,7 @@ describe("ChatsPage", () => {
   });
 
   it("shows the messaging-app panel for a Slack room on an agent page", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       name: "Slack Team",
       can_manage: false,
       bridge_id: "b1",
@@ -545,7 +550,7 @@ describe("ChatsPage", () => {
   });
 
   it("folds the person's archived rooms under the Rooms list, each opening on its Configuration tab", async () => {
-    api.loadRoomsWithArchived.mockResolvedValue([
+    rooms.listWithArchived.mockResolvedValue([
       room("ops", "Ops room"),
       room("gone", "Retired room", { archived: true }),
       room("theirs-gone", "Not mine either", { archived: true, viewer_is_member: false }),
@@ -572,7 +577,7 @@ describe("ChatsPage", () => {
   });
 
   it("lets whoever manages a room on no messaging app join its conversation", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       name: "Launch planning",
       can_manage: true,
       bridge_id: null,
@@ -586,7 +591,7 @@ describe("ChatsPage", () => {
   });
 
   it("points a room on a messaging app at its channel there", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       name: "Sprint Room",
       can_manage: true,
       bridge_id: "b1",
@@ -600,7 +605,7 @@ describe("ChatsPage", () => {
   });
 
   it("opens a Discord channel in the Discord app, with the web page one click away", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       name: "Sprint Room",
       can_manage: true,
       bridge_id: "b1",
@@ -618,7 +623,7 @@ describe("ChatsPage", () => {
   });
 
   it("offers no join for a room on a messaging app", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       name: "Town Square",
       can_manage: true,
       bridge_id: "b1",
@@ -965,7 +970,7 @@ describe("ChatsPage", () => {
 
 describe("the New room dialog", () => {
   // The room it opens is read like any other; this one has nothing in it yet.
-  beforeEach(() => api.fetchRoom.mockResolvedValue(null));
+  beforeEach(() => rooms.get.mockResolvedValue(null));
   afterEach(() => vi.restoreAllMocks());
 
   const made = (roomId: string, agentId: string) =>

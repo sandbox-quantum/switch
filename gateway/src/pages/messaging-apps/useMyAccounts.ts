@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ApiError,
   fetchMyIdentities,
   fetchMyPendingIdentities,
   type LinkedIdentity,
   type PendingIdentity,
 } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 
 /** How often a screen waiting on a code looks for it having been posted.
  * Nothing tells the page when it is, so it asks. */

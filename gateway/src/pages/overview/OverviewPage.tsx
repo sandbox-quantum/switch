@@ -12,7 +12,8 @@ import { useCallback } from "react";
 import { Link as RouterLink } from "react-router";
 import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
-import { fetchMembers, loadAgents, loadRooms } from "../../data/api";
+import { fetchMembers, loadAgents } from "../../data/api";
+import { roomsClient } from "../../data/clients";
 import { buddySetupOffered } from "../../data/capabilities";
 import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { type ListScope, agentsInScope, listScopeOf, roomsInScope } from "../../data/listScope";
@@ -23,6 +24,9 @@ import { ROOMS_LIST_PATH } from "../rooms/roomsListPath";
 import { useLoad } from "../workspace/useLoad";
 import { BuddyHome } from "./BuddyHome";
 import { report } from "../../telemetry/report";
+
+/** Module-level, so `useLoad` gets the same loader on every render. */
+const listRooms = () => roomsClient.list({ includeArchived: false });
 
 interface Count {
   value: number | null;
@@ -107,7 +111,7 @@ function Counts({
   setupOffered: boolean;
 }) {
   const agents = useLoad(loadAgents);
-  const rooms = useLoad(loadRooms);
+  const rooms = useLoad(listRooms);
   const loadMembers = useCallback(() => fetchMembers(tenantId), [tenantId]);
   const members = useLoad(loadMembers);
   const caption = scope === "yours" ? "Yours" : null;

@@ -17,7 +17,6 @@ import {
 } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ApiError,
   type BridgeDetail,
   type TeamPlacement,
   addBridgeToTeam,
@@ -26,6 +25,7 @@ import {
   removeBridgeFromTeam,
   setDefaultTeamsTeam,
 } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 
 // Choosing or clearing the default team restarts the connection, which answers
 // 503 until it is running again: something to wait out, not a failure.

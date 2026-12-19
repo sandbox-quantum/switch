@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  ApiError,
   addBridgeToTeam,
   cancelLinkRequest,
   claimBridgeIdentity,
@@ -8,9 +7,7 @@ import {
   createApiKey,
   createBridge,
   detachLinkedRoom,
-  errorText,
   fetchLeavePreview,
-  fetchRoom,
   fetchSession,
   fetchTeamPlacements,
   fetchTeamsAppPackage,
@@ -25,6 +22,8 @@ import {
   revealApiKey,
   setDefaultTeamsTeam,
 } from "./api";
+import { roomsClient } from "./clients";
+import { ApiError, errorText } from "./gatewayCall";
 
 describe("oidcLoginUrl", () => {
   it("leaves the choice to the provider without a login option", () => {
@@ -347,7 +346,7 @@ describe("a read the server refuses", () => {
 
   it("throws the server's reason, keeping the status, rather than a bare failure", async () => {
     respond(404, { detail: "Room not found" });
-    const failed = await fetchRoom("r1").catch((err: unknown) => err);
+    const failed = await roomsClient.get("r1").catch((err: unknown) => err);
     expect(failed).toBeInstanceOf(ApiError);
     expect((failed as ApiError).status).toBe(404);
     expect((failed as ApiError).message).toBe("Room not found");
@@ -358,7 +357,7 @@ describe("a read the server refuses", () => {
       "fetch",
       vi.fn(async () => new Response("oops", { status: 500, statusText: "Internal Server Error" })),
     );
-    await expect(fetchRoom("r1")).rejects.toThrow("500 Internal Server Error");
+    await expect(roomsClient.get("r1")).rejects.toThrow("500 Internal Server Error");
   });
 });
 

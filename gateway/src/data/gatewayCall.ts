@@ -1,0 +1,67 @@
+import type { ChatsRequest } from "@switch-console/switch-client/client/chats-client";
+import { gatewayFetch } from "./gatewayFetch";
+
+/** Where the dashboard reaches its server's gateway. */
+export const GATEWAY_BASE = "/gateway";
+
+/** A failed gateway call that keeps what the server said: the status, for
+ * callers that branch on it, and `detail` as sent. `message` is `detail`
+ * rendered as text. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: unknown;
+  readonly code: string | null;
+
+  constructor(status: number, detail: unknown, message: string, code: string | null = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+    this.code = code;
+  }
+}
+
+/** FastAPI's `detail` is a string for HTTPException, an array of validation
+ * objects for a 422, and an object for the structured errors (tenant
+ * resolution's `{error, message, ...}`). Render all three as text so no error
+ * surfaces as "[object Object]". */
+export function errorText(detail: unknown, fallback: string): string {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const msgs = detail
+      .map((d) => (d && typeof d === "object" && "msg" in d ? String(d.msg) : null))
+      .filter((m): m is string => m !== null);
+    if (msgs.length > 0) return msgs.join("; ");
+  }
+  if (detail && typeof detail === "object") {
+    const record = detail as Record<string, unknown>;
+    if (typeof record.message === "string") return record.message;
+    if (typeof record.error === "string") return record.error;
+  }
+  return fallback;
+}
+
+/** The error a failed answer carries: its status, and the server's reason
+ * as text. */
+export async function failure(res: Response): Promise<ApiError> {
+  const payload = await res.json().catch(() => null);
+  const detail = payload?.detail ?? null;
+  const code = typeof payload?.code === "string" ? payload.code : null;
+  return new ApiError(res.status, detail, errorText(detail, `${res.status} ${res.statusText}`), code);
+}
+
+/**
+ * The `call` the switch-client library's clients take: a gateway route
+ * through `gatewayFetch` (its timeout, workspace guard and session signals),
+ * throwing an `ApiError` with the server's reason for any refusal.
+ */
+export async function gatewayCall(path: string, request: ChatsRequest): Promise<Response> {
+  const json = request.body !== undefined;
+  const res = await gatewayFetch(`${GATEWAY_BASE}${path}`, {
+    method: request.method ?? "GET",
+    headers: json ? { "Content-Type": "application/json" } : undefined,
+    body: request.formData ?? (json ? JSON.stringify(request.body) : undefined),
+  });
+  if (!res.ok) throw await failure(res);
+  return res;
+}

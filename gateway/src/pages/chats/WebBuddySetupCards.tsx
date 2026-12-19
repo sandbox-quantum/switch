@@ -19,7 +19,8 @@ import { observer } from "mobx-react-lite";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { type BridgeDetail, fetchBridges, fetchMyIdentities, fetchRoom } from "../../data/api";
+import { type BridgeDetail, fetchBridges, fetchMyIdentities } from "../../data/api";
+import { roomsClient } from "../../data/clients";
 import { openChannelLink } from "../../data/channelLinks";
 import { ConnectMessagingAppContent } from "../collaborations/RegisterMessagingAppDialog";
 import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
@@ -181,7 +182,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
     refusalOf,
     failureText,
     roomChannel: async (id) => {
-      const room = await fetchRoom(id);
+      const room = await roomsClient.get(id);
       return {
         channelName: room?.linked_channel_name ?? null,
         channelUrl: room?.external_channel_url ?? null,
