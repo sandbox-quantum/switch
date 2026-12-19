@@ -11,6 +11,8 @@ import type { AgentActivity } from "@switch-console/switch-client/stores/chat-ac
 import { observer } from "mobx-react-lite";
 import { useEffect, useState } from "react";
 import { Chevron } from "../ui/icons";
+import type { RoomItem } from "@switch-console/switch-client/contracts/items";
+import { stepLabel } from "../model/steps";
 import { ApprovalCard } from "./ApprovalCard";
 
 function clock(ms: number): string {
@@ -48,6 +50,7 @@ export const WorkTrace = observer(function WorkTrace({
   requests,
   agentName,
   posted,
+  design,
 }: {
   activity: AgentActivity;
   turn: TurnActivity;
@@ -57,6 +60,8 @@ export const WorkTrace = observer(function WorkTrace({
   agentName: string;
   /** Whether the agent posted anything in the room since the turn began. */
   posted: boolean;
+  /** The room's design, to name a publish step by the version it made. */
+  design: RoomItem | null | undefined;
 }) {
   const running = last && (turn.status === "running" || turn.status === "queued");
   const failed = last && (turn.status === "error" || turn.status === "interrupted");
@@ -90,19 +95,28 @@ export const WorkTrace = observer(function WorkTrace({
         </button>
         {shown && steps.length > 0 && (
           <ol className="steps">
-            {steps.map((item) => {
-              const state = toolState(item, turn.status);
+            {steps.map((item, index) => {
+              const raw = toolState(item, turn.status);
               const presented = presentTool(item, activity.toolDetails.get(itemKey(item)) ?? null);
+              // A failed call the agent then made again and got through is shown as retried, not as a failure.
+              const retried =
+                raw === "failed" &&
+                steps.slice(index + 1).some((later) => later.title === item.title && toolState(later, turn.status) === "done");
+              const state = retried ? "retried" : raw;
+              const label = stepLabel(item, presented, design, raw === "running");
               const duration = toolDuration(item);
               return (
                 <li key={item.itemId} className={`step ${state}`}>
                   <span className="node" aria-hidden="true" />
                   <span className="what">
-                    <span className="verb">{presented.verb}</span>
-                    {presented.subject && (presented.code ? <code>{presented.subject}</code> : <code>{presented.subject}</code>)}
-                    {state === "failed" && item.text && <p className="step-said">{item.text.slice(0, 240)}</p>}
+                    <span className="verb">
+                      {label.verb}
+                      {retried && <span className="muted"> · retried</span>}
+                      {raw === "failed" && !retried && <span className="failed-word"> · failed</span>}
+                    </span>
+                    {label.subject && <code title={label.subject}>{label.subject}</code>}
                   </span>
-                  <time>{duration !== null ? took(duration) : state === "running" ? clock(now - Date.parse(item.createdAt)) : ""}</time>
+                  <time>{duration !== null ? took(duration) : raw === "running" ? clock(now - Date.parse(item.createdAt)) : ""}</time>
                 </li>
               );
             })}

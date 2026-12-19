@@ -192,6 +192,8 @@ textarea.input { height: auto; padding: 10px var(--s-3); resize: vertical; min-h
 .step.done .node { background: var(--ok); }
 .step.running .node { border-color: var(--cobalt); background: var(--cobalt); box-shadow: 0 0 0 3px var(--cobalt-soft); }
 .step.failed .node, .step.declined .node { border-color: var(--bad); background: var(--bad); }
+.step.retried .node { border-color: var(--warn); background: var(--panel); }
+.failed-word { color: var(--bad); font-weight: 500; }
 .step .what { min-width: 0; }
 .step .verb { font-weight: 500; }
 .step.running .verb { color: var(--cobalt); }

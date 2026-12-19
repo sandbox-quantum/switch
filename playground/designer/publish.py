@@ -2,11 +2,14 @@
 """Publish a design: zip a folder holding a built page and upload it to the
 design store as the item's next version.
 
-    python3 publish.py --url <url> --pass <pass> <folder>
+    python3 publish.py --url <url> <folder>
 
-`url` and `pass` are what Switch's `get_item_pass` answers for the room's
-design item with access "write". The folder must have an index.html at its
-top. Standard library only.
+`url` is what Switch's `get_item_pass` answers for the room's design item
+with access "write"; the pass itself is read from `<folder>/.publish-pass`,
+written there with a file-writing tool, so it never appears in a command
+everyone in the room can see. The pass file is never uploaded and is deleted
+once read. The folder must have an index.html at its top. Standard library
+only.
 """
 
 import argparse
@@ -19,7 +22,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-SKIPPED = {".git", "node_modules", ".DS_Store", "__pycache__"}
+SKIPPED = {"node_modules", "__pycache__"}
+PASS_FILE = ".publish-pass"
 
 
 def item_ref(token: str) -> str:
@@ -41,7 +45,12 @@ def zipped(folder: Path) -> bytes:
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(folder.rglob("*")):
             relative = path.relative_to(folder)
-            if any(part in SKIPPED for part in relative.parts) or path.is_symlink():
+            hidden = any(part.startswith(".") for part in relative.parts)
+            if (
+                hidden
+                or any(part in SKIPPED for part in relative.parts)
+                or path.is_symlink()
+            ):
                 continue
             if path.is_file():
                 archive.write(path, relative.as_posix())
@@ -53,18 +62,23 @@ def main() -> None:
         description="Publish a design to the design store."
     )
     parser.add_argument("--url", required=True, help="the url get_item_pass answered")
-    parser.add_argument(
-        "--pass", dest="token", required=True, help="a write pass from get_item_pass"
-    )
     parser.add_argument("folder", type=Path, help="the folder with the built page")
     args = parser.parse_args()
+    pass_file = args.folder / PASS_FILE
+    if not pass_file.is_file():
+        sys.exit(
+            f'No pass: write the pass from get_item_pass (access "write") to {pass_file} '
+            "with your file-writing tool, then run this again."
+        )
+    token = pass_file.read_text().strip()
+    pass_file.unlink()
     body = zipped(args.folder)
     request = urllib.request.Request(
-        f"{args.url.rstrip('/')}/items/{item_ref(args.token)}/versions",
+        f"{args.url.rstrip('/')}/items/{item_ref(token)}/versions",
         data=body,
         method="POST",
         headers={
-            "Authorization": f"Bearer {args.token}",
+            "Authorization": f"Bearer {token}",
             "Content-Type": "application/zip",
         },
     )

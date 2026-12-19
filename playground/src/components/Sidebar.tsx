@@ -7,6 +7,16 @@ import { Avatar, colourOf } from "../ui/avatar";
 import { Logo, Moon, More, Plus, Sun } from "../ui/icons";
 import { NewDesignDialog } from "./NewDesignDialog";
 
+/** A message preview as plain text: the formatting marks a message carries, dropped. */
+function plain(text: string): string {
+  return text
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__|\*|_|~~|`)/g, "")
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function ago(iso: string): string {
   const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
   if (minutes < 1) return "just now";
@@ -26,7 +36,7 @@ function Thumb({ seed }: { seed: string }) {
   );
 }
 
-const Row = observer(function Row({ chat, current }: { chat: ChatSummary; current: boolean }) {
+const Row = observer(function Row({ chat, current, namesake }: { chat: ChatSummary; current: boolean; namesake: boolean }) {
   const { workspace } = usePlayground();
   const unread = current ? 0 : workspace.chats.unread(chat.roomId);
   const design = workspace.items.designs.get(chat.roomId);
@@ -43,8 +53,17 @@ const Row = observer(function Row({ chat, current }: { chat: ChatSummary; curren
     }
     seen.current = seq;
   }, [seq, current]);
-  const subtitle = last
-    ? `${last.senderName}: ${last.preview}`
+  const preview = last ? `${last.senderName}: ${plain(last.preview)}` : null;
+  // Two designs of one name are told apart by when each last moved, and its version.
+  const told = namesake
+    ? [design && design.revision > 0 ? `v${design.revision}` : null, ago(last?.sentAt ?? design?.updatedAt ?? new Date().toISOString())]
+        .filter(Boolean)
+        .join(" · ")
+    : null;
+  const subtitle = told
+    ? `${told}${preview ? ` · ${preview}` : ""}`
+    : preview
+      ? preview
     : design && design.revision > 0
       ? `Version ${design.revision}, saved ${ago(design.updatedAt)}`
       : "No messages yet";
@@ -106,7 +125,14 @@ export const Sidebar = observer(function Sidebar({ current }: { current: string 
                   None yet. Start one and it shows here.
                 </li>,
               ]
-            : list.map((chat) => <Row key={chat.roomId} chat={chat} current={chat.roomId === current} />)}
+            : list.map((chat) => (
+                <Row
+                  key={chat.roomId}
+                  chat={chat}
+                  current={chat.roomId === current}
+                  namesake={list.some((other) => other.roomId !== chat.roomId && other.name.trim().toLowerCase() === chat.name.trim().toLowerCase())}
+                />
+              ))}
       </ul>
       <div className="me">
         <Avatar name={session.user.name} seed={session.user.id} agent={false} />

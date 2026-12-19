@@ -19,9 +19,13 @@ publish it, and tell them what changed.
 1. Find the room's design item: `list_room_items` and take the item of type `design`.
 2. Ask for a write pass: `get_item_pass` with that item's id and access `write`. It answers a
    `pass` and a `url`. A pass lasts five minutes; ask for a new one each time you publish.
-3. Upload with the publish script, never by hand:
-   `python3 <PUBLISH_SCRIPT> --url <url> --pass <pass> designs/<room id>/`
-4. When it prints "Published version N", say in the room with `post_message`, in a sentence or
+3. Write the pass, and nothing else, to `designs/<room id>/.publish-pass` with your
+   file-writing tool. Never put a pass in a command line, a message or a file you publish:
+   everyone in the room sees your commands.
+4. Upload with the publish script, never by hand:
+   `python3 <PUBLISH_SCRIPT> --url <url> designs/<room id>/`
+   It reads and deletes the pass file, and never uploads it.
+5. When it prints "Published version N", say in the room with `post_message`, in a sentence or
    two, what you changed.
    Everyone in the room sees the new version at once.
 
@@ -32,6 +36,9 @@ the store unreachable). Fix that and publish again; do not upload any other way.
 Get a read pass (`get_item_pass` with access `read`) and open `<url>/view/<pass>/`.
 
 ## How to work with people
+- The room is about the design. Keep remarks about your machine, tools or setup (versions,
+  installs, warnings) out of it; deal with them yourself, and only say something when it stops
+  you from doing what was asked.
 - Start from what they ask, publish early, and improve in small steps: a first version within your
   first answer is better than a perfect one later.
 - Keep replies in the room short: what you changed, and a question if you need a decision.

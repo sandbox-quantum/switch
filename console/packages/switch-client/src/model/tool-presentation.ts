@@ -173,7 +173,10 @@ function nonEmpty(text: string | null | undefined): string | null {
 /** The title's tool name and subject, for a row with no details (`Edit /a.ts`, `Read`). */
 function fromTitle(title: string): { name: string; subject: string | null } {
   const match = /^([A-Za-z]+) (\S.*)$/.exec(title);
-  if (match && (EDIT.has(match[1]!) || READ.has(match[1]!)))
+  if (
+    match &&
+    (EDIT.has(match[1]!) || READ.has(match[1]!) || SHELL.has(match[1]!) || SEARCH.has(match[1]!))
+  )
     return { name: match[1]!, subject: match[2]! };
   return { name: title, subject: null };
 }
@@ -258,7 +261,7 @@ export function presentTool(
 
   switch (kind) {
     case 'shell': {
-      const command = field(input, 'command') ?? item.title;
+      const command = field(input, 'command') ?? titled.subject ?? item.title;
       return {
         ...base,
         ...labelled(VERBS.shell, command, true),
@@ -296,7 +299,7 @@ export function presentTool(
       };
     }
     case 'search': {
-      const query = field(input, 'pattern', 'query', 'path');
+      const query = field(input, 'pattern', 'query', 'path') ?? titled.subject;
       const scope = field(input, 'path', 'glob', 'include');
       return {
         ...base,

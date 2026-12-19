@@ -180,6 +180,7 @@ export const Feed = observer(function Feed({
               last={last}
               agentName={agentName(activity.agentId)}
               requests={last ? (placement.blockRequests.get(`${activity.agentId}:${turn.turnId}`) ?? []) : []}
+              design={design}
               posted={messages.some(
                 (each) => each.sender.agentId === activity.agentId && Date.parse(each.sentAt) >= Date.parse(turn.startedAt),
               )}

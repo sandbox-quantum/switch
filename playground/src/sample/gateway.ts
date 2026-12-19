@@ -115,15 +115,15 @@ const ACTIVITY = {
       item(DESIGNER.id, "t1", "i2", "tool-activity", "completed", "Write designs/roastery/index.html", -36, -15, "m2"),
       item(DESIGNER.id, "t1", "i3", "tool-activity", "completed", "Write designs/roastery/styles.css", -14, -6, "m2"),
       item(DESIGNER.id, "t1", "i4", "tool-activity", "completed", "mcp__switch__get_item_pass", -5, -4, "m2"),
-      item(DESIGNER.id, "t1", "i5", "tool-activity", "completed", "Bash python3 publish.py --url … designs/roastery/", -4, 2, "m2"),
+      item(DESIGNER.id, "t1", "i5", "tool-activity", "completed", "Bash python3 /Users/sam/switch/playground/designer/publish.py --url http://localhost:8300 /Users/sam/agents/designer/designs/r-roastery/", -4, 2, "m2"),
     ].map((row) => shifted(row, 26.6)),
     // The turn running now, answering message 7.
     item(DESIGNER.id, "t2", "turn", "turn", "running", "", -40, 0, "m7"),
-    item(DESIGNER.id, "t2", "j1", "tool-activity", "completed", "Read designs/roastery/index.html", -38, -36, "m7"),
+    item(DESIGNER.id, "t2", "j1", "tool-activity", "completed", "Read /Users/sam/agents/designer/designs/r-roastery/index.html", -38, -36, "m7"),
     item(DESIGNER.id, "t2", "j2", "tool-activity", "completed", "Edit designs/roastery/index.html", -35, -26, "m7"),
     item(DESIGNER.id, "t2", "j3", "tool-activity", "completed", "Grep \"@media\" designs/roastery", -25, -23, "m7"),
     item(DESIGNER.id, "t2", "j4", "tool-activity", "failed", "Bash npx playwright screenshot --viewport-size=390,844 index.html", -22, -18, "m7", "Executable doesn't exist: run npx playwright install"),
-    item(DESIGNER.id, "t2", "j5", "tool-activity", "in-progress", "Edit designs/roastery/styles.css", -7, -7, "m7"),
+    item(DESIGNER.id, "t2", "j5", "tool-activity", "in-progress", "Write /Users/sam/agents/designer/designs/r-roastery/styles.css", -7, -7, "m7"),
   ],
   approvals: [
     {
