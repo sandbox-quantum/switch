@@ -442,15 +442,19 @@ Usage: {{ include "switch.origin" (dict "name" "playground.publicUrl" "url" $url
 {{- end }}
 
 {{/*
-The design playground's public origin: playground.publicUrl, else
-switchCore.frontendBaseUrl (the dashboard's host, which the gateway image
-serving the playground answers on), else switchCore.gatewayPublicUrl, else
-https://<ingress.host>. Empty when none is set.
+The design playground's public origin: playground.publicUrl, else the
+dashboard's, by the dashboard's own rule: switchCore.gatewayPublicUrl when
+switch-core serves the dashboard (and so the playground) and
+switchCore.frontendBaseUrl is empty; else switchCore.frontendBaseUrl (the
+gateway image serving both answers there); else switchCore.gatewayPublicUrl,
+else https://<ingress.host>. Empty when none is set.
 */}}
 {{- define "switch.playgroundOrigin" -}}
 {{- $core := .Values.switchCore -}}
 {{- if .Values.playground.publicUrl -}}
 {{- include "switch.origin" (dict "name" "playground.publicUrl" "url" .Values.playground.publicUrl "origin" true) -}}
+{{- else if and $core.serveDashboard (not $core.frontendBaseUrl) $core.gatewayPublicUrl -}}
+{{- include "switch.origin" (dict "name" "switchCore.gatewayPublicUrl" "url" $core.gatewayPublicUrl) -}}
 {{- else if $core.frontendBaseUrl -}}
 {{- include "switch.origin" (dict "name" "switchCore.frontendBaseUrl" "url" $core.frontendBaseUrl) -}}
 {{- else if $core.gatewayPublicUrl -}}
@@ -1378,6 +1382,19 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 {{- /* The image points it at its dashboard build; empty serves none. */}}
 - name: GATEWAY_UI_DIR
   value: ""
+{{- else if .Values.playground.enabled }}
+{{- /* Where switch-core serves the dashboard, people's sign-in cookie lives on
+its address, so it serves the playground beside it (gateway/app_ui.py). */}}
+- name: GATEWAY_APP_UI_DIR
+  value: /app/playground-ui
+- name: GATEWAY_APP_UI_PATH
+  value: /playground/
+- name: GATEWAY_APP_UI_FRAME_SRC
+  value: {{ list (include "switch.playgroundFrameSrc" .) | toJson | quote }}
+{{- if .Values.playground.designerAgent }}
+- name: GATEWAY_APP_UI_CONFIG
+  value: {{ dict "designerAgent" .Values.playground.designerAgent | toJson | quote }}
+{{- end }}
 {{- end }}
 {{- if or .Values.switchCore.slackApp.enabled .Values.switchCore.discordApp.enabled .Values.switchCore.teamsApp.enabled .Values.switchCore.telegramApp.enabled }}
 - name: MESSAGING_PUBLIC_URL

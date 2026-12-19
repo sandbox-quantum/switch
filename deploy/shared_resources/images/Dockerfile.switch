@@ -23,6 +23,17 @@ COPY console/apps/switch-console-desktop/src/shared/core/switch-servers/dashboar
 COPY console/packages/agent-providers/src/providers/support.json /src/console/packages/agent-providers/src/providers/
 RUN npm run build
 
+# The design playground, which switch-core serves at /playground/ beside the
+# dashboard where the chart turns it on (GATEWAY_APP_UI_DIR), as the gateway
+# image does for deployments whose dashboard nginx serves. Only its sources are
+# copied, so no local .env is baked in.
+WORKDIR /src/playground
+COPY playground/package.json playground/package-lock.json ./
+RUN npm ci
+COPY playground/index.html playground/tsconfig.json playground/vite.config.ts ./
+COPY playground/src/ src/
+RUN PLAYGROUND_BASE=/playground/ npm run build
+
 FROM python:3.12.16-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
 
 # Pin uv and install exactly what uv.lock resolves, so the image matches what
@@ -74,6 +85,7 @@ COPY core/README.md ./
 RUN uv sync --frozen --no-dev
 
 COPY --from=gateway-ui /src/gateway/dist /app/gateway-ui
+COPY --from=gateway-ui /src/playground/dist /app/playground-ui
 ENV GATEWAY_UI_DIR=/app/gateway-ui
 
 # The server runs as a user of its own, not root. It writes nothing in the

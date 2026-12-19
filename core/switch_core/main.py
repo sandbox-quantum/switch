@@ -238,6 +238,7 @@ from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
 from switch_core.feature_flags import CUSTOM_CONNECTORS
 from switch_core.gateway.app import create_gateway_app
+from switch_core.gateway.app_ui import AppUi, AppUiMiddleware
 from switch_core.gateway.auth import hash_password
 from switch_core.gateway.cloud_controllers import revoke_machine_controller
 from switch_core.gateway.hosted_sweep import start_hosted_sweep
@@ -1416,6 +1417,16 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             else None
         ),
     )
+    if config.gateway_app_ui_dir is not None and config.gateway_app_ui_path is not None:
+        agent_bridge_app.add_middleware(
+            AppUiMiddleware,
+            ui=AppUi.load(
+                directory=config.gateway_app_ui_dir,
+                prefix=config.gateway_app_ui_path,
+                frame_src=tuple(config.gateway_app_ui_frame_src),
+                config=config.gateway_app_ui_config,
+            ),
+        )
     agent_admin.bind(protocol)
     protocol.agent_requests = agent_requests
     # Changes an agent asked for that nobody answered in time are announced

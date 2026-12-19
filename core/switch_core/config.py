@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from cryptography import x509
@@ -1120,6 +1120,43 @@ class SwitchConfig(BaseSettings):
             return None
         return value
 
+    # A client app's built web pages, served under GATEWAY_APP_UI_PATH
+    # (`/name/`) on this server's origin beside the dashboard, so an app people
+    # sign in to with the dashboard's cookie can be reached where that cookie
+    # lives (`gateway/app_ui.py`). GATEWAY_APP_UI_FRAME_SRC lists the origins
+    # its pages may frame; GATEWAY_APP_UI_CONFIG is the JSON object it reads
+    # as `config.json` at run time. Unset: no app is served.
+    gateway_app_ui_dir: Path | None = None
+    gateway_app_ui_path: str | None = None
+    gateway_app_ui_frame_src: list[str] = []
+    gateway_app_ui_config: dict[str, Any] | None = None
+
+    @field_validator("gateway_app_ui_dir", "gateway_app_ui_path", mode="before")
+    @classmethod
+    def _blank_app_ui_is_unset(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("gateway_app_ui_path")
+    @classmethod
+    def _app_ui_path_is_one_segment(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(r"/[a-z0-9][a-z0-9-]{0,39}/", value):
+            raise ValueError(
+                "GATEWAY_APP_UI_PATH is a single path segment between slashes, such as /playground/"
+            )
+        return value
+
+    @field_validator("gateway_app_ui_frame_src")
+    @classmethod
+    def _frame_src_are_origins(cls, value: list[str]) -> list[str]:
+        for origin in value:
+            if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]+)?", origin):
+                raise ValueError(
+                    f"GATEWAY_APP_UI_FRAME_SRC holds origins only, such as https://host; got {origin!r}"
+                )
+        return value
+
     # Credentials of the distributed Slack app *we* registered — the one a
     # customer installs by clicking a button, as opposed to the app an operator
     # registers themselves and pastes tokens for. See
@@ -1297,6 +1334,14 @@ class SwitchConfig(BaseSettings):
             max_extra_files=self.skill_max_extra_files,
             max_skills_per_agent=self.skill_max_per_agent,
         )
+
+    @model_validator(mode="after")
+    def _app_ui_dir_and_path_together(self) -> "SwitchConfig":
+        if (self.gateway_app_ui_dir is None) != (self.gateway_app_ui_path is None):
+            raise ValueError(
+                "GATEWAY_APP_UI_DIR and GATEWAY_APP_UI_PATH are set together, or neither"
+            )
+        return self
 
     @model_validator(mode="after")
     def _validate_skill_limits(self) -> "SwitchConfig":
