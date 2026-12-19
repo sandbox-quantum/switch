@@ -447,12 +447,18 @@ dashboard's, by the dashboard's own rule: switchCore.gatewayPublicUrl when
 switch-core serves the dashboard (and so the playground) and
 switchCore.frontendBaseUrl is empty; else switchCore.frontendBaseUrl (the
 gateway image serving both answers there); else switchCore.gatewayPublicUrl,
-else https://<ingress.host>. Empty when none is set.
+else https://<ingress.host>. Standalone (playground.standalone.enabled),
+playground.publicUrl else https://<playground.standalone.ingress.host>.
+Empty when none is set.
 */}}
 {{- define "switch.playgroundOrigin" -}}
 {{- $core := .Values.switchCore -}}
 {{- if .Values.playground.publicUrl -}}
 {{- include "switch.origin" (dict "name" "playground.publicUrl" "url" .Values.playground.publicUrl "origin" true) -}}
+{{- else if .Values.playground.standalone.enabled -}}
+{{- if .Values.playground.standalone.ingress.host -}}
+{{- printf "https://%s" .Values.playground.standalone.ingress.host -}}
+{{- end -}}
 {{- else if and $core.serveDashboard (not $core.frontendBaseUrl) $core.gatewayPublicUrl -}}
 {{- include "switch.origin" (dict "name" "switchCore.gatewayPublicUrl" "url" $core.gatewayPublicUrl) -}}
 {{- else if $core.frontendBaseUrl -}}
@@ -484,9 +490,25 @@ store's. playground.designStoreUrl, else the store's public origin.
 Refuse a playground nothing serves.
 */}}
 {{- define "switch.validatePlayground" -}}
-{{- if and .Values.playground.enabled (not .Values.gateway.enabled) -}}
-{{- fail "playground.enabled needs gateway.enabled: the playground is served by the gateway's nginx." -}}
+{{- if and .Values.playground.enabled (not .Values.gateway.enabled) (not .Values.playground.standalone.enabled) -}}
+{{- fail "playground.enabled needs gateway.enabled: the playground is served by the gateway's nginx (or set playground.standalone.enabled to serve it on its own address)." -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+Whether the playground is served on its own address (playground.standalone),
+not the dashboard's.
+*/}}
+{{- define "switch.playgroundStandalone" -}}
+{{- if and .Values.playground.enabled .Values.playground.standalone.enabled -}}true{{- end -}}
+{{- end }}
+
+{{- define "switch.playgroundHost" -}}
+{{- include "switch.fullname" . }}-playground
+{{- end }}
+
+{{- define "switch.playgroundSelectorLabels" -}}
+{{- include "switch.selectorLabels" (dict "Release" .Release "component" "playground") }}
 {{- end }}
 
 {{/*
@@ -1388,7 +1410,7 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 {{- /* The image points it at its dashboard build; empty serves none. */}}
 - name: GATEWAY_UI_DIR
   value: ""
-{{- else if .Values.playground.enabled }}
+{{- else if and .Values.playground.enabled (not .Values.playground.standalone.enabled) }}
 {{- /* Where switch-core serves the dashboard, people's sign-in cookie lives on
 its address, so it serves the playground beside it (gateway/app_ui.py). */}}
 - name: GATEWAY_APP_UI_DIR

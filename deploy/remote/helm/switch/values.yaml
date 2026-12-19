@@ -1194,7 +1194,8 @@ gateway:
 # nginx serves it at /playground/ on the gateway's host and the playground
 # calls Switch at /gateway on that same host. Off, the gateway renders exactly
 # as before and serves none of it: /playground/ is then just another dashboard
-# path. Needs gateway.enabled.
+# path. Needs gateway.enabled, unless standalone.enabled serves it on an
+# address of its own.
 #
 # The pages it shows are served by the design store (designStore below, or
 # one run elsewhere) on an origin of their own, which the playground frames:
@@ -1215,8 +1216,45 @@ playground:
   # (serveDashboard) and switchCore.frontendBaseUrl is empty, else
   # switchCore.frontendBaseUrl, else switchCore.gatewayPublicUrl, else
   # https://<ingress.host>. With switchCore.serveDashboard on, switch-core
-  # serves the playground at /playground/ too, as the gateway does.
+  # serves the playground at /playground/ too, as the gateway does. With
+  # standalone.enabled: the standalone service's own origin, else
+  # https://<standalone.ingress.host>.
   publicUrl: ""
+  # The playground on an address of its own instead of the dashboard's: its
+  # own Deployment and Service (and optional Ingress) serve it at /playground/
+  # (/ redirects there) and forward /gateway to switch-core, streams and
+  # WebSockets included, so its calls stay on its own address and single
+  # sign-on hands back to it with a code it trades for a session cookie there.
+  # The app's address, the store's allowed framer and the frame rule follow
+  # playground.publicUrl, and the gateway and switch-core stop serving
+  # /playground/.
+  #
+  # Packaging shortcut: there is no image of its own. It runs the gateway
+  # image, which carries nginx and the playground's build (built for
+  # /playground/, hence the path), with a config of its own; it moves to an
+  # image of its own without any change here but the image.
+  standalone:
+    enabled: false
+    replicaCount: 1
+    port: 3000
+    resources:
+      requests:
+        memory: "32Mi"
+        cpu: "10m"
+      limits:
+        memory: "128Mi"
+        cpu: "200m"
+    nodeSelector: {}
+    tolerations: []
+    # An Ingress for its own host, apart from the main one.
+    ingress:
+      enabled: false
+      className: ""
+      host: ""
+      annotations: {}
+      tls:
+        enabled: false
+        secretName: ""
 
 # ── Retained homeserver disk ──────────────────────────────────────────────────
 # Switch no longer runs a homeserver, but its volume still holds every media

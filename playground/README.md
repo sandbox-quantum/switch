@@ -83,8 +83,13 @@ exercised, with a designer mid-work and a request waiting for an answer.
 
 ## How it reaches Switch
 
-The dev server proxies `/gateway` to Switch (`PLAYGROUND_SWITCH_URL`, default
-`http://127.0.0.1:8000`), so the page and Switch share an origin and the
-browser's Switch sign-in cookie works, as for the dashboard. Serving the
-playground from another address needs sign-in for outside apps, which Switch
-does not have yet.
+Every call is relative (`/gateway/...`), so whatever serves the playground
+forwards `/gateway` to Switch: the dev server (`PLAYGROUND_SWITCH_URL`,
+default `http://127.0.0.1:8000`), the gateway's nginx at `/playground/`, or,
+on an address of its own, the chart's standalone service
+(`playground.standalone`). The sign-in cookie is then set on the
+playground's own address. Password sign-in posts through that forwarder;
+single sign-on goes to Switch with the playground's page as where to come
+back, a state and a PKCE challenge, comes back with a one-time code, and the
+page trades it with its verifier for the session. Switch hands back only to
+a page under the playground app's addresses (its `urls`).

@@ -561,6 +561,19 @@ designStore:
   the gateway's host, under the dashboard's security headers but for
   `frame-src`, which allows the design store's origin and nothing else. Off,
   the gateway's config names none of it. It needs `gateway.enabled`.
+- **On its own address** (`playground.standalone.enabled`). A Deployment
+  and Service of its own (`<release>-playground`, port
+  `playground.standalone.port`, default 3000) serve the playground at
+  `/playground/` (`/` redirects there) and forward `/gateway` to switch-core,
+  unbuffered and with WebSocket upgrades, so its calls and its session cookie
+  stay on its address; `playground.standalone.ingress` gives it a host.
+  `playground.publicUrl` (default `https://<standalone.ingress.host>`) is then
+  that address, which the app's address, the store's allowed framer and the
+  frame rule follow, and the gateway and switch-core stop serving
+  `/playground/`. Single sign-on hands back to its page with a one-time code
+  it trades there for the cookie. Packaging shortcut: it runs the gateway
+  image (nginx and the playground's build) with a config of its own; there
+  is no image of its own yet. It needs no `gateway.enabled`.
 - **The playground app.** switch-core is given the playground's app record in
   `SWITCH_APPS` (`files/playground-app.json`, a copy of
   `playground/app.json`, with its address set to `<public origin>/playground/`

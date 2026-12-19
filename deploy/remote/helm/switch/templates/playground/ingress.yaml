@@ -1,0 +1,38 @@
+{{- if and (include "switch.playgroundStandalone" .) .Values.playground.standalone.ingress.enabled }}
+{{- $ing := .Values.playground.standalone.ingress }}
+# The standalone playground's own host (playground.standalone.ingress), apart
+# from the main Ingress.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "switch.playgroundHost" . }}
+  labels:
+    {{- include "switch.labels" . | nindent 4 }}
+    {{- include "switch.playgroundSelectorLabels" . | nindent 4 }}
+  {{- $ann := merge (deepCopy ($ing.annotations | default dict)) (dict "nginx.ingress.kubernetes.io/proxy-buffering" "off" "nginx.ingress.kubernetes.io/proxy-read-timeout" "3600") }}
+  annotations:
+    {{- toYaml $ann | nindent 4 }}
+spec:
+  {{- if $ing.className }}
+  ingressClassName: {{ $ing.className }}
+  {{- end }}
+  {{- if $ing.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ required "playground.standalone.ingress.host is required with playground.standalone.ingress.tls.enabled" $ing.host | quote }}
+      {{- if $ing.tls.secretName }}
+      secretName: {{ $ing.tls.secretName }}
+      {{- end }}
+  {{- end }}
+  rules:
+    - {{ if $ing.host }}host: {{ $ing.host | quote }}
+      {{ end }}http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "switch.playgroundHost" . }}
+                port:
+                  number: {{ .Values.playground.standalone.port }}
+{{- end }}

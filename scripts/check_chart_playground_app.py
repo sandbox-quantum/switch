@@ -6,7 +6,10 @@ holding the playground's app record: `files/playground-app.json` (a copy of
 `playground/app.json`, since the chart cannot read files outside itself, so
 this holds the two equal), its address set to the playground's public origin
 plus `/playground/`, and `settings.designerAgent` to `playground.designerAgent`.
-Without a designer agent the render is refused. Off, no app is declared.
+Without a designer agent the render is refused. Standalone
+(`playground.standalone.enabled`), it is served by a Deployment of its own on
+its own address, which the app's address and the store's framer follow, and
+the gateway and switch-core serve no /playground/. Off, no app is declared.
 
 Needs `helm` on PATH and PyYAML. Run from the repo root:
 
@@ -83,6 +86,65 @@ def check_no_designer_is_refused() -> None:
     )
 
 
+STANDALONE = [
+    *PLAYGROUND[:2],
+    "playground.standalone.enabled=true",
+    "playground.standalone.ingress.enabled=true",
+    "playground.standalone.ingress.host=play.example.com",
+    *PLAYGROUND[3:],
+    "switchCore.serveDashboard=true",
+]
+
+
+def documents(settings: list[str]) -> list[dict[str, Any]]:
+    result = render(settings)
+    if result.returncode != 0:
+        raise AssertionError(f"render failed: {result.stderr.strip()}")
+    return [d for d in yaml.safe_load_all(result.stdout) if isinstance(d, dict)]
+
+
+def named(docs: list[dict[str, Any]], kind: str, name: str) -> dict[str, Any] | None:
+    for document in docs:
+        if document.get("kind") == kind and document["metadata"]["name"] == name:
+            return document
+    return None
+
+
+def check_standalone_serves_it_on_its_own_address() -> None:
+    docs = documents(STANDALONE)
+    apps = json.loads(serving_env(STANDALONE)["SWITCH_APPS"])
+    assert apps[0]["urls"] == ["https://play.example.com/playground/"], apps[0]["urls"]
+    assert "GATEWAY_APP_UI_DIR" not in serving_env(STANDALONE)
+
+    gateway_conf = named(docs, "ConfigMap", "rel-gateway-nginx")
+    assert gateway_conf is not None
+    assert "/playground/" not in gateway_conf["data"]["default.conf"]
+
+    conf = named(docs, "ConfigMap", "rel-playground-nginx")
+    assert conf is not None
+    nginx = conf["data"]["default.conf"]
+    assert "location /gateway {" in nginx and "proxy_buffering off;" in nginx
+    assert "proxy_set_header Upgrade $http_upgrade;" in nginx
+    assert "frame-src https://designs.example.com;" in nginx
+
+    deployment = named(docs, "Deployment", "rel-playground")
+    assert deployment is not None
+    [container] = deployment["spec"]["template"]["spec"]["containers"]
+    assert container["image"].split("/")[-1].startswith("gateway"), container["image"]
+    assert named(docs, "Service", "rel-playground") is not None
+    ingress = named(docs, "Ingress", "rel-playground")
+    assert ingress is not None
+    assert ingress["spec"]["rules"][0]["host"] == "play.example.com"
+
+    store = named(docs, "Deployment", "rel-design-store")
+    assert store is not None
+    env = {
+        e["name"]: e.get("value")
+        for e in store["spec"]["template"]["spec"]["containers"][0]["env"]
+    }
+    assert env["DESIGN_STORE_FRAME_ANCESTORS"] == "https://play.example.com", env
+
+
 def check_off_declares_no_app() -> None:
     assert "SWITCH_APPS" not in serving_env([])
 
@@ -92,6 +154,7 @@ def main() -> int:
         check_the_copy_matches_the_manifest,
         check_the_app_is_declared,
         check_no_designer_is_refused,
+        check_standalone_serves_it_on_its_own_address,
         check_off_declares_no_app,
     ]
     failed = 0
