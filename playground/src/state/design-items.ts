@@ -117,29 +117,7 @@ export class DesignItems {
     if (this.designs.get(roomId)?.itemId === itemId) this.designs.set(roomId, null);
   }
 
-  /**
-   * Makes a new design room what the playground needs: every message that
-   * names nobody goes to the designer (another agent still answers when
-   * named), and the design is attached. Each failure is kept for the room to
-   * show, since the room itself exists.
-   */
-  async setUp(roomId: string, title: string, designerId: string | null): Promise<void> {
-    await Promise.all([this.routeToDesigner(roomId, designerId), this.attach(roomId, title)]);
-  }
-
-  async routeToDesigner(roomId: string, designerId: string | null): Promise<void> {
-    try {
-      await this.setDefaultAgent(roomId, designerId);
-    } catch (error) {
-      runInAction(() =>
-        this.routingErrors.set(
-          roomId,
-          `Messages that name nobody may not reach the designer: Switch refused to send them all to it (${describe(error)}).`,
-        ),
-      );
-    }
-  }
-
+  /** Attaches a design to a room made before designs came with their room. */
   async attach(roomId: string, title: string): Promise<void> {
     try {
       const item = await designs.createItem(roomId, { plugin: DESIGN_PLUGIN, type: DESIGN_ITEM_TYPE, title });

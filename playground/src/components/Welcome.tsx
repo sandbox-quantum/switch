@@ -30,7 +30,7 @@ export const Welcome = observer(function Welcome() {
       await startDesign(workspace, {
         name: example.name,
         brief: example.brief,
-        designer: await defaultDesigner(),
+        designer: await defaultDesigner(workspace),
         otherAgents: [],
         people: [],
         routeToDesigner: true,

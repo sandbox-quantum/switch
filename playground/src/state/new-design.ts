@@ -1,8 +1,8 @@
 import type { DirectoryAgent } from "@switch-console/switch-client/contracts/agents";
 import { withPersonInRoom } from "@switch-console/switch-client/model/addressing";
-import { config } from "../config";
+import { APP_SLUG, NEW_DESIGN_ACTION } from "../config";
 import { navigate } from "../route";
-import { agents, describe, designs } from "../switch";
+import { agents, apps } from "../switch";
 import { SERVER, type Workspace } from "./workspace";
 
 export type DesignPlan = {
@@ -12,7 +12,7 @@ export type DesignPlan = {
   designer: DirectoryAgent;
   /** Other agents in the room, answering when mentioned. */
   otherAgents: DirectoryAgent[];
-  /** Other people in the room. */
+  /** Other people in the room, by user id. */
   people: string[];
   /** Whether a message that names nobody goes to the designer; otherwise only to agents mentioned. */
   routeToDesigner: boolean;
@@ -21,7 +21,8 @@ export type DesignPlan = {
 /**
  * Lets people in on the room's agents the person owns, in this room only, as
  * the owner could in each agent's settings; another person's agent is left
- * as its owner set it.
+ * as its owner set it. For people invited to a design once it exists; a new
+ * design's own people are let in by the action that makes it.
  */
 export async function letPeopleIn(roomId: string, userIds: string[], roomAgents: DirectoryAgent[], me: string): Promise<void> {
   for (const agent of roomAgents) {
@@ -32,46 +33,34 @@ export async function letPeopleIn(roomId: string, userIds: string[], roomAgents:
   }
 }
 
-/** The configured designer, for starting a design with the defaults. */
-export async function defaultDesigner(): Promise<DirectoryAgent> {
-  return agents.agentNamed(config.designerAgent());
+/** The app's default designer, for starting a design with the defaults. */
+export async function defaultDesigner(workspace: Workspace): Promise<DirectoryAgent> {
+  const name = workspace.app.defaultDesigner;
+  if (name === null)
+    throw new Error(workspace.app.error ?? "The playground app names no default designer; pick one in New design.");
+  return agents.agentNamed(name);
 }
 
 /**
- * Starts a design: a design room with its agents and people, messages that
- * name nobody routed as chosen, the people let in on the agents the person
- * owns, the design attached, and, when given, the first request sent.
- * Refuses, making no room, when an agent may not be added.
+ * Starts a design with the playground's `new-design` action, in one call:
+ * Switch makes the room with its agents and people, routes messages that
+ * name nobody as chosen, attaches the design, lets the people in on the
+ * person's agents and sends the brief, or makes nothing at all.
  */
 export async function startDesign(workspace: Workspace, plan: DesignPlan): Promise<string> {
-  const chat = await designs.createChat({
-    agentIds: [plan.designer.id, ...plan.otherAgents.map((agent) => agent.id)],
-    memberUserIds: plan.people,
+  const { rooms } = await apps.runAction(APP_SLUG, NEW_DESIGN_ACTION, {
     name: plan.name,
-    requestId: crypto.randomUUID(),
-    greeting: null,
-    kind: "group",
+    designer: plan.designer.name,
+    other_agents: plan.otherAgents.map((agent) => agent.name),
+    people: plan.people,
+    route_to_designer: plan.routeToDesigner,
+    ...(plan.brief ? { brief: plan.brief } : {}),
   });
-  workspace.chats.add(SERVER, chat);
-  await Promise.all([
-    workspace.items.setUp(chat.roomId, plan.name, plan.routeToDesigner ? plan.designer.id : null),
-    letPeopleIn(chat.roomId, plan.people, [plan.designer, ...plan.otherAgents], workspace.identity.userId).catch((error: unknown) =>
-      workspace.items.noteSetupProblem(
-        chat.roomId,
-        `The people you added may not be able to ask your agents for changes: letting them in failed (${describe(error)}).`,
-      ),
-    ),
-  ]);
-  if (plan.brief)
-    workspace.chats.timelines.get(SERVER, chat.roomId).send({
-      body: plan.brief,
-      threadRootId: null,
-      mentionAgentIds: [],
-      mentionUserIds: [],
-      mentionSpans: [],
-      files: [],
-      requestId: null,
-    });
-  navigate({ page: "design", roomId: chat.roomId });
-  return chat.roomId;
+  const room = rooms[0];
+  if (room === undefined) throw new Error("Switch ran the action but made no room.");
+  workspace.chats.add(SERVER, room);
+  void workspace.items.load(room.roomId);
+  void workspace.items.loadRouting(room.roomId);
+  navigate({ page: "design", roomId: room.roomId });
+  return room.roomId;
 }

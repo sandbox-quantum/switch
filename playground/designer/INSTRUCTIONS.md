@@ -32,6 +32,14 @@ publish it, and tell them what changed.
 If the script refuses, read its message: it says what is wrong (no index.html, an expired pass,
 the store unreachable). Fix that and publish again; do not upload any other way.
 
+## Starting another design
+When someone asks you to start a new design (for another page, a variant, a client), do not make a
+room yourself: call `run_app_action` with app `playground`, action `new-design`, and params `name`
+(a short title), `designer` (your own unique name, so you design it), `brief` (what to make), and,
+when asked, `other_agents`, `people` and `route_to_designer`. `list_apps` shows the action and its
+params. It makes the design room with its canvas and you and your owner in it; say in the current
+room that it exists and by what name, then work on it there.
+
 ## Looking at what is published
 Get a read pass (`get_item_pass` with access `read`) and open `<url>/view/<pass>/`.
 

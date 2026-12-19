@@ -213,6 +213,35 @@ export async function sampleCall(path: string, request: ChatsRequest): Promise<R
   if (route === "/chats/agent-candidates")
     return json({ agentIds: path.includes("roomId=") ? ["a-copy"] : [DESIGNER.id, CRITIC.id, "a-copy"] });
   if (route.startsWith("/tenants/")) return json([ME, MAYA, { id: "u-sam", name: "Sam Ortiz", email: "sam@example.com" }].map((person) => ({ user_id: person.id, name: person.name, email: person.email })));
+  if (route === "/apps/playground")
+    return json({
+      slug: "playground",
+      name: "Design playground",
+      urls: [`${location.origin}/`],
+      roomKinds: ["design"],
+      plugins: ["design-store"],
+      settings: { designerAgent: "designer" },
+      declared: true,
+      actions: [
+        {
+          name: "new-design",
+          title: "New design",
+          agentsMayRun: true,
+          params: [
+            { name: "name", type: "string", required: true },
+            { name: "designer", type: "agent", required: true },
+            { name: "other_agents", type: "agents", required: false },
+            { name: "people", type: "people", required: false },
+            { name: "route_to_designer", type: "boolean", required: false, default: true },
+            { name: "brief", type: "string", required: false },
+          ],
+        },
+      ],
+    });
+  if (route === "/apps/playground/actions/new-design") {
+    const params = (request.body as { params: { name: string } }).params;
+    return json({ rooms: [summary(`r-${Date.now()}`, params.name, [DESIGNER], null)] });
+  }
   const routingRoute = /^\/rooms\/([^/]+)\/routing$/.exec(route);
   if (routingRoute) {
     if (method === "PUT") {

@@ -1,4 +1,5 @@
 import { AgentDirectory } from "@switch-console/switch-client/client/agent-directory";
+import { AppsClient } from "@switch-console/switch-client/client/apps-client";
 import {
   GatewayRequestError,
   browserFeed,
@@ -42,6 +43,7 @@ export function isUnauthorized(error: unknown): boolean {
 export const session = new SessionClient({ call, isUnauthorized });
 export const designs = new ChatsClient({ call, warn, roomKind: DESIGN_ROOM_KIND });
 export const agents = new AgentDirectory({ call, warn });
+export const apps = new AppsClient({ call });
 
 /** A failure as one sentence a person can act on. */
 export function describe(error: unknown): string {

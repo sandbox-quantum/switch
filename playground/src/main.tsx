@@ -9,18 +9,11 @@ import "./theme";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { loadRuntimeConfig } from "./config";
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("The page has no #root element.");
-loadRuntimeConfig().then(
-  () =>
-    createRoot(root).render(
-      <StrictMode>
-        <App />
-      </StrictMode>,
-    ),
-  (error: unknown) => {
-    root.textContent = error instanceof Error ? error.message : String(error);
-  },
+createRoot(root).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
 );

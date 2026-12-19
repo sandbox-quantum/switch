@@ -1,7 +1,7 @@
+import { observer } from "mobx-react-lite";
 import type { DirectoryAgent } from "@switch-console/switch-client/contracts/agents";
 import type { WorkspaceMember } from "@switch-console/switch-client/contracts/chats";
 import { type FormEvent, useEffect, useState } from "react";
-import { config } from "../config";
 import { usePlayground } from "../state/context";
 import { startDesign } from "../state/new-design";
 import { agents, describe, designs } from "../switch";
@@ -20,7 +20,7 @@ type Choices = {
  * by default), any other agents and people, and whether messages that name
  * nobody go to the designer.
  */
-export function NewDesignDialog({ onClose }: { onClose: () => void }) {
+export const NewDesignDialog = observer(function NewDesignDialog({ onClose }: { onClose: () => void }) {
   const { workspace, session } = usePlayground();
   const [name, setName] = useState("");
   const [brief, setBrief] = useState("");
@@ -45,12 +45,12 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
           allowed,
           people: members.filter((member) => member.userId !== session.user.id && !member.serviceAccount),
         });
-        const preferred = offered.find((agent) => agent.name === config.designerAgent()) ?? offered[0];
+        const preferred = offered.find((agent) => agent.name === workspace.app.defaultDesigner) ?? offered[0];
         setDesignerId(preferred?.id ?? null);
       },
       (failure: unknown) => setError(`Could not read who can take part: ${describe(failure)}`),
     );
-  }, [session]);
+  }, [session, workspace]);
 
   const toggle = (set: Set<string>, id: string) => {
     const next = new Set(set);
@@ -128,7 +128,7 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
                           <Avatar name={label(agent)} seed={agent.id} agent iconUrl={agent.iconUrl} size="sm" />
                           <span>
                             {label(agent)} <small>@{agent.name}</small>
-                            {agent.name === config.designerAgent() && <span className="tag">default</span>}
+                            {agent.name === workspace.app.defaultDesigner && <span className="tag">default</span>}
                           </span>
                         </label>
                       </li>
@@ -196,6 +196,7 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
             </div>
           </>
         )}
+        {workspace.app.error && <div className="inline-error">{workspace.app.error}</div>}
         {error && <div className="inline-error">{error}</div>}
         <footer style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <button type="button" className="btn ghost" onClick={onClose}>
@@ -208,4 +209,4 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
       </form>
     </Dialog>
   );
-}
+});
