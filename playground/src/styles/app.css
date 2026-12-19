@@ -87,7 +87,7 @@ textarea.input { height: auto; padding: 10px var(--s-3); resize: vertical; min-h
 .side h2 { margin: 6px 6px 0; font: 500 var(--t-s)/1 var(--ui); color: var(--ink-3); }
 .designs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; overflow: auto; min-height: 0; flex: 1; }
 .design {
-  display: grid; grid-template-columns: 40px 1fr auto; gap: 10px; align-items: center;
+  display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 10px; align-items: center;
   width: 100%; padding: 7px 8px; border-radius: var(--r-m); text-align: left; color: inherit; text-decoration: none;
   transition: background 0.12s;
 }
@@ -95,6 +95,8 @@ textarea.input { height: auto; padding: 10px var(--s-3); resize: vertical; min-h
 .design[aria-current="page"] { background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
 .thumb { width: 40px; height: 30px; border-radius: 5px; border: 1px solid var(--line); overflow: hidden; background: var(--panel); display: grid; grid-template-rows: 9px 1fr; }
 .thumb i { display: block; }
+.design > span:not(.thumb):not(.marks) { min-width: 0; }
+.marks { display: flex; align-items: center; gap: 6px; }
 .design b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .design small { display: block; color: var(--ink-3); font-size: var(--t-s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .design small.working { color: var(--cobalt); }
@@ -327,7 +329,9 @@ select.input { appearance: auto; }
 .pane-switch button { flex: 1; }
 @media (max-width: 1080px) {
   .app { grid-template-columns: 64px 1fr; }
-  .side h2, .design > span:not(.thumb), .design .unread, .brand span, .me > span:not(.av), .new span { display: none; }
+  .side h2, .design > span:not(.thumb):not(.marks), .brand span, .me > span:not(.av), .new span { display: none; }
+  .design { position: relative; }
+  .design .marks { position: absolute; top: 0; right: 0; }
   .design { grid-template-columns: 40px; justify-content: center; }
   .me { flex-direction: column; gap: 6px; }
 }

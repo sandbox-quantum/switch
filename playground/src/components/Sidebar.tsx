@@ -75,11 +75,16 @@ const Row = observer(function Row({ chat, current, namesake }: { chat: ChatSumma
           <b>{chat.name}</b>
           <small title={subtitle}>{subtitle}</small>
         </span>
-        {unread > 0 ? (
-          <span className="unread" aria-label={`${unread} unread`}>{unread}</span>
-        ) : !current && workspace.items.hasNewVersion(chat.roomId) ? (
-          <span className="new-dot" aria-label="New version" title="A new version you haven't seen" />
-        ) : null}
+        <span className="marks">
+          {!current && workspace.items.hasNewVersion(chat.roomId) && (
+            <span className="new-dot" aria-label="New version" title="A new version you haven't seen" />
+          )}
+          {unread > 0 && (
+            <span className="unread" aria-label={`${unread} unread`}>
+              {unread}
+            </span>
+          )}
+        </span>
       </a>
     </li>
   );
