@@ -35,6 +35,7 @@ NOW = 1_800_000_000
 def _claims(**overrides: object) -> PassClaims:
     fields: dict[str, object] = {
         "plugin": "plugin-1",
+        "plugin_slug": "store",
         "tenant": "tenant-1",
         "room": "room-1",
         "item": "item-1",
@@ -65,6 +66,7 @@ def test_a_pass_is_the_documented_format() -> None:
     assert json.loads(raw) == {
         "v": 1,
         "plugin": "plugin-1",
+        "plugin_slug": "store",
         "tenant": "tenant-1",
         "room": "room-1",
         "item": "item-1",

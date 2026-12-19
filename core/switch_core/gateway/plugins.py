@@ -4,7 +4,10 @@ A workspace admin registers a plugin with what it says about itself (its
 slug, name, address and the types of item it keeps) and is shown, once, the
 secret Switch and the plugin share; a new one can be made in its place.
 Anyone in the workspace may list its plugins, never their secrets. Removing
-a plugin removes every item it keeps from every room.
+a plugin removes every item it keeps from every room. A plugin declared in the
+server's configuration (`plugins/declared.py`) is listed with `declared`
+true, and can be neither registered, removed nor given a new secret here
+(409 `PLUGIN_DECLARED`).
 
 Refusals are answered as `{"detail": {"code", "message"}}`.
 """
@@ -71,16 +74,19 @@ class PluginView(CamelModel):
     name: str
     base_url: str
     item_types: list[ItemTypeView]
+    # Declared in the server's configuration rather than registered here.
+    declared: bool
     created_at: str
 
     @classmethod
-    def of(cls, plugin: Plugin) -> PluginView:
+    def of(cls, plugin: Plugin, items: RoomItems) -> PluginView:
         return cls(
             plugin_id=plugin.id,
             slug=plugin.slug,
             name=plugin.name,
             base_url=plugin.base_url,
             item_types=[ItemTypeView(**entry) for entry in plugin.item_types],
+            declared=items.is_declared(plugin.slug),
             created_at=plugin.created_at.isoformat(),
         )
 
@@ -105,7 +111,7 @@ def _require_admin(is_admin: bool) -> None:
 @router.get("", response_model=PluginList)
 async def list_plugins(user: CurrentUser, session: Session, items: Items) -> PluginList:
     return PluginList(
-        plugins=[PluginView.of(p) for p in await items.list_plugins(session)]
+        plugins=[PluginView.of(p, items) for p in await items.list_plugins(session)]
     )
 
 
@@ -129,7 +135,7 @@ async def register_plugin(
     )
     await session.commit()
     await session.refresh(plugin)
-    return RegisteredPlugin(plugin=PluginView.of(plugin), secret=secret)
+    return RegisteredPlugin(plugin=PluginView.of(plugin, items), secret=secret)
 
 
 @router.post("/{slug}/secret", response_model=RegisteredPlugin)
@@ -142,7 +148,7 @@ async def rotate_plugin_secret(
     plugin, secret = await items.rotate_secret(session, slug)
     await session.commit()
     await session.refresh(plugin)
-    return RegisteredPlugin(plugin=PluginView.of(plugin), secret=secret)
+    return RegisteredPlugin(plugin=PluginView.of(plugin, items), secret=secret)
 
 
 @router.delete("/{slug}", status_code=204)

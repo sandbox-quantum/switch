@@ -422,6 +422,7 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
         session_factory=session_factory,
         router=router_on(session_factory),
         keyring=settings.keyring,
+        declared=[],
     )
     gateway.state.service_broker = github_broker(
         session_factory, settings.keyring, FakeVendor()

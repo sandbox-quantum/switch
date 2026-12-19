@@ -72,6 +72,7 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Iterator[Harne
         session_factory=session_factory,
         router=router_on(session_factory),
         keyring=harness.protocol.config.keyring,
+        declared=[],
     )
     harness.gateway_app.state.room_items = items
     harness.gateway_app.add_exception_handler(PluginError, plugin_error_response)
@@ -149,6 +150,7 @@ async def test_an_admin_registers_a_plugin_and_sees_its_secret_once(
         "name": "Store",
         "baseUrl": "http://127.0.0.1:8100",
         "itemTypes": MANIFEST["itemTypes"],
+        "declared": False,
     }
     async with harness.session_factory() as session:
         stored = await session.scalar(
@@ -479,6 +481,10 @@ async def test_an_agent_in_the_room_lists_its_items_and_gets_a_pass(
         "write",
         agent_id,
         "agent",
+    )
+    assert (claims.plugin, claims.plugin_slug) == (
+        registered["plugin"]["pluginId"],
+        "store",
     )
 
     refused = await _op(

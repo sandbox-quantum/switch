@@ -41,6 +41,7 @@ from switch_core.gateway.client_apps import MAX_CLIENT_APPS, check_client_app_ur
 from switch_core.gateway.origin_check import check_extra_origin
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
+from switch_core.plugins.declared import DeclaredPlugin, check_declared_plugins
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
 from switch_core.skill_storage import (
     DEFAULT_SKILL_S3_CACHE_MAX_BYTES,
@@ -1088,6 +1089,18 @@ class SwitchConfig(BaseSettings):
                 f"GATEWAY_CLIENT_APP_URLS holds at most {MAX_CLIENT_APPS} URLs"
             )
         return [check_client_app_url(entry) for entry in value]
+
+    # Plugins this deployment declares rather than has an admin register, as
+    # a JSON list of `{slug, name, baseUrl, itemTypes: [{name, instructions,
+    # accesses}], secretEnv}`, where `secretEnv` names the environment
+    # variable holding the plugin's shared secret. Each is kept in every
+    # workspace, with that secret, from the start on (`plugins/declared.py`).
+    switch_plugins: list[DeclaredPlugin] = []
+
+    @field_validator("switch_plugins")
+    @classmethod
+    def _check_switch_plugins(cls, value: list[DeclaredPlugin]) -> list[DeclaredPlugin]:
+        return check_declared_plugins(value)
 
     # The operator dashboard's build output (the `dist/` that `npm run build`
     # writes in gateway/). Set, and switch-core serves the dashboard on its own

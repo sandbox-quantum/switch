@@ -6,13 +6,16 @@ format is fixed, because each plugin implements the check on its own:
 
     pass    = "v1." + b64url(payload) + "." + b64url(signature)
     payload = compact UTF-8 JSON:
-              {"v": 1, "plugin", "tenant", "room", "item", "ref", "type",
-               "access", "sub", "sub_kind": "user" | "agent", "iat", "exp"}
+              {"v": 1, "plugin", "plugin_slug", "tenant", "room", "item",
+               "ref", "type", "access", "sub", "sub_kind": "user" | "agent",
+               "iat", "exp"}
     signature = HMAC-SHA256(key = the shared secret as UTF-8,
                             message = "v1." + b64url(payload))
 
 base64url without padding; `iat` and `exp` are Unix seconds, `exp` is `iat`
-plus `PASS_SECONDS`.
+plus `PASS_SECONDS`. `plugin` is the plugin's id, `plugin_slug` its slug,
+which is what a plugin declared in configuration checks, being the same in
+every workspace.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ class PassInvalid(ValueError):
 @dataclass(frozen=True)
 class PassClaims:
     plugin: str
+    plugin_slug: str
     tenant: str
     room: str
     item: str

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import Plugin, RoomItem, require_tenant_id
@@ -40,6 +41,40 @@ class PluginStore:
     async def create(self, session: AsyncSession, plugin: Plugin) -> Plugin:
         session.add(plugin)
         await session.flush()
+        return plugin
+
+    async def put_declared(
+        self,
+        session: AsyncSession,
+        *,
+        new_id: str,
+        slug: str,
+        name: str,
+        base_url: str,
+        encrypted_secret: str,
+        item_types: list[dict[str, Any]],
+    ) -> Plugin:
+        """Create the plugin with `slug`, as `new_id`, or update the one there
+        is to what is given. One statement, so processes starting at once
+        cannot both create it."""
+        values: dict[str, Any] = {
+            "name": name,
+            "base_url": base_url,
+            "encrypted_secret": encrypted_secret,
+            "item_types": item_types,
+        }
+        statement = insert(Plugin).values(
+            tenant_id=require_tenant_id(), id=new_id, slug=slug, **values
+        )
+        plugin: Plugin | None = await session.scalar(
+            statement.on_conflict_do_update(
+                index_elements=[Plugin.tenant_id, Plugin.slug],
+                set_={**values, "updated_at": func.now()},
+            )
+            .returning(Plugin)
+            .execution_options(populate_existing=True)
+        )
+        assert plugin is not None, "an upsert returns its row"
         return plugin
 
     async def set_secret(

@@ -1663,9 +1663,15 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # Beside the webhooks, for the same reason: a plugin reaches Switch from
     # outside, with no session, and proves itself with its own secret.
     room_items = RoomItems(
-        session_factory=session_factory, router=router, keyring=config.keyring
+        session_factory=session_factory,
+        router=router,
+        keyring=config.keyring,
+        declared=config.switch_plugins,
     )
     gateway_app.state.room_items = room_items
+    # A workspace made from now on has the declared plugins from the start;
+    # the ones there are get them below, at boot.
+    client_lifecycle.add_tenant_provisioner(room_items.declare_in)
     agent_bridge_app.include_router(
         create_plugin_notice_router(room_items), tags=["plugins"]
     )
@@ -1700,11 +1706,12 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
 
     agent_bridge_app.mount("/gateway", gateway_app)
 
-    # ── Ensure system clients exist ─────────────────────────────────────────
+    # ── Ensure system clients and declared plugins exist ────────────────────
     # Under the boot lock: it checks, then creates, and two processes starting
     # on a fresh install would otherwise both create tenant zero's admin.
     async with boot_lock(config):
         await client_lifecycle.ensure_system_client("admin")
+        await room_items.declare_everywhere()
 
     probes = RuntimeProbes(
         listener_connected=message_listener.connected.is_set,

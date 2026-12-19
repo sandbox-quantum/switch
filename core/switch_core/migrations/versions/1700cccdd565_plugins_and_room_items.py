@@ -6,9 +6,11 @@ for each type the instructions agents read and the accesses a pass can grant.
 `room_items` holds a pointer to one such item placed in a room: which plugin,
 its type, the plugin's own id for it, a title, a small summary and the
 revision the plugin last reported. A plugin's change notice arrives over a
-public route that names the plugin by id and nothing else, which needs the
-twenty-eighth lookup in the exemption from row-level security
-(`tenant_of_plugin`). See `db/tenant_lookup.py` for what it discloses.
+public route that names the plugin by id, which needs the twenty-eighth
+lookup in the exemption from row-level security (`tenant_of_plugin`), or by
+the slug a plugin declared in configuration has in every workspace, which
+needs the twenty-ninth (`tenant_of_room_item`): the workspace is the item's.
+See `db/tenant_lookup.py` for what they disclose.
 
 The `tenant_isolation` policies are written out below rather than inherited,
 because `265ed188ad6f` installed the policies as they stood then and a table
@@ -48,6 +50,14 @@ CREATE_TENANT_OF_PLUGIN = f"""CREATE OR REPLACE FUNCTION tenant_of_plugin(p_plug
 AS $$SELECT tenant_id FROM plugins WHERE id = p_plugin_id$$"""
 
 DROP_TENANT_OF_PLUGIN = "DROP FUNCTION IF EXISTS tenant_of_plugin(text)"
+
+CREATE_TENANT_OF_ROOM_ITEM = f"""CREATE OR REPLACE FUNCTION tenant_of_room_item(p_item_id text)
+    RETURNS SETOF text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path = {SECURE_SEARCH_PATH}
+AS $$SELECT tenant_id FROM room_items WHERE id = p_item_id$$"""
+
+DROP_TENANT_OF_ROOM_ITEM = "DROP FUNCTION IF EXISTS tenant_of_room_item(text)"
 
 
 def _enable_rls(table: str) -> str:
@@ -148,9 +158,11 @@ def upgrade() -> None:
         op.execute(_enable_rls(table))
         op.execute(_create_policy(table))
     op.execute(CREATE_TENANT_OF_PLUGIN)
+    op.execute(CREATE_TENANT_OF_ROOM_ITEM)
 
 
 def downgrade() -> None:
+    op.execute(DROP_TENANT_OF_ROOM_ITEM)
     op.execute(DROP_TENANT_OF_PLUGIN)
     for table in reversed(TABLES):
         op.execute(_drop_policy(table))

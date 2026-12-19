@@ -29,7 +29,9 @@ The code is in `core/switch_core/plugins/`, the routes in
 
 - **Registering, rotating the secret, removing a plugin:** workspace admins.
   The secret is shown once, when it is made. Removing a plugin removes every
-  item it keeps from every room.
+  item it keeps from every room. A plugin declared in the server's
+  configuration (below) is none of theirs: registering its slug, rotating its
+  secret or removing it is refused (409 `PLUGIN_DECLARED`).
 - **Listing a workspace's plugins:** anyone in the workspace; never a secret.
 - **Placing, listing and removing a room's items, and a pass to one:** whoever
   is in the room, a person who is a member of it or an agent assigned to it.
@@ -51,7 +53,7 @@ People, signed in (`/gateway`, cookie session):
 | `DELETE /chats/{roomId}/items/{itemId}` | | 204 |
 | `POST /chats/{roomId}/items/{itemId}/pass` | `{access}` | `{pass, url, expiresAt}` |
 
-`plugin` is `{pluginId, slug, name, baseUrl, itemTypes, createdAt}`; `item` is
+`plugin` is `{pluginId, slug, name, baseUrl, itemTypes, declared, createdAt}`; `item` is
 `{itemId, roomId, plugin: {slug, name, baseUrl}, type, ref, title, summary,
 revision, updatedAt}`. A refusal is `{"detail": {"code", "message"}}`.
 
@@ -65,14 +67,17 @@ Each plugin checks passes itself, so the format is fixed:
 ```
 pass      = "v1." + b64url(payload) + "." + b64url(signature)
 payload   = compact UTF-8 JSON:
-            {"v": 1, "plugin", "tenant", "room", "item", "ref", "type",
-             "access", "sub", "sub_kind": "user" | "agent", "iat", "exp"}
+            {"v": 1, "plugin", "plugin_slug", "tenant", "room", "item",
+             "ref", "type", "access", "sub", "sub_kind": "user" | "agent",
+             "iat", "exp"}
 signature = HMAC-SHA256(key = the shared secret as UTF-8 bytes,
                         message = "v1." + b64url(payload))
 ```
 
 base64url has no padding. `iat` and `exp` are Unix seconds; a pass lasts 300
-seconds. `sub` is the person's user id or the agent's id.
+seconds. `sub` is the person's user id or the agent's id. `plugin` is the
+plugin's id in the item's workspace and `plugin_slug` its slug; a declared
+plugin, the same in every workspace, checks the slug.
 
 ## Change notices
 
@@ -80,12 +85,18 @@ A plugin tells Switch an item changed with `POST /plugins/v1/items/changed`,
 on the public side of Switch, beside the messaging webhooks:
 
 ```
-X-Switch-Plugin:    <plugin id>
+X-Switch-Plugin:    <plugin id, or plugin slug>
 X-Switch-Timestamp: <Unix seconds>
 X-Switch-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + raw body)>
 
 {"item": <room item id>, "revision": <int>, "summary": {...}?, "title": "..."?}
 ```
+
+`X-Switch-Plugin` may name the plugin by slug, which is how a declared plugin
+serving every workspace names itself: a value that is no plugin's id is taken
+as a slug, the workspace is the item's (found from its id across workspaces,
+`tenant_of_room_item`), and the notice must be signed with the secret of the
+plugin with that slug there.
 
 A missing or wrong signature, or a timestamp more than 300 seconds from
 Switch's clock, is a 401; an unknown plugin a 404, and so is an item the
@@ -111,6 +122,33 @@ and nothing else shows it: it is not a message on the messages page or the
 stream, not unread, not a last message, not handed to any agent, not relayed
 to a messaging platform, and not in an agent's `read_context` or the lookback
 that decides follow-ups (`messages/recorded_types.py`, `ROOM_STATE_TYPES`).
+
+## Plugins declared in configuration
+
+A deployment whose database is rebuilt on each release, or that runs a plugin
+beside Switch, declares it instead of having an admin register it:
+
+```
+SWITCH_PLUGINS='[{"slug": "design-store", "name": "Design store",
+                  "baseUrl": "https://designs.example.com",
+                  "itemTypes": [{"name": "design", "instructions": "...",
+                                 "accesses": ["read", "write"]}],
+                  "secretEnv": "SWITCH_PLUGIN_SECRET_DESIGN_STORE"}]'
+SWITCH_PLUGIN_SECRET_DESIGN_STORE=<the shared secret>
+```
+
+`secretEnv` names the environment variable holding the secret, so it comes
+from wherever the deployment keeps secrets. The declaration is checked at
+start by the rules registration follows, with no slug twice and the secret
+variable set and not empty; a bad one stops the server. At start, under the
+boot lock, every workspace gets each declared plugin (created where missing,
+brought up to the declaration where it differs, in one upsert on the
+workspace and slug), and a workspace created later gets them as it is made
+(`ClientLifecycleService.create_tenant`). A plugin an admin had registered
+under a declared slug becomes the declared one, with the declared secret,
+and a warning is logged. `GET /plugins` lists a declared plugin with
+`declared: true`. The Helm chart declares the design store this way
+(`designStore.pluginSlug`).
 
 ## Registering a plugin locally
 

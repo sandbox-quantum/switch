@@ -109,6 +109,7 @@ async def world(chats: _Harness) -> AsyncIterator[_World]:
         session_factory=chats.factory,
         router=router_on(chats.factory),
         keyring=TEST_KEYRING,
+        declared=[],
     )
     async with chats.factory() as session:
         session.add(

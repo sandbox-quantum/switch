@@ -4,7 +4,7 @@
 messaging webhooks), with no session: the plugin proves the request with the
 secret it shares with Switch.
 
-    X-Switch-Plugin:    <plugin id>
+    X-Switch-Plugin:    <plugin id, or plugin slug>
     X-Switch-Timestamp: <Unix seconds>
     X-Switch-Signature: v1=<hex HMAC-SHA256(key = the shared secret as UTF-8,
                                             message = timestamp + "." + body)>
@@ -12,8 +12,15 @@ secret it shares with Switch.
     {"item": <room item id>, "revision": <int>,
      "summary": {...} (optional), "title": <str> (optional)}
 
+`X-Switch-Plugin` names the plugin by its id, or by its slug, which is how a
+plugin declared in configuration (`plugins/declared.py`) is known in every
+workspace at once: a value that is no plugin's id is taken as a slug, and the
+plugin is then the one with that slug in the workspace of the item the body
+names, whose secret must have signed it.
+
 A missing or wrong signature, or a timestamp more than `SKEW_SECONDS` away
-from Switch's clock, is a 401; an unknown plugin a 404. A notice is applied
+from Switch's clock, is a 401; an unknown plugin a 404, and so is an item the
+plugin does not keep. A notice is applied
 only when its revision is newer than the one Switch holds, so a replayed or
 late notice changes nothing (`{"applied": false}`); together with the
 timestamp, a captured notice cannot be played back to undo a later change.
@@ -31,10 +38,10 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from switch_core.plugins.manifest import PluginError
+from switch_core.plugins.manifest import SLUG_PATTERN, PluginError
 
 if TYPE_CHECKING:
-    from switch_core.plugins.items import RoomItems
+    from switch_core.plugins.items import KnownPlugin, RoomItems
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +116,18 @@ def _changed_body(body: bytes) -> tuple[str, int, dict[str, Any] | None, str | N
     return item, revision, summary, title
 
 
+async def _named_plugin(items: RoomItems, named: str, body: bytes) -> KnownPlugin:
+    """The plugin `X-Switch-Plugin` names: by id, or else by slug, in the
+    workspace of the item the body is about."""
+    plugin = await items.plugin_by_id(named)
+    if plugin is not None:
+        return plugin
+    if not SLUG_PATTERN.fullmatch(named):
+        raise PluginError(404, "NO_SUCH_PLUGIN", "There is no such plugin.")
+    item_id, _, _, _ = _changed_body(body)
+    return await items.plugin_by_slug_for_item(named, item_id)
+
+
 def create_plugin_notice_router(items: RoomItems) -> APIRouter:
     """`POST /plugins/v1/items/changed`, mounted where the outside world
     reaches Switch."""
@@ -116,10 +135,10 @@ def create_plugin_notice_router(items: RoomItems) -> APIRouter:
 
     @router.post(CHANGED_PATH)
     async def item_changed(request: Request) -> JSONResponse:
-        plugin_id = request.headers.get(PLUGIN_HEADER)
+        named = request.headers.get(PLUGIN_HEADER)
         timestamp = request.headers.get(TIMESTAMP_HEADER)
         signature = request.headers.get(SIGNATURE_HEADER)
-        if not plugin_id or not timestamp or not signature:
+        if not named or not timestamp or not signature:
             return _refused(
                 401,
                 "UNSIGNED",
@@ -132,7 +151,7 @@ def create_plugin_notice_router(items: RoomItems) -> APIRouter:
                 413, "NOTICE_TOO_LARGE", f"At most {BODY_MAX_BYTES:,} bytes."
             )
         try:
-            plugin = await items.plugin_for_notice(plugin_id)
+            plugin = await _named_plugin(items, named, body)
         except PluginError as error:
             return _refused(error.status, error.code, error.message)
         try:
@@ -141,7 +160,11 @@ def create_plugin_notice_router(items: RoomItems) -> APIRouter:
             )
         except NoticeUnauthenticated as error:
             logger.warning(
-                "Refused a change notice for plugin %s: %s", plugin_id, error
+                "Refused a change notice for plugin %s (%s) in workspace %s: %s",
+                plugin.slug,
+                plugin.id,
+                plugin.tenant_id,
+                error,
             )
             return _refused(401, "BAD_SIGNATURE", str(error))
         try:

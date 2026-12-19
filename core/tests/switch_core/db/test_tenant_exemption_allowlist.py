@@ -194,9 +194,11 @@ _ALLOWED_MODULES = {
     # cross-tenant read.
     "switch_core.bridges.collaboration.install_service",
     # A plugin's change notice: signed with the secret it shares with Switch,
-    # and naming the plugin by id and nothing else. Which workspace holds the
-    # plugin is read before its secret can be, and the plugin is then re-read
-    # scoped to that workspace, so a wrong answer is a miss.
+    # and naming the plugin by id, or by the slug a declared plugin has in
+    # every workspace, with the item it is about. Which workspace holds the
+    # plugin (or the item) is read before its secret can be, and the plugin
+    # is then re-read scoped to that workspace, so a wrong answer is a miss.
+    # And keeping the declared plugins in every workspace at boot.
     "switch_core.plugins.items",
     # A sign-in's browser steps (leaving for the vendor, coming back,
     # continuing to Switch Console) carry no Switch session, only the flow's
