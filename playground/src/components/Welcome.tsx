@@ -1,7 +1,7 @@
 import { observer } from "mobx-react-lite";
 import { useState } from "react";
 import { usePlayground } from "../state/context";
-import { startDesign } from "../state/new-design";
+import { defaultDesigner, startDesign } from "../state/new-design";
 import { describe } from "../switch";
 import { href } from "../route";
 import { Logo } from "../ui/icons";
@@ -27,7 +27,14 @@ export const Welcome = observer(function Welcome() {
     setBusy(example.name);
     setError(null);
     try {
-      await startDesign(workspace, example.name, example.brief);
+      await startDesign(workspace, {
+        name: example.name,
+        brief: example.brief,
+        designer: await defaultDesigner(),
+        otherAgents: [],
+        people: [],
+        routeToDesigner: true,
+      });
     } catch (failure) {
       setError(`The design was not started: ${describe(failure)}`);
       setBusy(null);

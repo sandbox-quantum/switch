@@ -30,12 +30,15 @@ export function Composer({
   agents,
   people,
   designerName,
+  routingMode,
 }: {
   roomId: string;
   timeline: ChatTimeline;
   agents: ChatAgent[];
   people: MentionPerson[];
-  designerName: string;
+  /** Who messages that name nobody go to; null when they go to no single agent. */
+  designerName: string | null;
+  routingMode: "auto_route" | "follow_ups" | "mentions_only" | "one_agent" | null;
 }) {
   const [text, setText] = useState(() => localStorage.getItem(DRAFTS + roomId) ?? "");
   const [caret, setCaret] = useState(0);
@@ -169,7 +172,11 @@ export function Composer({
         ref={area}
         rows={2}
         value={text}
-        placeholder={`Tell ${designerName.toLowerCase() === "designer" ? "the designer" : designerName} what to change`}
+        placeholder={
+          designerName
+            ? `Tell ${designerName.toLowerCase() === "designer" ? "the designer" : designerName} what to change`
+            : "Mention an agent with @ to ask it something"
+        }
         aria-label="Message"
         onChange={(event) => {
           save(event.target.value);
@@ -183,7 +190,15 @@ export function Composer({
         <button type="button" className="icon-btn" aria-label="Mention someone" title="Mention someone" onClick={startMention}>
           <At />
         </button>
-        <span className="hint">Goes to {designerName} unless you mention someone</span>
+        <span className="hint">
+          {designerName
+            ? `Goes to ${designerName} unless you mention someone`
+            : routingMode === "mentions_only"
+              ? "Reaches only the agents you mention"
+              : routingMode === null
+                ? " "
+                : "Reaches the agent you're talking with, or mention one"}
+        </span>
         <button type="submit" className="send" aria-label="Send" disabled={!text.trim()}>
           <ArrowUp />
         </button>

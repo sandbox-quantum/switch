@@ -61,3 +61,12 @@ export const More = ({ size = 16, ...props }: IconProps) =>
     </>,
   );
 export const Stop = ({ size = 12, ...props }: IconProps) => svg(size, props, <rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" />);
+export const Gear = ({ size = 16, ...props }: IconProps) =>
+  svg(
+    size,
+    props,
+    <>
+      <circle cx="8" cy="8" r="2.2" {...stroke} />
+      <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1" {...stroke} />
+    </>,
+  );

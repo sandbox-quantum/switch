@@ -12,12 +12,15 @@ export const authConfigSchema = z
     oidc_enabled: z.boolean(),
     oidc_provider_label: z.string().nullable(),
     oidc_login_options: z.array(z.object({ id: z.string(), label: z.string() })),
+    /** Absent from a server older than client apps: single sign-on then always lands on the dashboard. */
+    client_app_urls: z.array(z.string()).optional(),
   })
   .transform((raw) => ({
     passwordLogin: raw.password_login_enabled,
     oidc: raw.oidc_enabled,
     oidcLabel: raw.oidc_provider_label,
     oidcOptions: raw.oidc_login_options,
+    clientAppUrls: raw.client_app_urls ?? [],
   }));
 /** Which ways of signing in the server offers. */
 export type AuthConfig = z.infer<typeof authConfigSchema>;

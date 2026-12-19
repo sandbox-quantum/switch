@@ -6,7 +6,8 @@ import { SERVER } from "../state/workspace";
 import { agents, describe, designs } from "../switch";
 import { Avatar } from "../ui/avatar";
 import { Dialog } from "../ui/dialog";
-import { admitsPerson, withoutPersonInRoom, withPersonInRoom } from "@switch-console/switch-client/model/addressing";
+import { admitsPerson, withoutPersonInRoom } from "@switch-console/switch-client/model/addressing";
+import { letPeopleIn } from "../state/new-design";
 
 type Loaded = {
   members: ChatMember[];
@@ -18,7 +19,7 @@ type Loaded = {
 };
 
 /** Who is in the design, and inviting other Switch users and agents to it. */
-export function InviteDialog({ chat, onClose }: { chat: ChatSummary; onClose: () => void }) {
+export function InviteDialog({ chat, designerId, onClose }: { chat: ChatSummary; designerId: string | null; onClose: () => void }) {
   const { workspace, session } = usePlayground();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -68,13 +69,7 @@ export function InviteDialog({ chat, onClose }: { chat: ChatSummary; onClose: ()
    * this room only, as the owner could in each agent's settings. An agent of
    * someone else's is left as its owner set it.
    */
-  const letIn = async (userId: string) => {
-    for (const agent of loaded?.inRoom.values() ?? []) {
-      if (agent.ownerId !== me) continue;
-      const next = withPersonInRoom(agent.addressingPolicy, chat.roomId, userId);
-      if (next !== agent.addressingPolicy) await agents.setAddressingPolicy(agent.id, next);
-    }
-  };
+  const letIn = (userId: string) => letPeopleIn(chat.roomId, [userId], [...(loaded?.inRoom.values() ?? [])], me);
   /** Takes back what `letIn` gave a person removed from the design. */
   const letOut = async (userId: string) => {
     for (const agent of loaded?.inRoom.values() ?? []) {
@@ -146,16 +141,16 @@ export function InviteDialog({ chat, onClose }: { chat: ChatSummary; onClose: ()
                 )}
               </li>
             ))}
-            {chat.agents.map((agent, index) => (
+            {chat.agents.map((agent) => (
               <li key={agent.id}>
                 <Avatar name={agent.displayName ?? agent.name} seed={agent.id} agent iconUrl={agent.iconUrl} />
                 <span>
                   <b>
                     {agent.displayName ?? agent.name} <span className="tag">agent</span>
                   </b>
-                  <small>{index === 0 ? "Designer · answers every message that names nobody" : `Answers when mentioned as @${agent.name}`}</small>
+                  <small>{agent.id === designerId ? "Gets every message that names nobody" : `Answers when mentioned as @${agent.name}`}</small>
                 </span>
-                {chat.canManage && index > 0 && (
+                {chat.canManage && agent.id !== designerId && (
                   <button
                     className="btn ghost"
                     disabled={busy !== null}

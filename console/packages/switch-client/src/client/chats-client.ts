@@ -44,6 +44,8 @@ import {
 export const roomRoutingSchema = z.object({
   mode: z.enum(['auto_route', 'follow_ups', 'mentions_only', 'one_agent']),
   agent: z.object({ id: z.string(), name: z.string() }).nullable(),
+  /** Whether the mode is the room's own choice or a default it follows. */
+  source: z.enum(['own', 'workspace_default', 'server_default']),
 });
 export type RoomRouting = z.infer<typeof roomRoutingSchema>;
 
@@ -462,6 +464,13 @@ export class ChatsClient {
   }
 
   /** Rename uses the room route: a chat's name is its room's name. */
+  /** What a message that names nobody does in the room now (`GET /rooms/{id}/routing`). */
+  async roomRouting(roomId: string): Promise<RoomRouting> {
+    return roomRoutingSchema.parse(
+      await (await this.call(`/rooms/${encodeURIComponent(roomId)}/routing`, {})).json()
+    );
+  }
+
   /**
    * What a message that names nobody does in the room (`PUT /rooms/{id}/routing`):
    * `one_agent` sends every such message to `agentId`, while a message that

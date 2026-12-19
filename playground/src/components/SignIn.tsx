@@ -1,4 +1,4 @@
-import { oidcLoginPath } from "@switch-console/switch-client/client/session-client";
+import { oidcLoginPath, ssoReturnsTo } from "@switch-console/switch-client/client/session-client";
 import type { AuthConfig, SessionState } from "@switch-console/switch-client/contracts/session";
 import { type FormEvent, useEffect, useState } from "react";
 import { describe, session } from "../switch";
@@ -28,12 +28,20 @@ export function SignIn({ onSignedIn }: { onSignedIn: (state: SessionState) => vo
     }
   };
 
-  const next = `${window.location.pathname}${window.location.hash}`;
+  // Single sign-on comes back here only when the server lists this app; otherwise it lands on the dashboard.
+  const returns = config !== null && ssoReturnsTo(config, window.location.href);
+  const next = returns ? window.location.href : null;
   const sso = config?.oidc
     ? config.oidcOptions.length > 0
       ? config.oidcOptions.map((option) => ({ key: option.id, label: option.label, href: `/gateway${oidcLoginPath(option.id, next)}` }))
       : [{ key: "sso", label: config.oidcLabel ?? "single sign-on", href: `/gateway${oidcLoginPath(null, next)}` }]
     : [];
+
+  // The server's only way in is its identity provider: go there, as the dashboard does.
+  const only = config !== null && !config.passwordLogin && sso.length === 1 && returns ? sso[0] : null;
+  useEffect(() => {
+    if (only) window.location.replace(only.href);
+  }, [only]);
 
   return (
     <>
@@ -70,6 +78,12 @@ export function SignIn({ onSignedIn }: { onSignedIn: (state: SessionState) => vo
           Continue with {each.label}
         </a>
       ))}
+      {sso.length > 0 && !returns && (
+        <small className="muted">
+          Single sign-on finishes on Switch's dashboard on this server, which does not list the playground as a place to come back to
+          (`GATEWAY_CLIENT_APP_URLS`). Come back to this page once you are signed in.
+        </small>
+      )}
       {config !== null && !config.passwordLogin && !config.oidc && (
         <div className="inline-error">This Switch server offers no way to sign in from a browser.</div>
       )}

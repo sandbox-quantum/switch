@@ -29,6 +29,8 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const switchUrl = env.PLAYGROUND_SWITCH_URL || "http://127.0.0.1:8000";
   return {
+    // Where the app is served from: `/` for the dev server, `/playground/` in the gateway image.
+    base: env.PLAYGROUND_BASE || "/",
     plugins: [react(), sampleDesign()],
     resolve: {
       alias: [

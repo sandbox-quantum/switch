@@ -75,7 +75,11 @@ const Row = observer(function Row({ chat, current, namesake }: { chat: ChatSumma
           <b>{chat.name}</b>
           <small title={subtitle}>{subtitle}</small>
         </span>
-        {unread > 0 && <span className="unread">{unread}</span>}
+        {unread > 0 ? (
+          <span className="unread" aria-label={`${unread} unread`}>{unread}</span>
+        ) : !current && workspace.items.hasNewVersion(chat.roomId) ? (
+          <span className="new-dot" aria-label="New version" title="A new version you haven't seen" />
+        ) : null}
       </a>
     </li>
   );
@@ -87,6 +91,10 @@ export const Sidebar = observer(function Sidebar({ current }: { current: string 
   const [creating, setCreating] = useState(false);
   const [menu, setMenu] = useState(false);
   const chats = workspace.chats;
+  const totalUnread = [...chats.chats.values()].reduce((sum, chat) => sum + (chat.roomId === current ? 0 : chats.unread(chat.roomId)), 0);
+  useEffect(() => {
+    document.title = totalUnread > 0 ? `(${totalUnread}) Design playground` : "Design playground";
+  }, [totalUnread]);
   const list = [...chats.chats.values()].sort((a, b) =>
     (b.lastMessage?.sentAt ?? "").localeCompare(a.lastMessage?.sentAt ?? ""),
   );

@@ -59,8 +59,10 @@ export class SessionClient {
 
 /**
  * The gateway path that starts single sign-on, to open in the browser (with
- * the gateway's base before it); `next` is where to come back to on this
- * server, a path.
+ * the gateway's base before it); `next` is where to come back to: a page of
+ * the dashboard, or the whole address of a client app the server is
+ * configured to send sign-ins back to (`AuthConfig.clientAppUrls`,
+ * `ssoReturnsTo`).
  */
 export function oidcLoginPath(provider: string | null, next: string | null): string {
   const params = new URLSearchParams();
@@ -68,4 +70,22 @@ export function oidcLoginPath(provider: string | null, next: string | null): str
   if (next) params.set('next', next);
   const query = params.toString();
   return query ? `/auth/oidc/login?${query}` : '/auth/oidc/login';
+}
+
+/**
+ * Whether single sign-on started from `href` comes back to it: the server
+ * sends sign-ins back only to the client apps it is configured with, and to
+ * the dashboard otherwise.
+ */
+export function ssoReturnsTo(config: AuthConfig, href: string): boolean {
+  let here: URL;
+  try {
+    here = new URL(href);
+  } catch {
+    return false;
+  }
+  return config.clientAppUrls.some((base) => {
+    const app = new URL(base);
+    return app.origin === here.origin && here.pathname.startsWith(app.pathname);
+  });
 }

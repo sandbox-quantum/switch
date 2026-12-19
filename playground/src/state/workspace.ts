@@ -77,7 +77,7 @@ export function createWorkspace(identity: { userId: string; tenantId: string }):
       summary: (chat) => summary.emit({ serverId: SERVER, chat }),
       removed: (roomId, reason) => removed.emit({ serverId: SERVER, roomId, reason }),
       state: (each, detail) => state.emit({ serverId: SERVER, state: each, detail }),
-      item: (item) => items.changed(item),
+      item: (item) => items.changed(item, stream.state.state === "live"),
       itemRemoved: (roomId, itemId) => items.removed(roomId, itemId),
     },
   });

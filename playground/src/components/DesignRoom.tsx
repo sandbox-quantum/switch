@@ -11,6 +11,8 @@ import { Board, type BoardHandle } from "./Board";
 import { Composer } from "./Composer";
 import { Feed } from "./Feed";
 import { InviteDialog } from "./InviteDialog";
+import { RoomSettings } from "./RoomSettings";
+import { Gear } from "../ui/icons";
 
 const WIDTH_KEY = "playground.chatWidth";
 const MIN_CHAT = 340;
@@ -75,9 +77,20 @@ export const DesignRoom = observer(function DesignRoom({ chat }: { chat: ChatSum
   const board = useRef<BoardHandle>(null);
   const design = workspace.items.designs.get(chat.roomId);
   const routingError = workspace.items.routingErrors.get(chat.roomId);
-  // The designer is the room's first agent: the one it was made with.
-  const designer = chat.agents[0] ?? null;
-  const designerName = designer ? (designer.displayName ?? designer.name) : "the designer";
+  const routing = workspace.items.routing.get(chat.roomId);
+  // The designer is whoever the room sends messages that name nobody to; inviting another agent never changes it.
+  const designer =
+    routing?.mode === "one_agent" && routing.agent ? (chat.agents.find((agent) => agent.id === routing.agent!.id) ?? null) : null;
+  const designerName = designer ? (designer.displayName ?? designer.name) : null;
+  const [settings, setSettings] = useState(false);
+
+  useEffect(() => {
+    void workspace.items.loadRouting(chat.roomId);
+  }, [workspace, chat.roomId]);
+  const revision = design?.revision;
+  useEffect(() => {
+    if (revision !== undefined) workspace.items.markSeen(chat.roomId);
+  }, [workspace, chat.roomId, revision]);
 
   useEffect(() => {
     workspace.chats.setViewing(chat.roomId);
@@ -125,6 +138,9 @@ export const DesignRoom = observer(function DesignRoom({ chat }: { chat: ChatSum
               <Avatar key={agent.id} name={agent.displayName ?? agent.name} seed={agent.id} agent iconUrl={agent.iconUrl} size="sm" />
             ))}
           </div>
+          <button className="icon-btn" onClick={() => setSettings(true)} aria-label="Room settings" title="Room settings">
+            <Gear />
+          </button>
           <button className="pill-btn" onClick={() => setInviting(true)}>
             Invite
           </button>
@@ -138,6 +154,7 @@ export const DesignRoom = observer(function DesignRoom({ chat }: { chat: ChatSum
           </div>
         )}
         {routingError && <div className="banner">{routingError}</div>}
+        {workspace.items.setupProblems.get(chat.roomId) && <div className="banner">{workspace.items.setupProblems.get(chat.roomId)}</div>}
         {workspace.chats.streamState === "offline" && (
           <div className="banner quiet">Not live: reconnecting to Switch. New messages show once it is back.</div>
         )}
@@ -149,7 +166,7 @@ export const DesignRoom = observer(function DesignRoom({ chat }: { chat: ChatSum
           people={people}
           onShowDesign={() => (narrow ? setPane("design") : board.current?.flash())}
         />
-        <Composer roomId={chat.roomId} timeline={timeline} agents={chat.agents} people={mentionPeople} designerName={designerName} />
+        <Composer roomId={chat.roomId} timeline={timeline} agents={chat.agents} people={mentionPeople} designerName={designerName} routingMode={routing?.mode ?? null} />
       </div>
       {!narrow && <div
         className="grip"
@@ -169,7 +186,8 @@ export const DesignRoom = observer(function DesignRoom({ chat }: { chat: ChatSum
       {(!narrow || pane === "design") && (
         <Board ref={board} chat={chat} designerId={designer?.id ?? null} onBack={narrow ? () => setPane("chat") : null} />
       )}
-      {inviting && <InviteDialog chat={chat} onClose={() => setInviting(false)} />}
+      {inviting && <InviteDialog chat={chat} designerId={designer?.id ?? null} onClose={() => setInviting(false)} />}
+      {settings && <RoomSettings chat={chat} onClose={() => setSettings(false)} />}
     </section>
   );
 });

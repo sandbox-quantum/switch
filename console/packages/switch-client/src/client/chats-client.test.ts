@@ -137,11 +137,12 @@ describe('ChatsClient items and routing', () => {
     const { chats, calls } = client('design', () => ({
       mode: 'one_agent',
       agent: { id: 'a1', name: 'designer' },
-      source: 'room',
+      source: 'own',
     }));
     expect(await chats.setRoomRouting('r1', { mode: 'one_agent', agentId: 'a1' })).toEqual({
       mode: 'one_agent',
       agent: { id: 'a1', name: 'designer' },
+      source: 'own',
     });
     expect(calls[0]).toEqual({
       path: '/rooms/r1/routing',

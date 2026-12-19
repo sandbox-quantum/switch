@@ -184,6 +184,8 @@ const DESIGN = {
   updatedAt: at(26),
 };
 
+const ROUTING = new Map<string, { mode: string; agent: { id: string; name: string } | null; source: string }>();
+
 const json = (body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json", ...headers } });
 
@@ -208,8 +210,18 @@ export async function sampleCall(path: string, request: ChatsRequest): Promise<R
         owner_name: ME.name,
       })),
     );
-  if (route === "/chats/agent-candidates") return json({ agentIds: ["a-copy"] });
+  if (route === "/chats/agent-candidates")
+    return json({ agentIds: path.includes("roomId=") ? ["a-copy"] : [DESIGNER.id, CRITIC.id, "a-copy"] });
   if (route.startsWith("/tenants/")) return json([ME, MAYA, { id: "u-sam", name: "Sam Ortiz", email: "sam@example.com" }].map((person) => ({ user_id: person.id, name: person.name, email: person.email })));
+  const routingRoute = /^\/rooms\/([^/]+)\/routing$/.exec(route);
+  if (routingRoute) {
+    if (method === "PUT") {
+      const body = request.body as { mode: string; agent: string | null };
+      const named = [DESIGNER, CRITIC].find((each) => each.id === body.agent);
+      ROUTING.set(routingRoute[1], { mode: body.mode, agent: named ? { id: named.id, name: named.name } : null, source: "own" });
+    }
+    return json(ROUTING.get(routingRoute[1]) ?? { mode: "one_agent", agent: { id: DESIGNER.id, name: DESIGNER.name }, source: "own" });
+  }
   const roomRoute = /^\/chats\/([^/]+)\/(.+)$/.exec(route);
   if (roomRoute) {
     const [, roomId, rest] = roomRoute;
