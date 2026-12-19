@@ -725,7 +725,9 @@ switchCore:
   # Grok Build, which Cursor became), skills (the skills Library and attaching
   # skills to agents), custom_connectors (people add their own remote MCP
   # servers as connectors), agent_secrets (people give their agents secrets
-  # sealed in Switch Console) and hosted_awake_budgets (hosted agents v2).
+  # sealed in Switch Console), console_standard_host_install (Switch Console
+  # installs the self-updating controller, at switchCore.controllerRelease, on
+  # the SSH hosts it sets up) and hosted_awake_budgets (hosted agents v2).
   # agent_chats, group_chats, agent_management, service_connections,
   # follow_the_conversation, decision_routing, switch_buddy,
   # buddy_slack_handoff, organization_connector_apps and gateway_chats are

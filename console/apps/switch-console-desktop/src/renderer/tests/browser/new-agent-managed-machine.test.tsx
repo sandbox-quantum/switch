@@ -37,7 +37,11 @@ vi.mock('@renderer/lib/ipc', () => ({
   rpc: {
     userChanges: { watch: async () => false, unwatch: async () => {} },
     embeddedController: { enable: embeddedEnable, defaultWorkspace },
-    hostControllers: { enable: hostEnable },
+    // The server names no release: the prompt offers no choice of controller.
+    hostControllers: {
+      enable: hostEnable,
+      setupOffer: async () => ({ release: null, devBuild: false }),
+    },
     agents: { modelCatalogue },
     managedAgents: {
       advancedConfigSchema,
@@ -186,6 +190,8 @@ describe('where a new agent runs', () => {
     expect(hostEnable).not.toHaveBeenCalled();
     await act(async () => el.querySelector('button')!.click());
     const confirm = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Turn on')!;
+    // Enabled once the server has said which release it offers.
+    await vi.waitFor(() => expect(confirm.disabled).toBe(false));
     await act(async () => confirm.click());
     expect(hostEnable).toHaveBeenCalledWith({
       sshHost: 'box',

@@ -139,6 +139,7 @@ const {
   managementErrorMessage,
   revokeManagementController,
   updateManagementController,
+  fetchControllerRelease,
   fetchManagementControllers,
   fetchMachineListedLogins,
   giveMachineLogin,
@@ -4698,6 +4699,18 @@ describe('agent management calls', () => {
     const [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
     expect(url).toBe('https://switch.example.com/gateway/management/controllers/controller-1');
     expect(init.method).toBe('DELETE');
+  });
+
+  it('reads the release for the standard install, and a server without the route as naming none', async () => {
+    const release = { version: '0.33.4', url: 'https://example.com/c.tgz', sha256: 'a'.repeat(64) };
+    fetchMock.mockImplementation(async () => respond(200, { controller_release: release }));
+    expect(await fetchControllerRelease(SERVER)).toEqual(release);
+    const [url] = fetchMock.mock.calls.at(-1) as unknown as [string];
+    expect(url).toBe('https://switch.example.com/gateway/management/controller-release');
+    fetchMock.mockImplementation(async () => respond(200, { controller_release: null }));
+    expect(await fetchControllerRelease(SERVER)).toBeNull();
+    fetchMock.mockImplementation(async () => respond(404, { detail: 'Not Found' }));
+    expect(await fetchControllerRelease(SERVER)).toBeNull();
   });
 
   it('reads machine descriptions and renames or describes a machine', async () => {

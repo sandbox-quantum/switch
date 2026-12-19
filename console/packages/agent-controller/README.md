@@ -579,9 +579,26 @@ back to one would let a server return every controller to a release with a
 fixed vulnerability. Rolling back is done on the machine, by installing the
 older release there.
 
+**Release lines.** A version is on the stable line (`x.y.z`) or the development
+line (`x.y.z-<prerelease>`, such as `0.33.4-dev.1002.ga99bd0c`). A controller
+follows only a release on its own line. Development builds made after a stable
+release are numbered below it (`0.33.4-dev.N` ranks below `0.33.4`), so
+crossing the line by version order would install older code, which may not
+even start. Switch names a release on the other line to no controller, and the
+device page says "Different release line" with both versions. A controller
+that is named one anyway (by a server from before this rule) refuses it and
+reports `update: {"target", "state": "failed", "problem"}` saying why. To move
+a machine to the other line, install a release from it there yourself: run
+`install.sh` again for the newest stable release, or, for a host Switch Console
+set up, remove the host under Settings → Remote hosts in Console, then add it
+and set it up again, which installs the release the server names.
+
 A failed attempt is reported (`update: {"target", "state": "failed", "problem"}`)
-and logged, and the same release is not tried again for an hour; the last
-attempt is kept in the data directory, so a restart does not retry it either.
+and logged, and the same release is not tried again for an hour, or for a day
+when it was installed and did not start (see [The start guard](#the-start-guard)).
+The last attempt is kept in the data directory, so a restart does not retry it
+either. The attempt is the version and its SHA-256: a release named again with
+another hash is a new attempt, tried at once.
 Absent or null, `controller_release` leaves the controller alone; one that cannot
 be read is logged and treated as absent. A controller Switch Console runs never
 updates itself: its own (run with `--credential-stdin`) and one it starts on an
@@ -596,7 +613,9 @@ release it has. When Switch names another, the controller installs nothing and
 reports `update: {"target", "state": "failed", "problem"}` saying self-update is
 off, as it does for any controller that cannot update itself. `on` (or unset) is
 the default; any other value stops `run` with a configuration error. `update`
-still installs by hand.
+still installs by hand. The device page shows such a machine's update as
+failed, with that reason. To turn it back on, remove the line (or set it to
+`on`) and restart the service.
 
 Where it installs depends on how the controller was installed:
 
@@ -624,6 +643,129 @@ a warning when a newer release exists, and `doctor` shows it. `update` refuses t
 install into a releases directory, which only its controller installs into. Run from
 the npm install, it installs there and points the service's `current` back at it when
 that is newer than what `current` names.
+
+On a development build, `update` refuses and says so: it installs only stable
+releases, which are older code than the build. `run` doesn't log that a stable
+release is available on a development build either. Such a controller follows
+the development build its Switch server names; to move it to a stable release,
+install that release by hand and run `install-service` again.
+
+### The start guard
+
+A release can install cleanly and still not run: it may exit at once on an
+argument its unit passes, crash in a loop, or never reach Switch. Without help
+the machine then stays offline until someone repairs it there. So, under the
+systemd user unit `install-service` wrote (on Linux, of your user; not with
+`--separate-users`, launchd or a supervisor of your own, where the update goes
+ahead as before), a controller arms a guard before it switches releases:
+
+1. it snapshots its store beside `controller.db` and writes
+   `pending-update.json` in its releases directory, naming the release it
+   leaves and the one it moves to;
+2. it writes, enables and starts a second unit, `<unit>-start-guard.service`,
+   which runs `start-guard` from the release it leaves, by its own path, so
+   the new release's code plays no part in its own rescue;
+3. it points `current` at the new release and exits `7`.
+
+The new release removes the marker when it first hears back from Switch. Until
+then the guard checks the service every two seconds. It puts the previous
+release back when the service fails (an exit code systemd doesn't restart,
+such as `2`), restarts three times more than the hand-over itself, or the
+marker is still there two minutes after the guard started. Being enabled, it
+runs again after a reboot inside that window, with the full two minutes. To put
+the release back it stops the service, points `current` at the previous
+release, puts the snapshot back only when the new release changed the store's
+format (the old files go to `<data dir>/store-before-revert-<attempt>/`, for a
+person, and are removed at the next confirmed update), records the attempt,
+starts the service and removes its own unit. The previous release then reports
+the update as failed, with the reason ("0.33.4 was installed but did not start
+(exit code 2)"), and the device page shows "Update failed" with it. The guard
+logs to `journalctl --user -u <unit>-start-guard`.
+
+A release that did not start is held back for a day. If the revert was a false
+alarm (the release was fine, but Switch couldn't be reached for those two
+minutes), any of these moves the machine on:
+
+- wait: after the day, the same release is tried again by itself;
+- have the server name another release, or the same version with another
+  SHA-256: that is a new attempt, tried at once;
+- reinstall the machine: run `install.sh` again, or, for a host Switch Console
+  set up, remove it under Settings → Remote hosts in Console, then add it and
+  set it up again.
+
+A person who stops the service by hand during the window gets the previous
+release back in `current`, and the service stays stopped. The guard does not
+cover `update`, which replaces the npm install it runs from and keeps no
+previous release, nor a first install, which has nothing to go back to.
+
+### Installed by Switch Console on an SSH host
+
+When its server names a release and turns on `console_standard_host_install`,
+Switch Console sets an SSH host up with this controller, the server's exact
+release, rather than with its own. Over SSH it runs Console's controller once
+as a bootstrap: `install-release --prefix <base>/package-<version> --version
+<v> --url <url> --sha256 <hex>` downloads and checks the release (its SHA-256
+and signature, as the updater does) and installs it with no install scripts.
+Then it runs `enroll` and `install-service` from that release. `<base>` is
+`~/.local/state/switch/agent-controller/server-<server id>`, and the service is
+`switch-agent-controller-<8 hex>`, named from the folder `enroll` placed the
+controller in. From there it updates itself like any other, with the start
+guard, and Console never replaces it. Console removes package folders that
+`current` no longer names when it next connects.
+
+Console falls back to installing its own controller, as before, when the
+server names no release, the host isn't Linux, has no systemd user manager with
+lingering, or no npm (beside `node` or on `PATH`), or the install fails. The
+Agent controller card on the host's device page in Console says which runs and
+why.
+
+**Console's own controller instead.** When setting a host up, the consent step
+offers "Use this Console's controller". Ticked, Console installs its own
+controller as it always has (`--updated-by-console`, in
+`~/.local/state/switch/agent-controller/console-<server id>`), replaces it when
+Console updates, and the server names it no release. In a development build of
+Console (`pnpm dev`, or an app built on a laptop or from a branch) it starts
+ticked. There is no switch on an installed host: to change it, remove the host
+under Settings → Remote hosts, then add it and set it up again with the box
+ticked or not. That makes a new
+device, so its agents are placed again.
+
+**Testing a branch controller.** A server only names signed releases, which a
+branch build isn't. To run a branch controller on an SSH host against a server,
+run Console from the branch (`pnpm dev`) and set the host up with "Use this
+Console's controller" ticked (the default there). Console carries the branch's
+controller to the host and keeps it, and the server names it nothing. A dev
+Console uses a profile of its own, so the device it sets up sits beside any
+device the installed Console set up on that host, with its own folder, unit and
+credentials. To try the release path itself with a branch build, pack it
+(`pnpm --filter @switch-console/agent-controller run package`) and install it
+on a test machine with `npm install --global --ignore-scripts <the .tgz>` and
+`install-service`. From there it updates itself only to a newer release the
+server names on its line, and never to a package the release workflows didn't
+sign.
+
+**Turning one off by hand.** Removing the host under Settings → Remote hosts
+turns its controller off for you: Console revokes the
+device, stops and removes the guard unit and then the service, and removes the
+folder. When Console can't (a Console older than the standard install shows the
+host as not set up, or the Console profile that set it up is gone), do it on
+the host:
+
+```bash
+systemctl --user list-unit-files 'switch-agent-controller-*'    # find the unit
+unit=switch-agent-controller-<8 hex>
+systemctl --user disable --now "$unit-start-guard.service" "$unit.service"
+rm -f ~/.config/systemd/user/"$unit-start-guard.service" ~/.config/systemd/user/"$unit.service"
+systemctl --user daemon-reload && systemctl --user reset-failed
+rm -rf ~/.local/state/switch/agent-controller/server-<server id>
+```
+
+Then remove the device from the Devices page in Switch, which revokes it. Run
+the `rm -rf` only when no other controller of that server is left in the
+folder. A Console older than the standard install that sets such a host up
+again installs its own controller beside it, under `console-<server id>`, with
+its own unit: the two share nothing. Back on a newer Console, the device page
+lists that one as left over, with "Turn it off".
 
 ### Release signing
 

@@ -787,6 +787,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/management/controller-release",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/management/controllers",
       "auth": "session",
       "flags": []

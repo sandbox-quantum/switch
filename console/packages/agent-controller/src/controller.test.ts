@@ -32,6 +32,7 @@ import type { LocalRelay } from './relay';
 import type { AgentAssignment, StatusReport } from './schemas';
 import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore, SEALING_KEY } from './secrets';
 import { type ReleaseInstaller, SelfUpdater, type UpdateAttempt } from './self-update';
+import type { Confirmation } from './start-guard';
 import { PathProviderLocator } from './status';
 import { ControllerStore } from './store';
 import { buildWatcherTemplate } from './template';
@@ -1062,6 +1063,7 @@ describe('the release Switch names', () => {
       installer,
       download: async () => join(dir, 'never-written.tgz'),
       attempts: { last: () => attempt, save: (saved) => void (attempt = saved) },
+      guard: null,
       supervised: true,
       log: silentLogger,
       now: Date.now,
@@ -1081,6 +1083,35 @@ describe('the release Switch names', () => {
     const { updater, installed } = selfUpdate();
     running = runController({ ...deps(), selfUpdate: updater }, stop.signal);
     expect(await running).toBe('restarting');
+    expect(installed).toEqual(['0.2.0']);
+  });
+
+  it('confirms the update to this release before it takes an offer, and takes none until a confirm has run and no revert is under way', async () => {
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    core.controllerRelease = release;
+    const { updater, installed } = selfUpdate();
+    // A confirm that throws is tried again on the next answer, as is one under way.
+    const answers: (Confirmation | Error)[] = [new Error('EACCES'), 'reverting', 'none'];
+    const confirmations: string[] = [];
+    running = runController(
+      {
+        ...deps(),
+        selfUpdate: updater,
+        confirmUpdate: async () => {
+          confirmations.push(`confirm with ${installed.length} installed`);
+          const answer = answers.shift() ?? 'none';
+          if (answer instanceof Error) throw answer;
+          return answer;
+        },
+      },
+      stop.signal
+    );
+    expect(await running).toBe('restarting');
+    expect(confirmations).toEqual([
+      'confirm with 0 installed',
+      'confirm with 0 installed',
+      'confirm with 0 installed',
+    ]);
     expect(installed).toEqual(['0.2.0']);
   });
 

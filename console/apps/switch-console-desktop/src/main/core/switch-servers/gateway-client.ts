@@ -6392,7 +6392,14 @@ export type ManagementController = {
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
-  release: { wanted: string; running: string | null; current: boolean } | null;
+  release: {
+    wanted: string;
+    running: string | null;
+    current: boolean;
+    behind?: boolean | null;
+  } | null;
+  /** The release Switch would name it but doesn't, being on the other line; null otherwise, and from older servers. */
+  releaseWithheld: { reason: string; named: string; running: string } | null;
   /** The rest of its last status report; null before it has reported. */
   report: ControllerReport | null;
   /** When it enrolled; null from a server that does not say. */
@@ -6520,7 +6527,13 @@ type ManagementControllerJson = {
     disconnected_at: string | null;
     disconnect_reason: string | null;
   } | null;
-  release?: { wanted: string; running: string | null; current: boolean } | null;
+  release?: {
+    wanted: string;
+    running: string | null;
+    current: boolean;
+    behind?: boolean | null;
+  } | null;
+  release_withheld?: { reason: string; named: string; running: string } | null;
   created_at?: string;
 };
 
@@ -6628,6 +6641,30 @@ export async function issueEnrollmentCode(server: SwitchServer): Promise<string>
   return (await issueMachineEnrollment(server)).code;
 }
 
+/**
+ * The release the server names for the standard install on an SSH host
+ * (`GET /gateway/management/controller-release`): null when it names none,
+ * when its `console_standard_host_install` flag is off, and from a server
+ * without the route.
+ */
+export async function fetchControllerRelease(
+  server: SwitchServer
+): Promise<{ version: string; url: string; sha256: string } | null> {
+  let res: Response;
+  try {
+    res = await managementFetch(server, '/controller-release', { authenticated: true });
+  } catch (error) {
+    // An older server has no such route: it names no release for this.
+    if (error instanceof AgentManagementUnavailableError) return null;
+    if (error instanceof GatewayError && error.status === 404) return null;
+    throw error;
+  }
+  const json = (await res.json()) as {
+    controller_release?: { version: string; url: string; sha256: string } | null;
+  };
+  return json.controller_release ?? null;
+}
+
 /** The signed-in user's controllers (`GET /gateway/management/controllers`). */
 export async function fetchManagementControllers(
   server: SwitchServer
@@ -6669,6 +6706,7 @@ export async function fetchManagementControllers(
         }
       : null,
     release: json.release ?? null,
+    releaseWithheld: json.release_withheld ?? null,
     report: controllerReport(json.status),
     createdAt: json.created_at ?? null,
   }));

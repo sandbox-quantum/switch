@@ -65,8 +65,24 @@ export type DeviceDetail = {
     disconnectedAt: string | null;
     disconnectReason: string | null;
   } | null;
-  /** The controller release Switch names for it; null when it names none. */
-  release: { wanted: string; running: string | null; current: boolean } | null;
+  /**
+   * The controller release Switch names for it; null when it names none.
+   * `behind`: it runs an older version than that (false for the same or a
+   * newer one, null when the two can't be ranked); absent from a server too
+   * old to say, when any difference reads as behind.
+   */
+  release: {
+    wanted: string;
+    running: string | null;
+    current: boolean;
+    behind?: boolean | null;
+  } | null;
+  /**
+   * The release Switch would name it but doesn't, because it runs a version on
+   * the other line (a development build against a stable release, or the
+   * reverse); null otherwise, and from a server too old to say.
+   */
+  releaseWithheld: { reason: string; named: string; running: string } | null;
   /** Who moves its controller onto another release; null when it has not said. */
   updatedBy: 'self' | 'console' | null;
   update: { target: string; state: string; problem: string | null } | null;

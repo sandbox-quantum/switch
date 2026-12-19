@@ -2,9 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { z } from 'zod';
-import type { HostControllerRecord, HostControllerRecords } from './host-controller-service';
+import type {
+  ConsoleHostRecord,
+  HostControllerRecord,
+  HostControllerRecords,
+  StandardHostRecord,
+} from './host-controller-service';
 
-const recordSchema = z.object({
+const consoleRecordSchema = z.object({
   sshHost: z.string().min(1),
   serverId: z.string().min(1),
   controllerId: z.string().min(1),
@@ -17,9 +22,36 @@ const recordSchema = z.object({
   node: z.string().min(1),
   path: z.string(),
   enrolledAt: z.string(),
+  // Optional: a Console from before the standard install neither writes nor
+  // needs it, and drops it on read. Any string: a newer Console may record a
+  // reason this one doesn't know, and that must not make the whole file
+  // unreadable here; it is kept as it is and shown as an unknown reason.
+  reason: z.string().optional(),
+  reasonDetail: z.string().optional(),
 });
 
-const fileSchema = z.object({ version: z.literal(1), hosts: z.array(recordSchema) });
+const standardRecordSchema = z.object({
+  sshHost: z.string().min(1),
+  serverId: z.string().min(1),
+  controllerId: z.string().min(1),
+  workspaceId: z.string().min(1),
+  name: z.string().min(1),
+  base: z.string().min(1),
+  dataDir: z.string().min(1),
+  unit: z.string().min(1),
+  node: z.string().min(1),
+  installedVersion: z.string().min(1),
+  enrolledAt: z.string(),
+  cleanup: z
+    .object({
+      reason: z.string(),
+      revoked: z.boolean(),
+      hostCleaned: z.boolean().optional(),
+      hostGone: z.boolean().optional(),
+      at: z.string(),
+    })
+    .optional(),
+});
 
 async function writeAtomic(path: string, body: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
@@ -34,32 +66,25 @@ async function writeAtomic(path: string, body: string): Promise<void> {
   await rename(temporary, path);
 }
 
-/**
- * `host-controllers/state.json` under user data: per SSH host and server, the
- * controller Console installed there. Read whole and written whole, one
- * change at a time.
- */
-export class HostControllerFile implements HostControllerRecords {
+type Keyed = { sshHost: string; serverId: string };
+
+/** One JSON file of records keyed by SSH host and server, read whole and written whole, one change at a time. */
+class RecordFile<T extends Keyed> {
   private tail: Promise<unknown> = Promise.resolve();
 
   /** `path` is resolved on first use: the user-data directory is not settled at import time. */
-  constructor(private readonly path: () => string) {}
+  constructor(
+    private readonly path: () => string,
+    private readonly schema: z.ZodType<T>
+  ) {}
 
-  async all(): Promise<HostControllerRecord[]> {
+  async all(): Promise<T[]> {
     await this.tail.catch(() => {});
     return this.read();
   }
 
-  async get(sshHost: string, serverId: string): Promise<HostControllerRecord | null> {
-    return (
-      (await this.all()).find(
-        (record) => record.sshHost === sshHost && record.serverId === serverId
-      ) ?? null
-    );
-  }
-
-  set(record: HostControllerRecord): Promise<void> {
-    const parsed = recordSchema.parse(record);
+  set(record: T): Promise<void> {
+    const parsed = this.schema.parse(record);
     return this.change((records) => [
       ...records.filter(
         (other) => !(other.sshHost === parsed.sshHost && other.serverId === parsed.serverId)
@@ -74,9 +99,7 @@ export class HostControllerFile implements HostControllerRecords {
     );
   }
 
-  private change(
-    update: (records: HostControllerRecord[]) => HostControllerRecord[]
-  ): Promise<void> {
+  private change(update: (records: T[]) => T[]): Promise<void> {
     const next = this.tail
       .catch(() => {})
       .then(async () => {
@@ -87,7 +110,7 @@ export class HostControllerFile implements HostControllerRecords {
     return next;
   }
 
-  private async read(): Promise<HostControllerRecord[]> {
+  private async read(): Promise<T[]> {
     let text: string;
     try {
       text = await readFile(this.path(), 'utf8');
@@ -95,6 +118,101 @@ export class HostControllerFile implements HostControllerRecords {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw error;
     }
-    return fileSchema.parse(JSON.parse(text)).hosts;
+    return z.object({ version: z.literal(1), hosts: z.array(this.schema) }).parse(JSON.parse(text))
+      .hosts;
+  }
+}
+
+/**
+ * Per SSH host and server, the controller Console installed there, in two
+ * files under user data:
+ *
+ * - `host-controllers/state.json`: the controllers Console carries (its own
+ *   bundle). Its shape is the one every Console reads; a record without its
+ *   `bundle` would make an older Console refuse the whole file.
+ * - `host-controllers/standard.json`: the standard, self-updating ones. An
+ *   older Console doesn't read it, so it shows such a host as not set up and
+ *   leaves its unit alone.
+ *
+ * A host with both (set up again from an older Console after a standard
+ * install) is the standard one's, unless the standard record is a failed
+ * install still being cleaned up (`cleanup`): that one is listed only by
+ * `pending`, and the other is the host's controller.
+ */
+export class HostControllerFile implements HostControllerRecords {
+  private readonly carried: RecordFile<z.infer<typeof consoleRecordSchema>>;
+  private readonly standard: RecordFile<z.infer<typeof standardRecordSchema>>;
+
+  constructor(paths: { carried: () => string; standard: () => string }) {
+    this.carried = new RecordFile(paths.carried, consoleRecordSchema);
+    this.standard = new RecordFile(paths.standard, standardRecordSchema);
+  }
+
+  /** The standard installs that run, without the failed ones still being cleaned up. */
+  private async live(): Promise<StandardHostRecord[]> {
+    return (await this.standard.all())
+      .filter((record) => !record.cleanup)
+      .map((record) => ({ ...record, kind: 'standard' }));
+  }
+
+  async pending(sshHost?: string): Promise<StandardHostRecord[]> {
+    return (await this.standard.all())
+      .filter((record) => record.cleanup && (sshHost === undefined || record.sshHost === sshHost))
+      .map((record) => ({ ...record, kind: 'standard' }));
+  }
+
+  async all(): Promise<HostControllerRecord[]> {
+    const standard = await this.live();
+    const carried: ConsoleHostRecord[] = (await this.carried.all())
+      .filter(
+        (record) =>
+          !standard.some(
+            (other) => other.sshHost === record.sshHost && other.serverId === record.serverId
+          )
+      )
+      .map((record) => ({ ...record, kind: 'console' }));
+    return [...standard, ...carried];
+  }
+
+  /**
+   * A record of this Console's controller for a host whose standard install
+   * replaced it in `all()`: set up from an older Console after the standard
+   * install, and listed apart so it can be turned off.
+   */
+  async leftover(sshHost: string, serverId: string): Promise<ConsoleHostRecord | null> {
+    const standard = (await this.live()).some(
+      (record) => record.sshHost === sshHost && record.serverId === serverId
+    );
+    if (!standard) return null;
+    const carried = (await this.carried.all()).find(
+      (record) => record.sshHost === sshHost && record.serverId === serverId
+    );
+    return carried ? { ...carried, kind: 'console' } : null;
+  }
+
+  async get(sshHost: string, serverId: string): Promise<HostControllerRecord | null> {
+    return (
+      (await this.all()).find(
+        (record) => record.sshHost === sshHost && record.serverId === serverId
+      ) ?? null
+    );
+  }
+
+  async set(record: HostControllerRecord): Promise<void> {
+    if (record.kind === 'standard') {
+      const { kind: _kind, ...stored } = record;
+      await this.standard.set(stored);
+    } else {
+      const { kind: _kind, ...stored } = record;
+      await this.carried.set(stored);
+    }
+  }
+
+  async delete(
+    sshHost: string,
+    serverId: string,
+    kind: HostControllerRecord['kind']
+  ): Promise<void> {
+    await (kind === 'standard' ? this.standard : this.carried).delete(sshHost, serverId);
   }
 }
