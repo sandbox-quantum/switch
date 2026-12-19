@@ -24,7 +24,10 @@ function savedAt(iso: string): string {
  * so everyone in the room sees it without reloading.
  */
 export const Board = observer(
-  forwardRef<BoardHandle, { chat: ChatSummary; designerId: string | null }>(function Board({ chat, designerId }, ref) {
+  forwardRef<BoardHandle, { chat: ChatSummary; designerId: string | null; onBack: (() => void) | null }>(function Board(
+    { chat, designerId, onBack },
+    ref,
+  ) {
     const { workspace, toast } = usePlayground();
     const items = workspace.items;
     const design = items.designs.get(chat.roomId);
@@ -117,6 +120,11 @@ export const Board = observer(
     return (
       <section className="canvas" aria-label="The design">
         <div className="bar">
+          {onBack && (
+            <button className="btn ghost" onClick={onBack}>
+              ‹ Chat
+            </button>
+          )}
           <div className="ver">
             {design && revision > 0 ? (
               <>

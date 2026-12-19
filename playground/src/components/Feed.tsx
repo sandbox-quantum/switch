@@ -9,7 +9,9 @@ import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef } from "re
 import { usePlayground } from "../state/context";
 import { Avatar } from "../ui/avatar";
 import { MessageText } from "../ui/text";
+import { AgentChangeNotice } from "./AgentChangeNotice";
 import { ApprovalCard } from "./ApprovalCard";
+import { Card } from "./Card";
 import { WorkTrace } from "./WorkTrace";
 
 const GROUP_MS = 5 * 60_000;
@@ -116,11 +118,21 @@ export const Feed = observer(function Feed({
     </div>
   );
 
+  /** Each agent-change notice's latest state, from Switch's answers under it, which are not shown themselves. */
+  const settledOf = new Map(
+    messages.flatMap((message) => (message.agentChangeSettled ? [[message.agentChangeSettled.noticeId, message.agentChangeSettled] as const] : [])),
+  );
+  /** What the chat draws elsewhere: Switch's answers to a notice, presses that became messages, the commands its buttons send. */
+  const drawnElsewhere = (message: ChatMessage) =>
+    message.agentChangeSettled !== null ||
+    message.uiPress !== null ||
+    (message.sender.kind === "human" && /^!agent-change\s/.test(message.body));
+
   const rows: ReactNode[] = [];
   let previous: ChatMessage | null = null;
   let lastDay: string | null = null;
   for (const message of messages) {
-    if (placement.foldedNotices.has(message.messageId) || hidden.has(message.messageId)) continue;
+    if (placement.foldedNotices.has(message.messageId) || hidden.has(message.messageId) || drawnElsewhere(message)) continue;
     const thisDay = day(message.sentAt);
     if (thisDay !== lastDay) {
       rows.push(
@@ -134,6 +146,13 @@ export const Feed = observer(function Feed({
     const blocks = placement.blocksByAnchor.get(message.messageId) ?? [];
     const requests = placement.requestsByAnchor.get(message.messageId) ?? [];
     const pub = message.messageId === publishedAnchor ? published : null;
+    if (message.sender.kind === "system" && message.agentChange) {
+      rows.push(
+        <AgentChangeNotice key={message.messageId} message={message} settled={settledOf.get(message.messageId) ?? null} timeline={timeline} />,
+      );
+      previous = null;
+      continue;
+    }
     if (message.sender.kind === "system") {
       rows.push(
         <div key={message.messageId} className="note">
@@ -165,6 +184,7 @@ export const Feed = observer(function Feed({
             </header>
           )}
           {message.body.trim() && <MessageText body={message.body} mentions={message.mentions} />}
+          {message.ui && <Card message={message} timeline={timeline} />}
           {message.attachments.length > 0 && (
             <div className="attach">
               {message.attachments.map((attachment) => (

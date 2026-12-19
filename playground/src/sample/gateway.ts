@@ -80,6 +80,27 @@ const MESSAGES = [
   message(7, 1, human(ME), "Do both, and add this week's three coffees under the top section."),
 ];
 
+const BOOKSHOP = "r-bookshop";
+const bookshop = (seq: number, minutesAgo: number, sender: { kind: "human" | "agent" | "system"; id: string; name: string }, body: string, extra: object = {}) => ({
+  ...message(seq, minutesAgo, sender, body, extra),
+  roomId: BOOKSHOP,
+  messageId: `b${seq}`,
+});
+const BOOKSHOP_MESSAGES = [
+  bookshop(1, 50, human(MAYA), "Can we try a darker header?"),
+  bookshop(2, 50, agent(DESIGNER), "You can't talk to me in this room: my owner, @Louis Amaudruz, has limited who can talk to me here. @Louis Amaudruz, do you want to let @Maya Kern talk to me in this room? Reply yes here and I'll ask you to approve it."),
+  bookshop(3, 44, human(ME), "yes"),
+  bookshop(4, 43, { kind: "system", id: "sys", name: "Switch" }, "", {
+    agentChange: {
+      agentName: "designer",
+      nonce: "n-1",
+      text: "**designer** asks to let **Maya Kern** talk to it in **Bookshop home**. Only Louis Amaudruz can approve this.",
+      ownerName: "Louis Amaudruz",
+      expiresAt: Math.floor(now / 1000) + 9 * 60,
+    },
+  }),
+];
+
 function item(agentId: string, turnId: string, itemId: string, kind: string, status: string, title: string, start: number, end: number, messageId: string, text = "") {
   return {
     agentId,
@@ -193,7 +214,10 @@ export async function sampleCall(path: string, request: ChatsRequest): Promise<R
   if (roomRoute) {
     const [, roomId, rest] = roomRoute;
     const here = roomId === ROOM;
-    if (rest === "messages" && method === "GET") return json({ messages: here ? MESSAGES : [], headSeq: here ? 7 : 0, hasMore: false });
+    if (rest === "messages" && method === "GET") {
+      const page = here ? MESSAGES : roomId === BOOKSHOP ? BOOKSHOP_MESSAGES : [];
+      return json({ messages: page, headSeq: page.at(-1)?.seq ?? 0, hasMore: false });
+    }
     if (rest === "messages" && method === "POST") {
       const body = request.body as { body: string; requestId: string };
       return json({ messages: [message(8 + Math.floor(Math.random() * 1000), 0, human(ME), body.body)] });

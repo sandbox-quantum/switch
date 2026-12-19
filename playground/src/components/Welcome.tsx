@@ -3,6 +3,7 @@ import { useState } from "react";
 import { usePlayground } from "../state/context";
 import { startDesign } from "../state/new-design";
 import { describe } from "../switch";
+import { href } from "../route";
 import { Logo } from "../ui/icons";
 import { NewDesignDialog } from "./NewDesignDialog";
 
@@ -59,6 +60,24 @@ export const Welcome = observer(function Welcome() {
             </button>
           </div>
           {error && <div className="inline-error">{error}</div>}
+          {count > 0 && (
+            <div className="narrow-only">
+              <h2 className="list-title">Your designs</h2>
+              <ul className="people">
+                {[...workspace.chats.chats.values()]
+                  .sort((a, b) => (b.lastMessage?.sentAt ?? "").localeCompare(a.lastMessage?.sentAt ?? ""))
+                  .map((chat) => (
+                    <li key={chat.roomId}>
+                      <a href={href({ page: "design", roomId: chat.roomId })} style={{ color: "inherit", textDecoration: "none", flex: 1 }}>
+                        <b>{chat.name}</b>
+                        <small>{chat.lastMessage ? `${chat.lastMessage.senderName}: ${chat.lastMessage.preview}` : "No messages yet"}</small>
+                      </a>
+                      {workspace.chats.unread(chat.roomId) > 0 && <span className="unread">{workspace.chats.unread(chat.roomId)}</span>}
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          )}
         </div>
       </div>
       {creating && <NewDesignDialog onClose={() => setCreating(false)} />}

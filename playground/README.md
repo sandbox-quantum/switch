@@ -9,24 +9,59 @@ It talks to Switch only through the client library,
 `console/packages/switch-client`. If it needs something the library lacks, the
 library gains it.
 
-## Run it locally
+## Run it locally, from zero
 
-From the repository root, with Switch's local database up (`just up`):
+Everything runs on your computer: Switch, the design store (the plug-in that
+keeps the pages), the playground, and the designer agent.
+
+**1. Switch.** From the repository root:
 
 ```sh
-cp playground/.env.example playground/.env   # then set VITE_DESIGNER_AGENT
-just playground-install
-just playground-switch     # Switch on :8000, accepting the playground's address
-just playground-dev        # the playground on http://localhost:5174
+just init-env            # first time only: writes .env and prints the admin's sign-in
+just up && just migrate  # the database, and its tables
+just playground-switch   # Switch on :8000, accepting the playground's address
 ```
 
-Sign in with a Switch account of the local server (`just init-env` prints the
-admin's).
+**2. The design store.** In another terminal:
 
-`VITE_DESIGNER_AGENT` is the unique name of the agent put in every new design
-(the same agent in every design room). It must exist in the workspace and be
-one you may add to a room; otherwise "New design" says why and makes no room.
-Restart `just playground-dev` after changing it.
+```sh
+just plugin-register design-store/plugin.json   # prints PLUGIN_ID and PLUGIN_SECRET (add --replace to redo)
+cp design-store/.env.example design-store/.env  # put them in as DESIGN_STORE_PLUGIN_ID / _SECRET
+just design-store-dev                           # the store on :8300
+```
+
+**3. The designer agent.** An agent that builds the pages, running on your
+computer. Either way, call it `designer` (or set `VITE_DESIGNER_AGENT` to
+its name in step 4), and paste `designer/INSTRUCTIONS.md` into its
+instructions, with `<PUBLISH_SCRIPT>` replaced by the full path of
+`designer/publish.py` on your computer (it needs only Python 3).
+
+- *With Switch Console* (simplest): add your local server in Console
+  (`http://localhost:8000`, the admin's sign-in from step 1), then create a
+  new agent on this computer: Claude, named `designer`, with the
+  instructions above.
+- *Without Console*, with the headless agent controller: sign in to the web
+  dashboard (`just gateway-install && just gateway-dev`, then
+  `http://localhost:5173`), create an enrollment code on the Devices page,
+  and enroll this computer:
+  `switch-agent-controller enroll --server http://127.0.0.1:8000 --code <code>`
+  then `switch-agent-controller run`. Create the agent on that machine from
+  the dashboard (Agents, New agent), Claude, named `designer`, with the
+  instructions above. `console/packages/agent-controller/README.md` has the
+  details, including building the controller from this checkout.
+
+**4. The playground.**
+
+```sh
+cp playground/.env.example playground/.env   # VITE_DESIGNER_AGENT=designer
+just playground-install
+just playground-dev                          # http://localhost:5174
+```
+
+Sign in with the admin's account, pick an example, and the designer starts.
+To try it with two people, invite a second account of the workspace from the
+design's Invite button: they can then ask the designer for changes in that
+design (the invite lets them in on the designer, if you own it).
 
 `playground-switch` is `just run` with `GATEWAY_EXTRA_ORIGINS` set to the
 dashboard's and the playground's dev addresses: Switch refuses sign-ins and

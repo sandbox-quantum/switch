@@ -6,6 +6,7 @@ import { usePlayground } from "../state/context";
 import { SERVER } from "../state/workspace";
 import { describe, designs, warn } from "../switch";
 import { Avatar } from "../ui/avatar";
+import { useNarrow } from "../ui/narrow";
 import { Board, type BoardHandle } from "./Board";
 import { Composer } from "./Composer";
 import { Feed } from "./Feed";
@@ -68,6 +69,8 @@ export const DesignRoom = observer(function DesignRoom({ chat }: { chat: ChatSum
   const [inviting, setInviting] = useState(false);
   const [width, setWidth] = useState(() => Number(localStorage.getItem(WIDTH_KEY)) || 440);
   const [dragging, setDragging] = useState(false);
+  const narrow = useNarrow();
+  const [pane, setPane] = useState<"chat" | "design">("chat");
   const surface = useRef<HTMLElement>(null);
   const board = useRef<BoardHandle>(null);
   const design = workspace.items.designs.get(chat.roomId);
@@ -106,8 +109,13 @@ export const DesignRoom = observer(function DesignRoom({ chat }: { chat: ChatSum
 
   return (
     <section className="surface" ref={surface} style={dragging ? { userSelect: "none", cursor: "col-resize" } : undefined}>
-      <div className="chat" style={{ width, flex: "none" }}>
+      <div className="chat" style={narrow ? { width: "100%", display: pane === "chat" ? undefined : "none" } : { width, flex: "none" }}>
         <div className="chat-head">
+          {narrow && (
+            <a className="icon-btn" href="#/" aria-label="Your designs">
+              ‹
+            </a>
+          )}
           <h1 title={chat.name}>{chat.name}</h1>
           <div className="stack" aria-label={`In this design: ${[...people.values(), ...chat.agents.map((agent) => agent.displayName ?? agent.name)].join(", ")}`}>
             {[...people].slice(0, 4).map(([userId, name]) => (
@@ -121,14 +129,29 @@ export const DesignRoom = observer(function DesignRoom({ chat }: { chat: ChatSum
             Invite
           </button>
         </div>
+        {narrow && (
+          <div className="pane-switch seg" role="group" aria-label="Show">
+            <button aria-pressed>Chat</button>
+            <button aria-pressed={false} onClick={() => setPane("design")}>
+              Design{design && design.revision > 0 ? ` · v${design.revision}` : ""}
+            </button>
+          </div>
+        )}
         {routingError && <div className="banner">{routingError}</div>}
         {workspace.chats.streamState === "offline" && (
           <div className="banner quiet">Not live: reconnecting to Switch. New messages show once it is back.</div>
         )}
-        <Feed chat={chat} timeline={timeline} activities={activities} design={design} people={people} onShowDesign={() => board.current?.flash()} />
+        <Feed
+          chat={chat}
+          timeline={timeline}
+          activities={activities}
+          design={design}
+          people={people}
+          onShowDesign={() => (narrow ? setPane("design") : board.current?.flash())}
+        />
         <Composer roomId={chat.roomId} timeline={timeline} agents={chat.agents} people={mentionPeople} designerName={designerName} />
       </div>
-      <div
+      {!narrow && <div
         className="grip"
         role="separator"
         aria-orientation="vertical"
@@ -142,8 +165,10 @@ export const DesignRoom = observer(function DesignRoom({ chat }: { chat: ChatSum
           setWidth(440);
           localStorage.removeItem(WIDTH_KEY);
         }}
-      />
-      <Board ref={board} chat={chat} designerId={designer?.id ?? null} />
+      />}
+      {(!narrow || pane === "design") && (
+        <Board ref={board} chat={chat} designerId={designer?.id ?? null} onBack={narrow ? () => setPane("chat") : null} />
+      )}
       {inviting && <InviteDialog chat={chat} onClose={() => setInviting(false)} />}
     </section>
   );
