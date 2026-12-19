@@ -293,4 +293,4 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build/test-suite/coverage-map.json.gz
-          key: core-coverage-map-v1-${{ github.sha }}
+          key: core-coverage-map-v2-${{ github.sha }}

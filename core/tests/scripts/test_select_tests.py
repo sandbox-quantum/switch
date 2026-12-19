@@ -74,6 +74,8 @@ def _seed_repo(tmp_path: Path) -> Path:
     (tmp_path / "core" / "tests" / "switch_core" / "properties").mkdir(parents=True)
 
     (tmp_path / "core" / "switch_core" / "alpha" / "mod.py").write_text(
+        "LIMIT = 10\n"
+        "\n"
         "def first():\n"
         "    x = 1\n"
         "    return x\n"
@@ -83,17 +85,30 @@ def _seed_repo(tmp_path: Path) -> Path:
         "    return y\n",
         encoding="utf-8",
     )
-    for rel in (
-        "core/tests/switch_core/alpha/test_first.py",
-        "core/tests/switch_core/alpha/test_second.py",
-        "core/tests/switch_core/beta/test_other.py",
-        "core/tests/switch_core/properties/test_prop.py",
-    ):
-        (tmp_path / rel).write_text("def test_ok(): pass\n", encoding="utf-8")
+    (tmp_path / "core" / "tests" / "switch_core" / "alpha" / "harness.py").write_text(
+        "VALUE = 1\n", encoding="utf-8"
+    )
+    (
+        tmp_path / "core" / "tests" / "switch_core" / "alpha" / "test_first.py"
+    ).write_text(
+        "from .harness import VALUE\ndef test_ok(): assert VALUE == 1\n",
+        encoding="utf-8",
+    )
+    (
+        tmp_path / "core" / "tests" / "switch_core" / "alpha" / "test_second.py"
+    ).write_text("def test_ok(): pass\n", encoding="utf-8")
+    (tmp_path / "core" / "tests" / "switch_core" / "beta" / "test_other.py").write_text(
+        "from tests.switch_core.alpha.harness import VALUE\n"
+        "def test_ok(): assert VALUE == 1\n",
+        encoding="utf-8",
+    )
+    (
+        tmp_path / "core" / "tests" / "switch_core" / "properties" / "test_prop.py"
+    ).write_text("def test_ok(): pass\n", encoding="utf-8")
     return tmp_path
 
 
-def test_build_and_load_coverage_map_round_trip(tmp_path: Path) -> None:
+def test_build_and_load_coverage_map_round_trip_and_setup_only(tmp_path: Path) -> None:
     repo = _seed_repo(tmp_path)
     db = tmp_path / "core.coverage"
     _make_coverage_db(
@@ -102,13 +117,18 @@ def test_build_and_load_coverage_map_round_trip(tmp_path: Path) -> None:
         [
             (
                 "core/switch_core/alpha/mod.py",
-                "tests/switch_core/alpha/test_first.py::test_a",
-                (2, 3),
+                "tests/switch_core/alpha/test_first.py::test_a|setup",
+                (1, 4),
             ),
             (
                 "core/switch_core/alpha/mod.py",
-                "tests/switch_core/alpha/test_second.py::test_b",
-                (6, 7),
+                "tests/switch_core/alpha/test_first.py::test_a|run",
+                (4, 5),
+            ),
+            (
+                "core/switch_core/alpha/mod.py",
+                "tests/switch_core/alpha/test_second.py::test_b|run",
+                (8, 9),
             ),
         ],
     )
@@ -120,8 +140,12 @@ def test_build_and_load_coverage_map_round_trip(tmp_path: Path) -> None:
     assert loaded.version == select_tests_mod.MAP_VERSION
     assert loaded.commit == "abc1234567"
     mod_map = loaded.files["core/switch_core/alpha/mod.py"]
-    assert mod_map["tests/switch_core/alpha/test_first.py"] == (1 << 2) | (1 << 3)
-    assert mod_map["tests/switch_core/alpha/test_second.py"] == (1 << 6) | (1 << 7)
+    assert mod_map["tests/switch_core/alpha/test_first.py"] == (
+        (1 << 1) | (1 << 4) | (1 << 5)
+    )
+    assert mod_map["tests/switch_core/alpha/test_second.py"] == (1 << 8) | (1 << 9)
+    # Line 1 ran only in |setup (never |run); line 4 ran in both.
+    assert loaded.setup_only["core/switch_core/alpha/mod.py"] == (1 << 1)
 
 
 def test_build_coverage_map_fails_loud_without_test_contexts(tmp_path: Path) -> None:
@@ -136,41 +160,40 @@ def test_build_coverage_map_fails_loud_without_test_contexts(tmp_path: Path) -> 
         select_tests_mod.build_coverage_map(db, repo, commit="abc123")
 
 
-def test_parse_changed_lines_handles_hunks_and_margins() -> None:
+def test_parse_changed_lines_uses_exact_base_coordinates() -> None:
     diff = (
         "diff --git a/core/switch_core/a.py b/core/switch_core/a.py\n"
         "--- a/core/switch_core/a.py\n"
         "+++ b/core/switch_core/a.py\n"
-        "@@ -10,2 +12,3 @@ def foo():\n"
-        "-old\n"
-        "+new\n"
+        "@@ -10,2 +25,4 @@ def foo():\n"
+        "-old1\n"
+        "-old2\n"
+        "+new1\n"
     )
     parsed = select_tests_mod.parse_changed_lines(diff)
-    assert "core/switch_core/a.py" in parsed
-    assert 10 in parsed["core/switch_core/a.py"]
-    assert 14 in parsed["core/switch_core/a.py"]
+    assert parsed["core/switch_core/a.py"] == {10, 11}
 
 
-def test_select_tests_uses_line_level_and_enclosing_function(tmp_path: Path) -> None:
+def test_select_tests_uses_line_level_inside_function_body(tmp_path: Path) -> None:
     repo = _seed_repo(tmp_path)
     now = dt.datetime(2026, 12, 19, 12, 0, 0, tzinfo=dt.UTC)
     cov_map = select_tests_mod.CoverageMap(
-        version=1,
+        version=2,
         generated_at="2026-12-19T10:00:00Z",
         commit="deadbeef",
         files={
             "core/switch_core/alpha/mod.py": {
-                "tests/switch_core/alpha/test_first.py": (1 << 2) | (1 << 3),
-                "tests/switch_core/alpha/test_second.py": (1 << 6) | (1 << 7),
+                "tests/switch_core/alpha/test_first.py": (1 << 4) | (1 << 5),
+                "tests/switch_core/alpha/test_second.py": (1 << 8) | (1 << 9),
             }
         },
     )
 
-    # Touch only line 1 (def first():) -> enclosing block expands to lines 1..3 -> hits test_first only.
+    # Line 4 is inside `def first():` body -> selects test_first only.
     res = select_tests_mod.select_tests(
         repo_root=repo,
         changed_files=["core/switch_core/alpha/mod.py"],
-        changed_lines={"core/switch_core/alpha/mod.py": {1}},
+        changed_lines={"core/switch_core/alpha/mod.py": {4}},
         coverage_map=cov_map,
         max_age_days=14.0,
         include_properties=False,
@@ -180,19 +203,49 @@ def test_select_tests_uses_line_level_and_enclosing_function(tmp_path: Path) -> 
     assert res.selected == ["tests/switch_core/alpha/test_first.py"]
 
 
-def test_select_tests_falls_back_to_file_level_when_lines_uncovered(
-    tmp_path: Path,
-) -> None:
+def test_module_level_change_triggers_file_fallback(tmp_path: Path) -> None:
     repo = _seed_repo(tmp_path)
     now = dt.datetime(2026, 12, 19, 12, 0, 0, tzinfo=dt.UTC)
     cov_map = select_tests_mod.CoverageMap(
-        version=1,
+        version=2,
         generated_at="2026-12-19T10:00:00Z",
         commit="deadbeef",
         files={
             "core/switch_core/alpha/mod.py": {
-                "tests/switch_core/alpha/test_first.py": 1 << 2,
-                "tests/switch_core/alpha/test_second.py": 1 << 6,
+                "tests/switch_core/alpha/test_first.py": (1 << 4) | (1 << 5),
+                "tests/switch_core/alpha/test_second.py": (1 << 8) | (1 << 9),
+            }
+        },
+    )
+
+    # Line 1 is module-level `LIMIT = 10` (even if line 4 also changed) -> file fallback.
+    res = select_tests_mod.select_tests(
+        repo_root=repo,
+        changed_files=["core/switch_core/alpha/mod.py"],
+        changed_lines={"core/switch_core/alpha/mod.py": {1, 4}},
+        coverage_map=cov_map,
+        max_age_days=14.0,
+        include_properties=False,
+        now=now,
+    )
+    assert res.mode == "selected"
+    assert res.selected == [
+        "tests/switch_core/alpha/test_first.py",
+        "tests/switch_core/alpha/test_second.py",
+    ]
+
+
+def test_drifted_file_falls_back_to_file_level(tmp_path: Path) -> None:
+    repo = _seed_repo(tmp_path)
+    now = dt.datetime(2026, 12, 19, 12, 0, 0, tzinfo=dt.UTC)
+    cov_map = select_tests_mod.CoverageMap(
+        version=2,
+        generated_at="2026-12-19T10:00:00Z",
+        commit="older",
+        files={
+            "core/switch_core/alpha/mod.py": {
+                "tests/switch_core/alpha/test_first.py": 1 << 4,
+                "tests/switch_core/alpha/test_second.py": 1 << 8,
             }
         },
     )
@@ -200,86 +253,96 @@ def test_select_tests_falls_back_to_file_level_when_lines_uncovered(
     res = select_tests_mod.select_tests(
         repo_root=repo,
         changed_files=["core/switch_core/alpha/mod.py"],
-        changed_lines={"core/switch_core/alpha/mod.py": {99}},
+        changed_lines={"core/switch_core/alpha/mod.py": {4}},
         coverage_map=cov_map,
         max_age_days=14.0,
-        include_properties=True,
+        include_properties=False,
         now=now,
+        drifted_files={"core/switch_core/alpha/mod.py"},
     )
     assert res.mode == "selected"
     assert res.selected == [
         "tests/switch_core/alpha/test_first.py",
         "tests/switch_core/alpha/test_second.py",
-        "tests/switch_core/properties/test_prop.py",
     ]
+    assert (
+        "drifted_file_fallback:alpha/mod.py"
+        in res.reasons["tests/switch_core/alpha/test_second.py"]
+    )
 
 
-def test_select_tests_full_suite_on_trigger_stale_or_missing_map(
+def test_setup_only_line_change_triggers_full_suite(tmp_path: Path) -> None:
+    repo = _seed_repo(tmp_path)
+    now = dt.datetime(2026, 12, 19, 12, 0, 0, tzinfo=dt.UTC)
+    cov_map = select_tests_mod.CoverageMap(
+        version=2,
+        generated_at="2026-12-19T10:00:00Z",
+        commit="deadbeef",
+        files={
+            "core/switch_core/alpha/mod.py": {
+                "tests/switch_core/alpha/test_first.py": 1 << 4,
+            }
+        },
+        setup_only={"core/switch_core/alpha/mod.py": 1 << 4},
+    )
+
+    res = select_tests_mod.select_tests(
+        repo_root=repo,
+        changed_files=["core/switch_core/alpha/mod.py"],
+        changed_lines={"core/switch_core/alpha/mod.py": {4}},
+        coverage_map=cov_map,
+        max_age_days=14.0,
+        include_properties=False,
+        now=now,
+    )
+    assert res.mode == "full_suite"
+    assert "setup-only" in (res.fallback_reason or "")
+
+
+def test_non_core_backend_and_unmapped_core_files_trigger_full_suite(
     tmp_path: Path,
 ) -> None:
     repo = _seed_repo(tmp_path)
     now = dt.datetime(2026, 12, 19, 12, 0, 0, tzinfo=dt.UTC)
     fresh = select_tests_mod.CoverageMap(
-        version=1,
+        version=2,
         generated_at="2026-12-19T10:00:00Z",
         commit="deadbeef",
         files={},
     )
-    stale = select_tests_mod.CoverageMap(
-        version=1,
-        generated_at="2026-11-01T10:00:00Z",
-        commit="old",
-        files={},
-    )
 
-    missing = select_tests_mod.select_tests(
-        repo_root=repo,
-        changed_files=["core/switch_core/alpha/mod.py"],
-        changed_lines={},
-        coverage_map=None,
-        max_age_days=14.0,
-        include_properties=True,
-        now=now,
-    )
-    assert missing.mode == "full_suite"
-    assert "missing" in (missing.fallback_reason or "")
-
-    too_old = select_tests_mod.select_tests(
-        repo_root=repo,
-        changed_files=["core/switch_core/alpha/mod.py"],
-        changed_lines={},
-        coverage_map=stale,
-        max_age_days=14.0,
-        include_properties=True,
-        now=now,
-    )
-    assert too_old.mode == "full_suite"
-    assert "old" in (too_old.fallback_reason or "")
-
-    trigger = select_tests_mod.select_tests(
-        repo_root=repo,
-        changed_files=["core/pyproject.toml"],
-        changed_lines={},
-        coverage_map=fresh,
-        max_age_days=14.0,
-        include_properties=True,
-        now=now,
-    )
-    assert trigger.mode == "full_suite"
-    assert "pyproject.toml" in (trigger.fallback_reason or "")
+    for changed, expected_substr in [
+        (["gateway/src/App.tsx"], "non-core backend"),
+        (["scripts/test_suite/select_tests.py"], "non-core backend"),
+        (["core/switch_core/alpha/new_module.py"], "unmapped switch_core module"),
+        (["core/tests/switch_core/alpha/fixture.yaml"], "non-python test fixture"),
+        (["core/alembic.ini"], "unmapped core file"),
+    ]:
+        res = select_tests_mod.select_tests(
+            repo_root=repo,
+            changed_files=changed,
+            changed_lines={},
+            coverage_map=fresh,
+            max_age_days=14.0,
+            include_properties=True,
+            now=now,
+        )
+        assert res.mode == "full_suite", changed
+        assert expected_substr in (res.fallback_reason or ""), changed
 
 
-def test_select_tests_handles_local_vs_root_test_helpers(tmp_path: Path) -> None:
+def test_cross_directory_test_helper_selects_all_importers(tmp_path: Path) -> None:
     repo = _seed_repo(tmp_path)
     now = dt.datetime(2026, 12, 19, 12, 0, 0, tzinfo=dt.UTC)
     fresh = select_tests_mod.CoverageMap(
-        version=1,
+        version=2,
         generated_at="2026-12-19T10:00:00Z",
         commit="deadbeef",
         files={},
     )
 
-    local_helper = select_tests_mod.select_tests(
+    # `alpha/harness.py` is imported by both `alpha/test_first.py` and `beta/test_other.py`.
+    res = select_tests_mod.select_tests(
         repo_root=repo,
         changed_files=["core/tests/switch_core/alpha/harness.py"],
         changed_lines={},
@@ -288,20 +351,24 @@ def test_select_tests_handles_local_vs_root_test_helpers(tmp_path: Path) -> None
         include_properties=False,
         now=now,
     )
-    assert local_helper.mode == "selected"
-    assert local_helper.selected == [
+    assert res.mode == "selected"
+    assert res.selected == [
         "tests/switch_core/alpha/test_first.py",
-        "tests/switch_core/alpha/test_second.py",
+        "tests/switch_core/beta/test_other.py",
     ]
 
-    root_helper = select_tests_mod.select_tests(
+    # An unimported helper falls back to full_suite rather than selecting nothing.
+    (tmp_path / "core" / "tests" / "orphan_helper.py").write_text(
+        "X = 1\n", encoding="utf-8"
+    )
+    orphan = select_tests_mod.select_tests(
         repo_root=repo,
-        changed_files=["core/tests/db_buffer.py"],
+        changed_files=["core/tests/orphan_helper.py"],
         changed_lines={},
         coverage_map=fresh,
         max_age_days=14.0,
         include_properties=False,
         now=now,
     )
-    assert root_helper.mode == "full_suite"
-    assert "db_buffer.py" in (root_helper.fallback_reason or "")
+    assert orphan.mode == "full_suite"
+    assert "no static importers" in (orphan.fallback_reason or "")
