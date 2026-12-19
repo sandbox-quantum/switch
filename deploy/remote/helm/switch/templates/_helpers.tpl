@@ -530,8 +530,8 @@ https://<designStore.ingress.host>. Empty when neither is set.
 {{/*
 The Secret holding the design store's plug-in secret, and its key:
 designStore.pluginSecret.existingSecret, or the one the chart generates. The
-store reads it as DESIGN_STORE_PLUGIN_SECRET; switch-core reads the same entry
-to register the store once plug-ins can be declared in its configuration.
+store reads it as DESIGN_STORE_PLUGIN_SECRET, and switch-core the same entry as
+the secret of the store's declaration (switch.pluginDeclarations).
 */}}
 {{- define "switch.designStorePluginSecretName" -}}
 {{- .Values.designStore.pluginSecret.existingSecret | default (printf "%s-design-store-plugin" (include "switch.fullname" .)) -}}
@@ -539,6 +539,55 @@ to register the store once plug-ins can be declared in its configuration.
 
 {{- define "switch.designStorePluginSecretKey" -}}
 {{- .Values.designStore.pluginSecret.existingSecretKey -}}
+{{- end }}
+
+{{/*
+The env var switch-core reads the design store's shared secret from, named by
+the store's entry in SWITCH_PLUGINS.
+*/}}
+{{- define "switch.designStorePluginSecretEnv" -}}
+SWITCH_PLUGIN_SECRET_DESIGN_STORE
+{{- end }}
+
+{{/*
+How the store is known to Switch: designStore.pluginSlug, declared in
+switch-core's SWITCH_PLUGINS so every workspace has it, or designStore.pluginId
+for a store registered by hand. Exactly one. Prints the slug, or nothing.
+*/}}
+{{- define "switch.designStorePluginSlug" -}}
+{{- $store := .Values.designStore -}}
+{{- if and $store.pluginSlug $store.pluginId -}}
+{{- fail "designStore.pluginSlug and designStore.pluginId are both set. With the slug (the default) switch-core declares the store itself; pluginId is for a store registered by hand. Clear one." -}}
+{{- end -}}
+{{- if not (or $store.pluginSlug $store.pluginId) -}}
+{{- fail "designStore.enabled needs designStore.pluginSlug (default design-store), or designStore.pluginId for a store registered by hand." -}}
+{{- end -}}
+{{- with $store.pluginSlug -}}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{0,39}$" .) -}}
+{{- fail (printf "designStore.pluginSlug must be a lowercase letter, then up to 39 lowercase letters, digits or hyphens. Got %q." .) -}}
+{{- end -}}
+{{- . -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+SWITCH_PLUGINS for switch-core: the design store, declared by its slug, so
+switch-core keeps it in every workspace with the secret the store holds. The
+item type is design-store/plugin.json's, copied here because a chart cannot
+read files outside itself; check_chart_design_store.py holds the two equal.
+Empty with designStore off or registered by hand.
+*/}}
+{{- define "switch.pluginDeclarations" -}}
+{{- if .Values.designStore.enabled -}}
+{{- with include "switch.designStorePluginSlug" . -}}
+{{- $url := include "switch.designStorePublicUrl" $ -}}
+{{- if not $url -}}
+{{- fail "designStore.enabled declares the store to switch-core at its public origin: set designStore.publicUrl or designStore.ingress.host." -}}
+{{- end -}}
+{{- $design := dict "name" "design" "accesses" (list "read" "write") "instructions" `A design: a self-contained static web page (index.html with its scripts, styles and images beside it) that the room's people see live beside the chat. Work on it in a folder of your own for this room. To publish a new version, get a write pass for the item (get_item_pass with access "write") and upload the folder with the publish script from the designer instructions; never upload by hand. Every published version is shown to everyone in the room at once, so say in the room what changed. To look at the current version, get a read pass and open <url>/view/<pass>/.` -}}
+{{- list (dict "slug" . "name" "Design store" "baseUrl" $url "itemTypes" (list $design) "secretEnv" (include "switch.designStorePluginSecretEnv" $)) | toJson -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
 
 {{/*
@@ -882,6 +931,11 @@ Pass `omitOwnerCredentials: true` in the context for the serving container:
 it gets no DB_OWNER_* and DB_MIGRATE_ON_BOOT=false, because its init container
 has already migrated as the owner. Only the init container and the Job hold
 the owner's password.
+
+Pass `declarePlugins: true` for the serving container alone: SWITCH_PLUGINS
+and the secrets it names (the design store's) are what it serves with, and
+the migrating containers and hooks neither need them nor may read a Secret
+the release has not applied yet.
 
 Pass `omitTeamsApp: true` for the two that migrate: they run no Teams app and
 mount no federated token, so TEAMS_APP_FEDERATED_TOKEN_FILE would name a file
@@ -1308,6 +1362,17 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 {{- with include "switch.clientAppUrls" . }}
 - name: GATEWAY_CLIENT_APP_URLS
   value: {{ . | quote }}
+{{- end }}
+{{- if .declarePlugins }}
+{{- with include "switch.pluginDeclarations" . }}
+- name: SWITCH_PLUGINS
+  value: {{ . | quote }}
+- name: {{ include "switch.designStorePluginSecretEnv" $ }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "switch.designStorePluginSecretName" $ }}
+      key: {{ include "switch.designStorePluginSecretKey" $ }}
+{{- end }}
 {{- end }}
 {{- if not .Values.switchCore.serveDashboard }}
 {{- /* The image points it at its dashboard build; empty serves none. */}}

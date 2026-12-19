@@ -117,14 +117,10 @@ still drawn, and every press fails.
 ── Design store ────────────────────────────────────────────────────────────────
 Its pages live on the volume {{ include "switch.designStoreHost" . }}-data (kept on
 uninstall), and nowhere else: back it up with the database.
-{{- if not .Values.designStore.pluginId }}
+{{- with include "switch.designStorePluginSlug" . }}
 
-It will not start yet: designStore.pluginId is empty. Until switch-core
-registers the store itself from Secret {{ include "switch.designStorePluginSecretName" . }}, register the
-plug-in in Switch with the store's public URL
-({{ include "switch.designStorePublicUrl" . | default "designStore.publicUrl" }}), then set designStore.pluginId to the id Switch
-gives it, and designStore.pluginSecret.existingSecret to a Secret holding the
-secret Switch shows.
+switch-core keeps it as the plug-in {{ . }} in every workspace, with the
+secret in Secret {{ include "switch.designStorePluginSecretName" $ }}: nobody registers it.
 {{- end }}
 {{- end }}
 

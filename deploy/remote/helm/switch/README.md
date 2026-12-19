@@ -576,14 +576,21 @@ designStore:
   the switch-core image carries it in a separate virtualenv
   (`/opt/design-store`), and the pod runs that image with the store's own
   command. It imports nothing from switch_core.
-- **Its registration.** The store's secret, shared with Switch, is generated
-  into the Secret `<release>-design-store-plugin` (key `secret`) on the first
-  install and kept on upgrades; switch-core will read that same entry to
-  register the store once plug-ins can be declared in its configuration.
-  Until then, register the plug-in in Switch, set `designStore.pluginId` to
-  the id Switch gives it and `designStore.pluginSecret.existingSecret` to a
-  Secret holding the secret Switch shows. The store refuses to start without
-  an id.
+- **Its registration is automatic.** The store's secret, shared with
+  Switch, is generated into the Secret `<release>-design-store-plugin` (key
+  `secret`) on the first install and kept on upgrades. switch-core is given
+  the store's declaration in `SWITCH_PLUGINS` (slug `designStore.pluginSlug`,
+  default `design-store`, the store's public origin and its `design` item
+  type) with that secret in `SWITCH_PLUGIN_SECRET_DESIGN_STORE`, and keeps the
+  plug-in in every workspace from its start, including a workspace created
+  later and a database rebuilt from nothing: nobody registers it, and nobody
+  can remove it or change its secret from the dashboard. The store is told
+  the slug (`DESIGN_STORE_PLUGIN_SLUG`), checks it in passes and names itself
+  by it in change notices, so one store with one secret serves every
+  workspace. A store registered by hand instead takes `designStore.pluginSlug:
+  ""` and `designStore.pluginId` (the id Switch gave it), with the secret
+  Switch showed in `designStore.pluginSecret.existingSecret`; one of the two
+  is required.
 
 ## Creation quotas
 

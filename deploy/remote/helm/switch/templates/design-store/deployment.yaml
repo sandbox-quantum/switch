@@ -57,8 +57,14 @@ spec:
               containerPort: {{ $s.port }}
               protocol: TCP
           env:
+            {{- with include "switch.designStorePluginSlug" . }}
+            # Known by its slug, declared in switch-core's SWITCH_PLUGINS.
+            - name: DESIGN_STORE_PLUGIN_SLUG
+              value: {{ . | quote }}
+            {{- else }}
             - name: DESIGN_STORE_PLUGIN_ID
               value: {{ $s.pluginId | quote }}
+            {{- end }}
             - name: DESIGN_STORE_PLUGIN_SECRET
               valueFrom:
                 secretKeyRef:

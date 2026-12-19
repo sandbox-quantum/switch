@@ -1473,18 +1473,23 @@ designStore:
   # the playground's. Empty: the playground's public origin (see
   # playground.publicUrl).
   frameAncestors: []
-  # DESIGN_STORE_PLUGIN_ID: the id Switch gave the plug-in when it was
-  # registered. Empty until switch-core registers the store itself from the
-  # chart's configuration; until then, register it in Switch and set the id
-  # here, with the secret Switch showed in pluginSecret.existingSecret. The
-  # store refuses to start without one.
+  # The slug the store is known to Switch by, in every workspace. switch-core
+  # is given the store's declaration (SWITCH_PLUGINS: this slug, the public
+  # origin above, the `design` item type and the secret below) and keeps the
+  # plug-in in every workspace from its start, so nobody registers it; the
+  # store gets DESIGN_STORE_PLUGIN_SLUG. Empty: the store is registered by
+  # hand, with pluginId below. Set one of the two.
+  pluginSlug: design-store
+  # DESIGN_STORE_PLUGIN_ID, for a store registered by hand instead (pluginSlug
+  # empty): the id Switch gave the plug-in when it was registered, with the
+  # secret Switch showed in pluginSecret.existingSecret.
   pluginId: ""
   # The secret Switch signs passes with and the store signs change notices with
   # (DESIGN_STORE_PLUGIN_SECRET). By default the chart generates it into the
   # Secret <release>-design-store-plugin on the first install and keeps it on
-  # upgrades; switch-core reads the same Secret to register the store once
-  # plug-ins can be declared in its configuration. Name a Secret of your own
-  # instead with existingSecret; the secret is its existingSecretKey entry.
+  # upgrades; switch-core reads the same entry for the store's declaration
+  # (SWITCH_PLUGIN_SECRET_DESIGN_STORE). Name a Secret of your own instead with
+  # existingSecret; the secret is its existingSecretKey entry.
   pluginSecret:
     existingSecret: ""
     existingSecretKey: secret
