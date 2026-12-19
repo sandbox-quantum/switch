@@ -16,7 +16,7 @@ import {
   unallowedDirectory,
 } from './device-policy';
 import { ReasonedError } from './errors';
-import type { LocalAppMcpServers } from './local-apps-mcp';
+import { localAppMcpSignature, type LocalAppMcpServers } from './local-apps-mcp';
 import { errorCode, errorMessage, type Logger } from './log';
 import { MODEL_LOGIN_FIELD } from './model-logins';
 import { expandHome, insideDataDir } from './paths';
@@ -199,6 +199,13 @@ export function planReconcile(input: {
   observations: Map<string, AgentObservation>;
   /** Agents whose relay credentials file was rewritten in this pass. */
   credentialsChanged: Set<string>;
+  /**
+   * The local-app MCP servers' current signature per agent (`localAppMcpSignature`
+   * of what a start would attach now), for agents whose host is alive. A live
+   * host reads its servers only when it starts, so a changed signature (the
+   * broker came back on other ports or tokens) restarts it at the same revision.
+   */
+  localMcpSignatures?: ReadonlyMap<string, string>;
   nowMs: number;
   /** Box mode (`ControllerDeps.box`). */
   box?: boolean;
@@ -295,7 +302,23 @@ export function planReconcile(input: {
       continue;
     }
     if (observation.alive) {
-      if (observation.flags?.enabled === false)
+      const desiredMcpSignature = input.localMcpSignatures?.get(agentId);
+      if (
+        desiredMcpSignature !== undefined &&
+        observation.configured !== null &&
+        observation.configured.localMcpSignature !== desiredMcpSignature
+      )
+        // The broker's endpoints moved (a Console restart rebinds them): the
+        // host's saved servers are already dead, so it restarts at once rather
+        // than waiting out a turn that can no longer reach its local tools.
+        actions.push({
+          ...base,
+          restart: true,
+          replaceIdentity: false,
+          clearTakenOver: false,
+          why: 'its local tool broker endpoints changed',
+        });
+      else if (observation.flags?.enabled === false)
         actions.push({
           ...base,
           restart: true,
@@ -879,12 +902,25 @@ export async function reconcile(
     for (const agentId of loginOnly) owedRestarts.owe(agentId, deps.now());
     for (const agentId of owedRestarts.owed().keys()) credentialsChanged.add(agentId);
   }
+  // What a start would attach for each live agent now, so a host still holding
+  // the previous broker's endpoints (a Console restart rebinds them) is restarted.
+  const localMcpSignatures = new Map<string, string>();
+  if (deps.localAppMcp) {
+    for (const entry of assignment.agents) {
+      if (entry.desired_state !== 'running' || !observations.get(entry.agent_id)?.alive) continue;
+      localMcpSignatures.set(
+        entry.agent_id,
+        localAppMcpSignature(await deps.localAppMcp(entry.agent_id))
+      );
+    }
+  }
   const actions = planReconcile({
     assignment,
     context,
     rows: deps.store.agents(),
     observations,
     credentialsChanged,
+    ...(deps.localAppMcp ? { localMcpSignatures } : {}),
     nowMs: deps.now(),
     ...(deps.box ? { box: true } : hostCapOf(deps.maxAgentHosts ?? agentHostCap(deps.log))),
     ...(owedRestarts ? { credentialsOwedSince: owedRestarts.owed() } : {}),

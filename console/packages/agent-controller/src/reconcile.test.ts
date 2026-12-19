@@ -615,6 +615,68 @@ describe('planReconcile', () => {
     });
     expect(actions).toEqual([expect.objectContaining({ kind: 'start', restart: true })]);
   });
+
+  it('restarts a running host whose local tool broker endpoints moved', () => {
+    const live = (localMcpSignature: string | null) => ({
+      ...emptyObservation(),
+      alive: true,
+      flags: { enabled: true, spawn: true },
+      configured:
+        localMcpSignature === null
+          ? null
+          : {
+              provider: 'claude',
+              cwd: '/data/workspaces/scout',
+              runtimeMode: null,
+              permissionMode: null,
+              localMcpSignature,
+            },
+    });
+    const plan = (observation: ReturnType<typeof live>, desired?: string) =>
+      planReconcile({
+        assignment: assignment(agent()),
+        context: { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy },
+        rows: [
+          {
+            agentId: 'agent-1',
+            appliedRevision: 1,
+            changedAt: '2026-01-01T00:00:00Z',
+            failure: null,
+          },
+        ],
+        observations: new Map([['agent-1', observation]]),
+        credentialsChanged: new Set(),
+        ...(desired === undefined
+          ? {}
+          : { localMcpSignatures: new Map([['agent-1', desired]]) }),
+        nowMs: 0,
+      });
+
+    // The broker came back on other ports: restart at the same revision.
+    expect(plan(live('old'), 'new')).toEqual([
+      expect.objectContaining({
+        kind: 'start',
+        restart: true,
+        why: 'its local tool broker endpoints changed',
+      }),
+    ]);
+    // Endpoints already current: no restart for them.
+    expect(
+      plan(live('same'), 'same').some(
+        (action) => 'why' in action && action.why.includes('local tool broker')
+      )
+    ).toBe(false);
+    // No signature said (box mode never reports one): held as before.
+    expect(
+      plan(live(null), 'new').some(
+        (action) => 'why' in action && action.why.includes('local tool broker')
+      )
+    ).toBe(false);
+    // No discovery read: held as before.
+    expect(
+      plan(live('old')).some((action) => 'why' in action && action.why.includes('local tool broker'))
+    ).toBe(false);
+  });
 });
 
 describe('the providers offered', () => {

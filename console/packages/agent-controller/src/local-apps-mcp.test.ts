@@ -2,7 +2,11 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { localAppMcpFromDiscovery, readLocalAppMcpServers } from './local-apps-mcp';
+import {
+  localAppMcpFromDiscovery,
+  localAppMcpSignature,
+  readLocalAppMcpServers,
+} from './local-apps-mcp';
 
 const spec = (url: string) => ({
   transport: 'http',
@@ -55,6 +59,43 @@ describe('localAppMcpFromDiscovery', () => {
     expect(
       localAppMcpFromDiscovery({ version: 1, default: { mcpServers: {} }, agents: {} }, 'agent-1')
     ).toEqual({ mcpServers: {}, connectorMcpServers: [] });
+  });
+});
+
+describe('localAppMcpSignature', () => {
+  const servers = (overrides: Partial<ReturnType<typeof spec>> = {}) => ({
+    mcpServers: {
+      switch_blender: { ...spec('http://127.0.0.1:1/mcp'), ...overrides },
+      switch_unreal: spec('http://127.0.0.1:2/mcp'),
+    },
+    connectorMcpServers: ['switch_unreal'],
+  });
+
+  it('is empty when there are no servers', () => {
+    expect(localAppMcpSignature(undefined)).toBe('');
+    expect(localAppMcpSignature({ mcpServers: {}, connectorMcpServers: [] })).toBe('');
+  });
+
+  it('does not depend on entry order', () => {
+    const reversed = {
+      mcpServers: {
+        switch_unreal: spec('http://127.0.0.1:2/mcp'),
+        switch_blender: spec('http://127.0.0.1:1/mcp'),
+      },
+      connectorMcpServers: ['switch_unreal'],
+    };
+    expect(localAppMcpSignature(reversed)).toBe(localAppMcpSignature(servers()));
+  });
+
+  it('changes when an endpoint, a token, or the guarded set changes', () => {
+    const base = localAppMcpSignature(servers());
+    expect(localAppMcpSignature(servers({ url: 'http://127.0.0.1:9/mcp' }))).not.toBe(base);
+    expect(
+      localAppMcpSignature(servers({ headers: { Authorization: 'Bearer [REDACTED]' } }))
+    ).not.toBe(base);
+    expect(
+      localAppMcpSignature({ ...servers(), connectorMcpServers: [] })
+    ).not.toBe(base);
   });
 });
 
