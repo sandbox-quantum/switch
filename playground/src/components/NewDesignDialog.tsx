@@ -29,6 +29,7 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
   const [others, setOthers] = useState<Set<string>>(new Set());
   const [people, setPeople] = useState<Set<string>>(new Set());
   const [routeToDesigner, setRouteToDesigner] = useState(true);
+  const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,6 +83,11 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
   };
 
   const label = (agent: DirectoryAgent) => agent.displayName ?? agent.name;
+  const q = search.trim().toLowerCase().replace(/^@/, "");
+  const found = (...texts: (string | null | undefined)[]) => !q || texts.some((text) => text?.toLowerCase().includes(q));
+  /** An agent the search shows: one it matches, or one already chosen, which a search never hides. */
+  const showsAgent = (agent: DirectoryAgent) => agent.id === designerId || others.has(agent.id) || found(agent.name, agent.displayName, agent.ownerName);
+  const showsPerson = (person: WorkspaceMember) => people.has(person.userId) || found(person.name, person.email);
 
   return (
     <Dialog title="New design" onClose={onClose}>
@@ -97,6 +103,16 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
         {choices === null && !error && <div className="skel" style={{ height: 120 }} />}
         {choices !== null && (
           <>
+            {choices.agents.length + choices.people.length > 4 && (
+              <input
+                className="input"
+                type="search"
+                placeholder="Search agents and people"
+                aria-label="Search agents and people"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            )}
             <div className="field">
               <label>Designer</label>
               {choices.allowed.size === 0 ? (
@@ -104,7 +120,7 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
               ) : (
                 <ul className="people pick" role="radiogroup" aria-label="Designer">
                   {choices.agents
-                    .filter((agent) => choices.allowed.has(agent.id))
+                    .filter((agent) => choices.allowed.has(agent.id) && showsAgent(agent))
                     .map((agent) => (
                       <li key={agent.id}>
                         <label className="check">
@@ -131,8 +147,11 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
                 <small className="muted">There is no other agent in this workspace yet.</small>
               ) : (
                 <ul className="people pick">
+                  {!choices.agents.some((agent) => agent.id !== designerId && showsAgent(agent)) && (
+                    <li className="muted">No agent matches the search.</li>
+                  )}
                   {choices.agents
-                    .filter((agent) => agent.id !== designerId)
+                    .filter((agent) => agent.id !== designerId && showsAgent(agent))
                     .map((agent) => {
                       const may = choices.allowed.has(agent.id);
                       return (
@@ -158,7 +177,8 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
               ) : (
                 <>
                   <ul className="people pick">
-                    {choices.people.map((person) => (
+                    {!choices.people.some(showsPerson) && <li className="muted">Nobody matches the search.</li>}
+                    {choices.people.filter(showsPerson).map((person) => (
                       <li key={person.userId}>
                         <label className="check">
                           <input type="checkbox" checked={people.has(person.userId)} onChange={() => setPeople((held) => toggle(held, person.userId))} />
