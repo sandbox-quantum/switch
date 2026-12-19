@@ -140,10 +140,10 @@ export const Sidebar = observer(function Sidebar({ current }: { current: string 
           <b>{session.user.name}</b>
           <small>{session.workspace?.name}</small>
         </span>
-        <button className="icon-btn" onClick={toggleTheme} aria-label={theme === "dark" ? "Switch to light" : "Switch to dark"} title={theme === "dark" ? "Light theme" : "Dark theme"}>
+        <button className="icon-btn" onClick={toggleTheme} aria-label="Dark theme" aria-pressed={theme === "dark"} title={theme === "dark" ? "Dark theme on: switch to light" : "Switch to dark theme"}>
           {theme === "dark" ? <Sun /> : <Moon />}
         </button>
-        <button className="icon-btn" onClick={() => setMenu((open) => !open)} aria-label="Account" aria-expanded={menu}>
+        <button className="icon-btn" onClick={() => setMenu((open) => !open)} aria-label="Account menu" title="Account menu" aria-expanded={menu}>
           <More />
         </button>
         {menu && (
