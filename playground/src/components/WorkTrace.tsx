@@ -38,6 +38,14 @@ function useNow(running: boolean): number {
   return now;
 }
 
+/** Whether a turn's part draws anything: work under way, steps, requests, a failure, or an answer that reached nobody. */
+export function traceShows(turn: TurnActivity, last: boolean, requests: ChatApproval[], posted: boolean): boolean {
+  const running = last && (turn.status === "running" || turn.status === "queued");
+  const failed = last && (turn.status === "error" || turn.status === "interrupted");
+  const silent = last && turn.status === "completed" && !posted;
+  return running || failed || silent || requests.length > 0 || turnTools(turn).length > 0;
+}
+
 /**
  * One turn of an agent's work as a thread with a node per step: what it did,
  * on what, how long, and whether it is running, done or failed. Open while

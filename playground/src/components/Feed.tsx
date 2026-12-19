@@ -12,7 +12,7 @@ import { MessageText } from "../ui/text";
 import { AgentChangeNotice } from "./AgentChangeNotice";
 import { ApprovalCard } from "./ApprovalCard";
 import { Card } from "./Card";
-import { WorkTrace } from "./WorkTrace";
+import { traceShows, WorkTrace } from "./WorkTrace";
 
 const GROUP_MS = 5 * 60_000;
 
@@ -128,6 +128,34 @@ export const Feed = observer(function Feed({
     message.uiPress !== null ||
     (message.sender.kind === "human" && /^!agent-change\s/.test(message.body));
 
+  /** An agent's turns and requests, drawn under whichever row stands for that agent. */
+  const work = (
+    blocks: ReturnType<typeof placement.blocksByAnchor.get> & object,
+    requests: ReturnType<typeof placement.requestsByAnchor.get> & object,
+  ) => (
+    <>
+      {blocks.map(({ activity, turn, last }) => (
+        <WorkTrace
+          key={`${activity.agentId}:${turn.turnId}`}
+          activity={activity}
+          turn={turn}
+          last={last}
+          agentName={agentName(activity.agentId)}
+          requests={last ? (placement.blockRequests.get(`${activity.agentId}:${turn.turnId}`) ?? []) : []}
+          design={design}
+          posted={messages.some(
+            (each) => each.sender.agentId === activity.agentId && Date.parse(each.sentAt) >= Date.parse(turn.startedAt),
+          )}
+        />
+      ))}
+      {requests.flatMap(({ activity, requests: asked }) =>
+        asked.map((request) => (
+          <ApprovalCard key={request.requestId} activity={activity} approval={request} agentName={agentName(activity.agentId)} />
+        )),
+      )}
+    </>
+  );
+
   const rows: ReactNode[] = [];
   let previous: ChatMessage | null = null;
   let lastDay: string | null = null;
@@ -146,6 +174,22 @@ export const Feed = observer(function Feed({
     const blocks = placement.blocksByAnchor.get(message.messageId) ?? [];
     const requests = placement.requestsByAnchor.get(message.messageId) ?? [];
     const pub = message.messageId === publishedAnchor ? published : null;
+    const mine = (each: { activity: AgentActivity }) => each.activity.agentId === message.sender.agentId;
+    const ownBlocks = blocks.filter(mine);
+    const postedSince = (agentId: string, turn: { startedAt: string }) =>
+      messages.some((each) => each.sender.agentId === agentId && Date.parse(each.sentAt) >= Date.parse(turn.startedAt));
+    const otherBlocks = blocks.filter(
+      (each) =>
+        !mine(each) &&
+        traceShows(
+          each.turn,
+          each.last,
+          each.last ? (placement.blockRequests.get(`${each.activity.agentId}:${each.turn.turnId}`) ?? []) : [],
+          postedSince(each.activity.agentId, each.turn),
+        ),
+    );
+    const ownRequests = requests.filter(mine);
+    const otherRequests = requests.filter((each) => !mine(each));
     if (message.sender.kind === "system" && message.agentChange) {
       rows.push(
         <AgentChangeNotice key={message.messageId} message={message} settled={settledOf.get(message.messageId) ?? null} timeline={timeline} />,
@@ -192,29 +236,32 @@ export const Feed = observer(function Feed({
               ))}
             </div>
           )}
-          {blocks.map(({ activity, turn, last }) => (
-            <WorkTrace
-              key={`${activity.agentId}:${turn.turnId}`}
-              activity={activity}
-              turn={turn}
-              last={last}
-              agentName={agentName(activity.agentId)}
-              requests={last ? (placement.blockRequests.get(`${activity.agentId}:${turn.turnId}`) ?? []) : []}
-              design={design}
-              posted={messages.some(
-                (each) => each.sender.agentId === activity.agentId && Date.parse(each.sentAt) >= Date.parse(turn.startedAt),
-              )}
-            />
-          ))}
-          {requests.flatMap(({ activity, requests: asked }) =>
-            asked.map((request) => (
-              <ApprovalCard key={request.requestId} activity={activity} approval={request} agentName={agentName(activity.agentId)} />
-            )),
-          )}
+          {work(ownBlocks, ownRequests)}
           {pub}
         </div>
       </article>,
     );
+    // Any other agent's work on this message shows as that agent's own row,
+    // with its avatar, so it is always clear which agent is doing what.
+    for (const agentId of new Set([...otherBlocks.map(({ activity }) => activity.agentId), ...otherRequests.map(({ activity }) => activity.agentId)])) {
+      const worker = agentById.get(agentId);
+      const workerName = agentName(agentId);
+      rows.push(
+        <article key={`${message.messageId}:work:${agentId}`} className="msg agent-work">
+          <Avatar name={workerName} seed={agentId} agent iconUrl={worker?.iconUrl} />
+          <div className="msg-body">
+            <header>
+              <b>{workerName}</b>
+              <span className="tag">agent</span>
+            </header>
+            {work(
+              otherBlocks.filter(({ activity }) => activity.agentId === agentId),
+              otherRequests.filter(({ activity }) => activity.agentId === agentId),
+            )}
+          </div>
+        </article>,
+      );
+    }
     previous = blocks.length > 0 || requests.length > 0 || pub ? null : message;
   }
 
