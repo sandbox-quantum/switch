@@ -47,3 +47,23 @@ properties:
       for a controller-backed one, and is covered by unit tests in
       `delivery/test_mention_routing.py`. The provider e2e lane exercises the
       whole path against a real console.
+  - id: session.activity-publisher-lifecycle
+    title: Session activity publisher draws each turn and card once and keeps marks consistent
+    statement: >
+      Every running turn reported in a bridged room is posted at most once and
+      updated in place as its tool steps and terminal status arrive; its asking
+      message carries the working mark while any turn on that message is
+      running and clears the mark once the last such turn ends; every open
+      approval request is posted once and redrawn in place when answered; and
+      restarting the publisher reconciles running turns and open requests
+      without duplicating posts or redrawing already-ended turns.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `session_activity/publisher.py` (`AgentSessionActivityPublisher`) and
+      `session_activity/service.py` (`AgentSessionActivityService`). Checked by
+      `session_activity_machine.py` over real Postgres, real PG LISTEN/NOTIFY
+      (`AgentSessionActivityListener`), and `RecordingPlatform`.
