@@ -184,14 +184,14 @@ export const Board = observer(
         </div>
         {pages.length > 1 && design && (
           <nav className="pages" aria-label="Pages">
-            {pages.map((page) => (
+            {pages.map((page, index) => (
               <button
                 key={page.itemId}
                 aria-current={page.itemId === design.itemId ? "page" : undefined}
                 onClick={() => items.show(chat.roomId, page.itemId)}
                 title={page.revision > 0 ? `${page.title}, v${page.revision}` : `${page.title}, nothing published yet`}
               >
-                {page.title}
+                {index === 0 && page.title === chat.name ? "Home" : page.title}
                 {page.itemId !== design.itemId && items.pageIsNew(page) && <span className="dot" aria-label="new version" />}
               </button>
             ))}

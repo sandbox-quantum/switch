@@ -49,6 +49,8 @@ export const Reload = ({ size = 16, ...props }: IconProps) =>
   svg(size, props, <path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" {...stroke} />);
 export const External = ({ size = 16, ...props }: IconProps) =>
   svg(size, props, <path d="M9 3h4v4M13 3 7.5 8.5M11 9.5V13H3V5h3.5" {...stroke} />);
+export const Trash = ({ size = 14, ...props }: IconProps) =>
+  svg(size, props, <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4" {...stroke} />);
 export const Close = ({ size = 16, ...props }: IconProps) => svg(size, props, <path d="M4 4l8 8M12 4l-8 8" {...stroke} />);
 export const More = ({ size = 16, ...props }: IconProps) =>
   svg(

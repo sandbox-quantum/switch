@@ -379,3 +379,13 @@ select.input { appearance: auto; }
 .agent-settings-row small { color: var(--ink-3); }
 .agent-settings-form { display: flex; flex-direction: column; gap: var(--s-3); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-m); background: var(--panel-2); }
 .agent-settings li:hover { background: none; }
+
+/* Deleting a design from the sidebar */
+.designs li { position: relative; }
+.row-delete { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); width: 26px; height: 26px; display: none; place-items: center; border-radius: var(--r-s); color: var(--ink-3); background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
+.designs li:hover .row-delete, .row-delete:focus-visible { display: grid; }
+.designs li:hover .marks { visibility: hidden; }
+.row-delete:hover { color: var(--bad); }
+.more-settings { display: flex; flex-direction: column; gap: var(--s-3); }
+.more-settings summary { cursor: pointer; color: var(--ink-2); font-weight: 500; margin-bottom: var(--s-2); }
+.more-settings[open] { display: flex; }

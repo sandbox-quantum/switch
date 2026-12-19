@@ -66,7 +66,7 @@
               { "value": { "mode": "mentions_only" } }
             ],
             "items": [
-              { "plugin": "design-store", "type": "design", "title": "{name}" }
+              { "plugin": "design-store", "type": "design", "title": "Home" }
             ],
             "let_people_in": true,
             "brief": "{brief}"

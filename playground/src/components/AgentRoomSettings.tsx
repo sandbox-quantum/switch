@@ -8,6 +8,9 @@ import { type FormEvent, useEffect, useState } from "react";
 import { describe, roomAgents } from "../switch";
 import { Avatar } from "../ui/avatar";
 
+/** The settings offered up front, as Switch Console's room settings have them; the rest are under "More settings". */
+const MAIN_FIELDS = new Set(["effort", "variant"]);
+
 /** What the agent runs with in this room, in a few words; null when it runs as everywhere. */
 function summary(settings: Settings | undefined, fields: AgentSettingField[]): string | null {
   if (!settings) return null;
@@ -110,6 +113,37 @@ function SettingsForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const offered = fields.filter((field) => field.type === "select" || field.type === "text" || field.type === "number");
+  const main = offered.filter((field) => MAIN_FIELDS.has(field.key));
+  const more = offered.filter((field) => !MAIN_FIELDS.has(field.key));
+  const input = (field: AgentSettingField) => (
+    <div className="field" key={field.key}>
+      <label htmlFor={`room-${field.key}`}>{field.label}</label>
+      {field.type === "select" ? (
+        <select
+          id={`room-${field.key}`}
+          className="input"
+          value={advanced[field.key] ?? ""}
+          onChange={(e) => setAdvanced((held) => ({ ...held, [field.key]: e.target.value }))}
+        >
+          {(field.options ?? []).map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.value === "" ? "The agent's own" : option.label}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input
+          id={`room-${field.key}`}
+          className="input"
+          inputMode={field.type === "number" ? "decimal" : undefined}
+          value={advanced[field.key] ?? ""}
+          placeholder={field.placeholder ?? "The agent's own"}
+          onChange={(e) => setAdvanced((held) => ({ ...held, [field.key]: e.target.value }))}
+        />
+      )}
+      {field.help && <small className="muted">{field.help}</small>}
+    </div>
+  );
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -142,35 +176,13 @@ function SettingsForm({
         <label htmlFor="room-model">Model</label>
         <input id="room-model" className="input" value={model} onChange={(e) => setModel(e.target.value)} placeholder="The agent's own, or a model alias like opus" />
       </div>
-      {offered.map((field) => (
-        <div className="field" key={field.key}>
-          <label htmlFor={`room-${field.key}`}>{field.label}</label>
-          {field.type === "select" ? (
-            <select
-              id={`room-${field.key}`}
-              className="input"
-              value={advanced[field.key] ?? ""}
-              onChange={(e) => setAdvanced((held) => ({ ...held, [field.key]: e.target.value }))}
-            >
-              {(field.options ?? []).map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.value === "" ? "The agent's own" : option.label}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <input
-              id={`room-${field.key}`}
-              className="input"
-              inputMode={field.type === "number" ? "decimal" : undefined}
-              value={advanced[field.key] ?? ""}
-              placeholder={field.placeholder ?? "The agent's own"}
-              onChange={(e) => setAdvanced((held) => ({ ...held, [field.key]: e.target.value }))}
-            />
-          )}
-          {field.help && <small className="muted">{field.help}</small>}
-        </div>
-      ))}
+      {main.map(input)}
+      {more.length > 0 && (
+        <details className="more-settings" open={more.some((field) => (advanced[field.key] ?? "") !== "")}>
+          <summary>More settings</summary>
+          {more.map(input)}
+        </details>
+      )}
       <div className="field">
         <label htmlFor="room-instructions">Instructions for this room</label>
         <textarea

@@ -1,10 +1,14 @@
 import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import { observer } from "mobx-react-lite";
 import { useEffect, useRef, useState } from "react";
-import { href } from "../route";
+import { createPortal } from "react-dom";
+import { href, navigate } from "../route";
 import { usePlayground } from "../state/context";
+import { SERVER as SERVER_ID } from "../state/workspace";
+import { describe } from "../switch";
 import { Avatar, colourOf } from "../ui/avatar";
-import { Logo, Moon, More, Plus, Sun } from "../ui/icons";
+import { Dialog } from "../ui/dialog";
+import { Logo, Moon, More, Plus, Sun, Trash } from "../ui/icons";
 import { NewDesignDialog } from "./NewDesignDialog";
 
 /** A message preview as plain text: the formatting marks a message carries, dropped. */
@@ -44,6 +48,7 @@ const Row = observer(function Row({ chat, current, namesake }: { chat: ChatSumma
   const seq = last?.seq ?? 0;
   const seen = useRef(seq);
   const [flash, setFlash] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   useEffect(() => {
     if (seq > seen.current && !current) {
       setFlash(true);
@@ -75,6 +80,21 @@ const Row = observer(function Row({ chat, current, namesake }: { chat: ChatSumma
           <b>{chat.name}</b>
           <small title={subtitle}>{subtitle}</small>
         </span>
+        {chat.canManage && (
+          <button
+            type="button"
+            className="row-delete"
+            aria-label={`Delete ${chat.name}`}
+            title="Delete this design"
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              setDeleting(true);
+            }}
+          >
+            <Trash />
+          </button>
+        )}
         <span className="marks">
           {!current && workspace.items.hasNewVersion(chat.roomId) && (
             <span className="new-dot" aria-label="New version" title="A new version you haven't seen" />
@@ -86,7 +106,45 @@ const Row = observer(function Row({ chat, current, namesake }: { chat: ChatSumma
           )}
         </span>
       </a>
+      {deleting && <DeleteDesign chat={chat} current={current} onClose={() => setDeleting(false)} />}
     </li>
+  );
+});
+
+/** Asks before deleting a design: its chat and pages go, for everyone in it. */
+const DeleteDesign = observer(function DeleteDesign({ chat, current, onClose }: { chat: ChatSummary; current: boolean; onClose: () => void }) {
+  const { workspace } = usePlayground();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const confirm = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await workspace.chats.delete(SERVER_ID, chat.roomId);
+      if (current) navigate({ page: "home" });
+      onClose();
+    } catch (failure) {
+      setError(`The design was not deleted: ${describe(failure)}`);
+      setBusy(false);
+    }
+  };
+  // Drawn on the page rather than in the sidebar, whose headings style it otherwise.
+  return createPortal(
+    <Dialog title={`Delete “${chat.name}”?`} onClose={busy ? () => {} : onClose}>
+      <p style={{ margin: 0 }}>
+        The design, its chat and all its pages are deleted for everyone in it. This can't be undone.
+      </p>
+      {error && <div className="inline-error">{error}</div>}
+      <footer style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+        <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>
+          Cancel
+        </button>
+        <button type="button" className="btn danger" onClick={() => void confirm()} disabled={busy}>
+          {busy ? "Deleting…" : "Delete design"}
+        </button>
+      </footer>
+    </Dialog>,
+    document.body,
   );
 });
 

@@ -459,6 +459,11 @@ export class ChatsClient {
     await this.call(`${room(roomId)}/archive`, { method: 'POST' });
   }
 
+  /** Deletes the chat's room with its messages and items, for everyone in it (`DELETE /rooms/{id}`). */
+  async deleteChat(roomId: string): Promise<void> {
+    await this.call(`/rooms/${encodeURIComponent(roomId)}`, { method: 'DELETE' });
+  }
+
   async unarchiveChat(roomId: string): Promise<void> {
     await this.call(`${room(roomId)}/unarchive`, { method: 'POST' });
   }

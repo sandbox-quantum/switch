@@ -220,7 +220,7 @@ function AppCard({
                 {action.title}{" "}
                 <Typography component="span" variant="body2" sx={{ color: "text.secondary" }}>
                   · {action.agentsMayRun ? "people and agents" : "people only"}
-                  {action.params.length > 0 && ` · asks for ${action.params.map((p) => p.name).join(", ")}`}
+                  {action.params.length > 0 && ` · asks for ${action.params.map((p) => p.name.replace(/_/g, " ")).join(", ")}`}
                 </Typography>
               </Typography>
             ))

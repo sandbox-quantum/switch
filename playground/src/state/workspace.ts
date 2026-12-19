@@ -123,9 +123,7 @@ export function createWorkspace(identity: { userId: string; tenantId: string }):
       rename: (_server, roomId, name) => designs.renameChat(roomId, name),
       archive: (_server, roomId) => designs.archiveChat(roomId),
       unarchive: (_server, roomId) => designs.unarchiveChat(roomId),
-      delete: async () => {
-        throw new Error("The playground does not delete designs; archive one instead.");
-      },
+      delete: (_server, roomId) => designs.deleteChat(roomId),
       markRead: (_server, roomId, seq) => designs.markChatRead(roomId, seq),
       removeMember: (_server, roomId, userId) => designs.removeChatMember(roomId, userId),
       roomsChanged: async () => {},
