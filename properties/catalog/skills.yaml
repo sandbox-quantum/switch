@@ -270,7 +270,11 @@ properties:
       server writes is `skills.others-get-server-header`. That delivery's
       render keeps a run of dashes escaped when it fills in a description is
       `test_delivery_keeps_the_dashes_escaped_when_it_fills_in_a_description`
-      in `tests/switch_core/test_skill_import.py`. Also not claimed:
+      in `tests/switch_core/test_skill_import.py`. That reading a skill
+      attached to an agent with no machine reports `controller_supports_skills`
+      as false is
+      `test_reading_a_skill_attached_to_an_agent_with_no_machine_reports_unsupported`
+      in `tests/switch_core/gateway/test_skills_routes.py`. Also not claimed:
       that a controller is told to fetch its assignment after a change
       (the notifier here is a stand-in); skills a template carries, which no
       agent here has; and a controller without isolated skills, which is
