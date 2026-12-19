@@ -38,9 +38,9 @@ from .test_telegram_adapter import _bot as _tg_bot
 @dataclass
 class AdminCardHarness:
     platform: str
-    post_overlong: Callable[[], Awaitable[tuple[str | None, str, bool]]]
+    post_overlong: Callable[[], Awaitable[tuple[str | None, str, str, bool]]]
     post_with_refused_buttons: Callable[
-        [], Awaitable[list[tuple[str | None, str, bool]]]
+        [pytest.LogCaptureFixture], Awaitable[list[tuple[str | None, str, str, bool]]]
     ]
     post_with_timeout: Callable[[], Awaitable[tuple[str | None, int]]]
     post_and_press_all_agent_change: Callable[
@@ -48,11 +48,11 @@ class AdminCardHarness:
     ]
     update_with_new_spec: Callable[[], Awaitable[tuple[list[str], list[str]]]]
     update_without_spec: Callable[[], Awaitable[tuple[str, bool]]]
-    update_with_refusal: Callable[[], Awaitable[int]]
+    update_with_refusal: Callable[[pytest.LogCaptureFixture], Awaitable[int]]
 
 
 def _mattermost_harness() -> AdminCardHarness:
-    async def post_overlong() -> tuple[str | None, str, bool]:
+    async def post_overlong() -> tuple[str | None, str, str, bool]:
         adapter = mm_ac._adapter()
         _mm_record(adapter)
         mm_ac._channel(adapter)
@@ -60,9 +60,12 @@ def _mattermost_harness() -> AdminCardHarness:
         long_notice = "\n".join(["A line of the notice."] * 300)
         ref = await mm_ac._post(adapter, content=long_notice)
         [post] = _mm_posts(adapter).created
-        return ref, str(post["message"]), "props" in post
+        expected = adapter.translate_outbound(mm_ac.TYPED)
+        return ref, str(post["message"]), expected, "props" in post
 
-    async def post_with_refused_buttons() -> list[tuple[str | None, str, bool]]:
+    async def post_with_refused_buttons(
+        caplog: pytest.LogCaptureFixture,
+    ) -> list[tuple[str | None, str, str, bool]]:
         adapter = mm_ac._adapter()
         _mm_record(adapter)
         mm_ac._channel(adapter)
@@ -77,9 +80,13 @@ def _mattermost_harness() -> AdminCardHarness:
             return accept(post)
 
         posts.create_post = refuse_buttons  # type: ignore[method-assign]
+        caplog.clear()
         ref = await mm_ac._post(adapter)
         assert [("props" in post) for post in tried] == [True, False]
-        return [(ref, str(tried[1]["message"]), "props" in tried[1])]
+        assert tried[1]["root_id"] == "root-1"
+        assert "refused the buttons" in caplog.text
+        expected = adapter.translate_outbound(mm_ac.TYPED)
+        return [(ref, str(tried[1]["message"]), expected, "props" in tried[1])]
 
     async def post_with_timeout() -> tuple[str | None, int]:
         adapter = mm_ac._adapter()
@@ -88,6 +95,7 @@ def _mattermost_harness() -> AdminCardHarness:
         posts = _mm_posts(adapter)
         posts.create_error = TimeoutError("response lost")
         ref = await mm_ac._post(adapter)
+        assert posts.created_by == ["admin-bot"]
         return ref, len(posts.created)
 
     async def post_and_press_all_agent_change() -> tuple[str, list[str | None]]:
@@ -113,7 +121,14 @@ def _mattermost_harness() -> AdminCardHarness:
         mm_ac._strip_integrations(posts, ref)
         again = parse_ui_spec(again_card("nonce-1"))
         await adapter.update_admin_card(MM_CHANNEL, ref, "**Expired**", again, None)
-        [ask] = posts.patched[-1][1]["props"]["attachments"][0]["actions"]
+        patched_ref, patch = posts.patched[-1]
+        assert patched_ref == ref
+        assert patch["message"] == adapter.translate_outbound("**Expired**")
+        assert patch["props"]["from_bot"] == "true"
+        [attachment] = patch["props"]["attachments"]
+        assert set(attachment) == {"actions"}
+        [ask] = attachment["actions"]
+        assert ask["id"] == "switchui0"
         await adapter._handle_callback(mm_ac._body_for(ask, ref))
         assert [(p.action_id, p.value) for p in seen] == [
             ("switch.ui:again", "nonce-1")
@@ -123,7 +138,9 @@ def _mattermost_harness() -> AdminCardHarness:
         await adapter.update_admin_card(
             MM_CHANNEL, ref, "Waiting", mm_ac.NOTICE, mm_ac.EXPIRES
         )
-        waiting = posts.patched[-1][1]["props"]["attachments"]
+        patched_ref, patch = posts.patched[-1]
+        assert patched_ref == ref
+        waiting = patch["props"]["attachments"]
         assert waiting[0]["footer"] == "Expires at 08:00 UTC"
         second_labels = [str(a["name"]) for a in waiting[0]["actions"]]
         return first_labels, second_labels
@@ -141,7 +158,7 @@ def _mattermost_harness() -> AdminCardHarness:
         assert patch["props"]["from_bot"] == "true"
         return str(patch["message"]), "attachments" in patch["props"]
 
-    async def update_with_refusal() -> int:
+    async def update_with_refusal(caplog: pytest.LogCaptureFixture) -> int:
         adapter = mm_ac._adapter()
         _mm_record(adapter)
         mm_ac._channel(adapter)
@@ -149,7 +166,9 @@ def _mattermost_harness() -> AdminCardHarness:
         assert ref is not None
         posts = _mm_posts(adapter)
         posts.patch_error = InvalidOrMissingParameters("400 no")
+        caplog.clear()
         await adapter.update_admin_card(MM_CHANNEL, ref, "Expired", None, None)
+        assert "stays as it was" in caplog.text
         return len(posts.patched)
 
     return AdminCardHarness(
@@ -165,15 +184,18 @@ def _mattermost_harness() -> AdminCardHarness:
 
 
 def _telegram_harness() -> AdminCardHarness:
-    async def post_overlong() -> tuple[str | None, str, bool]:
+    async def post_overlong() -> tuple[str | None, str, str, bool]:
         adapter = tg_ac._adapter()
         tg_ac._handled(adapter)
         ref = await tg_ac._notice(adapter, content="x" * MAX_MESSAGE)
         [sent] = _tg_bot(adapter).messages
-        return ref, str(sent["text"]), "reply_markup" in sent
+        expected = adapter.translate_outbound(tg_ac.TYPED)
+        return ref, str(sent["text"]), expected, "reply_markup" in sent
 
-    async def post_with_refused_buttons() -> list[tuple[str | None, str, bool]]:
-        results: list[tuple[str | None, str, bool]] = []
+    async def post_with_refused_buttons(
+        caplog: pytest.LogCaptureFixture,
+    ) -> list[tuple[str | None, str, str, bool]]:
+        results: list[tuple[str | None, str, str, bool]] = []
         for refusal in (
             BadRequest("can't parse entities"),
             Forbidden("bot was kicked"),
@@ -182,9 +204,13 @@ def _telegram_harness() -> AdminCardHarness:
             adapter = tg_ac._adapter()
             tg_ac._handled(adapter)
             _tg_bot(adapter).send_message_error = refusal
+            caplog.clear()
             ref = await tg_ac._notice(adapter)
             [sent] = _tg_bot(adapter).messages
-            results.append((ref, str(sent["text"]), "reply_markup" in sent))
+            assert ref == f"{tg_ac.CHAT_ID}:501"
+            assert "refused a notice with buttons" in caplog.text
+            expected = adapter.translate_outbound(tg_ac.TYPED)
+            results.append((ref, str(sent["text"]), expected, "reply_markup" in sent))
         return results
 
     async def post_with_timeout() -> tuple[str | None, int]:
@@ -216,6 +242,7 @@ def _telegram_harness() -> AdminCardHarness:
         tg_ac._handled(poster)
         ref = await tg_ac._notice(poster)
         assert ref is not None
+        message_id = int(ref.split(":")[1])
         adapter = tg_ac._adapter()
         await adapter.update_admin_card(
             tg_ac.CHANNEL, ref, "**Expired**", parse_ui_spec(again_card("n-1")), None
@@ -224,11 +251,20 @@ def _telegram_harness() -> AdminCardHarness:
             tg_ac.CHANNEL, ref, "Waiting", tg_ac.NOTICE, tg_ac.EXPIRES
         )
         expired, waiting = _tg_bot(adapter).edits
+        for edit in (expired, waiting):
+            assert edit["chat_id"] == tg_ac.CHAT_ID
+            assert edit["message_id"] == message_id
+            assert edit["parse_mode"] == "HTML"
         assert expired["text"] == "<b>Expired</b>"
         assert waiting["text"] == "Waiting" + tg_ac.EXPIRY_MARK
-        first_labels = [b.text for r in tg_ac._keyboard(expired) for b in r]
-        second_labels = [b.text for r in tg_ac._keyboard(waiting) for b in r]
-        return first_labels, second_labels
+        expired_buttons = [b for r in tg_ac._keyboard(expired) for b in r]
+        waiting_buttons = [b for r in tg_ac._keyboard(waiting) for b in r]
+        assert [b.callback_data for b in expired_buttons] == ["sa:again n-1"]
+        assert [b.callback_data for b in waiting_buttons] == [
+            "sa:confirm n-1",
+            "sa:drop n-1",
+        ]
+        return [b.text for b in expired_buttons], [b.text for b in waiting_buttons]
 
     async def update_without_spec() -> tuple[str, bool]:
         adapter = tg_ac._adapter()
@@ -242,7 +278,7 @@ def _telegram_harness() -> AdminCardHarness:
         [edit] = _tg_bot(adapter).edits
         return str(edit["text"]), edit["reply_markup"] is not None
 
-    async def update_with_refusal() -> int:
+    async def update_with_refusal(caplog: pytest.LogCaptureFixture) -> int:
         edits_total = 0
         for refusal in (
             BadRequest("message to edit not found"),
@@ -251,9 +287,11 @@ def _telegram_harness() -> AdminCardHarness:
         ):
             adapter = tg_ac._adapter()
             _tg_bot(adapter).edit_error = refusal
+            caplog.clear()
             await adapter.update_admin_card(
                 tg_ac.CHANNEL, f"{tg_ac.CHAT_ID}:501", "Done", None, None
             )
+            assert "stays as it was" in caplog.text
             edits_total += len(_tg_bot(adapter).edits)
         return edits_total
 
@@ -277,26 +315,33 @@ _PLATFORMS = pytest.mark.parametrize("platform", ["mattermost", "telegram"])
 
 
 @_PLATFORMS
-async def test_overlong_notice_falls_back_to_typed_text(platform: str) -> None:
+async def test_overlong_notice_falls_back_to_typed_text(
+    platform: str, caplog: pytest.LogCaptureFixture
+) -> None:
     harness = _FACTORIES[platform]()
 
-    ref, text, has_buttons = await harness.post_overlong()
+    with caplog.at_level(logging.WARNING):
+        ref, text, expected_text, has_buttons = await harness.post_overlong()
 
     assert ref is not None
-    assert "approve" in text.lower() or "typed" in text.lower() or text
+    assert text == expected_text
     assert has_buttons is False
+    assert "without its buttons" in caplog.text
 
 
 @_PLATFORMS
-async def test_refused_buttons_post_falls_back_to_typed_text(platform: str) -> None:
+async def test_refused_buttons_post_falls_back_to_typed_text(
+    platform: str, caplog: pytest.LogCaptureFixture
+) -> None:
     harness = _FACTORIES[platform]()
 
-    results = await harness.post_with_refused_buttons()
+    with caplog.at_level(logging.WARNING):
+        results = await harness.post_with_refused_buttons(caplog)
 
     assert results
-    for ref, text, has_buttons in results:
+    for ref, text, expected_text, has_buttons in results:
         assert ref is not None
-        assert text
+        assert text == expected_text
         assert has_buttons is False
 
 
@@ -349,7 +394,6 @@ async def test_refused_update_logs_and_does_not_raise(
     harness = _FACTORIES[platform]()
 
     with caplog.at_level(logging.WARNING):
-        edits = await harness.update_with_refusal()
+        edits = await harness.update_with_refusal(caplog)
 
     assert edits == 0
-    assert "stays as it was" in caplog.text

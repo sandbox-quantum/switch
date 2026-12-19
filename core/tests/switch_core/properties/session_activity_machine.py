@@ -88,6 +88,7 @@ SHOULD_REACH = (
     "opened approval",
     "turn awaiting approval",
     "answered approval",
+    "closed approval",
     "restarted publisher",
 )
 
@@ -550,6 +551,41 @@ class SessionActivityMachine(RuleBasedStateMachine):
         req.state = "resolved"
         COVERAGE["answered approval"] += 1
 
+    @rule(req_id=st.sampled_from(REQ_IDS))
+    def close_approval(self, req_id: str) -> None:
+        req = self.requests.get(req_id)
+        if req is None or req.state != "open":
+            return
+        before = len(self._req_draws(req_id))
+        turn = self.turns.get(req.turn_id)
+        other_open_on_turn = any(
+            r.request_id != req_id and r.turn_id == req.turn_id and r.state == "open"
+            for r in self.requests.values()
+        )
+        clears_awaiting = (
+            turn is not None and turn.status == "running" and not other_open_on_turn
+        )
+
+        async def _do() -> None:
+            await self.service.close_approval(AGENT, SESSION, req_id)
+            await self.platform.wait_until(
+                lambda: (
+                    len(self._req_draws(req_id)) > before
+                    and self._req_draws(req_id)[-1].content.request.state == "closed"
+                    and (
+                        not clears_awaiting
+                        or self._turn_draws(req.turn_id)[-1].content.awaiting is None
+                    )
+                ),
+            )
+
+        self.run(_do())
+        latest = self._req_draws(req_id)[-1]
+        assert latest.call == "update_rich"
+        assert latest.ref == req.post_ref
+        req.state = "closed"
+        COVERAGE["closed approval"] += 1
+
     @rule()
     def restart_publisher(self) -> None:
         turns_with_requests = {r.turn_id for r in self.requests.values()}
@@ -655,6 +691,48 @@ class SessionActivityMachine(RuleBasedStateMachine):
                     self.platform.marks.count((turn.steered_post_id, "working", True))
                     == 1
                 )
+            if turn.post_ref is not None:
+                expected_titles = [
+                    f"Ran step {step}" for step in range(1, turn.step_count + 1)
+                ]
+                shown = await self.publisher.activity_shown_at(
+                    self.bridged.channel_id, turn.post_ref
+                )
+                assert shown is not None and shown.turn.turn_id == tid
+                assert [
+                    item.title for item in shown.items if item.kind == "tool-activity"
+                ] == expected_titles
+                assert (
+                    await self.publisher.stop_target("another-channel", turn.post_ref)
+                    is None
+                )
+                assert (
+                    await self.publisher.activity_shown_at(
+                        "another-channel", turn.post_ref
+                    )
+                    is None
+                )
+                from_asked = await self.publisher.activity_shown_at(
+                    self.bridged.channel_id, turn.asking_post_id
+                )
+                same_asked = {
+                    other.turn_id: other
+                    for other in self.turns.values()
+                    if other.asking_post_id == turn.asking_post_id
+                }
+                assert from_asked is not None and from_asked.turn.turn_id in same_asked
+                matched = same_asked[from_asked.turn.turn_id]
+                assert [
+                    item.title
+                    for item in from_asked.items
+                    if item.kind == "tool-activity"
+                ] == [f"Ran step {step}" for step in range(1, matched.step_count + 1)]
+                assert (
+                    await self.publisher.activity_shown_at(
+                        "another-channel", turn.asking_post_id
+                    )
+                    is None
+                )
             if turn.status == "running" and turn.post_ref is not None:
                 target = await self.publisher.stop_target(
                     self.bridged.channel_id, turn.post_ref
@@ -666,14 +744,6 @@ class SessionActivityMachine(RuleBasedStateMachine):
                     self.bridged.room_id,
                 )
                 assert target.running_turn_id in running_ids
-                shown = await self.publisher.activity_shown_at(
-                    self.bridged.channel_id, turn.post_ref
-                )
-                assert shown is not None and shown.turn.turn_id == tid
-                from_asked = await self.publisher.activity_shown_at(
-                    self.bridged.channel_id, turn.asking_post_id
-                )
-                assert from_asked is not None
         assert (
             await self.publisher.stop_target(self.bridged.channel_id, "elsewhere")
             is None
