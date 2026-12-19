@@ -126,7 +126,17 @@ describe('SkillAttachPicker', () => {
     const origRect = HTMLElement.prototype.getBoundingClientRect;
     HTMLElement.prototype.getBoundingClientRect = function () {
       if (this.getAttribute('role') === 'listbox') {
-        return { height: 192, width: 320, top: 0, left: 0, bottom: 192, right: 320, x: 0, y: 0, toJSON: () => {} };
+        return {
+          height: 192,
+          width: 320,
+          top: 0,
+          left: 0,
+          bottom: 192,
+          right: 320,
+          x: 0,
+          y: 0,
+          toJSON: () => {},
+        };
       }
       return origRect.call(this);
     };
