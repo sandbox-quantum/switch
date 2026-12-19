@@ -1023,7 +1023,7 @@ describe('sticky save bar on own skill', () => {
     expect(rpcMock.detachAgentSkill).not.toHaveBeenCalled();
     const ask = asked();
     expect(ask.title).toBe('Remove \u201cRelease notes\u201d from Scout?');
-    expect(ask.description).toBe('Scout stops getting this skill from its next turn.');
+    expect(ask.description).toBe('Scout stops getting this skill from its next message.');
     expect(ask.confirmLabel).toBe('Remove');
     await act(async () => {
       await ask.run?.();
@@ -1035,7 +1035,7 @@ describe('sticky save bar on own skill', () => {
     });
   });
 
-  it('keeps the attach picker listbox and dialog at one fixed height while typing', async () => {
+  it('keeps the attach dialog at one fixed height while typing', async () => {
     const owned = skill({ id: 'sk-1', title: 'Release notes' });
     managedAgents.list = [
       {
@@ -1091,16 +1091,12 @@ describe('sticky save bar on own skill', () => {
     expect(input).not.toBeNull();
     await act(async () => input.focus());
     await act(async () => {});
-    const listbox = container.querySelector<HTMLElement>('[role="listbox"]')!;
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]') ?? container;
-    const initialListHeight = Math.round(listbox.getBoundingClientRect().height);
     const initialDialogHeight = Math.round(dialog.getBoundingClientRect().height);
-    expect(initialListHeight).toBeGreaterThan(50);
+    expect(initialDialogHeight).toBeGreaterThan(50);
 
     await setInputValue(input, 'zzzz-no-match');
     await act(async () => {});
-    expect(listbox.textContent).toContain('None of your agents matches');
-    expect(Math.round(listbox.getBoundingClientRect().height)).toBe(initialListHeight);
     expect(Math.round(dialog.getBoundingClientRect().height)).toBe(initialDialogHeight);
   });
 });

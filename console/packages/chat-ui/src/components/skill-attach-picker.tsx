@@ -103,17 +103,26 @@ export function SkillAttachPicker({
     }
   }, [menuOpen, current]);
 
-  // Lock the results box to its full-list height (already capped by max-h-60)
-  // while the dialog stays open, so typing or picking never bounces the dialog.
+  // Lock the results box once to its initial full-list height (already capped
+  // by max-h-60) while the dialog stays open, so typing or picking never
+  // bounces the dialog.
   useLayoutEffect(() => {
-    if (!menuOpen || query !== '' || pickedIds.length > 0 || candidates.length === 0) return;
+    if (
+      lockedListHeight !== null ||
+      !menuOpen ||
+      query !== '' ||
+      pickedIds.length > 0 ||
+      candidates.length === 0
+    ) {
+      return;
+    }
     const el = listboxRef.current;
     if (!el) return;
     const measured = Math.round(el.getBoundingClientRect().height);
     if (measured > 0) {
-      setLockedListHeight((prev) => (prev === null || measured > prev ? measured : prev));
+      setLockedListHeight(measured);
     }
-  }, [menuOpen, query, pickedIds.length, candidates.length]);
+  }, [lockedListHeight, menuOpen, query, pickedIds.length, candidates.length]);
 
   const add = (id: string) => {
     if (busy || fieldDisabled || pickedIds.includes(id)) return;

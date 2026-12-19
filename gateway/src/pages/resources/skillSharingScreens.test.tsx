@@ -1001,7 +1001,7 @@ describe("sticky save bar on own skill", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "Remove \u201cRelease notes\u201d from Scout?",
     });
-    expect(dialog.textContent).toContain("Scout stops getting this skill from its next turn.");
+    expect(dialog.textContent).toContain("Scout stops getting this skill from its next message.");
     expect(calls.some((c) => c.method === "DELETE")).toBe(false);
 
     // Cancel leaves the agent attached.

@@ -232,7 +232,7 @@ export function removeFromAgentQuestion(
 ): Question {
   return {
     title: `Remove \u201c${skill.title}\u201d from ${agentName}?`,
-    description: `${agentName} stops getting this skill from its next turn.`,
+    description: `${agentName} stops getting this skill from its next message.`,
     cancelLabel: 'Cancel',
     confirmLabel: 'Remove',
     pendingLabel: 'Removing…',
