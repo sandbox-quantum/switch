@@ -389,6 +389,46 @@ jobs:
           --splitting-algorithm least_duration
           --timeout 300
 
+  backend-test-selection-dry-run:
+    name: Backend (core) test selection (dry run)
+    needs: changes
+    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.backend == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore core coverage map
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/test-suite/coverage-map.json.gz
+          key: core-coverage-map-v1-${{ github.event.pull_request.base.sha }}
+          restore-keys: |
+            core-coverage-map-v1-
+
+      - name: Compute PR test selection (dry run)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          python3 scripts/test_suite/select_tests.py select
+          --map build/test-suite/coverage-map.json.gz
+          --base "$BASE_SHA"
+          --head "$HEAD_SHA"
+          --summary "$GITHUB_STEP_SUMMARY"
+          --json-out build/test-suite/selection-dry-run.json
+
+      - name: Upload dry-run selection report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: core-test-selection-dry-run
+          path: build/test-suite/selection-dry-run.json
+          retention-days: 7
+          if-no-files-found: ignore
+
   decision:
     name: Decision service
     needs: changes
