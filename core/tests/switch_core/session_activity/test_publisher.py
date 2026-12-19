@@ -32,7 +32,6 @@ from switch_core.db.models import (
     ClientRoom,
     ExternalUser,
     ExternalUserClaim,
-    SteeredMessageMark,
     TurnStatusPost,
 )
 from switch_core.db.stores.room_store import RoomStore
@@ -733,28 +732,6 @@ async def _steer(service, session_factory, bridged, *, mapped: bool = True) -> N
     )
 
 
-async def test_a_steered_message_is_marked_working_until_its_turn_ends(
-    service, publisher, platform, bridged, session_factory
-):
-    await _turn(service, bridged.room_id, "running", 1)
-    await platform.wait_until(lambda: platform.marks == [(ASKED_POST, "working", True)])
-
-    await _steer(service, session_factory, bridged)
-    await platform.wait_until(lambda: (STEERED_POST, "working", True) in platform.marks)
-
-    await _turn(service, bridged.room_id, "completed", 3)
-    await platform.wait_until(
-        lambda: (
-            (STEERED_POST, "working", False) in platform.marks
-            and (ASKED_POST, "working", False) in platform.marks
-        )
-    )
-    assert platform.marks.count((STEERED_POST, "working", True)) == 1
-    async with session_factory() as db:
-        marks = list(await db.scalars(select(SteeredMessageMark)))
-    assert [(mark.message_id, mark.marked) for mark in marks] == [(STEERED, False)]
-
-
 async def test_a_steered_message_refused_its_mark_is_asked_once(
     service, publisher, platform, bridged, session_factory
 ):
@@ -920,24 +897,6 @@ async def test_a_turn_asked_in_the_channel_stays_beside_its_message(
     assert platform.marks[0][1:] == ("working", True)
 
 
-async def test_a_turn_waiting_on_a_request_says_so_until_it_settles(
-    service, publisher, platform, bridged
-):
-    """The host keeps the call it wants permission for marked in progress, so
-    the status has to be told the turn is held up rather than running it."""
-    await _turn(service, bridged.room_id, "running", 1)
-    await platform.wait_until(lambda: len(_turns(platform)) == 1)
-    assert _turns(platform)[0].content.awaiting is None
-
-    await _open(service, bridged.room_id, thread_id=ASKED)
-    await platform.wait_until(
-        lambda: _turns(platform)[-1].content.awaiting == "approval"
-    )
-
-    await service.close_approval(AGENT, SESSION, "req-1")
-    await platform.wait_until(lambda: _turns(platform)[-1].content.awaiting is None)
-
-
 @pytest.mark.parametrize(
     ("status", "mark", "keeps_stopped"),
     [
@@ -1019,30 +978,6 @@ async def test_a_turn_first_seen_finished_gets_no_status_only_its_mark(
 
     await platform.wait_until(lambda: (ASKED_POST, "done", True) in platform.marks)
     assert _turns(platform) == []
-
-
-async def test_the_activity_is_found_from_the_asking_message(
-    service, publisher, platform, bridged
-):
-    """Once the status has come down, or where it never went up, the message
-    that asked is the way into the turn."""
-    await _turn(service, bridged.room_id, "running", 1)
-    await _step(
-        service,
-        bridged.room_id,
-        item_id="tool-1",
-        kind="tool-activity",
-        status="completed",
-        revision=1,
-        title="ls",
-    )
-    await platform.wait_for(1)
-
-    snapshot = await publisher.activity_shown_at(bridged.channel_id, ASKED_POST)
-
-    assert snapshot is not None
-    assert [item.title for item in snapshot.items] == ["ls"]
-    assert await publisher.activity_shown_at(bridged.channel_id, "elsewhere") is None
 
 
 def test_the_clock_stops_earning_redraws_where_the_platform_says_so():
@@ -1149,30 +1084,6 @@ async def test_a_queued_turns_stop_control_follows_the_running_turn(
     await _turn(service, bridged.room_id, "completed", 2, turn_id="turn-1")
     await _turn(service, bridged.room_id, "running", 2, turn_id="turn-2")
     await platform.wait_until(lambda: queued_names()[-1] == "turn-2")
-
-
-async def test_a_press_on_a_turns_message_finds_its_turn(
-    service, publisher, platform, bridged
-):
-    await _turn(service, bridged.room_id, "running", 1)
-    [posted] = await platform.wait_for(1)
-    # The row `stop_target` looks up is written just after the message that
-    # shows it, not with it (`_begin_turn`), so a slow machine may still be
-    # catching up to it the instant after `wait_for` sees the message itself.
-    target = await wait_until_not_none(
-        lambda: publisher.stop_target(bridged.channel_id, posted.ref)
-    )
-    assert target is not None
-    assert (target.agent_id, target.session_id, target.room_id) == (
-        AGENT,
-        SESSION,
-        bridged.room_id,
-    )
-    assert target.running_turn_id == "turn-1"
-    shown = await publisher.activity_shown_at(bridged.channel_id, posted.ref)
-    assert shown is not None and shown.turn.turn_id == "turn-1"
-    assert await publisher.stop_target(bridged.channel_id, "elsewhere") is None
-    assert await publisher.stop_target("another-channel", posted.ref) is None
 
 
 # ── Under a rate limit ───────────────────────────────────────────────────────

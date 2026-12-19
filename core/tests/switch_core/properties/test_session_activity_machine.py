@@ -38,6 +38,7 @@ def test_turn_steps_shared_marks_approval_and_restart_sequence(
     try:
         machine.start_turn(turn_id="turn-1", msg_idx=0, queued=True)
         machine.report_tool_step(turn_id="turn-1")
+        machine.steer_message(turn_id="turn-1")
         machine.start_turn(turn_id="turn-2", msg_idx=0)
         machine.posts_marks_and_db_match_model()
 
