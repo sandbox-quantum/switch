@@ -156,6 +156,16 @@ export const Feed = observer(function Feed({
     </>
   );
 
+  const running = (turn: { status: string }) => turn.status === "running" || turn.status === "queued";
+  const lastHumanSeq = messages.filter((each) => each.sender.kind === "human").at(-1)?.seq ?? -1;
+  const writtenAfter = (message: ChatMessage) => lastHumanSeq > message.seq;
+  const deferred: typeof placement.blocksByAnchor extends Map<string, infer V> ? V : never = [];
+  /** The messages sent into a turn already running, by message, with the agent they reached. */
+  const steered = new Map<string, string>();
+  for (const activity of activities)
+    for (const item of activity.items.values())
+      if (item.kind === "user-message" && item.delivery === "steered" && item.messageId) steered.set(item.messageId, activity.agentId);
+
   const rows: ReactNode[] = [];
   let previous: ChatMessage | null = null;
   let lastDay: string | null = null;
@@ -171,7 +181,14 @@ export const Feed = observer(function Feed({
       lastDay = thisDay;
       previous = null;
     }
-    const blocks = placement.blocksByAnchor.get(message.messageId) ?? [];
+    const placed = placement.blocksByAnchor.get(message.messageId) ?? [];
+    // A turn still running when someone wrote again shows under the newest
+    // message, so the work the message steered is where the person looks.
+    const blocks = placed.filter((each) => {
+      const moves = each.last && running(each.turn) && writtenAfter(message);
+      if (moves) deferred.push(each);
+      return !moves;
+    });
     const requests = placement.requestsByAnchor.get(message.messageId) ?? [];
     const pub = message.messageId === publishedAnchor ? published : null;
     const mine = (each: { activity: AgentActivity }) => each.activity.agentId === message.sender.agentId;
@@ -228,6 +245,9 @@ export const Feed = observer(function Feed({
             </header>
           )}
           {message.body.trim() && <MessageText body={message.body} mentions={message.mentions} />}
+          {steered.has(message.messageId) && (
+            <span className="steered">Sent to {agentName(steered.get(message.messageId)!)} while it works</span>
+          )}
           {message.ui && <Card message={message} timeline={timeline} />}
           {message.attachments.length > 0 && (
             <div className="attach">
@@ -263,6 +283,26 @@ export const Feed = observer(function Feed({
       );
     }
     previous = blocks.length > 0 || requests.length > 0 || pub ? null : message;
+  }
+
+  for (const agentId of new Set(deferred.map(({ activity }) => activity.agentId))) {
+    const worker = agentById.get(agentId);
+    const workerName = agentName(agentId);
+    rows.push(
+      <article key={`now:${agentId}`} className="msg agent-work">
+        <Avatar name={workerName} seed={agentId} agent iconUrl={worker?.iconUrl} />
+        <div className="msg-body">
+          <header>
+            <b>{workerName}</b>
+            <span className="tag">agent</span>
+          </header>
+          {work(
+            deferred.filter(({ activity }) => activity.agentId === agentId),
+            [],
+          )}
+        </div>
+      </article>,
+    );
   }
 
   return (

@@ -12,8 +12,9 @@ import { letPeopleIn } from "../state/new-design";
 type Loaded = {
   members: ChatMember[];
   people: WorkspaceMember[];
-  /** The agents that may be invited. */
+  /** Every agent of the workspace, those the person may invite (`allowed`) first. */
   agents: DirectoryAgent[];
+  allowed: Set<string>;
   /** The room's agents as the workspace lists them: their owners and who may address them. */
   inRoom: Map<string, DirectoryAgent>;
 };
@@ -40,7 +41,8 @@ export function InviteDialog({ chat, designerId, onClose }: { chat: ChatSummary;
     setLoaded({
       members,
       people,
-      agents: all.filter((agent) => allowed.has(agent.id)),
+      agents: [...all.filter((agent) => allowed.has(agent.id)), ...all.filter((agent) => !allowed.has(agent.id))],
+      allowed,
       inRoom: new Map(all.filter((agent) => roomAgents.has(agent.id)).map((agent) => [agent.id, agent])),
     });
   }, [chat.roomId, chat.agents, workspaceId]);
@@ -200,20 +202,23 @@ export function InviteDialog({ chat, designerId, onClose }: { chat: ChatSummary;
           <h3>Invite agents</h3>
           {invitableAgents.length === 0 ? (
             <p className="muted" style={{ margin: 0 }}>
-              {q ? "No agent matches." : "No other agent can be added here."}
+              {q ? "No agent matches." : "There is no other agent in this workspace."}
             </p>
           ) : (
             <ul className="people">
-              {invitableAgents.map((agent) => (
-                <li key={agent.id}>
+              {invitableAgents.map((agent) => {
+                const may = loaded.allowed.has(agent.id);
+                return (
+                <li key={agent.id} className={may ? undefined : "unavailable"}>
                   <Avatar name={agent.displayName ?? agent.name} seed={agent.id} agent iconUrl={agent.iconUrl} />
                   <span>
                     <b>{agent.displayName ?? agent.name}</b>
                     <small>{agent.ownerName ? `${agent.ownerName}'s agent` : agent.description || `@${agent.name}`}</small>
+                    {!may && <small>Its owner hasn't let you add it to rooms</small>}
                   </span>
                   <button
                     className="btn"
-                    disabled={busy !== null}
+                    disabled={busy !== null || !may}
                     onClick={() =>
                       void act(`add-agent:${agent.id}`, async () => {
                         workspace.chats.add(SERVER, await designs.addChatAgent(chat.roomId, agent.id));
@@ -223,7 +228,8 @@ export function InviteDialog({ chat, designerId, onClose }: { chat: ChatSummary;
                     {busy === `add-agent:${agent.id}` ? "Inviting…" : "Invite"}
                   </button>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </>

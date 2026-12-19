@@ -4,8 +4,9 @@ import { forwardRef, useEffect, useImperativeHandle, useState } from "react";
 import { usePlayground } from "../state/context";
 import { describe, designs } from "../switch";
 import { External, Reload } from "../ui/icons";
+import { Canvas, type Device } from "./Canvas";
 
-type Size = "desktop" | "tablet" | "phone";
+type Size = Device;
 type Shown = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; src: string };
 
 export type BoardHandle = { flash: () => void };
@@ -76,7 +77,11 @@ export const Board = observer(
 
     let stage;
     if (design === undefined && !error)
-      stage = <div className="frame-wrap skel" data-size={size} aria-label="Loading the design" />;
+      stage = (
+        <Canvas device={size}>
+          <div className="frame-wrap skel" aria-label="Loading the design" />
+        </Canvas>
+      );
     else if (!design)
       stage = (
         <div className="board-state">
@@ -104,10 +109,16 @@ export const Board = observer(
           </button>
         </div>
       );
-    else if (shown.status === "loading") stage = <div className="frame-wrap skel" data-size={size} aria-label="Loading the design" />;
+    else if (shown.status === "loading")
+      stage = (
+        <Canvas device={size}>
+          <div className="frame-wrap skel" aria-label="Loading the design" />
+        </Canvas>
+      );
     else
       stage = (
-        <div className={`frame-wrap${recent || Date.now() - flashing < 1500 ? " reloading" : ""}`} data-size={size} key={`${shown.src}`}>
+        <Canvas device={size}>
+        <div className={`frame-wrap${recent || Date.now() - flashing < 1500 ? " reloading" : ""}`} key={`${shown.src}`}>
           <iframe
             title={`Design: ${chat.name}`}
             src={shown.src}
@@ -115,6 +126,7 @@ export const Board = observer(
             referrerPolicy="no-referrer"
           />
         </div>
+        </Canvas>
       );
 
     return (
@@ -169,7 +181,7 @@ export const Board = observer(
             <External />
           </button>
         </div>
-        <div className="stage">{stage}</div>
+        {stage.type === Canvas ? stage : <div className="stage">{stage}</div>}
       </section>
     );
   }),

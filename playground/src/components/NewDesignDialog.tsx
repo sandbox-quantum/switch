@@ -8,7 +8,12 @@ import { agents, describe, designs } from "../switch";
 import { Avatar } from "../ui/avatar";
 import { Dialog } from "../ui/dialog";
 
-type Choices = { agents: DirectoryAgent[]; people: WorkspaceMember[] };
+type Choices = {
+  /** Every agent of the workspace; `allowed` holds those the person may add to a room. */
+  agents: DirectoryAgent[];
+  allowed: Set<string>;
+  people: WorkspaceMember[];
+};
 
 /**
  * A new design: its name and first request, its designer (the configured one
@@ -35,7 +40,8 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
         const allowed = new Set(candidates);
         const offered = all.filter((agent) => allowed.has(agent.id));
         setChoices({
-          agents: offered,
+          agents: [...offered, ...all.filter((agent) => !allowed.has(agent.id))],
+          allowed,
           people: members.filter((member) => member.userId !== session.user.id && !member.serviceAccount),
         });
         const preferred = offered.find((agent) => agent.name === config.designerAgent()) ?? offered[0];
@@ -64,7 +70,7 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
         name: name.trim(),
         brief: brief.trim() || null,
         designer,
-        otherAgents: choices.agents.filter((agent) => others.has(agent.id) && agent.id !== designer.id),
+        otherAgents: choices.agents.filter((agent) => others.has(agent.id) && agent.id !== designer.id && choices.allowed.has(agent.id)),
         people: [...people],
         routeToDesigner,
       });
@@ -92,17 +98,26 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
         {choices !== null && (
           <>
             <div className="field">
-              <label htmlFor="designer">Designer</label>
-              {choices.agents.length === 0 ? (
+              <label>Designer</label>
+              {choices.allowed.size === 0 ? (
                 <div className="inline-error">No agent can be added to a design by you. An agent's owner can let you add it.</div>
               ) : (
-                <select id="designer" className="input" value={designerId ?? ""} onChange={(e) => setDesignerId(e.target.value)}>
-                  {choices.agents.map((agent) => (
-                    <option key={agent.id} value={agent.id}>
-                      {label(agent)} (@{agent.name}){agent.name === config.designerAgent() ? " · default" : ""}
-                    </option>
-                  ))}
-                </select>
+                <ul className="people pick" role="radiogroup" aria-label="Designer">
+                  {choices.agents
+                    .filter((agent) => choices.allowed.has(agent.id))
+                    .map((agent) => (
+                      <li key={agent.id}>
+                        <label className="check">
+                          <input type="radio" name="designer" checked={designerId === agent.id} onChange={() => setDesignerId(agent.id)} />
+                          <Avatar name={label(agent)} seed={agent.id} agent iconUrl={agent.iconUrl} size="sm" />
+                          <span>
+                            {label(agent)} <small>@{agent.name}</small>
+                            {agent.name === config.designerAgent() && <span className="tag">default</span>}
+                          </span>
+                        </label>
+                      </li>
+                    ))}
+                </ul>
               )}
               <label className="check">
                 <input type="checkbox" checked={routeToDesigner} onChange={(e) => setRouteToDesigner(e.target.checked)} />
@@ -110,45 +125,55 @@ export function NewDesignDialog({ onClose }: { onClose: () => void }) {
               </label>
               {!routeToDesigner && <small className="muted">Agents then answer only when someone mentions them. You can change this later in the room's settings.</small>}
             </div>
-            {choices.agents.length > 1 && (
-              <div className="field">
-                <label>Other agents</label>
+            <div className="field">
+              <label>Other agents</label>
+              {choices.agents.filter((agent) => agent.id !== designerId).length === 0 ? (
+                <small className="muted">There is no other agent in this workspace yet.</small>
+              ) : (
                 <ul className="people pick">
                   {choices.agents
                     .filter((agent) => agent.id !== designerId)
-                    .map((agent) => (
-                      <li key={agent.id}>
+                    .map((agent) => {
+                      const may = choices.allowed.has(agent.id);
+                      return (
+                        <li key={agent.id} className={may ? undefined : "unavailable"}>
+                          <label className="check" title={may ? undefined : "Its owner hasn't let you add it to rooms"}>
+                            <input type="checkbox" disabled={!may} checked={others.has(agent.id)} onChange={() => setOthers((held) => toggle(held, agent.id))} />
+                            <Avatar name={label(agent)} seed={agent.id} agent iconUrl={agent.iconUrl} size="sm" />
+                            <span>
+                              {label(agent)} <small>@{agent.name}{agent.ownerName ? ` · ${agent.ownerName}'s` : ""}</small>
+                              {!may && <small className="why">its owner hasn't let you add it</small>}
+                            </span>
+                          </label>
+                        </li>
+                      );
+                    })}
+                </ul>
+              )}
+            </div>
+            <div className="field">
+              <label>People</label>
+              {choices.people.length === 0 ? (
+                <small className="muted">Nobody else is in this workspace yet. Invite people to the workspace first.</small>
+              ) : (
+                <>
+                  <ul className="people pick">
+                    {choices.people.map((person) => (
+                      <li key={person.userId}>
                         <label className="check">
-                          <input type="checkbox" checked={others.has(agent.id)} onChange={() => setOthers((held) => toggle(held, agent.id))} />
-                          <Avatar name={label(agent)} seed={agent.id} agent iconUrl={agent.iconUrl} size="sm" />
+                          <input type="checkbox" checked={people.has(person.userId)} onChange={() => setPeople((held) => toggle(held, person.userId))} />
+                          <Avatar name={person.name} seed={person.userId} agent={false} size="sm" />
                           <span>
-                            {label(agent)} <small>@{agent.name}</small>
+                            {person.name} {person.email && <small>{person.email}</small>}
                           </span>
                         </label>
                       </li>
                     ))}
-                </ul>
-              </div>
-            )}
-            {choices.people.length > 0 && (
-              <div className="field">
-                <label>People</label>
-                <ul className="people pick">
-                  {choices.people.map((person) => (
-                    <li key={person.userId}>
-                      <label className="check">
-                        <input type="checkbox" checked={people.has(person.userId)} onChange={() => setPeople((held) => toggle(held, person.userId))} />
-                        <Avatar name={person.name} seed={person.userId} agent={false} size="sm" />
-                        <span>
-                          {person.name} {person.email && <small>{person.email}</small>}
-                        </span>
-                      </label>
-                    </li>
-                  ))}
-                </ul>
-                <small className="muted">People you add can ask your own agents for changes in this design.</small>
-              </div>
-            )}
+                  </ul>
+                  <small className="muted">People you add can ask your own agents for changes in this design.</small>
+                </>
+              )}
+            </div>
           </>
         )}
         {error && <div className="inline-error">{error}</div>}
