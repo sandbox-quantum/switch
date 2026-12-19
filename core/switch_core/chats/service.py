@@ -68,7 +68,6 @@ from switch_core.chats import (
     MEMBER_CLIENT_TYPE,
     ROOM_KIND_KEY,
     is_console_chat,
-    require_room_kind,
 )
 from switch_core.chats.stream_reads import StreamReads
 from switch_core.chats.views import (
@@ -1976,7 +1975,6 @@ class ChatService:
         group_id: str | None = None,
         read_visibility: str | None = None,
         write_visibility: str | None = None,
-        room_kind: str | None = None,
         follow_ups: bool | None = None,
     ) -> Room:
         """A private room with the agents and members, owned by and joined by
@@ -2013,17 +2011,12 @@ class ChatService:
         that group. `read_visibility` and `write_visibility`, given together,
         say who may see and change the room; none leaves it private.
 
-        `room_kind` makes the room one of a client app's own kind
-        (`ROOM_KIND_KEY`), listed only where that kind is asked for.
         `follow_ups` False starts the room in Mentions only, as
-        `!follow-ups off` would leave it.
+        `!follow-ups off` would leave it. A room of a kind (`ROOM_KIND_KEY`)
+        is made only by an action of the app that owns the kind
+        (`rooms_yaml`), never here.
         """
         _require_client_id("requestId", request_id)
-        if room_kind is not None:
-            try:
-                require_room_kind(room_kind)
-            except ValueError as exc:
-                raise ChatError(422, "BAD_ROOM_KIND", str(exc)) from exc
         member_user_ids = sorted(set(member_user_ids) - {user.id})
         description = (description or "").strip() or None
         instructions = (instructions or "").strip() or None
@@ -2090,7 +2083,6 @@ class ChatService:
             ("groupId", group_id),
             ("readVisibility", read_visibility),
             ("writeVisibility", write_visibility),
-            ("roomKind", room_kind),
             ("followUps", follow_ups),
         ):
             if value is not None:
@@ -2234,7 +2226,6 @@ class ChatService:
                                 acting_user_id=user.id,
                                 created_by_kind="user",
                                 chat_operation_id=operation_id,
-                                room_kind=room_kind,
                                 follow_ups_off=follow_ups is False,
                                 agent_greeting=(
                                     {"agent_id": agents[0].id, "body": greeting}

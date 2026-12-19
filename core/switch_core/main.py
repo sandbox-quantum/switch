@@ -37,6 +37,7 @@ from switch_core.accounts.own_organizations import OutsideSwitch
 from switch_core.accounts.suspension import SuspensionEffects
 from switch_core.accounts.workos_offboarding import WorkOSOffboarding
 from switch_core.announcer import Announcer
+from switch_core.apps.service import Apps
 from switch_core.box_cluster import box_cluster_at_boot
 from switch_core.bridges.agent.agent_change_requests import own_agent_change_lapses
 from switch_core.bridges.agent.app import create_agent_bridge_app
@@ -1685,9 +1686,18 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     gateway_app.state.room_items = room_items
     protocol.room_items = room_items
     protocol.decisions = DecisionAvailability.from_config(config)
-    # A workspace made from now on has the declared plugins from the start;
-    # the ones there are get them below, at boot.
+    apps = Apps(
+        session_factory=session_factory,
+        declared=config.switch_apps,
+        urls=gateway_app.state.app_urls,
+    )
+    gateway_app.state.apps = apps
+    protocol.apps = apps
+    # A workspace made from now on has the declared plugins, then the
+    # declared apps that may name them, from the start; the ones there are
+    # get them below, at boot.
     client_lifecycle.add_tenant_provisioner(room_items.declare_in)
+    client_lifecycle.add_tenant_provisioner(apps.declare_in)
     agent_bridge_app.include_router(
         create_plugin_notice_router(room_items), tags=["plugins"]
     )
@@ -1722,12 +1732,16 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
 
     agent_bridge_app.mount("/gateway", gateway_app)
 
-    # ── Ensure system clients and declared plugins exist ────────────────────
+    # ── Ensure system clients, declared plugins and declared apps exist ─────
     # Under the boot lock: it checks, then creates, and two processes starting
     # on a fresh install would otherwise both create tenant zero's admin.
     async with boot_lock(config):
         await client_lifecycle.ensure_system_client("admin")
         await room_items.declare_everywhere()
+        await apps.declare_everywhere()
+    # Read once now, so a database that cannot answer stops the start rather
+    # than the first browser request that needs an app's origin.
+    await gateway_app.state.app_urls.urls()
 
     probes = RuntimeProbes(
         listener_connected=message_listener.connected.is_set,

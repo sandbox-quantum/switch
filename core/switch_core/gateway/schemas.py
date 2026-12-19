@@ -2308,9 +2308,10 @@ class AuthConfigResponse(BaseModel):
     telemetry_enabled: bool
     deployment_kind: DeploymentKind
     # The web apps besides the dashboard that a single sign-on started with
-    # `next` set to an address under one of them lands back in
-    # (`GATEWAY_CLIENT_APP_URLS`), so an app not listed can say signing in
-    # that way lands on the dashboard. Where each app is served, not secret.
+    # `next` set to an address under one of them lands back in: every URL an
+    # app installed in any workspace is served at (`apps/urls.py`), so an app
+    # not listed can say signing in that way lands on the dashboard. Where
+    # each app is served, not secret.
     client_app_urls: list[str]
 
 

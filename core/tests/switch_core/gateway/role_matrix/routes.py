@@ -76,6 +76,16 @@ def delete(
 
 
 G = "/gateway"
+# An app's manifest, as `POST /gateway/apps` takes one.
+APP = {
+    "slug": "no-such-app",
+    "name": "Matrix",
+    "urls": [],
+    "roomKinds": [],
+    "plugins": [],
+    "settings": {},
+    "actions": [],
+}
 FLOW = {"port": 39231, "state": "{flow_state}", "completion_secret": "{flow_secret}"}
 W = f"{G}/tenants/{{tenant}}"
 CC_PATH = f"{G}/custom-connectors/custom-00000000"
@@ -1817,6 +1827,36 @@ ROUTES: dict[str, Case] = {
         f"{G}/plugins/no-such-plugin",
         admins(ok=404),
         why="Only an admin removes one; there is no such plugin here.",
+    ),
+    # ── Apps ─────────────────────────────────────────────────────────────
+    "GET /gateway/apps": get(f"{G}/apps", anyone()),
+    "GET /gateway/apps/{slug}": get(
+        f"{G}/apps/no-such-app",
+        anyone(ok=404),
+        why="Anyone in the workspace reads one; there is no such app here.",
+    ),
+    "POST /gateway/apps": post(
+        f"{G}/apps",
+        admins(ok=422),
+        json={**APP, "slug": "Not A Slug"},
+        why="Only an admin installs one; refused then, the slug being no slug.",
+    ),
+    "PUT /gateway/apps/{slug}": put(
+        f"{G}/apps/no-such-app",
+        admins(ok=404),
+        json=APP,
+        why="Only an admin changes one; there is no such app here.",
+    ),
+    "DELETE /gateway/apps/{slug}": delete(
+        f"{G}/apps/no-such-app",
+        admins(ok=404),
+        why="Only an admin removes one; there is no such app here.",
+    ),
+    "POST /gateway/apps/{slug}/actions/{name}": post(
+        f"{G}/apps/no-such-app/actions/start",
+        anyone(ok=404),
+        json={"params": {}},
+        why="Anyone in the workspace runs an action; there is no such app here.",
     ),
 }
 

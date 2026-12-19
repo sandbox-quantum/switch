@@ -37,6 +37,7 @@
     "list_agents",
     "list_all_references",
     "list_all_rooms",
+    "list_apps",
     "list_bridges",
     "list_linked_rooms",
     "list_machines",
@@ -68,6 +69,7 @@
     "request_own_settings",
     "request_room_settings",
     "request_secret",
+    "run_app_action",
     "run_template",
     "save_skill",
     "save_template",
@@ -122,6 +124,11 @@
     },
     {
       "route": "DELETE /gateway/api-keys/{key_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "DELETE /gateway/apps/{slug}",
       "auth": "session",
       "flags": []
     },
@@ -502,6 +509,16 @@
     },
     {
       "route": "GET /gateway/api-keys/{key_id}/reveal",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/apps",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/apps/{slug}",
       "auth": "session",
       "flags": []
     },
@@ -1503,6 +1520,16 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/apps",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/apps/{slug}/actions/{name}",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/auth/email/confirm",
       "auth": "session",
       "flags": []
@@ -2412,6 +2439,11 @@
     },
     {
       "route": "PUT /gateway/agents/{agent_id}/service-grants/{service}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/apps/{slug}",
       "auth": "session",
       "flags": []
     },

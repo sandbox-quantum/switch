@@ -156,6 +156,7 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     "clients": "deleted",
     "custom_connectors": "deleted",
     "plugins": "deleted",
+    "apps": "deleted",
     "decision_settings": "deleted",
     "invitations": "deleted",
     "provider_connections": "deleted",

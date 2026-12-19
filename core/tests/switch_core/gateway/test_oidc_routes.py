@@ -17,6 +17,7 @@ from starlette.responses import RedirectResponse
 from starlette.testclient import TestClient
 
 import switch_core.gateway.oidc_routes as oidc_routes
+from switch_core.apps.urls import InstalledAppUrls
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.db.models import (
@@ -67,6 +68,29 @@ def _as_lifecycle(fake: object) -> ClientLifecycleService:
 
 
 _NO_LIFECYCLE = _as_lifecycle(_Unused())
+
+
+class _AppUrls(InstalledAppUrls):
+    """The URLs installed apps are served at, as `apps/urls.py` answers them."""
+
+    def __init__(self, *urls: str) -> None:
+        self._listed = urls
+
+    async def urls(self) -> tuple[str, ...]:
+        return self._listed
+
+
+_NO_APPS = _AppUrls()
+
+
+def _installed(monkeypatch: pytest.MonkeyPatch, *urls: str) -> None:
+    """Apps served at `urls` are installed, as sign-in reads them."""
+    monkeypatch.setitem(gw_deps._state, "app_urls", _AppUrls(*urls))
+
+
+@pytest.fixture(autouse=True)
+def _no_apps_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _installed(monkeypatch)
 
 
 def _config(**overrides: object) -> SwitchConfig:
@@ -1250,7 +1274,7 @@ class TestSignUpWithoutADefaultTenant:
 class TestAuthConfigEndpoint:
     async def test_reports_enabled_oidc_and_label(self) -> None:
         config = _config(gateway_oidc_provider_label="Okta")
-        result = await auth_config(config=config)
+        result = await auth_config(app_urls=_NO_APPS, config=config)
         assert result.oidc_enabled is True
         assert result.password_login_enabled is True
         assert result.oidc_provider_label == "Okta"
@@ -1263,35 +1287,33 @@ class TestAuthConfigEndpoint:
             gateway_oidc_scopes=None,
             gateway_password_login_enabled=False,
         )
-        result = await auth_config(config=config)
+        result = await auth_config(app_urls=_NO_APPS, config=config)
         assert result.oidc_enabled is False
         assert result.password_login_enabled is False
 
     @pytest.mark.parametrize("enabled", [False, True])
     async def test_reports_account_deletion_support(self, enabled: bool) -> None:
         result = await auth_config(
-            config=_config(gateway_allow_account_deletion=enabled)
+            app_urls=_NO_APPS, config=_config(gateway_allow_account_deletion=enabled)
         )
         assert result.account_deletion_enabled is enabled
 
     @pytest.mark.parametrize("enabled", [False, True])
     async def test_reports_test_account_reset_support(self, enabled: bool) -> None:
         result = await auth_config(
-            config=_config(gateway_allow_test_account_reset=enabled)
+            app_urls=_NO_APPS, config=_config(gateway_allow_test_account_reset=enabled)
         )
         assert result.test_account_reset_enabled is enabled
 
     async def test_lists_the_client_apps_a_sign_in_may_land_in(self) -> None:
-        none = await auth_config(config=_config())
+        none = await auth_config(app_urls=_NO_APPS, config=_config())
         assert none.client_app_urls == []
 
         listed = await auth_config(
-            config=_config(
-                gateway_client_app_urls=[
-                    "http://localhost:5174/",
-                    "https://Switch.Example.com:443/playground/",
-                ]
-            )
+            app_urls=_AppUrls(
+                "http://localhost:5174/", "https://switch.example.com/playground/"
+            ),
+            config=_config(),
         )
         assert listed.client_app_urls == [
             "http://localhost:5174/",
@@ -1299,14 +1321,17 @@ class TestAuthConfigEndpoint:
         ]
 
     async def test_reports_the_signup_mode(self) -> None:
-        result = await auth_config(config=_config(gateway_signup_mode="invite_only"))
+        result = await auth_config(
+            app_urls=_NO_APPS, config=_config(gateway_signup_mode="invite_only")
+        )
         assert result.signup_mode == "invite_only"
 
     async def test_reports_oidc_sign_up_screen_only_for_workos_authkit(self) -> None:
-        generic = await auth_config(config=_config())
+        generic = await auth_config(app_urls=_NO_APPS, config=_config())
         assert generic.oidc_sign_up_screen is False
 
         authkit = await auth_config(
+            app_urls=_NO_APPS,
             config=_config(
                 gateway_sign_in_provider="workos",
                 workos_client_id="client_123",
@@ -1316,15 +1341,16 @@ class TestAuthConfigEndpoint:
                 gateway_oidc_client_id=None,
                 gateway_oidc_client_secret=None,
                 gateway_oidc_scopes=None,
-            )
+            ),
         )
         assert authkit.oidc_sign_up_screen is True
 
     async def test_reports_who_signs_people_in(self) -> None:
-        generic = await auth_config(config=_config())
+        generic = await auth_config(app_urls=_NO_APPS, config=_config())
         assert generic.sign_in_provider == "oidc"
 
         authkit = await auth_config(
+            app_urls=_NO_APPS,
             config=_config(
                 gateway_sign_in_provider="workos",
                 workos_client_id="client_123",
@@ -1334,17 +1360,18 @@ class TestAuthConfigEndpoint:
                 gateway_oidc_client_id=None,
                 gateway_oidc_client_secret=None,
                 gateway_oidc_scopes=None,
-            )
+            ),
         )
         assert authkit.sign_in_provider == "workos"
 
         password_only = await auth_config(
+            app_urls=_NO_APPS,
             config=_config(
                 gateway_oidc_issuer_url=None,
                 gateway_oidc_client_id=None,
                 gateway_oidc_client_secret=None,
                 gateway_oidc_scopes=None,
-            )
+            ),
         )
         assert password_only.sign_in_provider is None
 
@@ -1511,7 +1538,9 @@ def _came_back(request: SimpleNamespace, authorize: _FakeAuthorizeClient) -> Non
 
 class TestLoginOptionsAndHandoff:
     async def test_auth_config_lists_the_login_options(self) -> None:
-        result = await auth_config(config=_config(gateway_oidc_login_options=[_GOOGLE]))
+        result = await auth_config(
+            app_urls=_NO_APPS, config=_config(gateway_oidc_login_options=[_GOOGLE])
+        )
         assert [(o.id, o.label) for o in result.oidc_login_options] == [
             ("google", "Google")
         ]
@@ -1834,10 +1863,8 @@ class TestWhereAGenericSignInLands:
         session_factory: async_sessionmaker[AsyncSession],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        config = _config(
-            frontend_base_url="https://ui.example.com",
-            gateway_client_app_urls=["http://localhost:5174/"],
-        )
+        _installed(monkeypatch, "http://localhost:5174/")
+        config = _config(frontend_base_url="https://ui.example.com")
         response = await self._signed_in_from(
             monkeypatch,
             session_factory,
@@ -1864,10 +1891,8 @@ class TestWhereAGenericSignInLands:
         monkeypatch: pytest.MonkeyPatch,
         next_value: str,
     ) -> None:
-        config = _config(
-            frontend_base_url="https://ui.example.com",
-            gateway_client_app_urls=["http://localhost:5174/"],
-        )
+        _installed(monkeypatch, "http://localhost:5174/")
+        config = _config(frontend_base_url="https://ui.example.com")
         response = await self._signed_in_from(
             monkeypatch, session_factory, config, next_value
         )
@@ -1880,7 +1905,8 @@ class TestWhereAGenericSignInLands:
     ) -> None:
         """On the dashboard's sign-in page, saying why, with the app's address
         (which the page ignores)."""
-        config = _config(gateway_client_app_urls=["http://localhost:5174/"])
+        _installed(monkeypatch, "http://localhost:5174/")
+        config = _config()
         authorize = _FakeAuthorizeClient()
         monkeypatch.setattr(oidc_routes, "_client", lambda: authorize)
         request = _login_request()

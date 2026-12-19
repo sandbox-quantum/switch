@@ -1139,6 +1139,7 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
             "delete_template",
             "create_room",
             "create_room_from_yaml",
+            "run_app_action",
         ),
         "reason": one_of(
             "not_found",

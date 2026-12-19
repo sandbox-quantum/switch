@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
 import switch_core.gateway.oidc_routes as oidc_routes
+from switch_core.apps.urls import InstalledAppUrls
 from switch_core.config import WORKOS_IDENTITY_ISSUER, SwitchConfig
 from switch_core.db.audit import OrganizationAuditAction
 from switch_core.db.models import (
@@ -149,6 +150,26 @@ class _WorkOS:
         if self.impersonator is not None:
             answer["impersonator"] = self.impersonator
         return httpx.Response(200, json=answer)
+
+
+class _AppUrls(InstalledAppUrls):
+    """The URLs installed apps are served at, as `apps/urls.py` answers them."""
+
+    def __init__(self, *urls: str) -> None:
+        self._listed = urls
+
+    async def urls(self) -> tuple[str, ...]:
+        return self._listed
+
+
+def _installed(monkeypatch: pytest.MonkeyPatch, *urls: str) -> None:
+    """Apps served at `urls` are installed, as sign-in reads them."""
+    monkeypatch.setitem(gw_deps._state, "app_urls", _AppUrls(*urls))
+
+
+@pytest.fixture(autouse=True)
+def _no_apps_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _installed(monkeypatch)
 
 
 def _app(
@@ -496,15 +517,15 @@ class TestCompletingASignIn:
         assert landed.headers["location"] == "/"
 
     async def test_one_started_from_a_client_app_lands_back_in_it(
-        self, session_factory: async_sessionmaker[AsyncSession]
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        _installed(monkeypatch, "https://switch.example.test/playground/")
         app = _app(
             session_factory,
             _WorkOS(),
-            _config(
-                frontend_base_url="https://dashboard.example.test",
-                gateway_client_app_urls=["https://switch.example.test/playground/"],
-            ),
+            _config(frontend_base_url="https://dashboard.example.test"),
         )
         async with _client(app) as client:
             authorize = await _start(
@@ -531,15 +552,13 @@ class TestCompletingASignIn:
         ],
     )
     async def test_an_address_in_no_configured_client_app_lands_on_the_dashboards_home(
-        self, session_factory: async_sessionmaker[AsyncSession], next_value: str
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+        next_value: str,
     ) -> None:
-        app = _app(
-            session_factory,
-            _WorkOS(),
-            _config(
-                gateway_client_app_urls=["https://switch.example.test/playground/"]
-            ),
-        )
+        _installed(monkeypatch, "https://switch.example.test/playground/")
+        app = _app(session_factory, _WorkOS(), _config())
         async with _client(app) as client:
             authorize = await _start(client, "?" + urlencode({"next": next_value}))
             response = await _come_back(client, authorize)

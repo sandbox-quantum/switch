@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
+from switch_core.apps.manifest import AppError
+from switch_core.apps.urls import installed_app_urls
 from switch_core.box_cluster import require_box_cluster, set_box_cluster
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
@@ -50,6 +52,8 @@ from switch_core.gateway.agent_secrets import router as agent_secrets_router
 from switch_core.gateway.agent_sessions import router as agent_sessions_router
 from switch_core.gateway.agents import router as agents_router
 from switch_core.gateway.api_keys import router as api_keys_router
+from switch_core.gateway.apps import app_error_response
+from switch_core.gateway.apps import router as apps_router
 from switch_core.gateway.auth_routes import router as auth_router
 from switch_core.gateway.browser_handoff import router as browser_handoff_router
 from switch_core.gateway.changes import router as changes_router
@@ -60,7 +64,7 @@ from switch_core.gateway.connection_catalog import router as connection_catalog_
 from switch_core.gateway.connector_apps import router as connector_apps_router
 from switch_core.gateway.custom_connectors import router as custom_connectors_router
 from switch_core.gateway.decision_settings import router as decision_settings_router
-from switch_core.gateway.dependencies import init_dependencies
+from switch_core.gateway.dependencies import init_dependencies, set_app_urls
 from switch_core.gateway.documents import router as documents_router
 from switch_core.gateway.ecosystem import router as ecosystem_router
 from switch_core.gateway.email_verification import router as email_verification_router
@@ -229,6 +233,11 @@ def create_gateway_app(
 
     app = FastAPI(title="Switch Gateway API")
     app.state.chat_service = chat_service
+    # Read by the Origin check, sign-in and `GET /auth/config` before a
+    # workspace is known; the apps service forgets it on each write.
+    app_urls = installed_app_urls(session_factory)
+    app.state.app_urls = app_urls
+    set_app_urls(app_urls)
     app.state.hosted_controller_settings = load_hosted_settings(
         config.hosted_controller_config_path
     )
@@ -333,7 +342,9 @@ def create_gateway_app(
     # `X-Frame-Options: DENY` on every answer.
     origins = allowed_origins(config)
     check_origin_setup(config, origins)
-    app.add_middleware(OriginCheckMiddleware, allowed=origins)
+    app.add_middleware(
+        OriginCheckMiddleware, allowed=origins, installed=app_urls.origins
+    )
     # Outside everything but admission, which lets streams through: a stream
     # refused here does no other work.
     app.add_middleware(
@@ -361,6 +372,7 @@ def create_gateway_app(
     app.add_exception_handler(SessionError, session_error_response)
     app.add_exception_handler(ChatError, chat_error_response)
     app.add_exception_handler(PluginError, plugin_error_response)
+    app.add_exception_handler(AppError, app_error_response)
 
     async def _skill_storage_unavailable_response(
         _request: Request, _exc: Exception
@@ -396,6 +408,7 @@ def create_gateway_app(
     app.include_router(chats_router, prefix="/chats", tags=["chats"])
     app.include_router(room_items_router, prefix="/chats", tags=["chats"])
     app.include_router(plugins_router, prefix="/plugins", tags=["plugins"])
+    app.include_router(apps_router, prefix="/apps", tags=["apps"])
     app.include_router(room_groups_router, prefix="/room-groups", tags=["room-groups"])
     app.include_router(agents_router, prefix="/agents", tags=["agents"])
     app.include_router(

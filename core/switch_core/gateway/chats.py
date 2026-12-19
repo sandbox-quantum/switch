@@ -35,6 +35,7 @@ from fastapi import (
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.apps.service import Apps, kind_refusal
 from switch_core.body_limit import PartTooLarge, read_part
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, commands_for
 from switch_core.chats import require_room_kind
@@ -173,8 +174,9 @@ class CreateChatRequest(CamelModel):
     group_id: str | None = None
     read_visibility: str | None = None
     write_visibility: str | None = None
-    # Makes the room one of a client app's own kind, listed only where that
-    # kind is asked for (`?roomKind=`); older clients send none.
+    # Refused: a room of a kind is made only by an action of the app that
+    # owns the kind (`POST /apps/{slug}/actions/{name}`), and the refusal
+    # names it. Older clients made rooms of a kind with it.
     room_kind: str | None = None
     # False starts the room in Mentions only (`!follow-ups off`), so only a
     # message that names an agent reaches it; older clients send none.
@@ -431,9 +433,15 @@ async def list_archived_chats(
 
 @router.post("", response_model=ChatEnvelope)
 async def create_chat(
-    req: CreateChatRequest, user: CurrentUser, service: Service
+    req: CreateChatRequest, user: CurrentUser, service: Service, request: Request
 ) -> ChatEnvelope:
     tenant_id = require_tenant_id()
+    if req.room_kind is not None:
+        kind = room_kind_query(req.room_kind)
+        assert kind is not None
+        apps: Apps = request.app.state.apps
+        async with tenant_session(service.session_factory, tenant_id) as session:
+            raise kind_refusal(kind, await apps.owner_of_kind(session, kind))
     room = await service.create_chat(
         tenant_id,
         user,
@@ -451,7 +459,6 @@ async def create_chat(
         group_id=req.group_id,
         read_visibility=req.read_visibility,
         write_visibility=req.write_visibility,
-        room_kind=req.room_kind,
         follow_ups=req.follow_ups,
     )
     async with tenant_session(service.session_factory, tenant_id) as session:

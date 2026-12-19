@@ -21,6 +21,9 @@ from typing import Any
 from switch_core.agent_refusals import AgentRefused, record_refusal
 from switch_core.agent_template_ops import ActingFor, AgentTemplates
 from switch_core.agent_templates import plan_template
+from switch_core.apps.manifest import AppError
+from switch_core.apps.service import Apps
+from switch_core.apps.templates import action_params
 from switch_core.authz import Principal, require_group_filing
 from switch_core.bridges.agent.agent_change_requests import (
     addressing_widens,
@@ -310,10 +313,13 @@ async def connect_to_room(
     Returns:
         {agent_id, room_id, name, description, participants, instructions,
          reference_types, references, documents, packages, linked_rooms,
-         roles, room_kind, items, item_types, warning}.
-        `room_kind` is the client app the room is for (a lowercase slug), or
-        null for an ordinary room: pass it to `create_room` for a room in
-        that app.
+         roles, room_kind, app, app_actions, items, item_types, warning}.
+        `room_kind` is the app's kind of room this is (a lowercase slug), or
+        null for an ordinary room. `app` is the slug of the app that owns
+        that kind and `app_actions` the names of its actions (null and []
+        for an ordinary room): a room of a kind is made only by one of its
+        app's actions, so to start another, call `run_app_action` with them
+        (`list_apps` says what each takes).
         `items` and `item_types` are the room's items, kept by plugins, as
         `list_room_items` returns them.
         `warning` is normally null. It is set when connecting took the room off
@@ -459,6 +465,7 @@ async def connect_to_room(
         "linked_rooms": linked_rooms,
         "roles": roles,
         "room_kind": room.room_kind,
+        **await _room_app(room.room_kind),
         "items": items["items"],
         "item_types": items["item_types"],
         "warning": _eviction_warning(
@@ -1203,15 +1210,11 @@ async def create_room(
             `internal_only=True`, no `bridge_id`, and a channel_type other
             than "direct". As in any group chat, their messages reach an
             agent they @-mention (or a follow-up to one).
-        room_kind: The client app the room is for, as a lowercase slug. A
-            client app lists only the rooms of its own kind, and a room of a
-            kind is left out of the ordinary chat lists, so set it when asked
-            for a room in that app: usually the `room_kind` of the room you
-            were asked in (`connect_to_room`, `get_room_detail`). Such a room
-            starts with routing Mentions only, so only a message that tags an
-            agent reaches it, as rooms the app makes itself do. An
-            internal-only room made while you are in a room of a kind takes
-            that kind when you omit this. Omit for an ordinary room.
+        room_kind: Leave it out. A room of a kind is made only by an action
+            of the app that owns the kind: asked for a room in an app, call
+            `run_app_action` (`connect_to_room` and `get_room_detail` name the
+            room's `app` and `app_actions`). Given, it is refused, naming the
+            action to run instead, or saying no app here owns the kind.
 
     Returns:
         `{"id", "name", "matrix_room_id", "caller_is_member",
@@ -1225,7 +1228,7 @@ async def create_room(
     check_length("description", description, DESCRIPTION_MAX_CHARS)
     check_length("instructions", instructions, INSTRUCTIONS_MAX_CHARS)
     if room_kind is not None:
-        room_kind = require_room_kind(room_kind)
+        require_room_kind(room_kind)
     agent_id = get_agent_id()
     protocol = get_protocol()
     async with _refusals_reported("create_room"):
@@ -2371,6 +2374,112 @@ async def get_template_guide() -> dict[str, Any]:
     return {"guide": TEMPLATE_GUIDE, "schema": template_json_schema()}
 
 
+async def _room_app(room_kind: str | None) -> dict[str, Any]:
+    """The app that owns a room's kind and its actions' names: what an
+    agent in the room needs to make another room like it."""
+    if room_kind is None:
+        return {"app": None, "app_actions": []}
+    async with get_protocol().session_factory() as session:
+        owner = await _apps().owner_of_kind(session, room_kind)
+    if owner is None:
+        return {"app": None, "app_actions": []}
+    return {"app": owner.slug, "app_actions": [a["name"] for a in owner.actions]}
+
+
+def _apps() -> Apps:
+    apps = get_protocol().apps
+    if apps is None:
+        raise RuntimeError("Apps are not wired on this server")
+    return apps
+
+
+@operation
+async def list_apps() -> list[dict[str, Any]]:
+    """List the apps installed in this workspace and the actions they offer.
+
+    An app owns kinds of room that only its actions make (a design room is
+    made by the design playground's action, never by `create_room`). Run an
+    action with `run_app_action`.
+
+    Returns:
+        ``[{slug, name, room_kinds, plugins, settings, actions: [{name,
+        title, agents_may_run, params: [{name, type, multiple, required,
+        default, description}]}]}]``, by slug. ``agents_may_run`` false
+        means only a person may run it, from the app. A param of type
+        ``agent`` takes an agent's name, ``person`` a member's user id
+        (``get_my_context`` lists them), ``boolean`` true or false; a
+        ``multiple`` one takes a list. ``settings`` are the app's own; an
+        action's description says when one fills a param.
+    """
+    async with get_protocol().session_factory() as session:
+        installed = await _apps().list_apps(session)
+    return [
+        {
+            "slug": app.slug,
+            "name": app.name,
+            "room_kinds": list(app.room_kinds),
+            "plugins": list(app.plugins),
+            "settings": dict(app.settings),
+            "actions": [
+                {
+                    "name": action["name"],
+                    "title": action["title"],
+                    "agents_may_run": action["agentsMayRun"],
+                    "params": action_params(action["template"]),
+                }
+                for action in app.actions
+            ],
+        }
+        for app in installed
+    ]
+
+
+@operation
+async def run_app_action(
+    app: str, action: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """Run an app's action: the rooms (and any agents) it describes are made
+    as you, the way ``run_template`` runs a template, with your owner put in
+    every room it makes.
+
+    Only an action that lets agents run it (``agents_may_run`` in
+    ``list_apps``) is run for you; anything ``run_template`` refuses is
+    refused here too, and the call is refused, making nothing, when a param
+    is missing or names something that is not here. A room's brief is
+    posted as your kickoff, with your authority.
+
+    Args:
+        app: The app's slug, from ``list_apps`` (or a room's ``app``).
+        action: The action's name, from ``list_apps`` (or ``app_actions``).
+        params: Values for the action's params, by name; ``{}`` when it
+            takes none or every one has a default.
+
+    Returns:
+        As ``run_template``: for a room ``{room_id, room_name, ...}``, for a
+        group ``{group_id, group_name, rooms, errors}``, plus
+        ``created_agents`` when it created agents.
+    """
+    protocol = get_protocol()
+    async with _refusals_reported("run_app_action"):
+        async with protocol.session_factory() as session:
+            runnable = await _apps().runnable(session, app, action)
+        if not runnable.agents_may_run:
+            raise AppError(
+                403,
+                "ACTION_NOT_FOR_AGENTS",
+                f"Action {action!r} of app {app!r} is run by a person, from the "
+                "app; ask your owner to run it.",
+            )
+        return await _run_document(
+            runnable.text,
+            params,
+            {},
+            template_name=runnable.template_name,
+            source=None,
+            app=runnable.run,
+        )
+
+
 @operation
 async def list_templates(
     query: str | None = None,
@@ -3153,8 +3262,11 @@ async def get_room_detail(room_id: str) -> dict[str, Any]:
         {id, name, description, channel_type, admin_mode, instructions,
         matrix_room_id, created_at, bridge_id, bridge_display_name,
         external_channel_id, channel_url (an https link that opens the room's
-        channel on its app, or null), room_kind (the client app the room is
-        for, a lowercase slug, or null), group_id, group_name, group_path (the group's
+        channel on its app, or null), room_kind (the app's kind of room this
+        is, a lowercase slug, or null), app and app_actions (the slug of the
+        app that owns that kind and its actions' names, which `run_app_action`
+        runs; null and [] for an ordinary room), group_id, group_name,
+        group_path (the group's
         root-first ancestry, e.g. "Parent / Child"; null when standalone),
         agent_names, agent_statuses (keyed by agent name), connected_user_names,
         aliases (per-room agent aliases, keyed by agent name → alias),
@@ -3171,7 +3283,7 @@ async def get_room_detail(room_id: str) -> dict[str, Any]:
     agent_id = get_agent_id()
     protocol = get_protocol()
     detail = await protocol.get_room_detail(agent_id, room_id)
-    return detail.model_dump()
+    return {**detail.model_dump(), **await _room_app(detail.room_kind)}
 
 
 @operation

@@ -441,17 +441,22 @@ email"` (quoted, per the warning above).
 A web app besides the dashboard (the design playground, say) can sign people
 in with Switch's own sign-in. Password sign-in needs only its origin to pass
 the Origin check; single sign-on also needs to know it may land back there.
-Both come from one setting:
+Both come from the app being installed: each app names the URLs its web app
+is served at (`urls` in its manifest), installed by a workspace admin
+(`POST /gateway/apps`, `just app-register`) or by the server's configuration
+in every workspace:
 
 ```
-GATEWAY_CLIENT_APP_URLS='["https://switch.example.com/playground/"]'
+SWITCH_APPS='[{"slug": "playground", "name": "Design playground", "urls": ["https://switch.example.com/playground/"], "roomKinds": ["design"], "plugins": ["design-store"], "settings": {}, "actions": []}]'
 ```
 
-A JSON list of the base URLs the apps are served at, at most 20. Each is an
-absolute `http(s)://host[:port]/path/` URL ending with `/`, with no user,
-query or fragment; plain `http://` only for localhost or a loopback address
-(`["http://localhost:5174/"]` for the playground in development). A bad
-entry stops the server at start.
+An app has at most 20 URLs. Each is an absolute `http(s)://host[:port]/path/`
+URL ending with `/`, with no user, query or fragment; plain `http://` only
+for localhost or a loopback address (`["http://localhost:5174/"]` for the
+playground in development). A bad entry in `SWITCH_APPS` stops the server at
+start; one in an admin's manifest is refused. The URLs of the apps installed
+in every workspace count, read and kept in each server process: one installed
+through another replica is seen within 30 seconds.
 
 - The app starts a single sign-on at
   `/gateway/auth/oidc/login?next=<URL-encoded address in the app>`, the same
@@ -459,7 +464,7 @@ entry stops the server at start.
   Signed in, the browser lands on that address (query kept, fragment
   dropped) rather than on the dashboard.
 - `next` lands in an app only when its scheme, host and port are one of the
-  listed URLs' exactly and its path starts with that URL's path, so
+  installed apps' URLs' exactly and its path starts with that URL's path, so
   `/playground/` never matches `/playgroundevil` and
   `http://localhost:5174.evil.com/` never matches `http://localhost:5174/`.
   One naming a user, or holding a backslash, a control character, a space or
@@ -468,8 +473,9 @@ entry stops the server at start.
   server logs a warning saying why.
 - A sign-in that does not finish still goes to the dashboard's sign-in page,
   saying why.
-- Each listed URL's origin is one of the server's own for the Origin check on
-  sign-in and on changes, so it need not be in `GATEWAY_EXTRA_ORIGINS` too.
+- Each installed app URL's origin is one of the server's own for the Origin
+  check on sign-in and on changes, so it need not be in
+  `GATEWAY_EXTRA_ORIGINS` too.
 - `GET /gateway/auth/config` lists them as `client_app_urls`, so an app
   served at an address not listed can say single sign-on would land on the
   dashboard.

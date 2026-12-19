@@ -44,11 +44,13 @@ refresh carry the cookie, so they were already checked.
 Anything else is a 403 with one fixed message and one WARN that names the
 method and the rule, never the origin, the cookie or the body.
 
-The server's own origins come only from config, built once at start:
-`gateway_public_url`, `frontend_base_url`, the host browser sign-in returns
-to, the origin of each web app besides the dashboard that signs people in
-(`gateway_client_app_urls`, `client_apps.py`), and `gateway_extra_origins`
-(for local development). With none, the server doesn't start.
+The server's own origins are those config names, built once at start
+(`gateway_public_url`, `frontend_base_url`, the host browser sign-in returns
+to, the URLs of the apps the configuration installs, `SWITCH_APPS`, and
+`gateway_extra_origins` for local development; with none, the server doesn't
+start), and the origin of each URL an app installed in any workspace is
+served at (`apps/urls.py`), asked only when a request names an origin config
+does not, and as fresh as that cache keeps it.
 """
 
 from __future__ import annotations
@@ -56,7 +58,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -139,14 +141,16 @@ def check_extra_origin(entry: str) -> str:
 
 
 def allowed_origins(config: SwitchConfig) -> frozenset[str]:
-    """The server's own origins, from config only."""
+    """The server's own origins that config names."""
     found: list[str | None] = [
         normalise_origin(config.gateway_public_url),
         normalise_origin(config.frontend_base_url),
     ]
     if config.gateway_sso_enabled:
         found.append(normalise_origin(config.gateway_oidc_redirect_url))
-    found.extend(normalise_origin(url) for url in config.gateway_client_app_urls)
+    found.extend(
+        normalise_origin(url) for app in config.switch_apps for url in app.urls
+    )
     found.extend(check_extra_origin(e) for e in config.gateway_extra_origins)
     return frozenset(o for o in found if o is not None)
 
@@ -158,7 +162,7 @@ def check_origin_setup(config: SwitchConfig, allowed: frozenset[str]) -> None:
         raise ValueError(
             "No server origins are configured, so the Origin check would refuse "
             "every browser request. Set GATEWAY_PUBLIC_URL (or FRONTEND_BASE_URL, "
-            "GATEWAY_CLIENT_APP_URLS, or GATEWAY_EXTRA_ORIGINS for local "
+            "an app's urls in SWITCH_APPS, or GATEWAY_EXTRA_ORIGINS for local "
             "development)."
         )
     if config.gateway_extra_origins:
@@ -246,17 +250,27 @@ def refusal_rule(scope: Scope, allowed: frozenset[str]) -> str | None:
 
 class OriginCheckMiddleware:
     """The Origin check, on the gateway app, plus `X-Frame-Options: DENY` on
-    every answer it sends."""
+    every answer it sends. `allowed` are the origins config names;
+    `installed` answers the origins of the apps installed in any workspace,
+    asked only for a request whose origin `allowed` refuses."""
 
-    def __init__(self, app: ASGIApp, allowed: Iterable[str]) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        allowed: Iterable[str],
+        installed: Callable[[], Awaitable[frozenset[str]]],
+    ) -> None:
         self.app = app
         self.allowed = frozenset(allowed)
+        self.installed = installed
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
         rule = refusal_rule(scope, self.allowed)
+        if rule in ("origin", "referer"):
+            rule = refusal_rule(scope, self.allowed | await self.installed())
         if rule is not None:
             logger.warning(
                 "Refused a cookie request that didn't come from Switch",

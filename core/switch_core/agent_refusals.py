@@ -58,6 +58,7 @@ OPERATIONS = (
     "delete_template",
     "create_room",
     "create_room_from_yaml",
+    "run_app_action",
 )
 
 

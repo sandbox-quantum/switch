@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
+from switch_core.apps.urls import installed_app_urls
 from switch_core.box_cluster import box_cluster_on
 from switch_core.config import SwitchConfig
 from switch_core.db.models import TENANT_ZERO_ID, CloudMachine, TenantMember, User
@@ -85,7 +86,7 @@ async def signup_app(session_factory):
         gateway_workos_sign_in=False,
         gateway_oidc_provider_label=None,
         gateway_oidc_login_options=[],
-        gateway_client_app_urls=[],
+        switch_apps=[],
         hosted_launch_capacity=2,
         hosted_launch_capacity_per_workspace=0,
         hosted_boxes_per_person=0,
@@ -120,6 +121,9 @@ async def signup_app(session_factory):
     app.dependency_overrides[get_session_factory] = lambda: session_factory
     app.dependency_overrides[get_user_store] = UserStore
     app.dependency_overrides[get_config] = lambda: config
+    app.dependency_overrides[gw_deps.get_app_urls] = lambda: installed_app_urls(
+        session_factory
+    )
     app.dependency_overrides[get_current_user] = lambda: identity["user"]
     app.dependency_overrides[gw_deps.get_email_confirmation_mailer] = lambda: mail[
         "mailer"

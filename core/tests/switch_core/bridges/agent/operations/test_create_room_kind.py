@@ -1,5 +1,6 @@
-"""`create_room` takes the client app a room is for and asks for the room with
-that kind, and an agent sees the kind on a room."""
+"""`create_room` hands a room kind on to be refused (a room of a kind is made
+only by its app's action; `test_chats_room_kind.py` holds the refusal), and
+an agent sees the kind on a room."""
 
 from __future__ import annotations
 
@@ -13,13 +14,9 @@ from switch_core.bridges.agent.operations.callctx import (
     set_call_context,
 )
 from switch_core.bridges.agent.operations.definitions import create_room
-from switch_core.bridges.agent.protocol.agent_core import (
-    _describe_room,
-    inherited_room_kind,
-)
+from switch_core.bridges.agent.protocol.agent_core import _describe_room
 from switch_core.chats import ROOM_KIND_KEY
 from switch_core.db.models import Room
-from switch_core.db.stores.room_store import RoomStore
 from switch_core.room_service import RoomCreateConfig, RoomCreateResult
 
 
@@ -48,7 +45,7 @@ def asked(env):
 
 
 @pytest.mark.asyncio
-async def test_a_room_for_a_client_app_is_asked_for_with_its_kind(asked) -> None:
+async def test_a_room_kind_is_handed_on_to_be_refused(asked) -> None:
     await create_room(
         name="for the app",
         description="",
@@ -94,32 +91,4 @@ def test_an_agent_sees_the_kind_of_a_room_for_a_client_app() -> None:
         _describe_room(_room({"created_by_kind": "agent"})).room_kind,
         _describe_room(_room(None)).room_kind,
     ]
-    assert kinds == ["lab-app", None, None]
-
-
-@pytest.mark.asyncio
-async def test_a_room_made_from_a_client_apps_room_takes_its_kind(
-    session_factory,
-) -> None:
-    rooms = RoomStore()
-    async with session_factory() as session:
-        app_room = await rooms.create(
-            session,
-            Room(
-                transport_room_id="!app:test",
-                name="app",
-                description="",
-                metadata_={ROOM_KIND_KEY: "lab-app"},
-            ),
-        )
-        plain = await rooms.create(
-            session,
-            Room(transport_room_id="!plain:test", name="plain", description=""),
-        )
-        await session.commit()
-        kinds = [
-            await inherited_room_kind(session, app_room.id),
-            await inherited_room_kind(session, plain.id),
-            await inherited_room_kind(session, None),
-        ]
     assert kinds == ["lab-app", None, None]

@@ -2,9 +2,9 @@
 
 A server that serves the dashboard on its own origin (`gateway/ui.py`) is
 where people's sign-in cookie lives, so an app built on Switch that people
-sign in to with the same cookie (single sign-on lands back on it,
-`GATEWAY_CLIENT_APP_URLS`) has to be served there too. This serves one such
-app's built files under `GATEWAY_APP_UI_PATH` (`/<name>/`): its files by
+sign in to with the same cookie (single sign-on lands back on it, under
+one of the `urls` of the app installed for it) has to be served there too.
+This serves one such app's built files under `GATEWAY_APP_UI_PATH` (`/<name>/`): its files by
 name, and its `index.html` for any other navigation under the path, since
 the app's own router draws its pages.
 

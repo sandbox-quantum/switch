@@ -37,6 +37,7 @@ from switch_core.agent_icon import (
 )
 from switch_core.agent_replies import agent_replied
 from switch_core.aliases import check_alias_collisions, validate_alias_format
+from switch_core.apps.service import kind_refusal
 from switch_core.attachments import parse_attachment_group
 from switch_core.authz import (
     Principal,
@@ -220,6 +221,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from switch_core.agent_runs import RunService
+    from switch_core.apps.service import Apps
     from switch_core.bridges.agent.protocol.agent_management import (
         AgentManagementPort,
     )
@@ -454,21 +456,6 @@ class AgentDeletionResult:
     bridge_failures: list[str]
 
 
-async def inherited_room_kind(
-    session: AsyncSession, from_room_id: str | None
-) -> str | None:
-    """The client app's kind a room with no channel made from `from_room_id`
-    takes when the agent names none: asked in an app's room for a new one, an
-    agent need not know the app's kind for the room to appear there. A room
-    with a channel is the channel's, so the caller asks only for one without."""
-    if from_room_id is None:
-        return None
-    source = await session.get(Room, from_room_id)
-    if source is None:
-        return None
-    return room_kind_of(source)
-
-
 def _describe_room(room: Room) -> RoomDescriptor:
     return RoomDescriptor(
         id=room.id,
@@ -589,6 +576,10 @@ class AgentCore:
     # the process wiring; None where nothing set it, and a template's routing
     # is refused.
     decisions: DecisionAvailability | None = None
+    # The apps installed in each workspace (`apps/service.py`), set by the
+    # process wiring; None where nothing set it, and anything about an app
+    # is refused.
+    apps: Apps | None = None
 
     def __init__(
         self,
@@ -3728,10 +3719,9 @@ class AgentCore:
         into that room's run (see `agent_runs`), and is refused if the run is
         paused or stopped or the agent is already creating a room.
 
-        `room_kind` stamps the room as a client app's (`chats.ROOM_KIND_KEY`),
-        and a room of a kind starts in Mentions only, as the rooms the app
-        makes itself do. A room with no channel made from a room of a kind
-        takes that kind when none is given.
+        `room_kind` is refused: a room of a kind (`chats.ROOM_KIND_KEY`) is
+        made only by an action of the app that owns the kind, and the refusal
+        names it (`apps/service.kind_refusal`).
 
         `group_name`, when given, files the room under an existing room group.
         It may be a path, a bare name or an id, and is resolved to a group id
@@ -3754,8 +3744,13 @@ class AgentCore:
                 require_group_filing(owner_is_admin)
             group_id = await self._resolve_group_name(session, group_name)
             owner = await session.get(User, owner_id) if owner_id else None
-            if room_kind is None and internal_only and bridge_id is None:
-                room_kind = await inherited_room_kind(session, from_room_id)
+            if room_kind is not None:
+                raise kind_refusal(
+                    room_kind,
+                    await self.apps.owner_of_kind(session, room_kind)
+                    if self.apps is not None
+                    else None,
+                )
             # The invite rule, as for any agent put into a room: judged as the
             # owner, who owns the new room (`room_invites`).
             await require_agent_may_add_to_new_room(
@@ -3837,8 +3832,6 @@ class AgentCore:
                 acting_user_id=owner_id,
                 acting_is_admin=owner_is_admin,
                 acting_is_operator=acting.is_operator,
-                room_kind=room_kind,
-                follow_ups_off=room_kind is not None,
             )
             try:
                 result = await self.room_service.create_room(config)

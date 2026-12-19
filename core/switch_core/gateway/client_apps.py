@@ -1,13 +1,13 @@
 """Web apps besides the dashboard that sign people in with Switch's own
 sign-in, and where a single sign-on started from one lands.
 
-`GATEWAY_CLIENT_APP_URLS` lists each app's base URL, where it is served on
-Switch's site (`http://localhost:5174/` for the design playground in
-development). A sign-in through an identity provider started with `next` set
-to an address under one of them lands there once signed in, rather than on the
-dashboard (`oidc_routes._landing`). Each one's origin is also one of the
-server's own for the Origin check (`origin_check.allowed_origins`), so its
-password sign-in and its changes pass too.
+Each app installed in a workspace (`apps/`) names the URLs its web app is
+served at, on Switch's site (`http://localhost:5174/` for the design
+playground in development). A sign-in through an identity provider started
+with `next` set to an address under one of them, in any workspace, lands
+there once signed in, rather than on the dashboard (`oidc_routes._landing`).
+Each one's origin is also one of the server's own for the Origin check
+(`origin_check`), so its password sign-in and its changes pass too.
 
 An address is under a base when its scheme, host and port are the base's
 exactly and its path starts with the base's path, which always ends with `/`:
@@ -23,6 +23,7 @@ from urllib.parse import unquote, urlsplit
 
 from switch_core.gateway.origin_check import is_loopback, normalise_origin
 
+# The most URLs one app is served at.
 MAX_CLIENT_APPS = 20
 # The longest `next` any sign-in takes, a dashboard page or a client app's
 # address.
@@ -47,15 +48,15 @@ def _has_dot_segment(path: str) -> bool:
     return any(segment in (".", "..") for segment in unquote(path).split("/"))
 
 
-def check_client_app_url(entry: str) -> str:
-    """One `GATEWAY_CLIENT_APP_URLS` entry: an absolute `http(s)://host[:port]/path/`
+def check_app_url(entry: str) -> str:
+    """One URL an app is served at: an absolute `http(s)://host[:port]/path/`
     base URL ending with `/`, with no user, query or fragment, and plain
     `http://` only for a loopback host, as `GATEWAY_EXTRA_ORIGINS` allows.
     Returns it with its scheme and host in lower case and a default port
     dropped; raises ValueError otherwise."""
 
     def refused(reason: str) -> ValueError:
-        return ValueError(f"GATEWAY_CLIENT_APP_URLS entry {entry!r} {reason}")
+        return ValueError(f"App URL {entry!r} {reason}")
 
     unsafe = _unsafe_character(entry)
     if unsafe is not None:
@@ -104,6 +105,4 @@ def client_app_location(value: str, bases: list[str]) -> str:
         if origin == normalise_origin(base) and parts.path.startswith(base_path):
             query = f"?{parts.query}" if parts.query else ""
             return f"{origin}{parts.path}{query}"
-    raise ValueError(
-        f"next is not under any of GATEWAY_CLIENT_APP_URLS: {origin}{parts.path}"
-    )
+    raise ValueError(f"next is not under any installed app's URL: {origin}{parts.path}")

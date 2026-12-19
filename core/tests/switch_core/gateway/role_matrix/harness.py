@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.accounts.organization_purge import OrganizationPurge
 from switch_core.accounts.own_organizations import OutsideSwitch
 from switch_core.accounts.suspension import SuspensionEffects
+from switch_core.apps.service import Apps
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
@@ -423,6 +424,11 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
         router=router_on(session_factory),
         keyring=settings.keyring,
         declared=[],
+    )
+    gateway.state.apps = Apps(
+        session_factory=session_factory,
+        declared=[],
+        urls=gateway.state.app_urls,
     )
     gateway.state.service_broker = github_broker(
         session_factory, settings.keyring, FakeVendor()

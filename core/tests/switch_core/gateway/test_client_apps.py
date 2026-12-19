@@ -6,11 +6,12 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from switch_core.apps.manifest import AppError, AppManifest, check_basics
 from switch_core.config import SwitchConfig
 from switch_core.gateway.client_apps import (
     MAX_CLIENT_APPS,
     NEXT_MAX_LENGTH,
-    check_client_app_url,
+    check_app_url,
     client_app_location,
 )
 
@@ -18,7 +19,19 @@ PLAYGROUND = "http://localhost:5174/"
 UNDER_A_PATH = "https://switch.example.com/playground/"
 
 
-def _config(client_app_urls: list[str]) -> SwitchConfig:
+def _manifest(urls: list[str]) -> dict[str, object]:
+    return {
+        "slug": "playground",
+        "name": "Playground",
+        "urls": urls,
+        "roomKinds": [],
+        "plugins": [],
+        "settings": {},
+        "actions": [],
+    }
+
+
+def _config(urls: list[str]) -> SwitchConfig:
     return SwitchConfig(
         db_host="h",
         db_port="5432",
@@ -30,11 +43,11 @@ def _config(client_app_urls: list[str]) -> SwitchConfig:
         secret_keys="test:" + "x" * 40,
         gateway_admin_email="a@b.c",
         gateway_admin_password="pw",
-        gateway_client_app_urls=client_app_urls,
+        switch_apps=[_manifest(urls)],
     )
 
 
-# ── The setting ──────────────────────────────────────────────────────────────
+# ── An app's URLs ──────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -51,7 +64,7 @@ def _config(client_app_urls: list[str]) -> SwitchConfig:
 def test_a_base_url_is_kept_with_scheme_and_host_in_lower_case(
     entry: str, kept: str
 ) -> None:
-    assert check_client_app_url(entry) == kept
+    assert check_app_url(entry) == kept
 
 
 @pytest.mark.parametrize(
@@ -80,26 +93,22 @@ def test_a_base_url_is_kept_with_scheme_and_host_in_lower_case(
     ],
 )
 def test_a_bad_base_url_is_refused(entry: str) -> None:
-    with pytest.raises(ValueError, match="GATEWAY_CLIENT_APP_URLS"):
-        check_client_app_url(entry)
+    with pytest.raises(ValueError, match="App URL"):
+        check_app_url(entry)
 
 
-def test_the_config_refuses_a_bad_base_url_at_start() -> None:
+def test_the_config_refuses_a_declared_apps_bad_url_at_start() -> None:
     with pytest.raises(ValidationError, match="loopback"):
         _config(["http://switch.example.com/"])
 
 
-def test_the_config_holds_a_limited_number() -> None:
+def test_an_app_is_served_at_a_limited_number_of_urls() -> None:
     urls = [f"https://app{i}.example.com/" for i in range(MAX_CLIENT_APPS + 1)]
+    with pytest.raises(AppError, match="at most"):
+        check_basics(AppManifest.model_validate(_manifest(urls)))
     with pytest.raises(ValidationError, match="at most"):
         _config(urls)
-    assert len(_config(urls[:MAX_CLIENT_APPS]).gateway_client_app_urls) == (
-        MAX_CLIENT_APPS
-    )
-
-
-def test_unset_there_are_none() -> None:
-    assert _config([]).gateway_client_app_urls == []
+    assert _config(urls[:MAX_CLIENT_APPS]).switch_apps[0].urls == urls[:MAX_CLIENT_APPS]
 
 
 # ── A sign-in's `next` ───────────────────────────────────────────────────────
@@ -172,5 +181,5 @@ def test_anything_else_is_refused(value: str) -> None:
 
 
 def test_with_no_client_apps_nothing_is_a_landing() -> None:
-    with pytest.raises(ValueError, match="GATEWAY_CLIENT_APP_URLS"):
+    with pytest.raises(ValueError, match="installed app"):
         client_app_location(PLAYGROUND, [])

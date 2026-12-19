@@ -27,6 +27,7 @@ from switch_core.accounts.deletion import (
     Workspace,
 )
 from switch_core.accounts.own_organizations import OwnOrganizationsDeletion
+from switch_core.apps.urls import InstalledAppUrls
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.collaboration.lifecycle_service import (
@@ -94,6 +95,7 @@ from switch_core.gateway.dependencies import (
     current_telemetry,
     get_agent_store,
     get_api_key_store,
+    get_app_urls,
     get_bridge_store,
     get_client_lifecycle,
     get_collab_lifecycle,
@@ -753,6 +755,7 @@ async def _end_identity_sessions_before_deleting(
 @router.get("/auth/config")
 async def auth_config(
     config: Annotated[SwitchConfig, Depends(get_config)],
+    app_urls: Annotated[InstalledAppUrls, Depends(get_app_urls)],
 ) -> AuthConfigResponse:
     # Unauthenticated on purpose: the login page reads this before any session
     # exists to decide which login methods to offer.
@@ -776,7 +779,7 @@ async def auth_config(
         signup_mode=config.gateway_signup_mode,
         telemetry_enabled=_telemetry_enabled(),
         deployment_kind=config.deployment_kind,
-        client_app_urls=config.gateway_client_app_urls,
+        client_app_urls=list(await app_urls.urls()),
     )
 
 

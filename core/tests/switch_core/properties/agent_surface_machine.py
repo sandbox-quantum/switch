@@ -35,6 +35,8 @@ import hypothesis.strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, rule
 from sqlalchemy import text
 
+from switch_core.apps.service import Apps
+from switch_core.apps.urls import installed_app_urls
 from switch_core.bridges.agent.operations import all_operations
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations.agent_management import (
@@ -196,6 +198,11 @@ def _wire(protocol: AgentCore, factory: Any) -> None:
     protocol.room_service.use_chats(chats)
     protocol.room_service.on_room_agents_changed(chats.sync_rooms)
     protocol.set_member_adder(chats.admit_member, chats.require_can_join, chats.post_as)
+    # Each tenant's apps, none installed: what `list_apps` and
+    # `run_app_action` read, wired as `main` wires them.
+    protocol.apps = Apps(
+        session_factory=factory, declared=[], urls=installed_app_urls(factory)
+    )
 
 
 @dataclass

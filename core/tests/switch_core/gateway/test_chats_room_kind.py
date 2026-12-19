@@ -1,9 +1,13 @@
-"""Rooms of a client app's own kind — against real Postgres, through the
-shared harness.
+"""Rooms of an app's own kind — against real Postgres, through the shared
+harness.
 
-A client app that makes its rooms with a `roomKind` lists only rooms of that
-kind; every listing that names no kind (Switch Console's) leaves them out, on
-the list routes, page by page, and on both event streams alike.
+A room of a kind is made only by an action of the app that owns the kind
+(`rooms_yaml`): a chat asked for with a `roomKind` is refused, naming the
+action, as is an agent's `create_room` with one, and a room made from a room
+of a kind does not take it. A client app that lists its rooms with a
+`roomKind` lists only rooms of that kind; every listing that names no kind
+(Switch Console's) leaves them out, on the list routes, page by page, and on
+both event streams alike.
 """
 
 from __future__ import annotations
@@ -11,38 +15,123 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
+from fastapi import FastAPI, Request
 
+from switch_core.apps.manifest import AppError, AppManifest
+from switch_core.apps.service import Apps
+from switch_core.apps.urls import installed_app_urls
+from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.chats import ROOM_KIND_KEY
+from switch_core.chats.service import ChatError
 from switch_core.db.models import Agent, Room, User
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.decision.routing import RoomRouting, RoutingMode
+from switch_core.gateway.apps import app_error_response
+from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.chats import (
     _activity_frames,
     chat_activity_events,
+    chat_error_response,
     chat_events,
 )
+from switch_core.gateway.chats import router as chats_router
+from switch_core.gateway.dependencies import get_config
 from tests.switch_core.gateway.conftest import _Harness
-from tests.switch_core.gateway.test_chats_agent_created import _create
+from tests.switch_core.gateway.test_chats_agent_created import _create, _protocol
 from tests.switch_core.gateway.test_chats_routes import _step, _turn_change
 
 TENANT = "00000000-0000-0000-0000-000000000000"
 MENTIONS_ONLY = RoomRouting(RoutingMode.MENTIONS_ONLY, None)
 
+LAB_APP = {
+    "slug": "lab",
+    "name": "Lab",
+    "urls": [],
+    "roomKinds": ["lab-app"],
+    "plugins": [],
+    "settings": {},
+    "actions": [
+        {
+            "name": "new-experiment",
+            "title": "New experiment",
+            "agentsMayRun": True,
+            "template": {
+                "version": 2,
+                "resources": {
+                    "lab": {
+                        "type": "room",
+                        "name": "Experiment",
+                        "description": "An experiment",
+                        "bridge": "Switch Console",
+                        "kind": "lab-app",
+                    }
+                },
+            },
+        }
+    ],
+}
+
 
 async def _kinded_chat(
     chats: _Harness, user: User, agent: Agent, request_id: str, room_kind: str
 ) -> str:
+    """A chat of `room_kind`, as an app's action leaves one: a room in
+    Switch Console with the kind stamped on it."""
     response = await chats.client.post(
         "/chats",
-        json={"agentIds": [agent.id], "requestId": request_id, "roomKind": room_kind},
+        json={"agentIds": [agent.id], "requestId": request_id},
         headers=chats.as_user(user),
     )
     assert response.status_code == 200, response.text
-    assert response.json()["chat"]["roomKind"] == room_kind
-    return str(response.json()["chat"]["roomId"])
+    room_id = str(response.json()["chat"]["roomId"])
+    async with chats.factory() as session:
+        room = await session.get(Room, room_id)
+        assert room is not None
+        room.metadata_ = {**(room.metadata_ or {}), ROOM_KIND_KEY: room_kind}
+        await session.commit()
+    return room_id
+
+
+async def _lab_installed(chats: _Harness) -> Apps:
+    apps = Apps(
+        session_factory=chats.factory,
+        declared=[],
+        urls=installed_app_urls(chats.factory),
+    )
+    async with chats.factory() as session:
+        await apps.install(
+            session, AppManifest.model_validate(LAB_APP), created_by=chats.admin.id
+        )
+        await session.commit()
+    return apps
+
+
+async def _with_apps(chats: _Harness, apps: Apps) -> AsyncIterator[httpx.AsyncClient]:
+    """The chat routes as the gateway serves them, with the apps installed."""
+    app = FastAPI()
+    app.state.chat_service = chats.service
+    app.state.apps = apps
+    app.add_exception_handler(ChatError, chat_error_response)
+    app.add_exception_handler(AppError, app_error_response)
+    app.include_router(chats_router, prefix="/chats")
+
+    async def user_from_header(request: Request) -> User:
+        async with chats.factory() as session:
+            user = await session.get(User, request.headers["x-user"])
+            assert user is not None
+            return user
+
+    app.dependency_overrides[get_current_user] = user_from_header
+    app.dependency_overrides[get_config] = lambda: SimpleNamespace(feature_flags={})
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://switch.test"
+    ) as client:
+        yield client
 
 
 async def _listed(chats: _Harness, user: User, query: str = "") -> list[str]:
@@ -226,17 +315,31 @@ async def test_a_room_kind_must_be_a_short_lowercase_slug(
         assert listed.json()["detail"]["code"] == "BAD_ROOM_KIND"
 
 
-async def test_a_retried_create_must_repeat_its_room_kind(chats: _Harness) -> None:
+async def test_a_chat_of_a_kind_is_refused_naming_the_action_that_makes_one(
+    chats: _Harness,
+) -> None:
     agent = await chats.agent("helper", owner=chats.alice)
-    room_id = await _kinded_chat(chats, chats.alice, agent, "c1", "lab-app")
-    assert await _kinded_chat(chats, chats.alice, agent, "c1", "lab-app") == room_id
+    apps = await _lab_installed(chats)
 
-    changed = await chats.client.post(
-        "/chats",
-        json={"agentIds": [agent.id], "requestId": "c1"},
-        headers=chats.as_user(chats.alice),
-    )
-    assert changed.status_code == 409, changed.text
+    async for client in _with_apps(chats, apps):
+        owned = await client.post(
+            "/chats",
+            json={"agentIds": [agent.id], "requestId": "c1", "roomKind": "lab-app"},
+            headers=chats.as_user(chats.alice),
+        )
+        unowned = await client.post(
+            "/chats",
+            json={"agentIds": [agent.id], "requestId": "c2", "roomKind": "other"},
+            headers=chats.as_user(chats.alice),
+        )
+
+    assert owned.status_code == 409, owned.text
+    assert owned.json()["detail"]["code"] == "ROOM_KIND_OF_APP"
+    assert "new-experiment" in owned.json()["detail"]["message"]
+    assert unowned.status_code == 422, unowned.text
+    assert unowned.json()["detail"]["code"] == "NO_SUCH_ROOM_KIND"
+    assert await _listed(chats, chats.alice) == []
+    assert await _listed(chats, chats.alice, "?roomKind=lab-app") == []
 
 
 async def test_each_chat_stream_follows_only_the_rooms_of_its_kind(
@@ -358,12 +461,7 @@ async def test_a_chat_can_start_with_follow_ups_off(chats: _Harness) -> None:
     plain = await chats.new_chat(chats.alice, agent, "c1")
     created = await chats.client.post(
         "/chats",
-        json={
-            "agentIds": [agent.id],
-            "requestId": "c2",
-            "roomKind": "lab-app",
-            "followUps": False,
-        },
+        json={"agentIds": [agent.id], "requestId": "c2", "followUps": False},
         headers=chats.as_user(chats.alice),
     )
     assert created.status_code == 200, created.text
@@ -373,32 +471,46 @@ async def test_a_chat_can_start_with_follow_ups_off(chats: _Harness) -> None:
     assert await _routing(chats, quiet) == MENTIONS_ONLY
 
 
-async def test_an_agent_makes_a_room_of_a_kind_its_owner_lists_there(
-    chats: _Harness,
-) -> None:
+async def test_an_agent_is_refused_a_room_of_a_kind(chats: _Harness) -> None:
     agent = await chats.agent("buddy", owner=chats.alice)
+    protocol = _protocol(chats)
+    protocol.apps = await _lab_installed(chats)
 
-    room = (await _create(chats, agent, room_kind="lab-app")).room
+    async def create(room_kind: str) -> Any:
+        return await AgentCore.create_moderation_room(
+            protocol,  # type: ignore[arg-type]
+            agent_id=agent.id,
+            name="Onboarding",
+            description="",
+            agent_names=[agent.name],
+            user_names=None,
+            channel_type=None,
+            bridge_id=None,
+            internal_only=True,
+            include_owner=True,
+            room_kind=room_kind,
+        )
 
-    assert await _kind_of(chats, room.id) == "lab-app"
-    assert await _routing(chats, room.id) == MENTIONS_ONLY
-    assert await _listed(chats, chats.alice, "?roomKind=lab-app") == [room.id]
-    assert room.id not in await _listed(chats, chats.alice)
+    with pytest.raises(AppError, match="new-experiment") as owned:
+        await create("lab-app")
+    with pytest.raises(AppError) as unowned:
+        await create("other")
+
+    assert (owned.value.code, unowned.value.code) == (
+        "ROOM_KIND_OF_APP",
+        "NO_SUCH_ROOM_KIND",
+    )
+    assert await _listed(chats, chats.alice, "?roomKind=lab-app") == []
 
 
-async def test_a_room_with_no_channel_made_from_a_room_of_a_kind_takes_it(
+async def test_a_room_made_from_a_room_of_a_kind_does_not_take_it(
     chats: _Harness,
 ) -> None:
     agent = await chats.agent("buddy", owner=chats.alice)
     lab = await _kinded_chat(chats, chats.alice, agent, "c1", "lab-app")
-    plain = await chats.new_chat(chats.alice, agent, "c2")
 
     from_lab = (await _create(chats, agent, name="From the app", from_room_id=lab)).room
-    from_plain = (
-        await _create(chats, agent, name="From a chat", from_room_id=plain)
-    ).room
 
-    assert await _kind_of(chats, from_lab.id) == "lab-app"
-    assert await _routing(chats, from_lab.id) == MENTIONS_ONLY
-    assert await _kind_of(chats, from_plain.id) is None
-    assert await _routing(chats, from_plain.id) is None
+    assert await _kind_of(chats, from_lab.id) is None
+    assert await _routing(chats, from_lab.id) is None
+    assert from_lab.id in await _listed(chats, chats.alice)

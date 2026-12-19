@@ -25,7 +25,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSON, JSONB
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column
 
 from switch_core.db.agent_event_notify_ddl import (
@@ -7187,6 +7187,54 @@ class RoomItem(TenantScoped, Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class App(TenantScoped, Base):
+    """An app installed in a workspace (`apps/`): a web app people use beside
+    the dashboard, with the kinds of room it owns, the plugins its rooms keep
+    items in, and the actions that make its rooms.
+
+    `urls` are where its web app is served, each an origin and a path.
+    `room_kinds` are the kinds of room only its actions make; a kind belongs
+    to at most one app in a workspace. `plugins` names plugins of this
+    workspace by slug. `settings` is the app's own configuration, which
+    Switch stores and shows. `actions` lists `{name, title, agentsMayRun,
+    template}`, each `template` a version 2 template run with the caller's
+    inputs. `created_by` is the admin who installed or last changed it; None
+    for one the server's configuration installs (`SWITCH_APPS`).
+    """
+
+    __tablename__ = "apps"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint("tenant_id", "slug", name="uq_apps_slug"),
+        CheckConstraint("slug ~ '^[a-z][a-z0-9-]{0,39}$'", name="ck_apps_slug"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    urls: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    room_kinds: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    plugins: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    settings: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    # `json`, not `jsonb`: a template's keys keep the order they are written
+    # in, which is the order its params are asked and its resources made.
+    actions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_apps_created_by", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
     )
 
 

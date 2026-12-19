@@ -48,6 +48,8 @@ from switch_core.trust.connection_check import TrustConnectionCheck
 from switch_core.user_changes import LocalUserChanges
 
 if TYPE_CHECKING:
+    from switch_core.apps.urls import InstalledAppUrls
+
     # The bridges import the gateway's routes, which import this module.
     from switch_core.bridges.collaboration.install_service import (
         MessagingInstallService,
@@ -177,6 +179,15 @@ async def get_system_session() -> AsyncIterator[AsyncSession]:
 
 def get_session_factory() -> Any:
     return _state["session_factory"]
+
+
+def set_app_urls(urls: InstalledAppUrls) -> None:
+    _state["app_urls"] = urls
+
+
+def get_app_urls() -> InstalledAppUrls:
+    """Every URL an installed app is served at, in any workspace."""
+    return _state["app_urls"]  # type: ignore[no-any-return]
 
 
 def get_room_yaml_service() -> RoomYamlService:

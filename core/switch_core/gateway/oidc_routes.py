@@ -56,6 +56,7 @@ from switch_core.gateway.browser_handoff import checked_next
 from switch_core.gateway.client_apps import client_app_location
 from switch_core.gateway.dependencies import (
     current_telemetry,
+    get_app_urls,
     get_client_lifecycle,
     get_config,
     get_organization_directory,
@@ -412,17 +413,16 @@ async def _ensure_workspace(
 # ── Where a sign-in lands ────────────────────────────────────────────────────
 
 
-def _landing(config: SwitchConfig, value: str | None) -> str | None:
+async def _landing(value: str | None) -> str | None:
     """`value` as where to land after signing in, query kept and fragment
     dropped, or None to land on the dashboard's home.
 
     A path is a page of the dashboard, under the one-time link's rule
-    (`browser_handoff.checked_next`). An absolute URL is an address in one of
-    the web apps besides the dashboard configured to sign people in
-    (`GATEWAY_CLIENT_APP_URLS`, `client_apps.client_app_location`). A place
-    either refuses is dropped rather than refused, since the dashboard asks
-    for wherever it was when the session ended and a stray address must not
-    stop anyone signing in."""
+    (`browser_handoff.checked_next`). An absolute URL is an address under a
+    URL an app installed in any workspace is served at (`apps/urls.py`,
+    `client_apps.client_app_location`). A place either refuses is dropped
+    rather than refused, since the dashboard asks for wherever it was when
+    the session ended and a stray address must not stop anyone signing in."""
     if not value:
         return None
     if value.startswith("/"):
@@ -434,20 +434,20 @@ def _landing(config: SwitchConfig, value: str | None) -> str | None:
         parts = urlsplit(checked)
         return urlunsplit(("", "", parts.path, parts.query, ""))
     try:
-        return client_app_location(value, config.gateway_client_app_urls)
+        return client_app_location(value, list(await get_app_urls().urls()))
     except ValueError as refused:
         logger.warning(
             "Sign-in lands on the dashboard's home rather than in a client app "
-            "(is the app listed in GATEWAY_CLIENT_APP_URLS?): %s",
+            "(is an app served there installed?): %s",
             refused,
         )
         return None
 
 
-def _signed_in_location(config: SwitchConfig, value: str | None) -> str:
+async def _signed_in_location(config: SwitchConfig, value: str | None) -> str:
     """Where the browser goes once signed in: the client app's address
     `value` names, or else its page on the dashboard (`_on_dashboard`)."""
-    landing = _landing(config, value)
+    landing = await _landing(value)
     if landing is None:
         return _on_dashboard(config, "/")
     if landing.startswith("/"):
@@ -589,9 +589,7 @@ async def oidc_login(
     if hop is not None:
         return RedirectResponse(url=hop, status_code=302)
     params = _login_option_params(config, provider)
-    pending = Pending(
-        _handoff_from(return_to, state, challenge), _landing(config, next)
-    )
+    pending = Pending(_handoff_from(return_to, state, challenge), await _landing(next))
     if referral is not None and referral in HEARD_FROM.values:
         request.session[_REFERRAL_SESSION_KEY] = referral
     else:
@@ -702,7 +700,7 @@ async def _oidc_identity(request: Request, config: SwitchConfig) -> Identity:
     )
 
 
-def _oidc_pending(request: Request, config: SwitchConfig) -> Pending:
+async def _oidc_pending(request: Request) -> Pending:
     """Where the sign-in coming back was to go, taken out of the browser's
     session only when it is the one this browser started last (its state
     matches). Any other callback has nothing kept for it, so it neither
@@ -715,7 +713,7 @@ def _oidc_pending(request: Request, config: SwitchConfig) -> Pending:
     handoff = request.session.pop(_HANDOFF_SESSION_KEY, None)
     return Pending(
         handoff if isinstance(handoff, dict) else None,
-        _landing(config, request.session.pop(_NEXT_SESSION_KEY, None)),
+        await _landing(request.session.pop(_NEXT_SESSION_KEY, None)),
     )
 
 
@@ -864,7 +862,7 @@ async def oidc_callback(
         if config.gateway_workos_sign_in
         else None
     )
-    pending = _oidc_pending(request, config) if kept is None else kept.pending
+    pending = await _oidc_pending(request) if kept is None else kept.pending
     try:
         if kept is None:
             identity = await _oidc_identity(request, config)
@@ -958,7 +956,7 @@ async def oidc_callback(
     # origin, which on a split deployment is not the host the provider
     # returned to.
     response = RedirectResponse(
-        url=_signed_in_location(config, pending.next), status_code=303
+        url=await _signed_in_location(config, pending.next), status_code=303
     )
     tenant_id = await signed_in_tenant_claim(
         session_factory, user_store, user, identity.workos_organization_id
