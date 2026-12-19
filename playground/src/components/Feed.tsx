@@ -160,11 +160,25 @@ export const Feed = observer(function Feed({
   const lastHumanSeq = messages.filter((each) => each.sender.kind === "human").at(-1)?.seq ?? -1;
   const writtenAfter = (message: ChatMessage) => lastHumanSeq > message.seq;
   const deferred: typeof placement.blocksByAnchor extends Map<string, infer V> ? V : never = [];
-  /** The messages sent into a turn already running, by message, with the agent they reached. */
+  /**
+   * The messages sent into a turn already running, by message, with the agent
+   * they reached: only while that turn still runs, or when it went on working
+   * after the message; one steered into a turn that was already wrapping up
+   * reached nothing of it.
+   */
   const steered = new Map<string, string>();
-  for (const activity of activities)
-    for (const item of activity.items.values())
-      if (item.kind === "user-message" && item.delivery === "steered" && item.messageId) steered.set(item.messageId, activity.agentId);
+  for (const activity of activities) {
+    const items = [...activity.items.values()];
+    for (const item of items) {
+      if (item.kind !== "user-message" || item.delivery !== "steered" || !item.messageId) continue;
+      const sameTurn = items.filter((each) => each.turnId === item.turnId);
+      const stillRunning = sameTurn.some((each) => each.kind === "turn" && running(each));
+      const workedAfter = sameTurn.some(
+        (each) => (each.kind === "assistant-message" || each.kind === "tool-activity") && Date.parse(each.occurredAt) > Date.parse(item.occurredAt),
+      );
+      if (stillRunning || workedAfter) steered.set(item.messageId, activity.agentId);
+    }
+  }
 
   const rows: ReactNode[] = [];
   let previous: ChatMessage | null = null;

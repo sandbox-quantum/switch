@@ -18,7 +18,8 @@ type View = { x: number; y: number; zoom: number };
 const clamp = (zoom: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 
 /**
- * The drafting board: the page floats on it at its device size, and the
+ * The drafting board: the page floats on it at its device size, fitted to
+ * the board's width (scroll to see the rest of it), and the
  * board zooms (pinch, or Ctrl/⌘ and scroll, or the buttons) and pans
  * (scroll, drag the board, or hold space and drag anywhere, over the page
  * too). While panning, a sheet over the page keeps the frame from taking the
@@ -34,7 +35,7 @@ export function Canvas({ device, children }: { device: Device; children: ReactNo
   const fit = useCallback(() => {
     const box = viewport.current?.getBoundingClientRect();
     if (!box) return;
-    const zoom = clamp(Math.min((box.width - MARGIN * 2) / size.width, (box.height - MARGIN * 2) / size.height, 1));
+    const zoom = clamp(Math.min((box.width - MARGIN * 2) / size.width, 1));
     setView({ zoom, x: (box.width - size.width * zoom) / 2, y: Math.max(MARGIN, (box.height - size.height * zoom) / 2) });
   }, [size.width, size.height]);
 
@@ -145,7 +146,7 @@ export function Canvas({ device, children }: { device: Device; children: ReactNo
         <button className="icon-btn" aria-label="Zoom in" title="Zoom in" onClick={() => zoomAt(view.zoom * 1.25)}>
           +
         </button>
-        <button className="zoom-fit" aria-label="Fit to the board" title="Fit to the board" onClick={fit}>
+        <button className="zoom-fit" aria-label="Fit to width" title="Fit to width" onClick={fit}>
           Fit
         </button>
       </div>
