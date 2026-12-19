@@ -255,3 +255,42 @@ jobs:
           name: migration-e2e-${{ strategy.job-index }}
           path: ${{ runner.temp }}/migration-e2e/migration-e2e.*/run.log
           if-no-files-found: ignore
+
+  core-coverage-map:
+    name: Build core coverage map for PR test selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: '3.12'
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --project core
+
+      - name: Collect per-test line coverage
+        env:
+          COVERAGE_FILE: build/test-suite/.coverage
+        run: |
+          mkdir -p build/test-suite
+          uv run --project core pytest -c core/pyproject.toml core/tests/ \
+            -n auto --dist worksteal --timeout 300 \
+            --cov=switch_core --cov-context=test --cov-report=
+
+      - name: Build compact coverage map
+        run: >-
+          python3 scripts/test_suite/select_tests.py build-map
+          --coverage-db build/test-suite/.coverage
+          --output build/test-suite/coverage-map.json.gz
+          --commit "$GITHUB_SHA"
+
+      - name: Save core coverage map to cache
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/test-suite/coverage-map.json.gz
+          key: core-coverage-map-v2-${{ github.sha }}
