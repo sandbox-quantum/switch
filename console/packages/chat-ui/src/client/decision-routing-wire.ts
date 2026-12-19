@@ -1,3 +1,4 @@
+import type { DefaultRoutingMode } from '@switch-console/switch-client/contracts/room-settings';
 import type {
   DecisionRefusal,
   DecisionSettings,
@@ -6,7 +7,6 @@ import type {
   DecisionTestOutcome,
   DefaultRouting,
 } from '../contracts/decision-routing';
-import type { DefaultRoutingMode } from '../contracts/room-settings';
 
 /**
  * The gateway's `GET /decision-settings` answer. The fields after the first

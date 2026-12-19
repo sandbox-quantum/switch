@@ -1,4 +1,4 @@
-import type { RoomResource } from '../contracts/room-settings';
+import type { RoomResource } from '@switch-console/switch-client/contracts/room-settings';
 
 /**
  * A room's attached items split as the gateway shows them: those from the

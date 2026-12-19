@@ -5,7 +5,7 @@
  * self-hosted server may let a workspace use its own decision endpoint
  * instead.
  */
-import type { DefaultRoutingMode } from './room-settings';
+import type { DefaultRoutingMode } from '@switch-console/switch-client/contracts/room-settings';
 
 /** Where Auto-route's decisions come from: the server's model, or the workspace's own endpoint. */
 export type DecisionBackend = 'server_default' | 'endpoint';

@@ -19,8 +19,9 @@ import type {
   RoomSchedule,
   RoomScheduleDraft,
   RoomSettingsDetail,
+  RoomAgentSettings,
+  RoomSettingField,
 } from '../contracts/room-settings';
-import type { RoomAgentSettings, RoomSettingField } from '../model/room-agent-settings';
 
 export type RoomSettingsRequest = { method?: string; body?: unknown };
 

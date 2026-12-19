@@ -1,4 +1,6 @@
-import { createRoomSettingsClient } from "@switch-console/chat-ui/client/room-settings-client";
+import {
+  createRoomSettingsClient,
+} from "@switch-console/switch-client/client/room-settings-client";
 import { confirmLeaveChat } from "@switch-console/chat-ui/components/chat-actions";
 import {
   ChatConfiguration,
@@ -6,12 +8,12 @@ import {
   RoomConfiguration,
 } from "@switch-console/chat-ui/components/room-configuration-panel";
 import { RoomResources } from "@switch-console/chat-ui/components/room-resources-panel";
+import type { RoomSettingsHost } from "@switch-console/chat-ui/contracts/room-settings";
 import type {
   RoomRouting,
   RoomSettingsDetail,
-  RoomSettingsHost,
   RoomSettingsRoom,
-} from "@switch-console/chat-ui/contracts/room-settings";
+} from "@switch-console/switch-client/contracts/room-settings";
 import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import { AgentAvatar, useChatHost } from "@switch-console/chat-ui/host";
 import { isConsoleGroupChatSummary } from "@switch-console/chat-ui/model/agent-conversations";

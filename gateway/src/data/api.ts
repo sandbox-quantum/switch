@@ -8,7 +8,10 @@ import {
   decisionTestOutcomeFromJson,
   defaultRoutingFromJson,
 } from "@switch-console/chat-ui/client/decision-routing-wire";
-import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
+import type {
+  RoomAutoRouteJson,
+  RoomRoutingJson,
+} from "@switch-console/switch-client/client/room-settings-client";
 import type {
   AgentSecret,
   AgentSecretDelivery,
@@ -44,10 +47,10 @@ import type {
   TeamSurveyAnswers,
 } from "@switch-console/chat-ui/contracts/onboarding";
 import type {
+  DefaultRoutingMode,
   RoomAgentSettings,
   RoomSettingField,
-} from "@switch-console/chat-ui/model/room-agent-settings";
-import type { DefaultRoutingMode } from "@switch-console/chat-ui/contracts/room-settings";
+} from "@switch-console/switch-client/contracts/room-settings";
 import { type FeatureFlagState, type FeatureFlags, featureFlagsFrom } from "./featureFlags";
 import { LONG_REQUEST_TIMEOUT_MS, gatewayFetch } from "./gatewayFetch";
 import { BULK_ROOMS_MAX, ROOM_USERS_MAX, inChunks } from "./inBatches";

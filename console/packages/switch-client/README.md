@@ -63,6 +63,20 @@ its own cookie, from its own origins.
 - `listAgents()`: the workspace's agents the person can see, every page.
 - `agentNamed(name)`: one of them by its unique name, or an error.
 
+`createRoomSettingsClient` (`client/room-settings-client`), one room's settings
+
+- The room as its settings show it (`getRoom`), with what the person may do
+  there; `updateRoom`, `syncRoomName`, `setGroup`, `setArchived`,
+  `deleteRoom`.
+- Routing: `setRouting`, `setTriageAgent`. Roles: `createRole`, `updateRole`,
+  `deleteRole`. Schedules: `listSchedules`, `createSchedule`,
+  `updateSchedule`, `setSchedulePaused`, `deleteSchedule`.
+- Attached references, documents and packages: `listResources`,
+  `listLibrary`, `setResourceAttached`, `getDocument`. Linked rooms:
+  `listLinkedRooms`, `addLinkedRoom`, `removeLinkedRoom`.
+- What each agent runs with in the room: `setAgentRoomSettings`.
+- Its types are in `contracts/room-settings`.
+
 ## Stores
 
 For an app that wants the conversation already held for it, the stores the

@@ -1,13 +1,13 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, FileText, Link2, Loader2, Package, Plus, Search, X } from 'lucide-react';
-import { observer } from 'mobx-react-lite';
-import { type ReactNode, useState } from 'react';
 import type {
   RoomPermissions,
   RoomResource,
   RoomResourceKind,
-  RoomSettingsHost,
-} from '../contracts/room-settings';
+} from '@switch-console/switch-client/contracts/room-settings';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ExternalLink, FileText, Link2, Loader2, Package, Plus, Search, X } from 'lucide-react';
+import { observer } from 'mobx-react-lite';
+import { type ReactNode, useState } from 'react';
+import type { RoomSettingsHost } from '../contracts/room-settings';
 import { attachableResources, opensInResources, resourcesByOrigin } from '../model/room-resources';
 import { Button } from '../primitives/button';
 import {
