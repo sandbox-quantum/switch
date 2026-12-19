@@ -1426,7 +1426,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 directory=config.gateway_app_ui_dir,
                 prefix=config.gateway_app_ui_path,
                 frame_src=tuple(config.gateway_app_ui_frame_src),
-                config=config.gateway_app_ui_config,
             ),
         )
     agent_admin.bind(protocol)

@@ -506,13 +506,6 @@ switchCore:
   # platforms. Leave empty to
   # post the raw switchdash:// deeplink.
   gatewayPublicUrl: ""
-  # Web apps besides the dashboard that sign people in with Switch's own
-  # sign-in (GATEWAY_CLIENT_APP_URLS), each by the base URL it is served at
-  # on Switch's site: absolute, ending with `/`, e.g.
-  # ["https://switch.example.com/playground/"]. A single sign-on started from
-  # one lands back there. Empty with playground.enabled: the playground's own,
-  # <public origin>/playground/ (see playground below).
-  clientAppUrls: []
   # switch-core serves the operator dashboard on its own port beside the API,
   # from the build in its image. Its pages answer without credentials, as the
   # gateway's do, and include /agents and /agents/<id>, which agentApiPaths
@@ -1209,15 +1202,15 @@ gateway:
 playground:
   enabled: false
   # The unique name of the agent a new design is given as its designer.
-  # Served to the app as /playground/config.json; empty answers 404 there,
-  # and the app says no designer is configured when someone starts a design.
+  # Installed in Switch as the playground app's default designer (SWITCH_APPS);
+  # required with playground.enabled.
   designerAgent: ""
   # The design store's public origin (scheme + host, no path), the one origin
   # the playground may frame. Empty: designStore.publicUrl, or
   # https://<designStore.ingress.host>.
   designStoreUrl: ""
   # The playground's public origin, which the design store lets frame its
-  # pages and the default switchCore.clientAppUrls is built on. Empty: the
+  # pages and where the playground app is installed (its urls). Empty: the
   # dashboard's: switchCore.gatewayPublicUrl when switch-core serves it
   # (serveDashboard) and switchCore.frontendBaseUrl is empty, else
   # switchCore.frontendBaseUrl, else switchCore.gatewayPublicUrl, else

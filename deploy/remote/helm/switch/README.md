@@ -559,14 +559,14 @@ designStore:
 - **The playground** ships in the gateway image, outside the dashboard's root.
   With `playground.enabled` the gateway's nginx serves it at `/playground/` on
   the gateway's host, under the dashboard's security headers but for
-  `frame-src`, which allows the design store's origin and nothing else, and
-  serves `/playground/config.json` (`{"designerAgent": ...}`) from the
-  gateway's ConfigMap. Off, the gateway's config names none of it. It needs
-  `gateway.enabled`.
-- **Sign-in.** switch-core is told the playground is one of its web apps
-  (`GATEWAY_CLIENT_APP_URLS`, `<public origin>/playground/`), so a single
-  sign-on started there lands back there. `switchCore.clientAppUrls` replaces
-  that list.
+  `frame-src`, which allows the design store's origin and nothing else. Off,
+  the gateway's config names none of it. It needs `gateway.enabled`.
+- **The playground app.** switch-core is given the playground's app record in
+  `SWITCH_APPS` (`files/playground-app.json`, a copy of
+  `playground/app.json`, with its address set to `<public origin>/playground/`
+  and `settings.designerAgent` to `playground.designerAgent`) and installs it
+  in every workspace. Single sign-on started at that address lands back
+  there, and a new design is the app's `new-design` action.
 - **The design store** runs as one pod (`Recreate`) on port 8300, with its
   pages on a PersistentVolumeClaim (`designStore.persistence`, kept on
   uninstall); back it up with the database. Browsers and agents reach it on

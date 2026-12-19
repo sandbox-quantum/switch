@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from cryptography import x509
@@ -1119,12 +1119,11 @@ class SwitchConfig(BaseSettings):
     # (`/name/`) on this server's origin beside the dashboard, so an app people
     # sign in to with the dashboard's cookie can be reached where that cookie
     # lives (`gateway/app_ui.py`). GATEWAY_APP_UI_FRAME_SRC lists the origins
-    # its pages may frame; GATEWAY_APP_UI_CONFIG is the JSON object it reads
-    # as `config.json` at run time. Unset: no app is served.
+    # its pages may frame. Unset: no app is served. What the app reads at run
+    # time comes from its record in Switch (GET /gateway/apps/{slug}).
     gateway_app_ui_dir: Path | None = None
     gateway_app_ui_path: str | None = None
     gateway_app_ui_frame_src: list[str] = []
-    gateway_app_ui_config: dict[str, Any] | None = None
 
     @field_validator("gateway_app_ui_dir", "gateway_app_ui_path", mode="before")
     @classmethod

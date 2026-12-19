@@ -490,19 +490,25 @@ Refuse a playground nothing serves.
 {{- end }}
 
 {{/*
-GATEWAY_CLIENT_APP_URLS for switch-core, as a JSON list:
-switchCore.clientAppUrls, else with playground.enabled the playground's own
-<origin>/playground/, which must then be known. Empty when there are none.
+SWITCH_APPS for switch-core: with playground.enabled, the playground app
+from playground/app.json (copied to files/playground-app.json, as a chart
+cannot read files outside itself; check_chart_playground_app.py holds the
+two equal), at the playground's public address and with
+playground.designerAgent as its default designer. Empty with it off.
 */}}
-{{- define "switch.clientAppUrls" -}}
-{{- if .Values.switchCore.clientAppUrls -}}
-{{- toJson .Values.switchCore.clientAppUrls -}}
-{{- else if .Values.playground.enabled -}}
+{{- define "switch.appDeclarations" -}}
+{{- if .Values.playground.enabled -}}
 {{- $origin := include "switch.playgroundOrigin" . -}}
 {{- if not $origin -}}
-{{- fail "playground.enabled needs the playground's public origin, so a single sign-on started there lands back there: set playground.publicUrl, switchCore.frontendBaseUrl or switchCore.gatewayPublicUrl (or list it in switchCore.clientAppUrls)." -}}
+{{- fail "playground.enabled needs the playground's public origin, where single sign-on lands back: set playground.publicUrl, switchCore.frontendBaseUrl or switchCore.gatewayPublicUrl." -}}
 {{- end -}}
-{{- list (printf "%s/playground/" $origin) | toJson -}}
+{{- if not .Values.playground.designerAgent -}}
+{{- fail "playground.enabled needs playground.designerAgent: the unique name of the agent a new design gets as its designer." -}}
+{{- end -}}
+{{- $app := .Files.Get "files/playground-app.json" | fromJson -}}
+{{- $_ := set $app "urls" (list (printf "%s/playground/" $origin)) -}}
+{{- $_ := set $app "settings" (merge (dict "designerAgent" .Values.playground.designerAgent) ($app.settings | default dict)) -}}
+{{- list $app | toJson -}}
 {{- end -}}
 {{- end }}
 
@@ -1363,11 +1369,11 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
   value: {{ .Values.switchCore.gatewayPublicUrl | quote }}
 {{- end }}
 {{- include "switch.validatePlayground" . }}
-{{- with include "switch.clientAppUrls" . }}
-- name: GATEWAY_CLIENT_APP_URLS
+{{- if .declarePlugins }}
+{{- with include "switch.appDeclarations" . }}
+- name: SWITCH_APPS
   value: {{ . | quote }}
 {{- end }}
-{{- if .declarePlugins }}
 {{- with include "switch.pluginDeclarations" . }}
 - name: SWITCH_PLUGINS
   value: {{ . | quote }}
@@ -1391,10 +1397,6 @@ its address, so it serves the playground beside it (gateway/app_ui.py). */}}
   value: /playground/
 - name: GATEWAY_APP_UI_FRAME_SRC
   value: {{ list (include "switch.playgroundFrameSrc" .) | toJson | quote }}
-{{- if .Values.playground.designerAgent }}
-- name: GATEWAY_APP_UI_CONFIG
-  value: {{ dict "designerAgent" .Values.playground.designerAgent | toJson | quote }}
-{{- end }}
 {{- end }}
 {{- if or .Values.switchCore.slackApp.enabled .Values.switchCore.discordApp.enabled .Values.switchCore.teamsApp.enabled .Values.switchCore.telegramApp.enabled }}
 - name: MESSAGING_PUBLIC_URL

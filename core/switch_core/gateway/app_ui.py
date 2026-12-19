@@ -11,9 +11,8 @@ the app's own router draws its pages.
 The pages carry the dashboard's Content-Security-Policy and refuse to be
 framed, but may frame the origins `GATEWAY_APP_UI_FRAME_SRC` names: an app
 that shows content kept by a plug-in shows it in a frame from the plug-in's
-own origin. `config.json` under the path is answered from
-`GATEWAY_APP_UI_CONFIG`, what the app reads at run time, and with a 404 when
-that is unset.
+own origin. What the app reads at run time comes from its record in Switch
+(`GET /gateway/apps/{slug}`), not from a file here.
 
 It answers ahead of the bearer middleware for the same reason the dashboard
 does, and only GETs and HEADs under its path; an API route never lives there.
@@ -21,7 +20,6 @@ does, and only GETs and HEADs under its path; an API route never lives there.
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +34,6 @@ logger = logging.getLogger(__name__)
 _HASHED_DIR = "assets/"
 _IMMUTABLE = "public, max-age=31536000, immutable"
 _REVALIDATE = "no-cache"
-CONFIG_FILE = "config.json"
 
 
 def content_security_policy(frame_src: tuple[str, ...]) -> str:
@@ -63,13 +60,12 @@ class AppUiNotBuiltError(RuntimeError):
 
 @dataclass(frozen=True)
 class AppUi:
-    """A built app under `prefix` (`/name/`): its files by path below it, and its run-time config."""
+    """A built app under `prefix` (`/name/`): its files by path below it."""
 
     prefix: str
     index: Path
     files: dict[str, Path]
     headers: dict[str, str]
-    config: bytes | None
 
     @classmethod
     def load(
@@ -78,7 +74,6 @@ class AppUi:
         directory: Path,
         prefix: str,
         frame_src: tuple[str, ...],
-        config: dict[str, object] | None,
     ) -> AppUi:
         """Read the build in `directory`; raises rather than serving nothing."""
         index = directory / "index.html"
@@ -90,7 +85,7 @@ class AppUi:
         files = {
             path.relative_to(directory).as_posix(): path
             for path in sorted(directory.rglob("*"))
-            if path.is_file() and path.relative_to(directory).as_posix() != CONFIG_FILE
+            if path.is_file()
         }
         logger.info(
             "serving the app at %s from %s (%d files)", prefix, directory, len(files)
@@ -104,7 +99,6 @@ class AppUi:
                 "X-Frame-Options": "DENY",
                 "X-Content-Type-Options": "nosniff",
             },
-            config=json.dumps(config).encode() if config is not None else None,
         )
 
 
@@ -131,21 +125,6 @@ class AppUiMiddleware:
             return
         scope[GATEWAY_UI_SCOPE_KEY] = True
         below = path[len(self.ui.prefix) :]
-        if below == CONFIG_FILE:
-            response: Response = (
-                Response(
-                    self.ui.config,
-                    media_type="application/json",
-                    headers={
-                        "Cache-Control": _REVALIDATE,
-                        "X-Content-Type-Options": "nosniff",
-                    },
-                )
-                if self.ui.config is not None
-                else Response(status_code=404)
-            )
-            await response(scope, receive, send)
-            return
         file = self.ui.files.get(below)
         cache = (
             _IMMUTABLE

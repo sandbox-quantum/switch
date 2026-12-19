@@ -28,11 +28,16 @@ just playground-switch   # Switch on :8000, accepting the playground's address
 just plugin-register design-store/plugin.json   # prints PLUGIN_ID and PLUGIN_SECRET (add --replace to redo)
 cp design-store/.env.example design-store/.env  # put them in as DESIGN_STORE_PLUGIN_ID / _SECRET
 just design-store-dev                           # the store on :8300
+just app-register playground/app.json           # installs the playground app (add --replace to redo)
 ```
 
+The app record (`playground/app.json`) is what the playground reads at run
+time: its address, its `new-design` action, and `settings.designerAgent`, the
+designer picked by default.
+
 **3. The designer agent.** An agent that builds the pages, running on your
-computer. Either way, call it `designer` (or set `VITE_DESIGNER_AGENT` to
-its name in step 4), and paste `designer/INSTRUCTIONS.md` into its
+computer. Either way, call it `designer` (or change `settings.designerAgent`
+in `playground/app.json` and register it again), and paste `designer/INSTRUCTIONS.md` into its
 instructions, with `<PUBLISH_SCRIPT>` replaced by the full path of
 `designer/publish.py` on your computer (it needs only Python 3).
 
@@ -53,7 +58,7 @@ instructions, with `<PUBLISH_SCRIPT>` replaced by the full path of
 **4. The playground.**
 
 ```sh
-cp playground/.env.example playground/.env   # VITE_DESIGNER_AGENT=designer
+cp playground/.env.example playground/.env
 just playground-install
 just playground-dev                          # http://localhost:5174
 ```

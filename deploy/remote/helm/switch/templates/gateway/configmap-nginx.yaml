@@ -78,21 +78,7 @@ data:
             return 301 /playground/;
         }
 
-        {{- if .Values.playground.designerAgent }}
 
-        location = /playground/config.json {
-            alias /etc/nginx/playground/config.json;
-            add_header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'" always;
-            add_header X-Content-Type-Options nosniff always;
-            add_header Cache-Control no-store always;
-        }
-        {{- else }}
-
-        # No designer configured: the app reads a 404 as no runtime settings.
-        location = /playground/config.json {
-            return 404;
-        }
-        {{- end }}
 
         location /playground/ {
             root /usr/share/nginx/apps;
@@ -135,7 +121,4 @@ data:
             try_files $uri $uri/ /index.html;
         }
     }
-  {{- if and .Values.playground.enabled .Values.playground.designerAgent }}
-  playground-config.json: {{ dict "designerAgent" .Values.playground.designerAgent | toJson | quote }}
-  {{- end }}
 {{- end }}
