@@ -12,7 +12,8 @@ import {
 import { Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link as RouterLink } from "react-router";
-import { type SkillSummary, attachAgentSkill } from "../../data/api";
+import type { SkillSummary } from "@switch-console/switch-client/contracts/skills";
+import { skillsClient } from "../../data/clients";
 import { formatSkillApiError } from "./skillFiles";
 import { attachSuccessNotice, canEdit, isSkillGone, ownerAndUpdated } from "./skillSharing";
 import { type AttachTargetRow, useAttachTargets } from "./useAttachTargets";
@@ -73,7 +74,7 @@ export default function SkillAttachChip({ skill, onAttached, onGone, onOpenPicke
       return copy;
     });
     try {
-      await attachAgentSkill(agentId, skill.id);
+      await skillsClient.attachToAgent(agentId, skill.id);
       if (!mountedRef.current) return;
       const notice = attachSuccessNotice([
         {

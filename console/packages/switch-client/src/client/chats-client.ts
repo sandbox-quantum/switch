@@ -60,6 +60,10 @@ export type ChatsRequest = {
    * caller must not take an HTML answer for a proxy's or a web app's page.
    */
   servesFiles?: true;
+  /** Cancels the request; the caller is not answered. */
+  signal?: AbortSignal;
+  /** The route can take long (an upload Switch unpacks and checks), so the app waits longer than usual for it. */
+  slow?: true;
 };
 
 export type ChatsClientDeps = {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type SkillKept } from "../../data/api";
+import type { SkillKept } from "@switch-console/switch-client/contracts/skills";
 import { ApiError } from "../../data/gatewayCall";
 import {
   attachBlock,

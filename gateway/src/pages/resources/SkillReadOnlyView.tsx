@@ -5,7 +5,8 @@ import { useNavigate } from "react-router";
 import PageHeader from "../../components/PageHeader";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
-import { type SkillAttachedAgent, type SkillDetail, detachAgentSkill, duplicateSkill } from "../../data/api";
+import type { SkillAttachedAgent, SkillDetail } from "@switch-console/switch-client/contracts/skills";
+import { skillsClient } from "../../data/clients";
 import { MONO_SX } from "../../theme/format";
 import AttachSkillDialog from "./AttachSkillDialog";
 import SkillAttachChip from "./SkillAttachChip";
@@ -111,7 +112,7 @@ export default function SkillReadOnlyView({
     setDuplicating(true);
     setError(null);
     try {
-      const copy = await duplicateSkill(skill.id);
+      const copy = await skillsClient.duplicate(skill.id);
       const state: SkillPageState = { notice: duplicatedText(copy, skill) };
       navigate(skillPath(copy.id), { state });
     } catch (err) {
@@ -272,7 +273,7 @@ export default function SkillReadOnlyView({
           open
           {...detachKeptQuestion({ ...skill, attached_agents_count: skill.attached_agents.length })}
           onConfirm={async () => {
-            await detachAgentSkill(detaching.id, skill.id);
+            await skillsClient.detachFromAgent(detaching.id, skill.id);
             setDetaching(null);
             // Off its last agent the copy is gone, and so is this page.
             if (skill.attached_agents.length <= 1) navigate(SKILLS_PATH, { replace: true });

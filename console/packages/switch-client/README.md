@@ -115,6 +115,13 @@ document as uploaded) and `validate`. `createTemplatesClient`
 (`client/templates-client`) runs one; its `call` answers a refusal rather than
 raising it, since a refused run explains itself.
 
+`SkillsClient` (`client/skills-client`): the Library (`list`, `get`,
+`create`, `update`, `delete`, `duplicate`, `share`, `unshare`), importing
+(`import`, `reimport`: a preview first, then `confirm`), the workspace's
+sharing setting and removals, and an agent's skills (`agentSkills`,
+`attachToAgent`, `detachFromAgent`). An upload is marked `slow` on its
+request, so an app can wait longer for it.
+
 `createRoomSettingsClient` (`client/room-settings-client`), one room's settings
 
 - The room as its settings show it (`getRoom`), with what the person may do

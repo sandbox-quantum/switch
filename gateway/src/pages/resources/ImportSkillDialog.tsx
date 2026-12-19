@@ -24,17 +24,16 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
-import {
-  type SkillDetail,
-  type SkillImportConfirmation,
-  type SkillImportPreviewFile,
-  type SkillImportSkippedFile,
-  type SkillReimportConfirmation,
-  type SkillReimportResult,
-  type WebSkillImportSource,
-  importSkill,
-  reimportSkill,
-} from "../../data/api";
+import type {
+  SkillDetail,
+  SkillImportConfirmation,
+  SkillImportPreviewFile,
+  SkillImportSkippedFile,
+  SkillReimportConfirmation,
+  SkillReimportResult,
+  WebSkillImportSource,
+} from "@switch-console/switch-client/contracts/skills";
+import { skillsClient } from "../../data/clients";
 import { ApiError } from "../../data/gatewayCall";
 import {
   SKILL_HEADER_MISSING_MESSAGE,
@@ -435,7 +434,7 @@ export default function ImportSkillDialog({
         return;
       }
       if (isReimport && target) {
-        const res = await reimportSkill(target.id, picked, {
+        const res = await skillsClient.reimport(target.id, picked, {
           confirm: false,
           signal: ctrl.signal,
         });
@@ -454,7 +453,7 @@ export default function ImportSkillDialog({
           handleClose();
         }
       } else {
-        const res = await importSkill(picked, {
+        const res = await skillsClient.import(picked, {
           preview: true,
           signal: ctrl.signal,
         });
@@ -593,7 +592,7 @@ export default function ImportSkillDialog({
     setBusy(true);
     setError(null);
     try {
-      const res = await reimportSkill(existingId, effectiveSource, {
+      const res = await skillsClient.reimport(existingId, effectiveSource, {
         confirm: false,
         signal: ctrl.signal,
       });
@@ -626,7 +625,7 @@ export default function ImportSkillDialog({
     setError(null);
     try {
       await assertSourceReadable(effectiveSource);
-      const res = await importSkill(effectiveSource, {
+      const res = await skillsClient.import(effectiveSource, {
         preview: false,
         confirm: true,
         confirmSkipped: true,
@@ -665,7 +664,7 @@ export default function ImportSkillDialog({
     setError(null);
     try {
       await assertSourceReadable(effectiveSource);
-      const res = await reimportSkill(target.id, effectiveSource, {
+      const res = await skillsClient.reimport(target.id, effectiveSource, {
         confirm: true,
         previewSha256: reimportPreview.preview_sha256,
         signal: ctrl.signal,

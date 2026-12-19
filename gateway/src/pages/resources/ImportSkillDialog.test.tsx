@@ -7,15 +7,13 @@ const loadSkillLimitsMock = vi.fn();
 const importSkillMock = vi.fn();
 const reimportSkillMock = vi.fn();
 
-vi.mock("../../data/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../data/api")>();
-  return {
-    ...actual,
-    loadSkillLimits: (...args: unknown[]) => loadSkillLimitsMock(...args),
-    importSkill: (...args: unknown[]) => importSkillMock(...args),
-    reimportSkill: (...args: unknown[]) => reimportSkillMock(...args),
-  };
-});
+vi.mock("../../data/clients", () => ({
+  skillsClient: {
+    limits: (...args: unknown[]) => loadSkillLimitsMock(...args),
+    import: (...args: unknown[]) => importSkillMock(...args),
+    reimport: (...args: unknown[]) => reimportSkillMock(...args),
+  },
+}));
 
 describe("ImportSkillDialog", () => {
   afterEach(() => {

@@ -2,7 +2,8 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, RouterProvider, createMemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Session, SkillSummary } from "../../data/api";
+import type { Session } from "../../data/api";
+import type { SkillSummary } from "@switch-console/switch-client/contracts/skills";
 import { useAuth } from "../../data/AuthContext";
 import { answerFetch as answer } from "../../test/answerFetch";
 import ResourcesPage from "./ResourcesPage";

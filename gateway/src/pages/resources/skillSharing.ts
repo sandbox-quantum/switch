@@ -1,4 +1,4 @@
-import { type SkillKept, type SkillSummary } from "../../data/api";
+import type { SkillKept, SkillSummary } from "@switch-console/switch-client/contracts/skills";
 import { ApiError } from "../../data/gatewayCall";
 import { formatDate, formatRelative } from "../../theme/format";
 

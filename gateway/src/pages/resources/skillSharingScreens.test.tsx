@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, RouterProvider, createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SkillDetail, SkillSummary } from "../../data/api";
+import type { SkillDetail, SkillSummary } from "@switch-console/switch-client/contracts/skills";
 import { type Answer, answerFetch as answer } from "../../test/answerFetch";
 import AgentSkillsSection from "../agents/AgentSkillsSection";
 import AttachSkillDialog from "./AttachSkillDialog";

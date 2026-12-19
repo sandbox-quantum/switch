@@ -1,5 +1,5 @@
 import type { ChatsRequest } from "@switch-console/switch-client/client/chats-client";
-import { gatewayFetch } from "./gatewayFetch";
+import { LONG_REQUEST_TIMEOUT_MS, REQUEST_TIMEOUT_MS, gatewayFetch } from "./gatewayFetch";
 
 /** Where the dashboard reaches its server's gateway. */
 export const GATEWAY_BASE = "/gateway";
@@ -57,11 +57,16 @@ export async function failure(res: Response): Promise<ApiError> {
  */
 export async function gatewayCall(path: string, request: ChatsRequest): Promise<Response> {
   const json = request.body !== undefined;
-  const res = await gatewayFetch(`${GATEWAY_BASE}${path}`, {
-    method: request.method ?? "GET",
-    headers: json ? { "Content-Type": "application/json" } : undefined,
-    body: request.formData ?? (json ? JSON.stringify(request.body) : undefined),
-  });
+  const res = await gatewayFetch(
+    `${GATEWAY_BASE}${path}`,
+    {
+      method: request.method ?? "GET",
+      headers: json ? { "Content-Type": "application/json" } : undefined,
+      body: request.formData ?? (json ? JSON.stringify(request.body) : undefined),
+      signal: request.signal,
+    },
+    request.slow ? LONG_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
+  );
   if (!res.ok) throw await failure(res);
   return res;
 }
