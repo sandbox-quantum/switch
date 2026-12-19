@@ -436,6 +436,48 @@ AuthKit domain.
 Recommended scopes for WorkOS Connect: `GATEWAY_OIDC_SCOPES="openid profile
 email"` (quoted, per the warning above).
 
+## Signing in from another web app on Switch's site
+
+A web app besides the dashboard (the design playground, say) can sign people
+in with Switch's own sign-in. Password sign-in needs only its origin to pass
+the Origin check; single sign-on also needs to know it may land back there.
+Both come from one setting:
+
+```
+GATEWAY_CLIENT_APP_URLS='["https://switch.example.com/playground/"]'
+```
+
+A JSON list of the base URLs the apps are served at, at most 20. Each is an
+absolute `http(s)://host[:port]/path/` URL ending with `/`, with no user,
+query or fragment; plain `http://` only for localhost or a loopback address
+(`["http://localhost:5174/"]` for the playground in development). A bad
+entry stops the server at start.
+
+- The app starts a single sign-on at
+  `/gateway/auth/oidc/login?next=<URL-encoded address in the app>`, the same
+  route the dashboard uses, under generic OIDC and WorkOS AuthKit alike.
+  Signed in, the browser lands on that address (query kept, fragment
+  dropped) rather than on the dashboard.
+- `next` lands in an app only when its scheme, host and port are one of the
+  listed URLs' exactly and its path starts with that URL's path, so
+  `/playground/` never matches `/playgroundevil` and
+  `http://localhost:5174.evil.com/` never matches `http://localhost:5174/`.
+  One naming a user, or holding a backslash, a control character, a space or
+  a `.` or `..` path segment (percent-encoded or not), or longer than 2048
+  characters, is dropped: the sign-in lands on the dashboard's home, and the
+  server logs a warning saying why.
+- A sign-in that does not finish still goes to the dashboard's sign-in page,
+  saying why.
+- Each listed URL's origin is one of the server's own for the Origin check on
+  sign-in and on changes, so it need not be in `GATEWAY_EXTRA_ORIGINS` too.
+- `GET /gateway/auth/config` lists them as `client_app_urls`, so an app
+  served at an address not listed can say single sign-on would land on the
+  dashboard.
+
+The session cookie is set on the host the identity provider returns to
+(`GATEWAY_OIDC_REDIRECT_URL`), so the app must reach the gateway on that host,
+as the playground does by serving `/gateway` from its own address.
+
 ## Verifying it end to end
 
 1. Set the four required variables plus `GATEWAY_OIDC_REDIRECT_URL` (with

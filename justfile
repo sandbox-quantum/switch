@@ -342,9 +342,10 @@ playground-dev:
 playground-typecheck:
     cd playground && npm run typecheck
 
-# `just run`, also accepting sign-ins and changes from the playground's dev address.
+# `just run`, also taking sign-ins, changes and single sign-on from the playground's dev address.
 playground-switch:
-    GATEWAY_EXTRA_ORIGINS='["http://localhost:5173","http://localhost:5174"]' just run
+    GATEWAY_EXTRA_ORIGINS='["http://localhost:5173","http://localhost:5174"]' \
+    GATEWAY_CLIENT_APP_URLS='["http://localhost:5174/"]' just run
 
 # ── Design store (the playground's plug-in) ──────────────────────────────────
 # Register it first with `just plugin-register design-store/plugin.json`.

@@ -1281,6 +1281,23 @@ class TestAuthConfigEndpoint:
         )
         assert result.test_account_reset_enabled is enabled
 
+    async def test_lists_the_client_apps_a_sign_in_may_land_in(self) -> None:
+        none = await auth_config(config=_config())
+        assert none.client_app_urls == []
+
+        listed = await auth_config(
+            config=_config(
+                gateway_client_app_urls=[
+                    "http://localhost:5174/",
+                    "https://Switch.Example.com:443/playground/",
+                ]
+            )
+        )
+        assert listed.client_app_urls == [
+            "http://localhost:5174/",
+            "https://switch.example.com/playground/",
+        ]
+
     async def test_reports_the_signup_mode(self) -> None:
         result = await auth_config(config=_config(gateway_signup_mode="invite_only"))
         assert result.signup_mode == "invite_only"
@@ -1780,6 +1797,110 @@ class TestWhereAGenericSignInLands:
             next="/agents/a1",
         )
         assert request.session["oidc_next"] == "/agents/a1"
+
+    async def _signed_in_from(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        session_factory: async_sessionmaker[AsyncSession],
+        config: SwitchConfig,
+        next_value: str,
+    ) -> RedirectResponse:
+        """A sign-in started with `next_value`, signed in at the provider."""
+        authorize = _FakeAuthorizeClient()
+        monkeypatch.setattr(oidc_routes, "_client", lambda: authorize)
+        request = _login_request()
+        await oidc_routes.oidc_login(
+            request=request,  # type: ignore[arg-type]
+            config=config,
+            next=next_value,
+        )
+        _came_back(request, authorize)
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(self._TOKEN))
+        async with session_factory() as session:
+            return await oidc_routes.oidc_callback(
+                request=request,  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=config,
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+
+    async def test_one_started_from_a_client_app_lands_back_in_it(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        config = _config(
+            frontend_base_url="https://ui.example.com",
+            gateway_client_app_urls=["http://localhost:5174/"],
+        )
+        response = await self._signed_in_from(
+            monkeypatch,
+            session_factory,
+            config,
+            "http://localhost:5174/designs/d1?tab=chat#top",
+        )
+        assert response.headers["location"] == (
+            "http://localhost:5174/designs/d1?tab=chat"
+        )
+        assert "switch_auth=" in response.headers["set-cookie"]
+
+    @pytest.mark.parametrize(
+        "next_value",
+        [
+            "http://localhost:5175/",
+            "https://localhost:5174/",
+            "http://localhost:5174.evil.example/",
+            "http://evil.example/",
+        ],
+    )
+    async def test_an_address_in_no_configured_client_app_lands_on_the_dashboards_home(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+        next_value: str,
+    ) -> None:
+        config = _config(
+            frontend_base_url="https://ui.example.com",
+            gateway_client_app_urls=["http://localhost:5174/"],
+        )
+        response = await self._signed_in_from(
+            monkeypatch, session_factory, config, next_value
+        )
+        assert response.headers["location"] == "https://ui.example.com/"
+
+    async def test_a_refusal_of_one_from_a_client_app_lands_on_sign_in(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """On the dashboard's sign-in page, saying why, with the app's address
+        (which the page ignores)."""
+        config = _config(gateway_client_app_urls=["http://localhost:5174/"])
+        authorize = _FakeAuthorizeClient()
+        monkeypatch.setattr(oidc_routes, "_client", lambda: authorize)
+        request = _login_request()
+        await oidc_routes.oidc_login(
+            request=request,  # type: ignore[arg-type]
+            config=config,
+            next="http://localhost:5174/designs",
+        )
+        _came_back(request, authorize)
+        monkeypatch.setattr(
+            oidc_routes, "_client", lambda: _RefusingClient("access_denied")
+        )
+        async with session_factory() as session:
+            response = await self._callback(request, config, session, session_factory)
+        location = urlsplit(response.headers["location"])
+        assert location.path == "/login"
+        assert parse_qs(location.query) == {
+            "sign_in_error": ["cancelled"],
+            "next": ["http://localhost:5174/designs"],
+        }
 
     @pytest.mark.parametrize(
         ("error", "code"),

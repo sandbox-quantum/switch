@@ -46,8 +46,9 @@ method and the rule, never the origin, the cookie or the body.
 
 The server's own origins come only from config, built once at start:
 `gateway_public_url`, `frontend_base_url`, the host browser sign-in returns
-to, and `gateway_extra_origins` (for local development). With none, the server
-doesn't start.
+to, the origin of each web app besides the dashboard that signs people in
+(`gateway_client_app_urls`, `client_apps.py`), and `gateway_extra_origins`
+(for local development). With none, the server doesn't start.
 """
 
 from __future__ import annotations
@@ -56,12 +57,14 @@ import ipaddress
 import json
 import logging
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from switch_core.config import SwitchConfig
+if TYPE_CHECKING:
+    from switch_core.config import SwitchConfig
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +109,7 @@ def normalise_origin(value: str | None) -> str | None:
     return f"{scheme}://{host}:{port}"
 
 
-def _is_loopback(host: str) -> bool:
+def is_loopback(host: str) -> bool:
     if host in _LOOPBACK_NAMES:
         return True
     try:
@@ -125,7 +128,7 @@ def check_extra_origin(entry: str) -> str:
         raise ValueError(
             "GATEWAY_EXTRA_ORIGINS entries must be scheme://host[:port], with no path"
         )
-    if parts.scheme.lower() == "http" and not _is_loopback(
+    if parts.scheme.lower() == "http" and not is_loopback(
         (parts.hostname or "").lower()
     ):
         raise ValueError(
@@ -143,6 +146,7 @@ def allowed_origins(config: SwitchConfig) -> frozenset[str]:
     ]
     if config.gateway_sso_enabled:
         found.append(normalise_origin(config.gateway_oidc_redirect_url))
+    found.extend(normalise_origin(url) for url in config.gateway_client_app_urls)
     found.extend(check_extra_origin(e) for e in config.gateway_extra_origins)
     return frozenset(o for o in found if o is not None)
 
@@ -154,7 +158,8 @@ def check_origin_setup(config: SwitchConfig, allowed: frozenset[str]) -> None:
         raise ValueError(
             "No server origins are configured, so the Origin check would refuse "
             "every browser request. Set GATEWAY_PUBLIC_URL (or FRONTEND_BASE_URL, "
-            "or GATEWAY_EXTRA_ORIGINS for local development)."
+            "GATEWAY_CLIENT_APP_URLS, or GATEWAY_EXTRA_ORIGINS for local "
+            "development)."
         )
     if config.gateway_extra_origins:
         logger.warning(

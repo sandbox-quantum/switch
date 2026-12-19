@@ -495,6 +495,56 @@ class TestCompletingASignIn:
             landed = await _come_back(client, authorize)
         assert landed.headers["location"] == "/"
 
+    async def test_one_started_from_a_client_app_lands_back_in_it(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        app = _app(
+            session_factory,
+            _WorkOS(),
+            _config(
+                frontend_base_url="https://dashboard.example.test",
+                gateway_client_app_urls=["https://switch.example.test/playground/"],
+            ),
+        )
+        async with _client(app) as client:
+            authorize = await _start(
+                client,
+                "?"
+                + urlencode(
+                    {"next": "https://switch.example.test/playground/designs?d=1"}
+                ),
+            )
+            response = await _come_back(client, authorize)
+        assert response.headers["location"] == (
+            "https://switch.example.test/playground/designs?d=1"
+        )
+        assert "switch_auth" in response.cookies
+
+    @pytest.mark.parametrize(
+        "next_value",
+        [
+            "https://switch.example.test/playgroundevil/",
+            "https://switch.example.test/playground/../admin",
+            "https://switch.example.test/playground/%2e%2e/admin",
+            "https://user@switch.example.test/playground/",
+            "https://switch.example.test:8443/playground/",
+        ],
+    )
+    async def test_an_address_in_no_configured_client_app_lands_on_the_dashboards_home(
+        self, session_factory: async_sessionmaker[AsyncSession], next_value: str
+    ) -> None:
+        app = _app(
+            session_factory,
+            _WorkOS(),
+            _config(
+                gateway_client_app_urls=["https://switch.example.test/playground/"]
+            ),
+        )
+        async with _client(app) as client:
+            authorize = await _start(client, "?" + urlencode({"next": next_value}))
+            response = await _come_back(client, authorize)
+        assert response.headers["location"] == "/"
+
     async def test_two_sign_ins_in_one_browser_each_finish(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

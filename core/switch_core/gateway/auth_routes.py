@@ -776,6 +776,7 @@ async def auth_config(
         signup_mode=config.gateway_signup_mode,
         telemetry_enabled=_telemetry_enabled(),
         deployment_kind=config.deployment_kind,
+        client_app_urls=config.gateway_client_app_urls,
     )
 
 

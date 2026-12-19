@@ -2307,6 +2307,11 @@ class AuthConfigResponse(BaseModel):
     # can tell Switch Cloud from a server someone runs.
     telemetry_enabled: bool
     deployment_kind: DeploymentKind
+    # The web apps besides the dashboard that a single sign-on started with
+    # `next` set to an address under one of them lands back in
+    # (`GATEWAY_CLIENT_APP_URLS`), so an app not listed can say signing in
+    # that way lands on the dashboard. Where each app is served, not secret.
+    client_app_urls: list[str]
 
 
 class ContractRangeResponse(BaseModel):

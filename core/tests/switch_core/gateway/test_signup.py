@@ -85,6 +85,7 @@ async def signup_app(session_factory):
         gateway_workos_sign_in=False,
         gateway_oidc_provider_label=None,
         gateway_oidc_login_options=[],
+        gateway_client_app_urls=[],
         hosted_launch_capacity=2,
         hosted_launch_capacity_per_workspace=0,
         hosted_boxes_per_person=0,

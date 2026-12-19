@@ -37,6 +37,8 @@ from switch_core.feature_flags import (
     KNOWN_FEATURE_FLAGS,
     SWITCH_CLOUD,
 )
+from switch_core.gateway.client_apps import MAX_CLIENT_APPS, check_client_app_url
+from switch_core.gateway.origin_check import check_extra_origin
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
@@ -1062,11 +1064,30 @@ class SwitchConfig(BaseSettings):
     @field_validator("gateway_extra_origins")
     @classmethod
     def _check_extra_origins(cls, value: list[str]) -> list[str]:
-        from switch_core.gateway.origin_check import check_extra_origin
-
         if len(value) > 20:
             raise ValueError("GATEWAY_EXTRA_ORIGINS holds at most 20 origins")
         return [check_extra_origin(entry) for entry in value]
+
+    # Web apps besides the dashboard that sign people in with Switch's own
+    # sign-in, each by the base URL it is served at on Switch's site: a JSON
+    # list such as `["https://switch.example.com/playground/"]` (the design
+    # playground in development, `["http://localhost:5174/"]`). Each is an
+    # absolute http(s)://host[:port]/path/ URL ending with `/`, with no user,
+    # query or fragment; plain http:// only for a loopback host. A single
+    # sign-on started with `next` set to an address under one of them lands
+    # there rather than on the dashboard, and each one's origin is one of the
+    # server's own for the Origin check, so this one setting is all an app
+    # needs (`gateway/client_apps.py`). `GET /auth/config` lists them.
+    gateway_client_app_urls: list[str] = []
+
+    @field_validator("gateway_client_app_urls")
+    @classmethod
+    def _check_client_app_urls(cls, value: list[str]) -> list[str]:
+        if len(value) > MAX_CLIENT_APPS:
+            raise ValueError(
+                f"GATEWAY_CLIENT_APP_URLS holds at most {MAX_CLIENT_APPS} URLs"
+            )
+        return [check_client_app_url(entry) for entry in value]
 
     # The operator dashboard's build output (the `dist/` that `npm run build`
     # writes in gateway/). Set, and switch-core serves the dashboard on its own
