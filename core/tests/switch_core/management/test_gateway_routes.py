@@ -1126,6 +1126,18 @@ class TestTheWorkingDirectory:
                 controller_id=controller.controller_id,
                 definition_body=definition(directory="../../etc"),
             )
+            traversal_name = await create_managed_agent(
+                client,
+                owner,
+                name="../../etc",
+                controller_id=controller.controller_id,
+            )
+            absolute_name = await create_managed_agent(
+                client,
+                owner,
+                name="/root/.ssh",
+                controller_id=controller.controller_id,
+            )
             created = await create_managed_agent(
                 client, owner, name="reviewer", controller_id=controller.controller_id
             )
@@ -1139,7 +1151,7 @@ class TestTheWorkingDirectory:
                 cookies=cookies,
             )
             kept = await client.get(path, cookies=cookies)
-        for refused in (climbing, relative, with_nul):
+        for refused in (climbing, traversal_name, absolute_name, relative, with_nul):
             assert refused.status_code == 422, refused.text
             assert refused.json()["error"]["code"] == "validation_error"
             assert "directory" in refused.json()["error"]["message"]

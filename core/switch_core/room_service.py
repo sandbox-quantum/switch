@@ -1285,6 +1285,7 @@ class RoomService:
                         "error": "the platform would not add you to the channel",
                     }
                 )
+                return failures
         await collaboration_core.ensure_external_users_in_room(
             room_id, transport_room_id, [creator.external_user_id]
         )
@@ -1359,26 +1360,34 @@ class RoomService:
                 channel_type,
             )
             if user_names:
+                creator_missed = {failure["id"] for failure in failures}
                 failures += await cls._add_users_to_channel(
                     collaboration_core,
                     external_channel_id,
-                    user_names,
+                    [name for name in user_names if name not in creator_missed],
                     already_added=(
-                        {creator.external_user_id} if creator is not None else ()
+                        {creator.external_user_id}
+                        if creator is not None and not failures
+                        else ()
                     ),
                 )
+                missed = {failure["id"] for failure in failures}
                 await collaboration_core.ensure_users_in_room(
-                    room_id, transport_room_id, user_names
+                    room_id,
+                    transport_room_id,
+                    [name for name in user_names if name not in missed],
                 )
             return failures
 
         failures = await cls._add_users_to_channel(
             collaboration_core, external_channel_id, user_names
         )
-        await collaboration_core.ensure_users_in_room(
-            room_id, transport_room_id, user_names
-        )
         missed = {failure["id"] for failure in failures}
+        await collaboration_core.ensure_users_in_room(
+            room_id,
+            transport_room_id,
+            [name for name in user_names if name not in missed],
+        )
         if any(name not in missed for name in user_names):
             return failures
         logger.info(
@@ -1437,14 +1446,17 @@ class RoomService:
         failed_ids = await collaboration_core.adapter.add_users_to_channel(
             external_channel_id, names, [resolved[name] for name in names]
         )
-        by_id = {resolved[name]: name for name in names}
+        names_of: dict[str, list[str]] = {}
+        for name in names:
+            names_of.setdefault(resolved[name], []).append(name)
         failures.extend(
             {
                 "kind": "user",
-                "id": by_id.get(external_id, external_id),
+                "id": name,
                 "error": "the platform would not add them to the channel",
             }
-            for external_id in failed_ids
+            for external_id in dict.fromkeys(failed_ids)
+            for name in names_of.get(external_id, [external_id])
         )
         return failures
 
@@ -2714,8 +2726,18 @@ class RoomService:
         failed_ids = await collaboration_core.adapter.add_users_to_channel(
             room.external_channel_id, resolved_names, list(resolved.values())
         )
-        by_id = {resolved[name]: name for name in resolved_names}
-        unresolved.extend(by_id.get(fid, fid) for fid in failed_ids)
+        names_of: dict[str, list[str]] = {}
+        for name in resolved_names:
+            names_of.setdefault(resolved[name], []).append(name)
+        unresolved.extend(
+            name
+            for fid in dict.fromkeys(failed_ids)
+            for name in names_of.get(fid, [fid])
+        )
+        failed = set(failed_ids)
+        resolved_names = [
+            name for name in resolved_names if resolved[name] not in failed
+        ]
         people_before = await self._people_in_room(room.id)
         await collaboration_core.ensure_users_in_room(
             room.id, room.transport_room_id, resolved_names
@@ -3949,14 +3971,14 @@ class RoomService:
         its membership. Idempotent — safe to call repeatedly, e.g. on every
         bridged message from an external user's human actor."""
         room = await self._load_room(room_id)
+        client = self._client_lifecycle.get(client_id)
+        if client is None or getattr(client, "tenant_id", None) != room.tenant_id:
+            raise ValueError(f"No running client: {client_id}")
+
         async with tenant_session(self._session_factory, room.tenant_id) as session:
             already_member = client_id in await self._room_store.get_client_ids(
                 session, room_id
             )
-
-        client = self._client_lifecycle.get(client_id)
-        if client is None:
-            raise ValueError(f"No running client: {client_id}")
 
         # The invite itself writes a membership row and an arrival message
         # scoped to this room's tenant (PostgresProvisioning.invite_to_room),

@@ -183,6 +183,7 @@ from switch_core.visibility.stop_reason_sources import (
     agent_stop_reason,
     load_reason_signals,
 )
+from switch_core.working_directory import check_directory, check_workspace_agent_name
 
 if TYPE_CHECKING:
     from switch_core.telemetry import TelemetryService
@@ -2947,8 +2948,9 @@ class ManagementService:
             check_placement=True,
         )
         try:
+            check_workspace_agent_name(request.name)
             normalise_icon_url(request.icon_url)
-        except InvalidIconUrl as exc:
+        except (ValueError, InvalidIconUrl) as exc:
             raise ManagementError(422, reason_codes.VALIDATION_ERROR, str(exc)) from exc
 
     async def create_managed_agent(
@@ -2975,15 +2977,15 @@ class ManagementService:
             request.definition.provider,
             check_placement=True,
         )
-        definition = with_directory(request.definition, controller, request.name)
         try:
+            definition = with_directory(request.definition, controller, request.name)
             icon_url = drop_third_party_avatar(
                 normalise_icon_url(request.icon_url),
                 third_party_avatars=self.settings.third_party_avatars,
             )
             if icon_url is None and self.settings.third_party_avatars:
                 icon_url = new_icon_url(request.name)
-        except InvalidIconUrl as exc:
+        except (ValueError, InvalidIconUrl) as exc:
             raise ManagementError(422, reason_codes.VALIDATION_ERROR, str(exc)) from exc
         spec, options, metadata = _known_agent_registration(
             definition, None, provider_changed=False
@@ -3212,7 +3214,12 @@ class ManagementService:
             if _inside_workspaces(previous, directory):
                 directory = None
         if directory is None:
-            directory = default_directory(controller, agent.name)
+            try:
+                directory = default_directory(controller, agent.name)
+            except ValueError as exc:
+                raise ManagementError(
+                    422, reason_codes.VALIDATION_ERROR, str(exc)
+                ) from exc
         if directory != definition.directory:
             definition = definition.model_copy(update={"directory": directory})
             target = replace(
@@ -3662,15 +3669,21 @@ def default_directory(controller: AgentController | None, name: str) -> str | No
     """The workspace `controller` makes for an agent named `name` when its
     definition names no directory (the controller's `DataLayout.workspace`),
     or None when the controller has not reported where it keeps them."""
+    check_workspace_agent_name(name)
     if controller is None:
         return None
     root = workspaces_dir_of(controller)
     if root is None:
         return None
     platform = controller.platform or {}
-    if platform.get("os") == "windows":
-        return ntpath.join(root, name)
-    return posixpath.join(root, name)
+    path_mod = ntpath if platform.get("os") == "windows" else posixpath
+    directory = check_directory(path_mod.join(root, name))
+    if not _inside_workspaces(controller, directory):
+        raise ValueError(
+            f"Invalid workspace directory {directory!r} for agent name {name!r}: "
+            "must stay inside the controller's workspaces directory."
+        )
+    return directory
 
 
 def _inside_workspaces(controller: AgentController | None, directory: str) -> bool:
@@ -3682,9 +3695,10 @@ def _inside_workspaces(controller: AgentController | None, directory: str) -> bo
     if root is None:
         return False
     platform = controller.platform or {}
-    if platform.get("os") == "windows":
-        return bool(ntpath.dirname(ntpath.normpath(directory)) == ntpath.normpath(root))
-    return posixpath.dirname(posixpath.normpath(directory)) == posixpath.normpath(root)
+    path_mod = ntpath if platform.get("os") == "windows" else posixpath
+    norm_dir = path_mod.normpath(directory)
+    norm_root = path_mod.normpath(root)
+    return bool(norm_dir != norm_root and path_mod.dirname(norm_dir) == norm_root)
 
 
 def with_directory(
@@ -3692,6 +3706,7 @@ def with_directory(
 ) -> DefinitionV1:
     """The definition, naming its machine's workspace for the agent when it
     names no directory and the machine has said where that is."""
+    check_workspace_agent_name(name)
     if definition.directory is not None:
         return definition
     directory = default_directory(controller, name)

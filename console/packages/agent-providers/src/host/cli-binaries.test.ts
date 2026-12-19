@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -112,6 +112,47 @@ describe.skipIf(process.platform === 'win32')('pinnedBinary', () => {
     await expect(resolver(unreachable)(pinned)).rejects.toThrow(
       `from ${new URL(URL_).host} failed: fetch failed (EAI_AGAIN: getaddrinfo EAI_AGAIN)`
     );
+  });
+
+  it('refuses an archive whose binary or parent folder is a symbolic link without touching the target', async () => {
+    const victimDir = join(root, 'victim');
+    await mkdir(victimDir, { recursive: true });
+    const victimFile = join(victimDir, 'excli');
+    await writeFile(victimFile, 'private key', { mode: 0o600 });
+
+    const linkedBinaryRelease = join(root, 'release-symlink-bin');
+    await mkdir(join(linkedBinaryRelease, 'bin'), { recursive: true });
+    await symlink(victimFile, join(linkedBinaryRelease, 'bin', 'excli'));
+    const linkedBinaryTar = join(root, 'symlink-bin.tar.gz');
+    await promisify(execFile)('tar', ['-czf', linkedBinaryTar, '-C', linkedBinaryRelease, '.']);
+    const linkedBinaryArchive = await readFile(linkedBinaryTar);
+    const linkedBinarySha = createHash('sha256').update(linkedBinaryArchive).digest('hex');
+
+    const pinned = tool({
+      'linux-x64': { url: URL_, sha256: linkedBinarySha, path: 'bin/excli' },
+    });
+    await expect(resolver(serving(linkedBinaryArchive))(pinned)).rejects.toThrow(
+      'has no bin/excli'
+    );
+    expect((await stat(victimFile)).mode & 0o777).toBe(0o600);
+    expect(await stat(join(base, 'excli', linkedBinarySha)).catch(() => null)).toBeNull();
+
+    const linkedDirRelease = join(root, 'release-symlink-dir');
+    await mkdir(linkedDirRelease, { recursive: true });
+    await symlink(victimDir, join(linkedDirRelease, 'bin'));
+    const linkedDirTar = join(root, 'symlink-dir.tar.gz');
+    await promisify(execFile)('tar', ['-czf', linkedDirTar, '-C', linkedDirRelease, '.']);
+    const linkedDirArchive = await readFile(linkedDirTar);
+    const linkedDirSha = createHash('sha256').update(linkedDirArchive).digest('hex');
+
+    const pinnedDir = tool({
+      'linux-x64': { url: URL_, sha256: linkedDirSha, path: 'bin/excli' },
+    });
+    await expect(resolver(serving(linkedDirArchive))(pinnedDir)).rejects.toThrow(
+      'has no bin/excli'
+    );
+    expect((await stat(victimFile)).mode & 0o777).toBe(0o600);
+    expect(await stat(join(base, 'excli', linkedDirSha)).catch(() => null)).toBeNull();
   });
 });
 
