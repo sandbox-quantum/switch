@@ -443,17 +443,18 @@ Usage: {{ include "switch.origin" (dict "name" "playground.publicUrl" "url" $url
 
 {{/*
 The design playground's public origin: playground.publicUrl, else
-switchCore.gatewayPublicUrl, else switchCore.frontendBaseUrl, else
+switchCore.frontendBaseUrl (the dashboard's host, which the gateway image
+serving the playground answers on), else switchCore.gatewayPublicUrl, else
 https://<ingress.host>. Empty when none is set.
 */}}
 {{- define "switch.playgroundOrigin" -}}
 {{- $core := .Values.switchCore -}}
 {{- if .Values.playground.publicUrl -}}
 {{- include "switch.origin" (dict "name" "playground.publicUrl" "url" .Values.playground.publicUrl "origin" true) -}}
-{{- else if $core.gatewayPublicUrl -}}
-{{- include "switch.origin" (dict "name" "switchCore.gatewayPublicUrl" "url" $core.gatewayPublicUrl) -}}
 {{- else if $core.frontendBaseUrl -}}
 {{- include "switch.origin" (dict "name" "switchCore.frontendBaseUrl" "url" $core.frontendBaseUrl) -}}
+{{- else if $core.gatewayPublicUrl -}}
+{{- include "switch.origin" (dict "name" "switchCore.gatewayPublicUrl" "url" $core.gatewayPublicUrl) -}}
 {{- else if .Values.ingress.host -}}
 {{- printf "https://%s" .Values.ingress.host -}}
 {{- end -}}
@@ -495,7 +496,7 @@ switchCore.clientAppUrls, else with playground.enabled the playground's own
 {{- else if .Values.playground.enabled -}}
 {{- $origin := include "switch.playgroundOrigin" . -}}
 {{- if not $origin -}}
-{{- fail "playground.enabled needs the playground's public origin, so a single sign-on started there lands back there: set playground.publicUrl or switchCore.gatewayPublicUrl (or list it in switchCore.clientAppUrls)." -}}
+{{- fail "playground.enabled needs the playground's public origin, so a single sign-on started there lands back there: set playground.publicUrl, switchCore.frontendBaseUrl or switchCore.gatewayPublicUrl (or list it in switchCore.clientAppUrls)." -}}
 {{- end -}}
 {{- list (printf "%s/playground/" $origin) | toJson -}}
 {{- end -}}
@@ -555,7 +556,7 @@ playground's origin, comma-separated.
 {{- end -}}
 {{- end -}}
 {{- if not $origins -}}
-{{- fail "designStore.enabled needs the origin allowed to frame its pages, the playground's: set designStore.frameAncestors, playground.publicUrl or switchCore.gatewayPublicUrl." -}}
+{{- fail "designStore.enabled needs the origin allowed to frame its pages, the playground's: set designStore.frameAncestors, playground.publicUrl, switchCore.frontendBaseUrl or switchCore.gatewayPublicUrl." -}}
 {{- end -}}
 {{- join "," $origins -}}
 {{- end }}

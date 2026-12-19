@@ -541,7 +541,7 @@ and off they change nothing the chart renders.
 
 ```yaml
 switchCore:
-  gatewayPublicUrl: https://switch.example.com   # where the playground is served
+  frontendBaseUrl: https://switch.example.com    # the dashboard's host, where the playground is served
 playground:
   enabled: true
   designerAgent: designer                        # the designer agent's unique name
