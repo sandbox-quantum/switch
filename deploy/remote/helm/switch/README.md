@@ -145,6 +145,9 @@ serves, plus the release's own pods that call it, and nothing else. Without
 `ingressFrom` they get no policy. A policy admitting everyone would only widen a
 stricter policy of your own in the namespace.
 
+The design store (`designStore.enabled`) is reached from outside too, and gets
+a policy the same way, on its own port.
+
 Policies need a CNI that enforces them. Without one they are accepted and
 ignored. The decision service has its own (`decision.networkPolicy`).
 
@@ -528,6 +531,59 @@ and `breakerCooloffSeconds` set `DECISION_BREAKER_FAILURES` and
 that many decisions in a row fail (defaults 5 and 300 s). To turn auto-route
 off for the whole server during an incident, run `switch-auto-route off` in a
 switch-core pod; see `docs/old/decision-routing.md`.
+
+## The design playground and its store (optional)
+
+The design playground is a web client on top of Switch where people and a
+designer agent build a web page together, shown live beside the chat. Its
+pages are kept by the design store, a Switch plug-in. Both are off by default,
+and off they change nothing the chart renders.
+
+```yaml
+switchCore:
+  gatewayPublicUrl: https://switch.example.com   # where the playground is served
+playground:
+  enabled: true
+  designerAgent: designer                        # the designer agent's unique name
+designStore:
+  enabled: true
+  ingress:
+    enabled: true
+    className: nginx
+    host: designs.example.com                    # the store's own host
+    tls:
+      enabled: true
+      secretName: designs-example-com-tls
+```
+
+- **The playground** ships in the gateway image, outside the dashboard's root.
+  With `playground.enabled` the gateway's nginx serves it at `/playground/` on
+  the gateway's host, under the dashboard's security headers but for
+  `frame-src`, which allows the design store's origin and nothing else, and
+  serves `/playground/config.json` (`{"designerAgent": ...}`) from the
+  gateway's ConfigMap. Off, the gateway's config names none of it. It needs
+  `gateway.enabled`.
+- **Sign-in.** switch-core is told the playground is one of its web apps
+  (`GATEWAY_CLIENT_APP_URLS`, `<public origin>/playground/`), so a single
+  sign-on started there lands back there. `switchCore.clientAppUrls` replaces
+  that list.
+- **The design store** runs as one pod (`Recreate`) on port 8300, with its
+  pages on a PersistentVolumeClaim (`designStore.persistence`, kept on
+  uninstall); back it up with the database. Browsers and agents reach it on
+  its own host: pages must be served on an origin apart from Switch's. It
+  reports changed designs to switch-core inside the cluster, and switch-core's
+  NetworkPolicy admits it on the API port. There is no image of its own yet:
+  the switch-core image carries it in a separate virtualenv
+  (`/opt/design-store`), and the pod runs that image with the store's own
+  command. It imports nothing from switch_core.
+- **Its registration.** The store's secret, shared with Switch, is generated
+  into the Secret `<release>-design-store-plugin` (key `secret`) on the first
+  install and kept on upgrades; switch-core will read that same entry to
+  register the store once plug-ins can be declared in its configuration.
+  Until then, register the plug-in in Switch, set `designStore.pluginId` to
+  the id Switch gives it and `designStore.pluginSecret.existingSecret` to a
+  Secret holding the secret Switch shows. The store refuses to start without
+  an id.
 
 ## Creation quotas
 

@@ -40,6 +40,16 @@ spec:
       ports:
         - protocol: TCP
           port: 8000
+    {{- if .Values.designStore.enabled }}
+    # The design store, on the API: its change notices.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "switch.designStoreSelectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8000
+    {{- end }}
     {{- if $core.teamsBridge.enabled }}
     - from:
         - podSelector:

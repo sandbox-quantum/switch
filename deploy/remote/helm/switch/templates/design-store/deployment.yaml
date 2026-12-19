@@ -1,0 +1,112 @@
+{{- if .Values.designStore.enabled }}
+{{- $s := .Values.designStore }}
+{{- $image := $s.image | default .Values.switchCore.image }}
+{{- $pullPolicy := ternary $s.imagePullPolicy .Values.switchCore.imagePullPolicy (not (empty $s.image)) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "switch.designStoreHost" . }}
+  labels:
+    {{- include "switch.labels" . | nindent 4 }}
+    {{- include "switch.designStoreSelectorLabels" . | nindent 4 }}
+spec:
+  # Its pages live on one ReadWriteOnce volume: one pod, and the old one lets
+  # go of the volume before the new one starts.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "switch.designStoreSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "switch.labels" . | nindent 8 }}
+        {{- include "switch.designStoreSelectorLabels" . | nindent 8 }}
+    spec:
+      {{- if .Values.global.imagePullSecrets }}
+      {{- include "switch.imagePullSecrets" . | nindent 6 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml $s.podSecurityContext | nindent 8 }}
+      {{- with $s.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $s.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: design-store
+          image: {{ include "switch.image" (dict "global" .Values.global "image" $image) }}
+          imagePullPolicy: {{ include "switch.imagePullPolicy" (dict "policy" $pullPolicy "image" $image) }}
+          # The store's own virtualenv in the switch-core image (see
+          # designStore in values.yaml).
+          command:
+            - /opt/design-store/bin/uvicorn
+            - design_store.app:default_app
+            - --factory
+            - --host
+            - 0.0.0.0
+            - --port
+            - {{ $s.port | quote }}
+          ports:
+            - name: http
+              containerPort: {{ $s.port }}
+              protocol: TCP
+          env:
+            - name: DESIGN_STORE_PLUGIN_ID
+              value: {{ $s.pluginId | quote }}
+            - name: DESIGN_STORE_PLUGIN_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "switch.designStorePluginSecretName" . }}
+                  key: {{ include "switch.designStorePluginSecretKey" . }}
+            # In the cluster: the change notice route is on switch-core's API port.
+            - name: DESIGN_STORE_SWITCH_URL
+              value: {{ printf "http://%s:%v" (include "switch.switchCoreHost" .) .Values.switchCore.service.port | quote }}
+            - name: DESIGN_STORE_DATA_DIR
+              value: /data
+            - name: DESIGN_STORE_FRAME_ANCESTORS
+              value: {{ include "switch.designStoreFrameAncestors" . | quote }}
+            {{- with $s.viewTtlSeconds }}
+            - name: DESIGN_STORE_VIEW_TTL_S
+              value: {{ include "switch.skillLimitInt" (dict "name" "designStore.viewTtlSeconds" "value" . "min" 1) | quote }}
+            {{- end }}
+            {{- with $s.maxUploadBytes }}
+            - name: DESIGN_STORE_MAX_UPLOAD_BYTES
+              value: {{ include "switch.skillLimitInt" (dict "name" "designStore.maxUploadBytes" "value" . "min" 1) | quote }}
+            {{- end }}
+            # Last, so an entry here replaces any of the above.
+            {{- with $s.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          securityContext:
+            {{- toYaml $s.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "switch.designStoreHost" . }}-data
+        - name: tmp
+          emptyDir: {}
+{{- end }}

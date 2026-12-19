@@ -1,0 +1,23 @@
+{{- if .Values.designStore.enabled }}
+# Every version of every design, and nowhere else: back it up like the
+# database (BACKUP.md).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "switch.designStoreHost" . }}-data
+  labels:
+    {{- include "switch.labels" . | nindent 4 }}
+    {{- include "switch.designStoreSelectorLabels" . | nindent 4 }}
+  annotations:
+    # Kept when the store is turned off or the release is uninstalled.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with (.Values.designStore.persistence.storageClass | default .Values.global.storageClass) }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.designStore.persistence.size }}
+{{- end }}

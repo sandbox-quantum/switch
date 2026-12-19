@@ -1,0 +1,38 @@
+{{- if and .Values.designStore.enabled .Values.designStore.ingress.enabled }}
+{{- $ing := .Values.designStore.ingress }}
+# The design store's own host (designStore.ingress). Its pages must be served
+# on an origin apart from Switch's, so it never shares the main Ingress.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "switch.designStoreHost" . }}
+  labels:
+    {{- include "switch.labels" . | nindent 4 }}
+    {{- include "switch.designStoreSelectorLabels" . | nindent 4 }}
+  {{- $ann := merge (deepCopy $ing.annotations) (dict "nginx.ingress.kubernetes.io/proxy-body-size" (include "switch.designStoreProxyBodySize" .)) }}
+  annotations:
+    {{- toYaml $ann | nindent 4 }}
+spec:
+  {{- if $ing.className }}
+  ingressClassName: {{ $ing.className }}
+  {{- end }}
+  {{- if $ing.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ required "designStore.ingress.host is required with designStore.ingress.tls.enabled" $ing.host | quote }}
+      {{- if $ing.tls.secretName }}
+      secretName: {{ $ing.tls.secretName }}
+      {{- end }}
+  {{- end }}
+  rules:
+    - {{ if $ing.host }}host: {{ $ing.host | quote }}
+      {{ end }}http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "switch.designStoreHost" . }}
+                port:
+                  number: {{ .Values.designStore.port }}
+{{- end }}

@@ -47,6 +47,18 @@ COPY core/pyproject.toml core/uv.lock ./
 # project itself so this layer only busts when the lockfile changes.
 RUN uv sync --frozen --no-install-project --no-dev
 
+# The design store (the design playground's plug-in), in a virtualenv of its
+# own installed from its own uv.lock, so none of its dependencies mix with
+# switch-core's. A packaging shortcut until the store has an image of its own:
+# it imports nothing from switch_core, and the chart runs it from this image
+# with its own command (/opt/design-store/bin/uvicorn, see designStore in the
+# chart's values.yaml).
+COPY design-store/pyproject.toml design-store/uv.lock /opt/design-store-src/
+COPY design-store/design_store/ /opt/design-store-src/design_store/
+RUN UV_PROJECT_ENVIRONMENT=/opt/design-store uv sync --frozen --no-dev --no-editable \
+        --project /opt/design-store-src --python /usr/local/bin/python3 \
+    && rm -rf /opt/design-store-src
+
 COPY core/switch_core/ switch_core/
 # The session demo replays a recording that lives in the console tree, which is
 # not in this image. Copied in beside the module that reads it so the demo works

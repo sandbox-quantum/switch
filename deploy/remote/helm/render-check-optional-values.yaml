@@ -39,3 +39,15 @@ decision:
   modelServer:
     hfTokenSecret:
       name: render-check-hf-token
+# The design playground and its store, so the gateway's playground locations,
+# the store's workload (on the switch-core image), its Secret, Ingress and
+# policy, and switch-core's GATEWAY_CLIENT_APP_URLS are rendered too.
+playground:
+  enabled: true
+  designerAgent: render-check-designer
+  publicUrl: https://switch.example.com
+designStore:
+  enabled: true
+  ingress:
+    enabled: true
+    host: designs.example.com

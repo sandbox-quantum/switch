@@ -424,6 +424,154 @@ NetworkPolicy.
 {{- end }}
 
 {{/*
+The origin (scheme://host[:port]) of an absolute http(s) URL, refusing
+anything else, so what is written into nginx's config or a header is only ever
+an origin. With `origin` true the value itself must be an origin (a trailing
+`/` aside); otherwise its path is dropped.
+Usage: {{ include "switch.origin" (dict "name" "playground.publicUrl" "url" $url "origin" true) }}
+*/}}
+{{- define "switch.origin" -}}
+{{- $u := urlParse .url -}}
+{{- if not (and (has $u.scheme (list "http" "https")) (regexMatch "^[A-Za-z0-9.-]+(:[0-9]+)?$" $u.host)) -}}
+{{- fail (printf "%s must be an absolute http(s) URL, such as https://host.example.com. Got %q." .name .url) -}}
+{{- end -}}
+{{- if and .origin (or (not (has $u.path (list "" "/"))) $u.query $u.fragment $u.userinfo) -}}
+{{- fail (printf "%s must be an origin, scheme and host with no path, such as https://host.example.com. Got %q." .name .url) -}}
+{{- end -}}
+{{- printf "%s://%s" $u.scheme $u.host -}}
+{{- end }}
+
+{{/*
+The design playground's public origin: playground.publicUrl, else
+switchCore.gatewayPublicUrl, else switchCore.frontendBaseUrl, else
+https://<ingress.host>. Empty when none is set.
+*/}}
+{{- define "switch.playgroundOrigin" -}}
+{{- $core := .Values.switchCore -}}
+{{- if .Values.playground.publicUrl -}}
+{{- include "switch.origin" (dict "name" "playground.publicUrl" "url" .Values.playground.publicUrl "origin" true) -}}
+{{- else if $core.gatewayPublicUrl -}}
+{{- include "switch.origin" (dict "name" "switchCore.gatewayPublicUrl" "url" $core.gatewayPublicUrl) -}}
+{{- else if $core.frontendBaseUrl -}}
+{{- include "switch.origin" (dict "name" "switchCore.frontendBaseUrl" "url" $core.frontendBaseUrl) -}}
+{{- else if .Values.ingress.host -}}
+{{- printf "https://%s" .Values.ingress.host -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The one origin the playground may frame (its CSP frame-src): the design
+store's. playground.designStoreUrl, else the store's public origin.
+*/}}
+{{- define "switch.playgroundFrameSrc" -}}
+{{- if .Values.playground.designStoreUrl -}}
+{{- include "switch.origin" (dict "name" "playground.designStoreUrl" "url" .Values.playground.designStoreUrl "origin" true) -}}
+{{- else -}}
+{{- $store := include "switch.designStorePublicUrl" . -}}
+{{- if not $store -}}
+{{- fail "playground.enabled needs the design store's public origin, the one the playground frames: set playground.designStoreUrl, designStore.publicUrl or designStore.ingress.host." -}}
+{{- end -}}
+{{- $store -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Refuse a playground nothing serves.
+*/}}
+{{- define "switch.validatePlayground" -}}
+{{- if and .Values.playground.enabled (not .Values.gateway.enabled) -}}
+{{- fail "playground.enabled needs gateway.enabled: the playground is served by the gateway's nginx." -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+GATEWAY_CLIENT_APP_URLS for switch-core, as a JSON list:
+switchCore.clientAppUrls, else with playground.enabled the playground's own
+<origin>/playground/, which must then be known. Empty when there are none.
+*/}}
+{{- define "switch.clientAppUrls" -}}
+{{- if .Values.switchCore.clientAppUrls -}}
+{{- toJson .Values.switchCore.clientAppUrls -}}
+{{- else if .Values.playground.enabled -}}
+{{- $origin := include "switch.playgroundOrigin" . -}}
+{{- if not $origin -}}
+{{- fail "playground.enabled needs the playground's public origin, so a single sign-on started there lands back there: set playground.publicUrl or switchCore.gatewayPublicUrl (or list it in switchCore.clientAppUrls)." -}}
+{{- end -}}
+{{- list (printf "%s/playground/" $origin) | toJson -}}
+{{- end -}}
+{{- end }}
+
+{{- define "switch.designStoreHost" -}}
+{{- include "switch.fullname" . }}-design-store
+{{- end }}
+
+{{/*
+Design store pod selector labels, shared by its Deployment, Service and
+NetworkPolicy, and by switch-core's NetworkPolicy, which admits it.
+*/}}
+{{- define "switch.designStoreSelectorLabels" -}}
+{{- include "switch.selectorLabels" (dict "Release" .Release "component" "design-store") }}
+{{- end }}
+
+{{/*
+The design store's public origin: designStore.publicUrl, else
+https://<designStore.ingress.host>. Empty when neither is set.
+*/}}
+{{- define "switch.designStorePublicUrl" -}}
+{{- $store := .Values.designStore -}}
+{{- if $store.publicUrl -}}
+{{- include "switch.origin" (dict "name" "designStore.publicUrl" "url" $store.publicUrl "origin" true) -}}
+{{- else if $store.ingress.host -}}
+{{- printf "https://%s" $store.ingress.host -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The Secret holding the design store's plug-in secret, and its key:
+designStore.pluginSecret.existingSecret, or the one the chart generates. The
+store reads it as DESIGN_STORE_PLUGIN_SECRET; switch-core reads the same entry
+to register the store once plug-ins can be declared in its configuration.
+*/}}
+{{- define "switch.designStorePluginSecretName" -}}
+{{- .Values.designStore.pluginSecret.existingSecret | default (printf "%s-design-store-plugin" (include "switch.fullname" .)) -}}
+{{- end }}
+
+{{- define "switch.designStorePluginSecretKey" -}}
+{{- .Values.designStore.pluginSecret.existingSecretKey -}}
+{{- end }}
+
+{{/*
+DESIGN_STORE_FRAME_ANCESTORS: designStore.frameAncestors, else the
+playground's origin, comma-separated.
+*/}}
+{{- define "switch.designStoreFrameAncestors" -}}
+{{- $origins := list -}}
+{{- range .Values.designStore.frameAncestors -}}
+{{- $origins = append $origins (include "switch.origin" (dict "name" "designStore.frameAncestors" "url" . "origin" true)) -}}
+{{- end -}}
+{{- if not $origins -}}
+{{- with include "switch.playgroundOrigin" . -}}
+{{- $origins = list . -}}
+{{- end -}}
+{{- end -}}
+{{- if not $origins -}}
+{{- fail "designStore.enabled needs the origin allowed to frame its pages, the playground's: set designStore.frameAncestors, playground.publicUrl or switchCore.gatewayPublicUrl." -}}
+{{- end -}}
+{{- join "," $origins -}}
+{{- end }}
+
+{{/*
+nginx's client_max_body_size / ingress-nginx's proxy-body-size for the design
+store: its upload limit (designStore.maxUploadBytes, empty for the store's
+default of 50 MiB) rounded up to MiB, + 1 MiB.
+*/}}
+{{- define "switch.designStoreProxyBodySize" -}}
+{{- $raw := .Values.designStore.maxUploadBytes | default 52428800 -}}
+{{- $bytes := int64 (include "switch.skillLimitInt" (dict "name" "designStore.maxUploadBytes" "value" $raw "min" 1)) -}}
+{{- printf "%dm" (add (div (add $bytes 1048575) 1048576) 1) -}}
+{{- end }}
+
+{{/*
 Public origin of the Teams bridge listener: the value the bridge's
 public_base_url must be set to.
 
@@ -1154,6 +1302,11 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 {{- if .Values.switchCore.gatewayPublicUrl }}
 - name: GATEWAY_PUBLIC_URL
   value: {{ .Values.switchCore.gatewayPublicUrl | quote }}
+{{- end }}
+{{- include "switch.validatePlayground" . }}
+{{- with include "switch.clientAppUrls" . }}
+- name: GATEWAY_CLIENT_APP_URLS
+  value: {{ . | quote }}
 {{- end }}
 {{- if not .Values.switchCore.serveDashboard }}
 {{- /* The image points it at its dashboard build; empty serves none. */}}

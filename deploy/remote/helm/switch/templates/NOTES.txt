@@ -112,6 +112,21 @@ requests are answered by typing, which is a reduced service and logs itself.
 Setting an address the server cannot reach is the worse case — the buttons are
 still drawn, and every press fails.
 {{- end }}
+{{- if .Values.designStore.enabled }}
+
+── Design store ────────────────────────────────────────────────────────────────
+Its pages live on the volume {{ include "switch.designStoreHost" . }}-data (kept on
+uninstall), and nowhere else: back it up with the database.
+{{- if not .Values.designStore.pluginId }}
+
+It will not start yet: designStore.pluginId is empty. Until switch-core
+registers the store itself from Secret {{ include "switch.designStorePluginSecretName" . }}, register the
+plug-in in Switch with the store's public URL
+({{ include "switch.designStorePublicUrl" . | default "designStore.publicUrl" }}), then set designStore.pluginId to the id Switch
+gives it, and designStore.pluginSecret.existingSecret to a Secret holding the
+secret Switch shows.
+{{- end }}
+{{- end }}
 
 ⚠  BACK UP YOUR DATA — this chart ships no backup jobs.
 Postgres holds everything: every room, every message, every account. Back it
