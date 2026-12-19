@@ -118,8 +118,7 @@ export function checkCommand(tool: CliTool, args: unknown): CheckedCommand {
   if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string'))
     throw new CommandRefused('`args` must be a list of strings, one per argument.');
   const list = args as string[];
-  if (list.length === 0)
-    throw new CommandRefused(`Give a command: one of ${commandList(tool)}.`);
+  if (list.length === 0) throw new CommandRefused(`Give a command: one of ${commandList(tool)}.`);
   if (list.length > MAX_ARGUMENTS)
     throw new CommandRefused(`A command may have at most ${MAX_ARGUMENTS} arguments.`);
   for (const arg of list) {

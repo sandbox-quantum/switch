@@ -234,7 +234,7 @@ def test_antigravitys_box_vertex_login_is_offered_only_with_the_flag() -> None:
 
     # Its own Vertex AI login is offered on every server, on a machine and on a box.
     off = antigravity(False)
-    assert off["login_kinds"] == ["auth-json", "vertex"]
+    assert off["login_kinds"] == ["auth-json", "vertex", "api-key"]
     assert off["cloud"]["login_kinds"] == ["vertex"]
     assert off["cloud"]["model_providers"] == []
     on = antigravity(True)

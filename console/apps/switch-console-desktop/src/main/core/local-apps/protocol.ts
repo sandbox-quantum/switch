@@ -726,28 +726,56 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
       properties: {
         keywords: {
           type: 'string',
-          description: 'Nouns/adjectives to search for, e.g. "medieval village". Omit to browse by sort alone.',
+          description:
+            'Nouns/adjectives to search for, e.g. "medieval village". Omit to browse by sort alone.',
         },
         sortBy: {
           type: 'string',
           enum: ['relevance', 'newest', 'oldest', 'rating', 'title', 'title-desc', 'last-updated'],
           description: 'Result order. Omit for relevance.',
         },
-        freeOnly: { type: 'boolean', description: 'Only listings with a license that costs nothing.' },
+        freeOnly: {
+          type: 'boolean',
+          description: 'Only listings with a license that costs nothing.',
+        },
         assetFormats: {
           type: 'string',
           description:
             'Comma-separated formats: unreal-engine, glb, gltf, fbx, converted-files, metahuman (the installable set, default).',
         },
         count: { type: 'integer', minimum: 1, maximum: 24, default: 12 },
-        cursor: { type: 'string', description: 'nextCursor from a previous search, passed through unchanged.' },
-        listingTypes: { type: 'string', description: 'Comma-separated types: 3d-model, material, animation, vfx, hdri, game-system, tool-and-plugin, ...' },
-        categories: { type: 'string', description: 'Comma-separated Fab category slugs, e.g. "environments".' },
-        sellers: { type: 'string', description: 'Comma-separated sellerIds (from unreal_search_fab_sellers), never names.' },
+        cursor: {
+          type: 'string',
+          description: 'nextCursor from a previous search, passed through unchanged.',
+        },
+        listingTypes: {
+          type: 'string',
+          description:
+            'Comma-separated types: 3d-model, material, animation, vfx, hdri, game-system, tool-and-plugin, ...',
+        },
+        categories: {
+          type: 'string',
+          description: 'Comma-separated Fab category slugs, e.g. "environments".',
+        },
+        sellers: {
+          type: 'string',
+          description: 'Comma-separated sellerIds (from unreal_search_fab_sellers), never names.',
+        },
         excludedSellers: { type: 'string', description: 'Comma-separated sellerIds to leave out.' },
-        licenses: { type: 'string', description: 'Comma-separated: personal, professional, cc-0, cc-by, legacy-uem.' },
-        minAverageRating: { type: 'integer', minimum: 0, maximum: 5, description: 'Whole stars only.' },
-        tags: { type: 'string', description: 'Comma-separated lowercase Fab tags; every listing must carry all of them.' },
+        licenses: {
+          type: 'string',
+          description: 'Comma-separated: personal, professional, cc-0, cc-by, legacy-uem.',
+        },
+        minAverageRating: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 5,
+          description: 'Whole stars only.',
+        },
+        tags: {
+          type: 'string',
+          description: 'Comma-separated lowercase Fab tags; every listing must carry all of them.',
+        },
       },
       additionalProperties: false,
     },
@@ -776,12 +804,16 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
     safetyClass: 'read',
     defaultTimeoutMs: 60_000,
     description:
-      "Read one Fab listing in full: description, tags, licenses with prices, rating, engine versions. Describe contents only from this description and tags, never from the title. Needs the editor signed in to Fab (unreal_fab_sign_in). Give fabUrl exactly as returned.",
+      'Read one Fab listing in full: description, tags, licenses with prices, rating, engine versions. Describe contents only from this description and tags, never from the title. Needs the editor signed in to Fab (unreal_fab_sign_in). Give fabUrl exactly as returned.',
     inputSchema: {
       type: 'object',
       required: ['listingId'],
       properties: {
-        listingId: { type: 'string', description: 'From an unreal_search_fab_listings or unreal_search_fab_my_library result, unchanged.' },
+        listingId: {
+          type: 'string',
+          description:
+            'From an unreal_search_fab_listings or unreal_search_fab_my_library result, unchanged.',
+        },
       },
       additionalProperties: false,
     },
@@ -792,12 +824,19 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
     safetyClass: 'read',
     defaultTimeoutMs: 60_000,
     description:
-      "List or search everything the user owns on Fab (owned is always true; never quote prices). Needs the editor signed in to Fab. Installable results carry installOptions to pass to unreal_install_fab_listing; results from here are the ones to install for anything not free.",
+      'List or search everything the user owns on Fab (owned is always true; never quote prices). Needs the editor signed in to Fab. Installable results carry installOptions to pass to unreal_install_fab_listing; results from here are the ones to install for anything not free.',
     inputSchema: {
       type: 'object',
       properties: {
-        keywords: { type: 'string', description: 'Terms to search the library for. Omit to list everything.' },
-        assetFormats: { type: 'string', description: 'Comma-separated formats to restrict to, including ones this editor cannot install.' },
+        keywords: {
+          type: 'string',
+          description: 'Terms to search the library for. Omit to list everything.',
+        },
+        assetFormats: {
+          type: 'string',
+          description:
+            'Comma-separated formats to restrict to, including ones this editor cannot install.',
+        },
         sortBy: {
           type: 'string',
           enum: ['relevance', 'newest', 'oldest', 'title', 'title-desc', 'last-updated'],
@@ -811,8 +850,16 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
         excludedSellers: { type: 'string', description: 'Comma-separated sellerIds to leave out.' },
         licenses: { type: 'string', description: 'Comma-separated licenses owned under.' },
         tags: { type: 'string', description: 'Comma-separated lowercase Fab tags, all required.' },
-        addedSince: { type: 'string', description: 'Only items added on/after this YYYY-MM-DD date.' },
-        minAverageRating: { type: 'integer', minimum: 0, maximum: 5, description: 'Whole stars only; results carry no rating.' },
+        addedSince: {
+          type: 'string',
+          description: 'Only items added on/after this YYYY-MM-DD date.',
+        },
+        minAverageRating: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 5,
+          description: 'Whole stars only; results carry no rating.',
+        },
       },
       additionalProperties: false,
     },
@@ -829,10 +876,25 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
       required: ['listingId', 'assetFormat'],
       properties: {
         listingId: { type: 'string', description: 'From a search/library result, unchanged.' },
-        assetFormat: { type: 'string', description: 'One installOptions.assetFormat: unreal-engine, glb, gltf, fbx, converted-files, metahuman.' },
-        engineVersion: { type: 'string', description: 'The same option\u2019s engineVersion, e.g. "UE_5.6", when it has one.' },
-        distributionMethod: { type: 'string', description: 'The same option\u2019s distributionMethod: asset_pack or code_plugin, when it has one.' },
-        title: { type: 'string', description: 'The result\u2019s title; shown in the editor download notification and names the import folder.' },
+        assetFormat: {
+          type: 'string',
+          description:
+            'One installOptions.assetFormat: unreal-engine, glb, gltf, fbx, converted-files, metahuman.',
+        },
+        engineVersion: {
+          type: 'string',
+          description: 'The same option\u2019s engineVersion, e.g. "UE_5.6", when it has one.',
+        },
+        distributionMethod: {
+          type: 'string',
+          description:
+            'The same option\u2019s distributionMethod: asset_pack or code_plugin, when it has one.',
+        },
+        title: {
+          type: 'string',
+          description:
+            'The result\u2019s title; shown in the editor download notification and names the import folder.',
+        },
       },
       additionalProperties: false,
     },
@@ -843,7 +905,7 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
     safetyClass: 'file_io',
     defaultTimeoutMs: 180_000,
     description:
-      "Open a browser so the user can sign in to Fab in this editor (needed for unreal_search_fab_my_library, unreal_get_fab_listing_details and unreal_install_fab_listing). Tell the user first; after they finish, retry the tool that asked for sign-in.",
+      'Open a browser so the user can sign in to Fab in this editor (needed for unreal_search_fab_my_library, unreal_get_fab_listing_details and unreal_install_fab_listing). Tell the user first; after they finish, retry the tool that asked for sign-in.',
     inputSchema: {
       type: 'object',
       properties: {},

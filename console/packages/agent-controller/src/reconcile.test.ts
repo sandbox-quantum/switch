@@ -561,7 +561,13 @@ describe('reconcile', () => {
 
   it('leaves a live host alone while local-app discovery is absent, then restarts once it publishes new endpoints', async () => {
     let current:
-      | { mcpServers: Record<string, { transport: 'http'; url: string; headers: Record<string, string> }>; connectorMcpServers: string[] }
+      | {
+          mcpServers: Record<
+            string,
+            { transport: 'http'; url: string; headers: Record<string, string> }
+          >;
+          connectorMcpServers: string[];
+        }
       | undefined = {
       mcpServers: {
         switch_unreal: { transport: 'http', url: 'http://127.0.0.1:10001/mcp', headers: {} },
@@ -689,9 +695,7 @@ describe('planReconcile', () => {
         ],
         observations: new Map([['agent-1', observation]]),
         credentialsChanged: new Set(),
-        ...(desired === undefined
-          ? {}
-          : { localMcpSignatures: new Map([['agent-1', desired]]) }),
+        ...(desired === undefined ? {} : { localMcpSignatures: new Map([['agent-1', desired]]) }),
         nowMs: 0,
       });
 
@@ -725,7 +729,9 @@ describe('planReconcile', () => {
     ).toBe(false);
     // No discovery read: held as before.
     expect(
-      plan(live('old')).some((action) => 'why' in action && action.why.includes('local tool broker'))
+      plan(live('old')).some(
+        (action) => 'why' in action && action.why.includes('local tool broker')
+      )
     ).toBe(false);
   });
 });

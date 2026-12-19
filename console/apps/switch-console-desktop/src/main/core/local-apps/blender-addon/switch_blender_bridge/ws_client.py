@@ -10,9 +10,9 @@ import socket
 import struct
 import sys
 import threading
-import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -129,7 +129,9 @@ class MinimalWebSocket:
         header_bytes = bytes(response.split(b"\r\n\r\n", 1)[0])
         lines = header_bytes.decode("iso-8859-1").split("\r\n")
         if not lines or "101" not in lines[0]:
-            raise ConnectionError(f"WebSocket upgrade rejected: {lines[0] if lines else 'empty'}")
+            raise ConnectionError(
+                f"WebSocket upgrade rejected: {lines[0] if lines else 'empty'}"
+            )
 
         headers: dict[str, str] = {}
         for line in lines[1:]:
@@ -304,7 +306,9 @@ class BrokerConnectionWorker:
                 ws = MinimalWebSocket("127.0.0.1", port, f"/?token={token}")
                 self._ws = ws
                 reg = self._build_registration()
-                ws.send_json({"jsonrpc": "2.0", "method": "bridge.register", "params": reg})
+                ws.send_json(
+                    {"jsonrpc": "2.0", "method": "bridge.register", "params": reg}
+                )
                 self._set_status(True, f"Connected (127.0.0.1:{port})")
                 backoff = 1.0
 
@@ -316,7 +320,9 @@ class BrokerConnectionWorker:
                         msg = json.loads(raw)
                     except ValueError:
                         continue
-                    if msg.get("method") == "tool.call" and isinstance(msg.get("id"), str):
+                    if msg.get("method") == "tool.call" and isinstance(
+                        msg.get("id"), str
+                    ):
                         self._on_tool_call(msg["id"], msg.get("params") or {})
             except Exception as exc:
                 self._set_status(False, f"Reconnecting ({exc})")

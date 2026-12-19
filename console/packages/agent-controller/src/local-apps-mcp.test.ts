@@ -107,9 +107,7 @@ describe('localAppMcpSignature', () => {
     expect(
       localAppMcpSignature(servers({ headers: { Authorization: 'Bearer [REDACTED]' } }))
     ).not.toBe(base);
-    expect(
-      localAppMcpSignature({ ...servers(), connectorMcpServers: [] })
-    ).not.toBe(base);
+    expect(localAppMcpSignature({ ...servers(), connectorMcpServers: [] })).not.toBe(base);
   });
 });
 

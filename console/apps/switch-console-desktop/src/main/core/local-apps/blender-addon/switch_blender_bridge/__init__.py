@@ -192,7 +192,9 @@ class VIEW3D_PT_switch_bridge(bpy.types.Panel):
         layout = self.layout
         connected = _WORKER.connected if _WORKER else False
         status = _WORKER.status_text if _WORKER else "Stopped"
-        layout.label(text=f"Status: {status}", icon="LINKED" if connected else "UNLINKED")
+        layout.label(
+            text=f"Status: {status}", icon="LINKED" if connected else "UNLINKED"
+        )
         layout.label(text=f"Instance: {_INSTANCE_ID}")
         layout.operator("switch_bridge.reconnect", icon="FILE_REFRESH")
 
