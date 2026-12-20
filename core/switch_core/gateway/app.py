@@ -42,6 +42,7 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.feature_flags import (
     CUSTOM_CONNECTORS,
     agent_secrets_enabled,
+    plugins_enabled,
     skills_enabled,
 )
 from switch_core.gateway.admission import GatewayAdmission, controller_bearers
@@ -232,7 +233,9 @@ def create_gateway_app(
     app.state.chat_service = chat_service
     # Read by the Origin check, sign-in and `GET /auth/config` before a
     # workspace is known; the plug-ins service forgets it on each write.
-    app_urls = installed_app_urls(session_factory)
+    app_urls = installed_app_urls(
+        session_factory, enabled=plugins_enabled(config.feature_flags)
+    )
     app.state.app_urls = app_urls
     set_app_urls(app_urls)
     app.state.hosted_controller_settings = load_hosted_settings(
@@ -402,8 +405,9 @@ def create_gateway_app(
     app.include_router(moderation_router, tags=["moderation"])
     app.include_router(changes_router, tags=["changes"])
     app.include_router(chats_router, prefix="/chats", tags=["chats"])
-    app.include_router(room_items_router, prefix="/chats", tags=["chats"])
-    app.include_router(plugins_router, prefix="/plugins", tags=["plugins"])
+    if plugins_enabled(config.feature_flags):
+        app.include_router(room_items_router, prefix="/chats", tags=["chats"])
+        app.include_router(plugins_router, prefix="/plugins", tags=["plugins"])
     app.include_router(room_groups_router, prefix="/room-groups", tags=["room-groups"])
     app.include_router(agents_router, prefix="/agents", tags=["agents"])
     app.include_router(

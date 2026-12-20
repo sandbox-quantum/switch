@@ -98,6 +98,7 @@ _BASE_CONFIG: dict[str, Any] = dict(
     secret_keys="test:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
     gateway_admin_email="admin@example.com",
     gateway_admin_password="pw",
+    feature_flags_enabled="plugins",
 )
 
 
@@ -130,7 +131,7 @@ def _service(
         session_factory=factory,
         keyring=TEST_KEYRING,
         declared=declared,
-        urls=installed_app_urls(factory),
+        urls=installed_app_urls(factory, enabled=True),
     )
 
 
@@ -202,6 +203,17 @@ def test_a_bad_declaration_stops_the_server(
     monkeypatch.setenv(SECRET_ENV, SECRET)
     with pytest.raises(ValidationError, match=message):
         SwitchConfig(**_BASE_CONFIG, switch_plugins=[_declaration(**change)])
+
+
+def test_declaring_with_plugins_off_stops_the_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(SECRET_ENV, SECRET)
+    with pytest.raises(ValidationError, match="add plugins to FEATURE_FLAGS_ENABLED"):
+        SwitchConfig(
+            **{**_BASE_CONFIG, "feature_flags_enabled": ""},
+            switch_plugins=[_declaration()],
+        )
 
 
 @pytest.mark.parametrize("value", [None, "", "   "])

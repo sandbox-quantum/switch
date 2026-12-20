@@ -35,7 +35,9 @@ from switch_core.feature_flags import (
     HOSTED_AGENTS,
     HOSTED_AWAKE_BUDGETS,
     KNOWN_FEATURE_FLAGS,
+    PLUGINS,
     SWITCH_CLOUD,
+    plugins_enabled,
 )
 from switch_core.gateway.origin_check import check_extra_origin
 from switch_core.keys import Keyring
@@ -2185,6 +2187,16 @@ class SwitchConfig(BaseSettings):
                     f"The {flag!r} feature flag needs {missing} in "
                     "FEATURE_FLAGS_ENABLED as well."
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _declared_plugins_need_the_flag(self) -> "SwitchConfig":
+        if self.switch_plugins and not plugins_enabled(self.feature_flags):
+            raise ValueError(
+                f"SWITCH_PLUGINS declares plug-ins, but the {PLUGINS!r} feature "
+                f"flag is off: add {PLUGINS} to FEATURE_FLAGS_ENABLED, or leave "
+                "SWITCH_PLUGINS empty."
+            )
         return self
 
     def _enabled_feature_flags(self) -> set[str]:

@@ -117,7 +117,7 @@ async def world(chats: _Harness) -> AsyncIterator[_World]:
         session_factory=chats.factory,
         keyring=TEST_KEYRING,
         declared=[],
-        urls=installed_app_urls(chats.factory),
+        urls=installed_app_urls(chats.factory, enabled=True),
     )
     async with chats.factory() as session:
         session.add(

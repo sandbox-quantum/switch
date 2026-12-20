@@ -335,7 +335,9 @@ async def test_a_plugin_installed_through_one_process_counts_in_another_within_t
     world: World,
 ) -> None:
     clock = _Clock()
-    elsewhere = InstalledAppUrls(world.factory, ttl_seconds=30.0, clock=clock)
+    elsewhere = InstalledAppUrls(
+        world.factory, enabled=True, ttl_seconds=30.0, clock=clock
+    )
     assert await elsewhere.urls() == ("http://localhost:5174/",)
 
     assert (await _install(world, _lab())).status_code == 201

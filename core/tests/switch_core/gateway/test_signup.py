@@ -122,7 +122,7 @@ async def signup_app(session_factory):
     app.dependency_overrides[get_user_store] = UserStore
     app.dependency_overrides[get_config] = lambda: config
     app.dependency_overrides[gw_deps.get_app_urls] = lambda: installed_app_urls(
-        session_factory
+        session_factory, enabled=True
     )
     app.dependency_overrides[get_current_user] = lambda: identity["user"]
     app.dependency_overrides[gw_deps.get_email_confirmation_mailer] = lambda: mail[

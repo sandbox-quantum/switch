@@ -80,7 +80,7 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Iterator[Harne
         session_factory=session_factory,
         keyring=harness.protocol.config.keyring,
         declared=[],
-        urls=installed_app_urls(session_factory),
+        urls=installed_app_urls(session_factory, enabled=True),
     )
     harness.gateway_app.state.room_items = items
     harness.gateway_app.state.plugins = plugins

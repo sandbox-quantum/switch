@@ -27,6 +27,7 @@ from switch_core.bridges.agent.auth import (
 from switch_core.bridges.agent.deeplink import router as deeplink_router
 from switch_core.bridges.agent.dependencies import get_protocol, init_dependencies
 from switch_core.bridges.agent.mcp import create_mcp_app
+from switch_core.bridges.agent.operations.definitions import PLUGIN_OPERATIONS
 from switch_core.bridges.agent.operations.registry import (
     disable_operation_group,
     enable_operation_group,
@@ -50,7 +51,11 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableError
 from switch_core.db.stores.skill_store import SkillFilesMissingError
-from switch_core.feature_flags import agent_secrets_enabled, skills_enabled
+from switch_core.feature_flags import (
+    agent_secrets_enabled,
+    plugins_enabled,
+    skills_enabled,
+)
 from switch_core.gateway.admission import WAIT_S
 from switch_core.gateway.ui import GatewayUi, GatewayUiMiddleware
 from switch_core.logging_context import log_context
@@ -307,6 +312,10 @@ def create_agent_bridge_app(
         enable_operation_group(SKILL_LIBRARY_OPERATIONS)
     else:
         disable_operation_group(SKILL_LIBRARY_OPERATIONS)
+    if plugins_enabled(config.feature_flags):
+        enable_operation_group(PLUGIN_OPERATIONS)
+    else:
+        disable_operation_group(PLUGIN_OPERATIONS)
     # Outermost, so an oversize body is refused before any layer reads it:
     # the refusal breaker reads a token exchange's body to name its caller.
     configure_skill_storage(config, session_factory)

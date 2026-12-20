@@ -8,7 +8,8 @@ workspace. That union is read once per workspace (`all_tenant_ids`, then a
 scoped read in each, as every cross-workspace pass does) and kept here. A
 plug-in written through this process forgets it at once (`forget`); one written
 through another replica is seen here once the union is older than
-`TTL_SECONDS`, when the next question reads it again.
+`TTL_SECONDS`, when the next question reads it again. With plug-ins off
+(the `plugins` feature flag) there are none.
 """
 
 from __future__ import annotations
@@ -39,10 +40,12 @@ class InstalledAppUrls:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         *,
+        enabled: bool,
         ttl_seconds: float,
         clock: Callable[[], float],
     ) -> None:
         self._session_factory = session_factory
+        self._enabled = enabled
         self._ttl = ttl_seconds
         self._clock = clock
         self._store = PluginStore()
@@ -56,6 +59,8 @@ class InstalledAppUrls:
 
     async def urls(self) -> tuple[str, ...]:
         """Every URL an installed plug-in is served at, sorted and once each."""
+        if not self._enabled:
+            return ()
         if self._urls is not None and self._clock() - self._read_at < self._ttl:
             return self._urls
         async with self._lock:
@@ -92,8 +97,8 @@ class InstalledAppUrls:
 
 
 def installed_app_urls(
-    session_factory: async_sessionmaker[AsyncSession],
+    session_factory: async_sessionmaker[AsyncSession], *, enabled: bool
 ) -> InstalledAppUrls:
     return InstalledAppUrls(
-        session_factory, ttl_seconds=TTL_SECONDS, clock=time.monotonic
+        session_factory, enabled=enabled, ttl_seconds=TTL_SECONDS, clock=time.monotonic
     )

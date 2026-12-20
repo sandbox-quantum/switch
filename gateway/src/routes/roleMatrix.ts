@@ -109,7 +109,7 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/connectors", EVERYONE),
   page("/settings/guardrails", EVERYONE),
   page("/settings/message-routing", ADMINS),
-  page("/settings/plugins", EVERYONE),
+  page("/settings/plugins", EVERYONE, "plugins"),
   page("/settings/ai-providers", EVERYONE),
   page("/settings/devices", EVERYONE),
   page("/settings/devices/:deviceId", EVERYONE),
@@ -213,7 +213,7 @@ const WORKSPACE_MENU_ADMIN = [
 /** The menu rows that need a flag beyond the ones every page assumes, by
  * label, and the flag: where it is off, the menu leaves the row out. */
 export const MENU_FLAGS: Record<MatrixSettingsArea, Readonly<Record<string, string>>> = {
-  workspace: {},
+  workspace: { "Plug-ins": "plugins" },
   organization: {},
 };
 

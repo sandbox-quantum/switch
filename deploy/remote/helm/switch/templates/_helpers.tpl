@@ -438,6 +438,9 @@ entry's manifest with secretEnv set where it has items. A JSON list, empty
 when none.
 */}}
 {{- define "switch.declaredPlugins" -}}
+{{- if and .Values.plugins.declared (not (has "plugins" .Values.switchCore.featureFlags.enabled)) -}}
+{{- fail "plugins.declared needs the plugins feature flag: add plugins to switchCore.featureFlags.enabled." -}}
+{{- end -}}
 {{- $out := list -}}
 {{- range $index, $entry := .Values.plugins.declared -}}
 {{- $where := printf "plugins.declared[%d]" $index -}}

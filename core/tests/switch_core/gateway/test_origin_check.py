@@ -174,6 +174,7 @@ def test_a_declared_plugins_screens_may_sign_in_and_make_changes() -> None:
         gateway_admin_email="a@b.c",
         gateway_admin_password="pw",
         gateway_public_url=SERVER,
+        feature_flags_enabled="plugins",
         switch_plugins=[
             {
                 "slug": "playground",

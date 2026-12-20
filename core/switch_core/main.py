@@ -237,7 +237,7 @@ from switch_core.delivery.router import (
 )
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
-from switch_core.feature_flags import CUSTOM_CONNECTORS
+from switch_core.feature_flags import CUSTOM_CONNECTORS, plugins_enabled
 from switch_core.gateway.app import create_gateway_app
 from switch_core.gateway.auth import hash_password
 from switch_core.gateway.cloud_controllers import revoke_machine_controller
@@ -1685,9 +1685,10 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # A workspace made from now on has the declared plug-ins from the start;
     # the ones there are get them below, at boot.
     client_lifecycle.add_tenant_provisioner(plugins.declare_in)
-    agent_bridge_app.include_router(
-        create_plugin_notice_router(room_items), tags=["plugins"]
-    )
+    if plugins_enabled(config.feature_flags):
+        agent_bridge_app.include_router(
+            create_plugin_notice_router(room_items), tags=["plugins"]
+        )
 
     management.install(
         agent_bridge_app=agent_bridge_app,

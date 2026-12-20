@@ -50,7 +50,7 @@ from switch_core.bridges.agent.operations.context import (
     session_key,
     sole_connected_room,
 )
-from switch_core.bridges.agent.operations.registry import operation
+from switch_core.bridges.agent.operations.registry import gated_operation, operation
 from switch_core.bridges.agent.protocol.agent_connections import (
     ConnectionError_,
     evicted_session_warning,
@@ -119,6 +119,10 @@ from switch_core.text_limits import (
 from switch_core.ui_spec import parse_ui_spec
 
 logger = logging.getLogger(__name__)
+
+# The agent tools for plug-ins and the items they keep in rooms, offered only
+# while the `plugins` feature flag is on (`bridges/agent/app.py`).
+PLUGIN_OPERATIONS = "plugins"
 
 
 def claim_room_on_caller_connection(
@@ -568,7 +572,7 @@ async def list_references() -> dict[str, Any]:
     return await protocol.list_room_resources(agent_id, room_id)
 
 
-@operation
+@gated_operation(PLUGIN_OPERATIONS)
 async def list_room_items(room_id: str | None = None) -> dict[str, Any]:
     """List the items in a room: content kept by plugins, outside services
     that each own a type of item (a design, a dataset, ...). Switch holds only
@@ -599,7 +603,7 @@ async def list_room_items(room_id: str | None = None) -> dict[str, Any]:
     return await protocol.list_room_items(agent_id, resolved)
 
 
-@operation
+@gated_operation(PLUGIN_OPERATIONS)
 async def add_room_item(
     plugin: str, type: str, title: str, room_id: str | None = None
 ) -> dict[str, Any]:
@@ -625,7 +629,7 @@ async def add_room_item(
     return await protocol.add_room_item(agent_id, resolved, plugin, type, title)
 
 
-@operation
+@gated_operation(PLUGIN_OPERATIONS)
 async def get_item_pass(item_id: str, access: str) -> dict[str, Any]:
     """Get a pass to one of a room's items, to hand to the plugin that keeps
     it. You must be in the item's room; any participant of the room may have
@@ -2422,7 +2426,7 @@ def _plugins() -> Plugins:
     return plugins
 
 
-@operation
+@gated_operation(PLUGIN_OPERATIONS)
 async def list_plugins() -> list[dict[str, Any]]:
     """List the plug-ins installed in this workspace: what each brings and the
     actions it offers.
@@ -2475,7 +2479,7 @@ async def list_plugins() -> list[dict[str, Any]]:
     ]
 
 
-@operation
+@gated_operation(PLUGIN_OPERATIONS)
 async def run_plugin_action(
     plugin: str, action: str, params: dict[str, Any]
 ) -> dict[str, Any]:

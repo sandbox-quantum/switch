@@ -728,6 +728,9 @@ be empty or point somewhere else entirely.
 
 ## Room items
 
+Only on a server with plug-ins turned on: elsewhere rooms have no items and
+the tools below, and those under "Rooms of a plug-in", are not offered.
+
 Some content a room works on is too large, or too much someone else's, for
 Switch to keep: a design, a dataset, a model. A **plug-in** with a store keeps
 it: an outside service that owns one type of item (or a few). Switch keeps

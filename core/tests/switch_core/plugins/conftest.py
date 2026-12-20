@@ -200,7 +200,7 @@ async def world(
         session_factory=session_factory,
         keyring=TEST_KEYRING,
         declared=[playground()],
-        urls=installed_app_urls(session_factory),
+        urls=installed_app_urls(session_factory, enabled=True),
     )
     await plugins.declare_in(TENANT)
 

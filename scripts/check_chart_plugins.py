@@ -7,7 +7,8 @@ items the existing Secret holding its shared secret. switch-core's serving
 container gets every manifest in `SWITCH_PLUGINS` (no slug twice),
 `secretEnv` set to `SWITCH_PLUGIN_SECRET_<SLUG>` for one
 with items, and that env var from the Secret named; the migrating containers
-get neither. A plug-in with items and no Secret, one with a Secret and no
+get neither. Without the `plugins` feature flag the render fails. A plug-in
+with items and no Secret, one with a Secret and no
 items, one setting `secretEnv` itself, and a bad slug fail the render.
 `plugins.ingressFrom` is admitted to switch-core's API port.
 
@@ -50,6 +51,7 @@ def values(declared: list[dict[str, Any]]) -> dict[str, Any]:
             "ingressFrom": [{"podSelector": {"matchLabels": {"app": "x"}}}]
         },
         "plugins": {"declared": declared, "ingressFrom": [PEER]},
+        "switchCore": {"featureFlags": {"enabled": ["plugins"]}},
     }
 
 
@@ -136,6 +138,15 @@ def check_bad_entries_are_refused() -> None:
     refused([{"manifest": NOTES}, {"manifest": NOTES}], "declared twice")
 
 
+def check_they_need_the_flag() -> None:
+    off = values([{"manifest": NOTES}])
+    off["switchCore"] = {"featureFlags": {"enabled": []}}
+    result = render(off)
+    assert (
+        result.returncode != 0 and "needs the plugins feature flag" in result.stderr
+    ), result.stderr
+
+
 def check_their_pods_reach_the_api() -> None:
     docs = documents(values([{"manifest": NOTES}]))
     for document in docs:
@@ -159,6 +170,7 @@ def main() -> int:
     checks = [
         check_the_plugins_are_declared,
         check_bad_entries_are_refused,
+        check_they_need_the_flag,
         check_their_pods_reach_the_api,
         check_none_declares_nothing,
     ]

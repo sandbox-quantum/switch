@@ -146,7 +146,9 @@
     {
       "route": "DELETE /gateway/chats/{room_id}/items/{item_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "DELETE /gateway/chats/{room_id}/members/{member_user_id}",
@@ -279,7 +281,9 @@
     {
       "route": "DELETE /gateway/plugins/{slug}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "DELETE /gateway/provider-connections/github",
@@ -596,7 +600,9 @@
     {
       "route": "GET /gateway/chats/{room_id}/items",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "GET /gateway/chats/{room_id}/media",
@@ -954,17 +960,23 @@
     {
       "route": "GET /gateway/plugins",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "GET /gateway/plugins/{slug}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "GET /gateway/plugins/{slug}/manifest",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "GET /gateway/provider-connections/catalog",
@@ -1613,12 +1625,16 @@
     {
       "route": "POST /gateway/chats/{room_id}/items",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "POST /gateway/chats/{room_id}/items/{item_id}/pass",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "POST /gateway/chats/{room_id}/members",
@@ -2029,17 +2045,23 @@
     {
       "route": "POST /gateway/plugins",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "POST /gateway/plugins/{slug}/actions/{name}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "POST /gateway/plugins/{slug}/secret",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "POST /gateway/provider-connections/github/flows",
@@ -2511,7 +2533,9 @@
     {
       "route": "PUT /gateway/plugins/{slug}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "PUT /gateway/room-groups/{group_id}/rooms",

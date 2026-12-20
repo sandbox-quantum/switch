@@ -40,6 +40,7 @@ def _config(urls: list[str]) -> SwitchConfig:
         secret_keys="test:" + "x" * 40,
         gateway_admin_email="a@b.c",
         gateway_admin_password="pw",
+        feature_flags_enabled="plugins",
         switch_plugins=[_manifest(urls)],
     )
 

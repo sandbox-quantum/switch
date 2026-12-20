@@ -123,6 +123,8 @@ networkPolicy:
 # SWITCH_PLUGINS) whose services run outside this chart, such as another
 # release in the namespace (docs/design/plugins-v1.md). Nobody installs them
 # from the dashboard, and nobody can change or remove them there.
+# Needs the `plugins` feature flag (switchCore.featureFlags.enabled); the
+# render fails with plugins.declared set and the flag off.
 plugins:
   # Each entry: `manifest`, the plug-in's whole manifest (slug, name,
   # description, items {baseUrl, types}, screens {urls}, rooms {kinds,
@@ -763,7 +765,9 @@ switchCore:
   # Grok Build, which Cursor became), skills (the skills Library and attaching
   # skills to agents), custom_connectors (people add their own remote MCP
   # servers as connectors), agent_secrets (people give their agents secrets
-  # sealed in Switch Console) and hosted_awake_budgets (hosted agents v2).
+  # sealed in Switch Console), plugins (what a workspace installs on top of
+  # Switch: Settings → Plug-ins, their agent tools, and plugins.declared) and
+  # hosted_awake_budgets (hosted agents v2).
   # agent_chats, group_chats, agent_management, service_connections,
   # follow_the_conversation, decision_routing, switch_buddy,
   # buddy_slack_handoff, organization_connector_apps and gateway_chats are

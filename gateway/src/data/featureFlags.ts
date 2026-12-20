@@ -21,6 +21,8 @@ export const CUSTOM_CONNECTORS = "custom_connectors";
 export const SKILLS = "skills";
 /** People give their own agents secrets, sealed to the machine that runs each. */
 export const AGENT_SECRETS = "agent_secrets";
+/** Plug-ins a workspace installs on top of Switch (Settings → Plug-ins). */
+export const PLUGINS = "plugins";
 
 const KNOWN = [
   AGENT_MANAGEMENT,
@@ -30,6 +32,7 @@ const KNOWN = [
   CUSTOM_CONNECTORS,
   SKILLS,
   AGENT_SECRETS,
+  PLUGINS,
 ] as const;
 
 export type FeatureFlagKey = (typeof KNOWN)[number];
