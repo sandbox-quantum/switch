@@ -112,6 +112,15 @@ def hold_for_stuck(machine: CloudMachine, now: datetime) -> bool:
     return True
 
 
+def _running_sessions(machine: CloudMachine) -> bool:
+    """Whether any of the box's controllers last said a session runs."""
+    controllers = (machine.heartbeat or {}).get("controllers") or {}
+    return isinstance(controllers, dict) and any(
+        isinstance(c, dict) and (c.get("sessions_running") or 0) > 0
+        for c in controllers.values()
+    )
+
+
 def no_room(machine: CloudMachine) -> bool:
     """The cluster had no room for the box's start, now or at its last start."""
     if machine.error_code == NO_ROOM:
@@ -155,8 +164,10 @@ async def apply_rollback_report(
         if machine.stuck_at is None:
             machine.stuck_at = now
             record_box_rollback(session, "stuck")
-        if machine.desired_state == "running" and machine.state != "ready":
-            # Awake and never ready on the target: asleep, so it can be moved.
+        if machine.desired_state == "running" and not _running_sessions(machine):
+            # Awake and never ready on the target (a crash loop may still read as
+            # up between restarts): asleep, so it can be moved. Never while one
+            # of its controllers says a session runs.
             store.stop(machine, "idle", now)
     for ns in sorted(report.rolled_back):
         found = machines.get(ns)

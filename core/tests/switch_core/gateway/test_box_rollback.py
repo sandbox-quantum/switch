@@ -308,3 +308,32 @@ async def test_no_audit_row_names_a_person(provisioner_app) -> None:  # noqa: F8
     async with app.factory() as session:
         rows = list(await session.scalars(select(ServerAuditEvent)))
     assert all(app.machine_id not in str(r.details) for r in rows)
+
+
+async def test_a_stuck_box_core_thinks_is_up_is_still_put_to_sleep_unless_a_session_runs(
+    provisioner_app,  # noqa: F811
+) -> None:
+    """Found on a local cluster: a crash loop reads as up between restarts, and
+    it waited for Core's own give-up to sleep before it could be moved back."""
+    app = provisioner_app
+    await _set(
+        app,
+        backend="box",
+        state="ready",
+        desired_state="running",
+        heartbeat={"box": {"image": TARGET}},
+    )
+    await _say(app, stuck=[_ns(app.machine_id)])
+    assert (await _get(app)).desired_state == "stopped"
+    await _set(
+        app,
+        desired_state="running",
+        stop_reason=None,
+        stuck_at=None,
+        heartbeat={
+            "box": {"image": TARGET},
+            "controllers": {"w": {"sessions_running": 1}},
+        },
+    )
+    await _say(app, stuck=[_ns(app.machine_id)])
+    assert (await _get(app)).desired_state == "running"
