@@ -58,8 +58,11 @@ from switch_core.gateway.cloud_controllers import FRESH_HEARTBEAT, controller_re
 from switch_core.observability.hosted import record_machine_event
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.box_facts import BOX_KEY
-from switch_core.visibility.box_identity import box_keyed_id_at
-from switch_core.visibility.box_provision import box_namespace_for
+from switch_core.visibility.box_identity import box_keyed_id
+from switch_core.visibility.box_provision import (
+    box_namespace_for,
+    current_box_namespace,
+)
 
 if TYPE_CHECKING:
     from switch_core.config import HostedBoxUpdate
@@ -362,32 +365,37 @@ class StoredPendingUpdates:
             return Pending(None, [], False)
         with no_tenant():
             async with self.session_factory() as session:
-                rows = (
-                    await session.execute(
-                        select(
-                            CloudMachine.id,
-                            CloudMachine.owner_id,
-                            CloudMachine.heartbeat,
-                            CloudMachine.box_generation,
-                        ).where(
+                machines = (
+                    await session.scalars(
+                        select(CloudMachine).where(
                             CloudMachine.backend == "box",
                             CloudMachine.state != "deleted",
                             CloudMachine.desired_state == "running",
                         )
                     )
                 ).all()
+                candidates: list[tuple[str, str]] = []
+                for machine in machines:
+                    running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get(
+                        "image"
+                    )
+                    if not isinstance(running, str) or target.runs(running):
+                        continue
+                    if (
+                        movable is not None
+                        and self.key is not None
+                        and box_namespace_for(box_keyed_id(self.key, machine))
+                        not in movable
+                        # A box from before box-keyed names lives under its
+                        # person-keyed namespace, which is what the operator lists.
+                        and await current_box_namespace(session, self.key, machine)
+                        not in movable
+                    ):
+                        continue  # its turn hasn't come: stopping it moves nothing
+                    candidates.append((machine.id, machine.owner_id))
                 await session.commit()
         behind: list[PendingBox] = []
-        for machine_id, owner_id, heartbeat, generation in rows:
-            running = ((heartbeat or {}).get(BOX_KEY) or {}).get("image")
-            if not isinstance(running, str) or target.runs(running):
-                continue
-            if movable is not None and self.key is not None:
-                namespace = box_namespace_for(
-                    box_keyed_id_at(self.key, machine_id, generation or 0)
-                )
-                if namespace not in movable:
-                    continue  # its turn hasn't come: stopping it moves nothing
+        for machine_id, owner_id in candidates:
             served = await workspaces_on(self.session_factory, machine_id)
             if served:
                 behind.append(PendingBox(machine_id, owner_id, served[0].tenant_id))

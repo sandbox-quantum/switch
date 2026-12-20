@@ -19,7 +19,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.box_update_store import update_record
 from switch_core.db.stores.hosted_pool_store import record_operator
 from switch_core.visibility.box_identity import box_keyed_id_at
-from switch_core.visibility.box_provision import box_namespace_for
+from switch_core.visibility.box_provision import box_namespace_for, namespace_for
 from switch_core.visibility.box_updates import (
     CUT_IN,
     STOP_NOTICE,
@@ -38,7 +38,7 @@ from switch_core.visibility.box_updates import (
     sweep_box_updates,
     turn_activity,
 )
-from switch_core.visibility.keyed_id import KeyedIdKey
+from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
 from tests.switch_core.hosted_machine_helpers import (
     link_controller,
     place_managed_agent,
@@ -757,6 +757,25 @@ async def test_once_the_operator_moves_on_every_box_behind_is_put_to_sleep(
     found = await StoredPendingUpdates(session_factory, None, MOVABLE_KEY).read(T0)
 
     assert {first, second} <= {b.machine_id for b in found.boxes}
+
+
+async def test_a_box_under_its_person_keyed_name_is_put_to_sleep(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A box from before box-keyed names lives under `agents-user-<person>`,
+    and that is the name the operator lists for it."""
+    old = await _box(session_factory)
+    await _report(session_factory, old, OLD_DIGEST)
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, old)
+        assert machine is not None
+        owner_id = machine.owner_id
+    person = namespace_for(MOVABLE_KEY.keyed_id(KeyedIdKind.USER, owner_id))
+    await _operator(session_factory, T0, "b" * 12, movable=[person])
+
+    found = await StoredPendingUpdates(session_factory, None, MOVABLE_KEY).read(T0)
+
+    assert old in {b.machine_id for b in found.boxes}
 
 
 async def test_an_operator_that_doesn_t_say_has_every_box_behind_put_to_sleep(
