@@ -1,13 +1,17 @@
 name: Switch client release
 
-# Publishes the client library (console/packages/switch-client) to npm as
-# @sandboxaq/switch-client. A tag `switch-client-v<version>` starts it; the
-# tag must name the version package.json declares, so a tag can never publish
-# a number the repo does not say.
+# Releases the client library (console/packages/switch-client) as
+# @sandboxaq/switch-client: a tag `switch-client-v<version>` builds the package
+# and attaches it, packed as a .tgz, to a GitHub release for that tag. The tag
+# must name the version package.json declares, so a tag can never release a
+# number the repo does not say. Only the repository's own token is needed.
 #
-# Publishing needs an npm token for the @sandboxaq scope in the repository
-# secret NPM_TOKEN. The package is published with provenance, so npm shows
-# which workflow run built it.
+# An outside project installs it by the release file's address; see the
+# package's README.
+#
+# Publishing to npm as well is one step away: set the repository variable
+# PUBLISH_TO_NPM to "true" and add an npm token for the @sandboxaq scope as the
+# secret NPM_TOKEN.
 
 on:
   push:
@@ -15,7 +19,7 @@ on:
       - 'switch-client-v*'
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 defaults:
@@ -23,8 +27,8 @@ defaults:
     working-directory: console
 
 jobs:
-  publish:
-    name: Build and publish
+  release:
+    name: Build and release
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -44,15 +48,17 @@ jobs:
           registry-url: https://registry.npmjs.org
 
       - name: Check the tag names package.json's version
+        id: version
         working-directory: console/packages/switch-client
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          declared="switch-client-v$(node -p "require('./package.json').version")"
-          if [ "$TAG" != "$declared" ]; then
-            echo "::error::Tag $TAG does not match package.json, which declares $declared."
+          version="$(node -p "require('./package.json').version")"
+          if [ "$TAG" != "switch-client-v$version" ]; then
+            echo "::error::Tag $TAG does not match package.json, which declares switch-client-v$version."
             exit 1
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter @switch-console/switch-client...
@@ -65,7 +71,27 @@ jobs:
         working-directory: console/packages/switch-client
         run: pnpm build
 
-      - name: Publish
+      - name: Pack it
+        id: pack
+        working-directory: console/packages/switch-client/dist/package
+        run: |
+          file="$(npm pack --silent)"
+          echo "file=console/packages/switch-client/dist/package/$file" >> "$GITHUB_OUTPUT"
+
+      - name: Create the GitHub release with the package attached
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+          FILE: ${{ steps.pack.outputs.file }}
+        run: |
+          gh release create "$TAG" "$FILE" \
+            --title "@sandboxaq/switch-client $VERSION" \
+            --notes "The Switch client library, $VERSION. Install it with: npm install https://github.com/${{ github.repository }}/releases/download/$TAG/$(basename "$FILE")"
+
+      - name: Publish to npm
+        if: vars.PUBLISH_TO_NPM == 'true'
         working-directory: console/packages/switch-client/dist/package
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

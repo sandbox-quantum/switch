@@ -14,10 +14,18 @@ typed in `src/contracts/` but not yet checked.
 
 ## Installing
 
-Outside this repo, install the published package, `@sandboxaq/switch-client`,
-and import by the same paths
+Outside this repo, install `@sandboxaq/switch-client` from the file attached
+to its GitHub release, by the file's address:
+
+```sh
+npm install https://github.com/sandbox-quantum/switch/releases/download/switch-client-v0.1.0/sandboxaq-switch-client-0.1.0.tgz
+```
+
+(with pnpm or yarn, `pnpm add` / `yarn add` the same address). Then import by
+the same paths the repo uses, under the package's name
 (`@sandboxaq/switch-client/client/rooms-client`). It ships ES modules with
-their types; `zod` and `mobx` come as its dependencies.
+their types; `zod` and `mobx` come as its dependencies. The repository is
+public, so installing needs no login.
 
 Inside the repo, the dashboard, Switch Console and the playground use the
 sources directly, as `@switch-console/switch-client/...`, and nothing needs
@@ -25,8 +33,8 @@ building.
 
 Releasing it: `pnpm build` writes the package to `dist/package` with its
 public name and the version in `package.json`, and a tag
-`switch-client-v<version>` publishes it
-(`.github/workflows/switch-client-release.yml`).
+`switch-client-v<version>` attaches it, packed, to a GitHub release for that
+tag (`.github/workflows/switch-client-release.yml`).
 
 ## Calling the gateway
 
