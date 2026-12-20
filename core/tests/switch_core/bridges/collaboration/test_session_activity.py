@@ -43,7 +43,6 @@ from switch_core.sessions.contract import (
 )
 
 from .session_fixtures import TURN, _item, _items, _turn, open_request
-from .test_slack_status_line import _listed
 
 # What a whole streamed message may weigh, measured against a real workspace
 # and documented by Slack nowhere. A hundred cards — the two fifty-card pages a
@@ -795,13 +794,14 @@ async def test_the_worst_ordinary_post_is_one_slack_would_accept() -> None:
     assert len(json.dumps(drawn.blocks).encode()) < POST_ACCEPTED_BYTES
 
 
-async def test_running_steps_are_named_by_description_over_the_command_behind() -> None:
+async def test_running_steps_are_named_by_description_and_not_the_command_behind() -> (
+    None
+):
     drawn = render_activity_plan(_worst_turn()[:2], _turn("running"))
 
     assert drawn.blocks[0]["title"].startswith("字")
-    for card in drawn.blocks[0]["tasks"]:
-        assert card["title"].startswith("字")
-        assert _listed(card)[0].startswith("漢")
+    assert all(card["title"].startswith("字") for card in drawn.blocks[0]["tasks"])
+    assert "漢" not in json.dumps(drawn.blocks, ensure_ascii=False)
 
 
 async def test_the_header_still_counts_calls_rather_than_everything_drawn() -> None:

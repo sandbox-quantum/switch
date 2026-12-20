@@ -166,8 +166,8 @@ version of their own to them without also giving them a release of their own.
   subagent. A step still running spins; a finished one says how it ended
   (`OK`, `Failed`, `Stopped`) and, from 5 seconds, how long it took. A step is
   named by the agent's description where it gave one and otherwise by what it
-  called (the command, file or query), which a described step shows when
-  opened. Token counts, the "N running" and "N completed" cards, the "Waiting"
+  called (the command, file or query); a step is one line and opens to
+  nothing. Token counts, the "N running" and "N completed" cards, the "Waiting"
   wording and the hiding of quick Switch calls are gone, and the status is
   redrawn on each change of a step, not at most every ten seconds. A channel
   now sees the agent's commands and remarks in the status, as it did before.
