@@ -405,10 +405,15 @@ class HubEventStream implements AgentEventStream {
       };
       socket.addEventListener('message', (message) => {
         if (refusal || refused) return;
-        let parsed: HubServerMessage;
+        let parsed: HubServerMessage | null;
         try {
-          parsed = JSON.parse(String(message.data)) as HubServerMessage;
+          parsed = JSON.parse(String(message.data)) as HubServerMessage | null;
         } catch {
+          if (!proven) return refuse('with a first message that is not JSON', false);
+          this.deps.log.error('Dropped a message from the agent controller hub that is not JSON');
+          return;
+        }
+        if (!parsed || typeof parsed !== 'object') {
           if (!proven) return refuse('with a first message that is not JSON', false);
           this.deps.log.error('Dropped a message from the agent controller hub that is not JSON');
           return;

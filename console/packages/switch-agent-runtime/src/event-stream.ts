@@ -964,10 +964,14 @@ export class SwitchEventStream {
       onOpen();
     });
     socket.addEventListener('message', (message: MessageEvent) => {
-      let parsed: { event?: unknown; data?: unknown; id?: unknown };
+      let parsed: { event?: unknown; data?: unknown; id?: unknown } | null;
       try {
         parsed = JSON.parse(String(message.data)) as typeof parsed;
       } catch {
+        heard();
+        return;
+      }
+      if (!parsed || typeof parsed !== 'object') {
         heard();
         return;
       }
