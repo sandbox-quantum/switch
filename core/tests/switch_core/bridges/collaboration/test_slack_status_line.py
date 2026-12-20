@@ -151,6 +151,26 @@ def test_a_call_the_agent_did_not_describe_is_named_by_what_it_called() -> None:
     assert _header([_open("c1", tool="Bash", title="npm test")], _turn()) == "npm test"
 
 
+def test_a_host_that_reports_only_a_title_shows_the_full_command() -> None:
+    """A host from before descriptions and tool names sends a call's command
+    as its title and nothing else."""
+    command = "cd repo && uv run pytest core/tests -q"
+    running = [_open("c1", title=command)]
+    assert _header(running, _turn()) == command
+    assert _cards(running, _turn()) == [(command, "in_progress")]
+    done = [_call("c1", title=command)]
+    assert _card(done, _turn(), "c1", seconds={"c1": 74})["title"] == (
+        f"{command} · OK · 1m14s"
+    )
+
+
+def test_such_a_host_naming_a_switch_tool_by_its_bare_name_is_put_in_words() -> None:
+    items = [_call("d1", title="mcp__switch__post_message")]
+    assert _card(items, _turn(), "d1")["title"] == "Posted to the room · OK"
+    other = [_open("c1", title="mcp__atlassian__getJiraIssue")]
+    assert _header(other, _turn()) == "Atlassian: get jira issue"
+
+
 def test_a_call_with_neither_is_named_by_its_tool() -> None:
     assert _header([_open("c1", tool="Grep", title="")], _turn()) == "Searching files"
     assert _header([_open("c1", title="")], _turn()) == "Running a tool call"

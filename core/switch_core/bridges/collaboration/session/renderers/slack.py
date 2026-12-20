@@ -1601,13 +1601,24 @@ def _tool_kind(item: Item, *, done: bool) -> str:
 def _named(item: Item) -> str:
     """A call as its card names it: in the agent's own words where it gave
     them, else by what it called (the command, file or query its host titled
-    it with), and only then by its kind. A subagent says it is one."""
+    it with), and only then by its kind. A subagent says it is one.
+
+    A host that reports neither a description nor the tool titles a call it
+    has no words for with the tool's bare name (`mcp__switch__post_message`),
+    which is read as the tool it names.
+    """
     described = " ".join((item.description or "").split())
     title = " ".join(plain_text(item.title).split()) if item.title else ""
     name = described or title
     if is_subagent(item):
         return f"Sub-agent: {name or 'untitled'}"
-    return name or _tool_kind(item, done=item.status != "in-progress")
+    done = item.status != "in-progress"
+    if not described and not item.tool and _BARE_MCP_TOOL.fullmatch(title):
+        return _tool_kind(item.model_copy(update={"tool": title}), done=done)
+    return name or _tool_kind(item, done=done)
+
+
+_BARE_MCP_TOOL = re.compile(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+")
 
 
 def _outcome(item: Item, *, ended: bool) -> str | None:
