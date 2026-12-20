@@ -107,7 +107,7 @@ it('closes the suggestions when focus moves away programmatically (not via click
     other.focus();
   });
   expect(document.activeElement).toBe(other);
-  expect(document.querySelector('[role="listbox"]')).toBeNull();
+  await expect.poll(() => document.querySelector('[role="listbox"]')).toBeNull();
 });
 
 it('restores focus to the input when removing a picked chip', async () => {
