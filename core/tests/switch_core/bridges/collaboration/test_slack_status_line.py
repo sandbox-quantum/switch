@@ -280,18 +280,21 @@ def test_a_call_left_open_when_the_turn_stopped_is_unfinished() -> None:
     assert (card["title"], card["status"]) == ("Run the tests · Unfinished", "complete")
 
 
-def test_a_described_call_opens_to_what_it_called_and_what_came_of_it() -> None:
+def test_a_step_is_one_line_that_opens_to_nothing() -> None:
     items = [
-        _call("d1", tool="Bash", title="npm test", text="3 passed", description="Test")
+        _call("d1", tool="Bash", title="npm test", text="3 passed", description="Test"),
+        _call("d2", title="mcp__switch__post_message"),
+        _open("c1", tool="Bash", title="make", text="building"),
+        _subagent("a1", "Review the diff"),
     ]
-    assert _listed(_card(items, _turn(), "d1")) == ["npm test", "3 passed"]
-
-
-def test_an_undescribed_call_does_not_repeat_its_name_when_opened() -> None:
-    items = [_call("d1", tool="Bash", title="npm test", text="3 passed")]
-    card = _card(items, _turn(), "d1")
-    assert card["title"] == "npm test · OK"
-    assert _listed(card) == ["3 passed"]
+    cards = [card for card in _plan(items, _turn())["tasks"]]
+    assert [card["title"] for card in cards] == [
+        "Test · OK",
+        "Posted to the room · OK",
+        "make",
+        "Sub-agent: Review the diff",
+    ]
+    assert not any("details" in card for card in cards)
 
 
 def test_between_two_calls_a_last_card_keeps_the_status_spinning() -> None:
