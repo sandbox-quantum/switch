@@ -94,6 +94,17 @@ describe('the host controller records', () => {
     expect(await records.get('build-box', 'server-1')).toEqual(carried);
   });
 
+  it('lists a failed set-up of this Console’s own controller only as pending, until it is deleted', async () => {
+    const records = new HostControllerFile({ carried: carriedPath, standard: standardPath });
+    const failed = { ...carried, cleanup: { reason: 'still online', revoked: false, at: '' } };
+    await records.set(failed);
+    expect(await records.all()).toEqual([]);
+    expect(await records.get('build-box', 'server-1')).toBeNull();
+    expect(await records.pending('build-box')).toEqual([failed]);
+    await records.delete('build-box', 'server-1', 'console');
+    expect(await records.pending()).toEqual([]);
+  });
+
   it('reads a reason a newer Console recorded, keeping it as written, rather than refusing the file', async () => {
     const { kind: _kind, ...stored } = carried;
     writeFileSync(

@@ -9,6 +9,14 @@ import type {
   StandardHostRecord,
 } from './host-controller-service';
 
+const cleanupSchema = z.object({
+  reason: z.string(),
+  revoked: z.boolean(),
+  hostCleaned: z.boolean().optional(),
+  hostGone: z.boolean().optional(),
+  at: z.string(),
+});
+
 const consoleRecordSchema = z.object({
   sshHost: z.string().min(1),
   serverId: z.string().min(1),
@@ -29,6 +37,7 @@ const consoleRecordSchema = z.object({
   reason: z.string().optional(),
   reasonDetail: z.string().optional(),
   tookBackAt: z.string().optional(),
+  cleanup: cleanupSchema.optional(),
 });
 
 const standardRecordSchema = z.object({
@@ -44,15 +53,7 @@ const standardRecordSchema = z.object({
   installedVersion: z.string().min(1),
   enrolledAt: z.string(),
   tookBackAt: z.string().optional(),
-  cleanup: z
-    .object({
-      reason: z.string(),
-      revoked: z.boolean(),
-      hostCleaned: z.boolean().optional(),
-      hostGone: z.boolean().optional(),
-      at: z.string(),
-    })
-    .optional(),
+  cleanup: cleanupSchema.optional(),
 });
 
 async function writeAtomic(path: string, body: string): Promise<void> {
@@ -140,6 +141,11 @@ class RecordFile<T extends Keyed> {
  * install) is the standard one's, unless the standard record is a failed
  * install still being cleaned up (`cleanup`): that one is listed only by
  * `pending`, and the other is the host's controller.
+ *
+ * A carried record with `cleanup` is a failed set-up whose device is still
+ * to be revoked, listed only by `pending` too. An older Console drops the
+ * field and shows it as the host's controller, not running, until this one
+ * finishes the clean-up and removes it.
  */
 export class HostControllerFile implements HostControllerRecords {
   private readonly carried: RecordFile<z.infer<typeof consoleRecordSchema>>;
@@ -157,22 +163,34 @@ export class HostControllerFile implements HostControllerRecords {
       .map((record) => ({ ...record, kind: 'standard' }));
   }
 
-  async pending(sshHost?: string): Promise<StandardHostRecord[]> {
-    return (await this.standard.all())
-      .filter((record) => record.cleanup && (sshHost === undefined || record.sshHost === sshHost))
-      .map((record) => ({ ...record, kind: 'standard' }));
+  /** This Console's own controllers, without the failed ones still being cleaned up. */
+  private async liveCarried(): Promise<ConsoleHostRecord[]> {
+    return (await this.carried.all())
+      .filter((record) => !record.cleanup)
+      .map((record) => ({ ...record, kind: 'console' }));
+  }
+
+  async pending(sshHost?: string): Promise<HostControllerRecord[]> {
+    const wanted = (record: { sshHost: string; cleanup?: unknown }) =>
+      record.cleanup !== undefined && (sshHost === undefined || record.sshHost === sshHost);
+    return [
+      ...(await this.standard.all())
+        .filter(wanted)
+        .map((record): StandardHostRecord => ({ ...record, kind: 'standard' })),
+      ...(await this.carried.all())
+        .filter(wanted)
+        .map((record): ConsoleHostRecord => ({ ...record, kind: 'console' })),
+    ];
   }
 
   async all(): Promise<HostControllerRecord[]> {
     const standard = await this.live();
-    const carried: ConsoleHostRecord[] = (await this.carried.all())
-      .filter(
-        (record) =>
-          !standard.some(
-            (other) => other.sshHost === record.sshHost && other.serverId === record.serverId
-          )
-      )
-      .map((record) => ({ ...record, kind: 'console' }));
+    const carried = (await this.liveCarried()).filter(
+      (record) =>
+        !standard.some(
+          (other) => other.sshHost === record.sshHost && other.serverId === record.serverId
+        )
+    );
     return [...standard, ...carried];
   }
 
@@ -186,10 +204,11 @@ export class HostControllerFile implements HostControllerRecords {
       (record) => record.sshHost === sshHost && record.serverId === serverId
     );
     if (!standard) return null;
-    const carried = (await this.carried.all()).find(
-      (record) => record.sshHost === sshHost && record.serverId === serverId
+    return (
+      (await this.liveCarried()).find(
+        (record) => record.sshHost === sshHost && record.serverId === serverId
+      ) ?? null
     );
-    return carried ? { ...carried, kind: 'console' } : null;
   }
 
   async get(sshHost: string, serverId: string): Promise<HostControllerRecord | null> {

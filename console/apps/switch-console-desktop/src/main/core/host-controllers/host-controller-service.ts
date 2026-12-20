@@ -74,6 +74,8 @@ export type ConsoleHostRecord = {
   reasonDetail?: string;
   /** When Console took back this controller, found already on the host at setup, rather than enrolling one. */
   tookBackAt?: string;
+  /** A failed set-up still being cleaned up (`HostControllerCleanup`). */
+  cleanup?: HostControllerCleanup;
 };
 
 /**
@@ -100,20 +102,22 @@ export type StandardHostRecord = {
   enrolledAt: string;
   /** When Console took back this controller, found already on the host at setup, rather than enrolling one. */
   tookBackAt?: string;
-  /**
-   * Set when the install failed after enrolling and the clean-up didn't
-   * finish: the controller may still be enrolled in Switch (`revoked` false)
-   * or on the host. Such a record is not the host's controller (`get` and
-   * `all` leave it out) and is kept only to finish the clean-up from.
-   */
-  cleanup?: {
-    reason: string;
-    revoked: boolean;
-    hostCleaned?: boolean;
-    /** The host was removed from Console: only the revoke is retried, and then the record goes. */
-    hostGone?: boolean;
-    at: string;
-  };
+  cleanup?: HostControllerCleanup;
+};
+
+/**
+ * Set on a record when the install failed after enrolling and the clean-up
+ * didn't finish: the controller may still be enrolled in Switch (`revoked`
+ * false) or on the host. Such a record is not the host's controller (`get`
+ * and `all` leave it out) and is kept only to finish the clean-up from.
+ */
+export type HostControllerCleanup = {
+  reason: string;
+  revoked: boolean;
+  hostCleaned?: boolean;
+  /** The host was removed from Console: only the revoke is retried, and then the record goes. */
+  hostGone?: boolean;
+  at: string;
 };
 
 /** The release a server names for the standard install. */
@@ -135,8 +139,8 @@ export interface HostControllerRecords {
   delete(sshHost: string, serverId: string, kind: HostControllerRecord['kind']): Promise<void>;
   /** This Console's own controller on a host whose standard install `get` answers instead. */
   leftover(sshHost: string, serverId: string): Promise<ConsoleHostRecord | null>;
-  /** Standard installs that failed and still need cleaning up (`cleanup` set), on one host or all. */
-  pending(sshHost?: string): Promise<StandardHostRecord[]>;
+  /** Installs that failed and still need cleaning up (`cleanup` set), on one host or all. */
+  pending(sshHost?: string): Promise<HostControllerRecord[]>;
 }
 
 /** A connection to the host: `node -e` there, and a file copied there. */
@@ -624,7 +628,7 @@ export class HostControllerService {
         reason,
       });
     } catch (error) {
-      if (enrolled) await this.abandon(shell, enrolled);
+      if (enrolled) await this.abandon(shell, enrolled, message(error));
       throw error;
     }
   }
@@ -1229,18 +1233,24 @@ export class HostControllerService {
    * done, a second controller there could run the same agents.
    */
   private async refuseBesidePending(sshHost: string, serverId: string): Promise<void> {
-    const pending = (await this.deps.records.pending(sshHost)).find(
-      (record) => record.serverId === serverId
-    );
-    if (pending?.cleanup && !pending.cleanup.revoked && !pending.cleanup.hostCleaned)
-      throw new Error(
-        `A failed install on ${sshHost} could not be removed from Switch or from the host, so it may still run there: ${pending.cleanup.reason} Console tries again by itself; turn the host on again once it is cleaned up.`
-      );
+    for (const pending of await this.deps.records.pending(sshHost)) {
+      if (pending.serverId !== serverId || !pending.cleanup) continue;
+      if (!pending.cleanup.revoked && !pending.cleanup.hostCleaned)
+        throw new Error(
+          `A failed install on ${sshHost} could not be removed from Switch or from the host, so it may still run there: ${pending.cleanup.reason} Console tries again by itself; turn the host on again once it is cleaned up.`
+        );
+      // This Console's own: a new one would take its record's place before
+      // its device is revoked.
+      if (pending.kind === 'console')
+        throw new Error(
+          `A failed set-up on ${sshHost} isn’t removed from Switch yet: ${pending.cleanup.reason} Console tries again by itself; turn the host on again once it is cleaned up.`
+        );
+    }
   }
 
   /**
-   * At Console start: finishes the clean-up of every standard install that
-   * failed and couldn't be cleaned up then. One that still can't be is kept
+   * At Console start: finishes the clean-up of every install that failed
+   * and couldn't be cleaned up then. One that still can't be is kept
    * for the next try.
    */
   async retryCleanups(): Promise<void> {
@@ -1343,8 +1353,9 @@ export class HostControllerService {
   }
 
   /**
-   * Finishes the clean-up of a failed standard install on the host, if one is
-   * pending: the revoke in Switch, then the unit and folder on the host. True
+   * Finishes the clean-up of a failed install on the host (standard, or this
+   * Console's own), if one is pending: the revoke in Switch, then the unit
+   * and folder on the host. True
    * when nothing is left (the record is gone). With `force`, a host that can't
    * be reached is let go once the revoke is done, as `disable` does.
    */
@@ -1354,20 +1365,34 @@ export class HostControllerService {
     shell: HostShell | null,
     options: { force: boolean }
   ): Promise<boolean> {
-    const record = (await this.deps.records.pending(sshHost)).find(
-      (other) => other.serverId === serverId
-    );
-    if (!record?.cleanup) return true;
+    let done = true;
+    for (const record of await this.deps.records.pending(sshHost))
+      if (record.serverId === serverId && record.cleanup)
+        done = (await this.finishOneCleanup(record, record.cleanup, shell, options)) && done;
+    return done;
+  }
+
+  /** `finishCleanup` for one failed install's record: a standard one, or this Console's own. */
+  private async finishOneCleanup(
+    record: HostControllerRecord,
+    cleanup: HostControllerCleanup,
+    shell: HostShell | null,
+    options: { force: boolean }
+  ): Promise<boolean> {
+    const { sshHost, serverId } = record;
     // The same failed install still, read again before each step that
     // touches the host or the record: never another controller's.
     const same = async () =>
       (await this.deps.records.pending(sshHost)).some(
-        (other) => other.serverId === serverId && other.controllerId === record.controllerId
+        (other) =>
+          other.serverId === serverId &&
+          other.kind === record.kind &&
+          other.controllerId === record.controllerId
       );
-    const hostGone = record.cleanup.hostGone === true;
+    const hostGone = cleanup.hostGone === true;
     const force = options.force || hostGone;
     const problems: string[] = [];
-    let revoked = record.cleanup.revoked;
+    let revoked = cleanup.revoked;
     if (!revoked) {
       try {
         // Not while it is online: its id is what the host printed. The host
@@ -1397,7 +1422,7 @@ export class HostControllerService {
       }
     if (!(await same())) return true;
     if (revoked && (hostClean || force)) {
-      await this.deps.records.delete(sshHost, serverId, 'standard');
+      await this.deps.records.delete(sshHost, serverId, record.kind);
       this.deps.log.info('Cleaned up a failed install on an SSH host', {
         sshHost,
         serverId,
@@ -1562,27 +1587,22 @@ export class HostControllerService {
   }
 
   /** Enrolled but not running: revoke it rather than leave a machine nobody runs. */
-  private async abandon(shell: HostShell, record: HostControllerRecord): Promise<void> {
-    try {
-      // Stopped first: its id is what the host printed, and an online device
-      // is never revoked on that word alone.
-      await this.stopOn(shell, record, { turnOff: true, wipe: false }).catch(() => {});
-      await this.revokeEnrolled(record.workspaceId, record.controllerId, 'not_online');
-    } catch (error) {
-      this.deps.log.error(
-        'Could not revoke a controller enrolled on an SSH host that could not be started; remove it from the Machines page',
-        { sshHost: record.sshHost, controllerId: record.controllerId, error: message(error) }
-      );
-    }
-    try {
-      await this.stopOn(shell, record, { turnOff: true, wipe: true });
-    } catch (error) {
-      this.deps.log.error('Could not clean up a controller that could not be started', {
-        sshHost: record.sshHost,
-        error: message(error),
-      });
-    }
-    await this.deps.records.delete(record.sshHost, record.serverId, record.kind);
+  private async abandon(shell: HostShell, record: HostControllerRecord, failure: string) {
+    // Stopped first: its id is what the host printed, and an online device
+    // is never revoked on that word alone. Still online, or Switch can't be
+    // asked, its record is kept and the revoke retried, as for a failed
+    // standard install.
+    await this.stopOn(shell, record, { turnOff: true, wipe: false }).catch(() => {});
+    await this.deps.records.set({
+      ...record,
+      cleanup: {
+        reason: `The set-up failed: ${failure}`,
+        revoked: false,
+        at: new Date(this.deps.now()).toISOString(),
+      },
+    });
+    if (!(await this.finishCleanup(record.sshHost, record.serverId, shell, { force: false })))
+      await this.scheduleCleanupRetry(record.sshHost, record.serverId, false);
   }
 
   private async exclusive(sshHost: string, serverId: string, task: () => Promise<void>) {
@@ -1724,9 +1744,14 @@ export function ownFolder(
   home: string,
   serverId: string
 ): { folder: string; unit: string } | null {
-  if (!posix.isAbsolute(folder) || posix.normalize(folder) !== folder) return null;
+  // A trailing slash keeps `normalize` happy but would name the base itself:
+  // every workspace's controller for the server.
+  if (!posix.isAbsolute(folder) || posix.normalize(folder) !== folder || folder.endsWith('/'))
+    return null;
+  // Control characters, and format ones (direction marks, zero-width) that
+  // would make the printed command read other than it runs.
   // eslint-disable-next-line no-control-regex
-  if (/[\x00-\x1f]/.test(folder)) return null;
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]|\p{Cf}/u.test(folder)) return null;
   const root = posix.join(home, '.local', 'state', 'switch', 'agent-controller');
   const standard = posix.join(root, `server-${serverId}`);
   const carried = posix.join(root, `console-${serverId}`);
