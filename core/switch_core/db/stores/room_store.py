@@ -1842,7 +1842,7 @@ class RoomStore:
         room itself is the caller's job."""
         tenant_id = require_tenant_id()
         room = await session.get(Room, room_id)
-        if room is None or (getattr(room, "tenant_id", None) or tenant_id) != tenant_id:
+        if room is None or getattr(room, "tenant_id", None) != tenant_id:
             raise ValueError(f"Room not found: {room_id}")
         if group_id is not None and group_id != room.group_id:
             require_group_filing(acting_is_admin)

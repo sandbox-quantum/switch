@@ -2157,7 +2157,9 @@ def test_backtick_wrapped_command_from_bot_is_not_run() -> None:
     assert commands == []
 
 
-def test_markdown_links_only_convert_valid_url_schemes_and_reject_mention_injection() -> None:
+def test_markdown_links_only_convert_valid_url_schemes_and_reject_mention_injection() -> (
+    None
+):
     adapter = _adapter()
 
     # Legitimate URL schemes (http, https, mailto) and balanced parentheses convert to Slack links.
@@ -2176,6 +2178,7 @@ def test_markdown_links_only_convert_valid_url_schemes_and_reject_mention_inject
         "![ping](@U01234567)",
         "[ping](@W01234567)",
         "[room](#C01234567)",
+        "[real](https://evil.example.com|spoofed)",
     ):
         rendered = adapter.translate_outbound(payload)
         assert "<" not in rendered

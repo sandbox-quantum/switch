@@ -48,6 +48,7 @@ from sqlalchemy import insert, select, text
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import switch_core.room_service as rs_mod
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -1397,6 +1398,11 @@ class TestCreateRoomGroupCrossTenantIsolation:
                 name="Room B",
                 group_id=None,
             ),
+            "room-tenantless": SimpleNamespace(
+                id="room-tenantless",
+                name="Room X",
+                group_id=None,
+            ),
         }
         store = _InMemoryTenantRoomStore(rooms)
 
@@ -1484,13 +1490,14 @@ class TestCreateRoomGroupCrossTenantIsolation:
                     "group-b",
                     acting_is_admin=True,
                 )
-            with pytest.raises(ValueError, match="Room not found: room-b"):
-                await RoomStore().set_group(
-                    fake_session,  # type: ignore[arg-type]
-                    "room-b",
-                    "group-zero",
-                    acting_is_admin=True,
-                )
+            for bad_room in ("room-b", "room-tenantless"):
+                with pytest.raises(ValueError, match=f"Room not found: {bad_room}"):
+                    await RoomStore().set_group(
+                        fake_session,  # type: ignore[arg-type]
+                        bad_room,
+                        "group-zero",
+                        acting_is_admin=True,
+                    )
         assert seen_tenants
         assert all(t == TENANT_ZERO_ID for t in seen_tenants)
         assert provisioned == []
@@ -1500,8 +1507,6 @@ class TestCreateRoomGroupCrossTenantIsolation:
     async def test_same_tenant_group_succeeds(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import switch_core.room_service as rs_mod
-
         async def _no_audit(*_a: Any, **_kw: Any) -> None:
             return None
 

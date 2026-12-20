@@ -638,9 +638,9 @@ _SLACK_AUTH_ERROR_CODES = frozenset(
 )
 
 
-# A Markdown link's destination: an http(s) or mailto URL with no space, and
-# parentheses only in balanced pairs, as in an encyclopedia's `Mercury_(planet)`.
-_LINK_DESTINATION = r"(?:https?://|mailto:)(?:[^()\s]|\([^()\s]*\))+"
+# A Markdown link's destination: an http(s) or mailto URL with no space or `|`,
+# and parentheses only in balanced pairs, as in `Mercury_(planet)`.
+_LINK_DESTINATION = r"(?:https?://|mailto:)(?:[^()\s|]|\([^()\s|]*\))+"
 # Slack's error codes for a send that sending again will not change: the
 # channel is gone or closed to the app, the message itself is refused, or the
 # app may not post. https://api.slack.com/methods/chat.postMessage#errors
@@ -5113,12 +5113,10 @@ class SlackAdapter(PlatformAdapter):
         """Escape Slack's own channel-wide syntax; defuse the words as prose.
 
         `<!channel>`, `<!here>`, `<!everyone>` and the legacy `<!group>` page
-        a channel from any text Slack parses, and this runs on the finished
-        mrkdwn because the translation can write one: a Markdown link to
-        `!channel` comes out of it as `<!channel|…>`. Escaping shows the token
-        as written rather than hiding it. The words themselves page nobody on
-        Slack, so they are defused only where that leaves code and links
-        exact."""
+        a channel from any text Slack parses, so this runs on the finished
+        mrkdwn as defense in depth. Escaping shows the token as written rather
+        than hiding it. The words themselves page nobody on Slack, so they are
+        defused only where that leaves code and links exact."""
         return defuse_mass_mention_words_in_prose(
             _SLACK_MASS_MENTION.sub(r"&lt;\1&gt;", text), keep=CODE_AND_URLS
         )
