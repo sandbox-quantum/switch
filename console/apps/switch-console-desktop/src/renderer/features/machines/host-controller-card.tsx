@@ -37,11 +37,13 @@ export function HostControllerCard({
   const showConfirm = useShowModal('confirmActionModal');
   const [removing, setRemoving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const runs = overview.data?.runs;
-  if (!runs) return null;
-  const view = hostControllerView(runs, machine);
-  const leftover = overview.data?.leftover ?? null;
+  const runs = overview.data?.runs ?? null;
   const cleanup = overview.data?.cleanup ?? null;
+  // A failed set-up still being cleaned up shows on its device's page even
+  // when no controller runs on the host.
+  if (!runs && !cleanup) return null;
+  const view = runs ? hostControllerView(runs, machine) : null;
+  const leftover = overview.data?.leftover ?? null;
 
   async function removeLeftover() {
     setRemoving(true);
@@ -66,24 +68,30 @@ export function HostControllerCard({
       title={
         <span className="flex flex-wrap items-center gap-2">
           Agent controller
-          {view.badge && <TonePill tone={view.badge.tone} dot={false} label={view.badge.label} />}
+          {view?.badge && <TonePill tone={view.badge.tone} dot={false} label={view.badge.label} />}
         </span>
       }
     >
       <div className="flex flex-col gap-1 text-sm text-foreground">
-        <p className="font-medium">{view.title}</p>
-        {view.lines.map((line) => (
-          <p key={line} className="[overflow-wrap:anywhere]">
-            {line}
-          </p>
-        ))}
-        <p className="text-xs text-foreground-muted">
-          To change this, remove the host under Settings → Remote hosts, then add it and set it up
-          again.
-        </p>
+        {view && (
+          <>
+            <p className="font-medium">{view.title}</p>
+            {view.lines.map((line) => (
+              <p key={line} className="[overflow-wrap:anywhere]">
+                {line}
+              </p>
+            ))}
+            <p className="text-xs text-foreground-muted">
+              To change this, remove the host under Settings → Remote hosts, then add it and set it
+              up again.
+            </p>
+          </>
+        )}
         {cleanup && (
-          <div className="mt-2 flex flex-col gap-1 rounded-md border border-border p-2 text-xs">
-            <p className="font-medium">A failed install is still being cleaned up</p>
+          <div
+            className={`${view ? 'mt-2 ' : ''}flex flex-col gap-1 rounded-md border border-border p-2 text-xs`}
+          >
+            <p className="font-medium">A failed setup is still being cleaned up</p>
             <p className="[overflow-wrap:anywhere]">{cleanup.reason}</p>
             <p className="text-foreground-muted">
               Console keeps trying by itself, and again when this host is set up or removed, and

@@ -452,8 +452,13 @@ describe('making an SSH host a machine', () => {
     // A new set-up would take its record's place before its device is revoked.
     host.failStart = false;
     await expect(service.enable(HOST, SERVER, WORKSPACE)).rejects.toThrow(
-      /isn’t removed from Switch yet/
+      `A failed setup on ${HOST} is still being cleaned up: its device is online, so Console can’t remove it yet. Console keeps trying; set the host up again once it’s gone.`
     );
+    // Its device is listed with the host, which has no controller of its own now.
+    expect(await service.cleanupsOn(SERVER)).toMatchObject([
+      { kind: 'console', sshHost: HOST, controllerId: 'controller-7' },
+    ]);
+    expect(await service.recordsOn(SERVER)).toEqual([]);
 
     listed.set('controller-7', 'offline');
     const waiting = timers.filter((timer) => !timer.cancelled);

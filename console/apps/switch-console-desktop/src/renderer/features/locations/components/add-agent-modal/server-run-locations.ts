@@ -31,31 +31,39 @@ export type RunLocationOption = {
  * Cloud entry starts, is listed only while it is online.
  */
 export function machineRunLocations(machines: OwnedMachine[]): RunLocationOption[] {
-  return machines
-    .filter((machine) => !machine.cloud || machine.state === 'online')
-    .sort(
-      (a, b) =>
-        Number(b.local?.kind === 'this-computer') - Number(a.local?.kind === 'this-computer')
-    )
-    .map((machine) => {
-      const offline = machine.state !== 'online';
-      const name = machineLabel(machine);
-      return {
-        value: machineRunLocation(machine.id),
-        label: offline ? `${name} (offline)` : name,
-        tag:
-          machine.local?.kind === 'this-computer'
-            ? 'this Console'
-            : machine.local?.kind === 'ssh-host'
-              ? 'ssh'
+  return (
+    machines
+      .filter((machine) => !machine.cloud || machine.state === 'online')
+      // A failed set-up's device, still being cleaned up: nothing runs there.
+      .filter((machine) => !(machine.local?.kind === 'ssh-host' && machine.local.cleanup))
+      .sort(
+        (a, b) =>
+          Number(b.local?.kind === 'this-computer') - Number(a.local?.kind === 'this-computer')
+      )
+      .map((machine) => {
+        const offline = machine.state !== 'online';
+        const name = machineLabel(machine);
+        return {
+          value: machineRunLocation(machine.id),
+          label: offline ? `${name} (offline)` : name,
+          tag:
+            machine.local?.kind === 'this-computer'
+              ? 'this Console'
+              : machine.local?.kind === 'ssh-host'
+                ? 'ssh'
+                : machine.cloud
+                  ? 'cloud'
+                  : machine.kind,
+          icon:
+            machine.local?.kind === 'this-computer'
+              ? 'monitor'
               : machine.cloud
                 ? 'cloud'
-                : machine.kind,
-        icon:
-          machine.local?.kind === 'this-computer' ? 'monitor' : machine.cloud ? 'cloud' : 'server',
-        disabled: offline,
-      };
-    });
+                : 'server',
+          disabled: offline,
+        };
+      })
+  );
 }
 
 /**
@@ -74,7 +82,10 @@ export function thisComputerIsMachine(machines: OwnedMachine[]): boolean {
 /** Whether an SSH host is one of the server's machines. */
 export function sshHostIsMachine(machines: OwnedMachine[], sshHost: string): boolean {
   return machines.some(
-    (machine) => machine.local?.kind === 'ssh-host' && machine.local.sshHost === sshHost
+    (machine) =>
+      machine.local?.kind === 'ssh-host' &&
+      machine.local.sshHost === sshHost &&
+      !machine.local.cleanup
   );
 }
 
@@ -89,7 +100,9 @@ export function machineFor(runLocation: string, machines: OwnedMachine[]): Owned
     machines.find((machine) =>
       runLocation === 'local'
         ? machine.local?.kind === 'this-computer'
-        : machine.local?.kind === 'ssh-host' && machine.local.sshHost === runLocation
+        : machine.local?.kind === 'ssh-host' &&
+          machine.local.sshHost === runLocation &&
+          !machine.local.cleanup
     ) ?? null
   );
 }

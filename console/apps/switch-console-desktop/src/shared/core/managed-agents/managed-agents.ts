@@ -135,8 +135,15 @@ export type MachineSealingKey =
   | { state: 'changed'; fingerprint: string; previousFingerprint: string }
   | { state: 'refused'; reason: string };
 
-/** What a machine is to this Console: this computer, one of its SSH hosts, or neither. */
-export type MachineLocal = { kind: 'this-computer' } | { kind: 'ssh-host'; sshHost: string } | null;
+/**
+ * What a machine is to this Console: this computer, one of its SSH hosts, or
+ * neither. `cleanup`: the device of a set-up on that host that failed and is
+ * still being cleaned up; the host isn't a machine to place agents on.
+ */
+export type MachineLocal =
+  | { kind: 'this-computer' }
+  | { kind: 'ssh-host'; sshHost: string; cleanup?: true }
+  | null;
 
 /** One of the owner's machines on a server, with what it last reported about its providers. */
 export type OwnedMachine = ManagedMachine & {

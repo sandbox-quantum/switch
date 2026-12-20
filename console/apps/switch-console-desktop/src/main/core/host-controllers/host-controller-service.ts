@@ -200,6 +200,9 @@ export type HostControllerDeps = {
   schedule: (task: () => void, ms: number) => () => void;
 };
 
+/** Why a failed install's device wasn't revoked yet: Switch still lists it online. */
+const STILL_ONLINE = 'It was still online, so it wasn’t removed from Switch yet.';
+
 /**
  * How long to wait before each retry of a failed install's clean-up while
  * Console runs, the last one repeating: the server or the host can come back
@@ -394,6 +397,19 @@ export class HostControllerService {
   /** The SSH hosts enrolled as machines for a server. */
   async recordsOn(serverId: string): Promise<HostControllerRecord[]> {
     return (await this.deps.records.all()).filter((record) => record.serverId === serverId);
+  }
+
+  /**
+   * The failed set-ups still being cleaned up on hosts with no controller of
+   * their own for the server: their devices are listed with the host, which
+   * says so, rather than as devices of no host.
+   */
+  async cleanupsOn(serverId: string): Promise<HostControllerRecord[]> {
+    const live = await this.recordsOn(serverId);
+    return (await this.deps.records.pending()).filter(
+      (record) =>
+        record.serverId === serverId && !live.some((other) => other.sshHost === record.sshHost)
+    );
   }
 
   /** Whether the controller process runs on the host now. */
@@ -1243,7 +1259,7 @@ export class HostControllerService {
       // its device is revoked.
       if (pending.kind === 'console')
         throw new Error(
-          `A failed set-up on ${sshHost} isn’t removed from Switch yet: ${pending.cleanup.reason} Console tries again by itself; turn the host on again once it is cleaned up.`
+          `A failed setup on ${sshHost} is still being cleaned up: ${pending.cleanup.reason.includes(STILL_ONLINE) ? 'its device is online, so Console can’t remove it yet' : 'Console couldn’t remove its device from Switch yet'}. Console keeps trying; set the host up again once it’s gone.`
         );
     }
   }
@@ -1400,7 +1416,7 @@ export class HostControllerService {
         revoked =
           (await this.revokeEnrolled(record.workspaceId, record.controllerId, 'not_online')) !==
           'skipped';
-        if (!revoked) problems.push('It is still online, so it wasn’t removed from Switch yet.');
+        if (!revoked) problems.push(STILL_ONLINE);
       } catch (error) {
         problems.push(`Switch could not remove it: ${message(error)}`);
       }

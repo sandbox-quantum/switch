@@ -3,8 +3,15 @@ import type { MachineRest } from '../model/cloud-machine-state';
 import type { CloudUpdateOutcome, CloudUpdateRequest, CloudVersion } from '../model/cloud-update';
 import type { Tone } from '../primitives/tone-pill';
 
-/** What a device is to the app showing it: this computer, one of its SSH hosts, or neither. */
-export type DeviceLocal = { kind: 'this-computer' } | { kind: 'ssh-host'; sshHost: string } | null;
+/**
+ * What a device is to the app showing it: this computer, one of its SSH hosts,
+ * or neither. `cleanup`: a failed setup's device on that host, still being
+ * cleaned up.
+ */
+export type DeviceLocal =
+  | { kind: 'this-computer' }
+  | { kind: 'ssh-host'; sshHost: string; cleanup?: true }
+  | null;
 
 /** `DeviceProvider.problem` for a provider whose CLI the device did not find. */
 export const PROVIDER_NOT_INSTALLED = 'not installed';
