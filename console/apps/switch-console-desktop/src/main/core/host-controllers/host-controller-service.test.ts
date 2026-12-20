@@ -1663,7 +1663,7 @@ describe('taking back this Console’s own controller found on the host at setup
     await expect(refused).rejects.toBeInstanceOf(HostAlreadyHeldError);
     await expect(refused).rejects.toThrow(
       new RegExp(
-        `1\\. On the host, stop it and remove its folder: “systemctl --user disable --now switch-agent-controller-${SERVER}\\.service; rm -rf ${CARRIED_DIR}”`
+        `1\\. On the host, stop it \\(“systemctl --user disable --now switch-agent-controller-${SERVER}\\.service”.*remove its folder: “rm -rf ${CARRIED_DIR}”`
       )
     );
     expect(calls.filter((call) => call === 'enroll')).toHaveLength(1); // no second install

@@ -767,6 +767,49 @@ again installs its own controller beside it, under `console-<server id>`, with
 its own unit: the two share nothing. Back on a newer Console, the device page
 lists that one as left over, with "Turn it off".
 
+**Setting a host up again: Console takes its controller back.** Console keeps
+its own record of each host it set up. When that record is lost (a damaged or
+reset profile, say) the controller keeps running and its agents keep working,
+but Console no longer knows it is its own: no Restart, and the device shows as a
+standalone machine. Setting the host up again fixes that. Before enrolling,
+Console reads what is already enrolled in its own folders on the host for that
+server, `server-<server id>` and `console-<server id>`, with the controller's
+own `status`. A controller there that Switch lists as yours on the Devices page,
+that isn't revoked, and that runs or starts is taken back: Console writes its
+record again and enrolls nothing, so it is the same device with the same agents.
+A standard one keeps updating itself; Console's own is started again on this
+Console's build, as a restart does. The Agent controller card then says "Took
+back the controller already on this host".
+
+A controller there that Console can't take back (it isn't yours, or Switch
+couldn't be asked) stops the setup rather than adding a second device: Console
+removes the device the refused enrollment made and says how to clear the folder
+(stop that controller and remove its folder on the host, remove its device if
+it's yours, then set the host up again). A revoked controller there is replaced
+by a new one, as before.
+
+**A host whose controller Console didn't install.** A controller installed with
+`install.sh`, or by another Switch Console (another profile, or one that's gone),
+lives in a folder this Console doesn't use, so setting the host up adds a
+second device beside it and its agents stay on the first. To end up with this
+Console owning the host's controller:
+
+1. Set the host up in this Console, which adds its own device.
+2. Move each agent to it: "Change device" on the agent, in Console or the web
+   dashboard. Chats and settings move; files in the agent's working folder
+   don't.
+3. On the host, stop and remove the other controller. For `install.sh`'s:
+   `switch-agent-controller uninstall-service`, then its files in
+   `~/.local/state/switch/agent-controller` (`controller.db*`, `secrets`,
+   `releases`, `agents` and the like), keeping any `console-*` or `server-*`
+   folder inside, which is a Console's. For another Console's:
+   `systemctl --user disable --now switch-agent-controller-<its server id>.service`,
+   remove that unit file, and remove its `console-<its server id>` folder.
+4. Remove the other device on the Devices page, which revokes it.
+
+If the other Console still runs, remove the host there first: it would
+otherwise enroll its controller again once Switch no longer knows it.
+
 ### Release signing
 
 Every published controller release carries, beside
