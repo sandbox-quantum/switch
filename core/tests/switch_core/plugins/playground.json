@@ -13,6 +13,12 @@
         ],
         "instructions": "A design: a static web page the room's people see beside the chat. Publish a version with a write pass; read it with a read pass."
       }
+    ],
+    "openPaths": [
+      "/publish.py"
+    ],
+    "selfCheckedPaths": [
+      "/v/"
     ]
   },
   "screens": {

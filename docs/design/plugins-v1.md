@@ -8,7 +8,9 @@ optional:
 {"slug": "playground", "name": "Design playground", "description": "...",
  "items": {"baseUrl": "https://designs.example.com",
            "types": [{"name": "design", "instructions": "...",
-                      "accesses": ["read", "write"]}]},
+                      "accesses": ["read", "write"]}],
+           "relayUrl": "http://store.ns.svc.cluster.local:8300",
+           "openPaths": ["/publish.py"], "selfCheckedPaths": ["/v/"]},
  "screens": {"urls": ["https://switch.example.com/playground/"]},
  "rooms": {"kinds": ["design"],
            "actions": [{"name": "new-design", "title": "New design",
@@ -126,6 +128,34 @@ base64url has no padding. `iat` and `exp` are Unix seconds; a pass lasts 300
 seconds. `sub` is the person's user id or the agent's id. `plugin` is the
 plugin's id in the item's workspace and `plugin_slug` its slug; a declared
 plugin, the same in every workspace, checks the slug.
+
+## Agents reach the store through Switch
+
+A store may be reachable only inside the network Switch runs in, while agents
+run anywhere Switch is reachable from. So `get_item_pass` answers an agent the
+address `<the address its call reached Switch at>/plugins/v1/stores/<plugin
+id>`, and Switch forwards what is sent there to the store
+(`plugins/relay.py`); people are answered the store's `baseUrl`. The manifest
+says how (`items`): `relayUrl`, where Switch reaches the store when not at
+`baseUrl`; `openPaths`, exact GET paths served with no pass (a publish
+script); `selfCheckedPaths`, GET path prefixes the store checks a token of
+its own on (view pages it redirects to).
+
+- A request goes through with a pass Switch signed for that plug-in, as
+  `Authorization: Bearer <pass>` or as a segment of its path, or as a GET the
+  manifest lets through. The store checks the pass too.
+- Forwarded: method, path, query, body and a short list of headers.
+  Answered: status, body and a short list of headers; a redirect into the
+  store, whole address or `/`-path, points at the relay instead. A body
+  either way is at most `PLUGIN_RELAY_MAX_BYTES` (50 MiB).
+- Every answer carries `Content-Security-Policy: sandbox`, nosniff and
+  no-referrer, and never the store's cookies, framing or CORS headers, since
+  it is served from Switch's own address; a request with the dashboard's
+  session cookie is refused.
+- Forwarding goes through the outbound policy, so a store at a private
+  address must be listed in `OUTBOUND_ALLOWED_PRIVATE_HOSTS`.
+- Links inside a page that start with `/` are not rewritten; pages link
+  relatively.
 
 ## Change notices
 

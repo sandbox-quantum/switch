@@ -18,7 +18,12 @@ part after the name is optional:
      "settings": {"designerAgent": "designer"}}
 
 - `items`: the outside store that keeps the plug-in's items in rooms, and the
-  types it keeps. A plug-in with items shares a secret with Switch.
+  types it keeps. A plug-in with items shares a secret with Switch. Agents
+  reach the store through Switch's relay (`relay.py`): `relayUrl` is where
+  Switch reaches it when that is not `baseUrl` (an address inside the
+  cluster), `openPaths` the GET paths it serves with no pass (its publish
+  script), `selfCheckedPaths` the GET path prefixes it checks a token of its
+  own on (its view pages).
 - `screens`: where its web app is served; Switch's sign-in hands back to it
   and the Origin check lets it call the gateway.
 - `rooms`: the kinds of room only its actions make, and the actions, each a
@@ -54,6 +59,8 @@ DESCRIPTION_MAX_CHARS = 500
 TITLE_MAX_CHARS = 80
 ACTIONS_MAX = 20
 ROOM_KINDS_MAX = 20
+RELAY_PATHS_MAX = 20
+RELAY_PATH_MAX_CHARS = 200
 AGENTS_MAX = 20
 SETTINGS_MAX_BYTES = 16 * 1024
 
@@ -67,6 +74,11 @@ class ItemsPart(BaseModel):
 
     base_url: str = Field(alias="baseUrl")
     types: list[dict[str, Any]]
+    relay_url: str | None = Field(default=None, alias="relayUrl")
+    open_paths: list[str] = Field(default_factory=list, alias="openPaths")
+    self_checked_paths: list[str] = Field(
+        default_factory=list, alias="selfCheckedPaths"
+    )
 
 
 class ScreensPart(BaseModel):
@@ -125,6 +137,9 @@ class CheckedPlugin:
     description: str | None
     base_url: str | None
     item_types: list[dict[str, Any]]
+    relay_url: str | None
+    open_paths: list[str]
+    self_checked_paths: list[str]
     urls: list[str]
     room_kinds: list[str]
     actions: list[dict[str, Any]]
@@ -142,6 +157,9 @@ class CheckedPlugin:
             "description": self.description,
             "base_url": self.base_url,
             "item_types": self.item_types,
+            "relay_url": self.relay_url,
+            "open_paths": self.open_paths,
+            "self_checked_paths": self.self_checked_paths,
             "urls": self.urls,
             "room_kinds": self.room_kinds,
             "actions": self.actions,
@@ -183,10 +201,32 @@ class Basics:
     description: str | None
     base_url: str | None
     item_types: list[dict[str, Any]]
+    relay_url: str | None
+    open_paths: list[str]
+    self_checked_paths: list[str]
     urls: list[str]
     room_kinds: list[str]
     agents: list[dict[str, Any]]
     settings: dict[str, Any]
+
+
+def _check_relay_paths(paths: list[str], what: str) -> list[str]:
+    """`paths`, each an absolute path the relay may match: a `/`, then no
+    `..`, `//`, query or fragment."""
+    if len(paths) > RELAY_PATHS_MAX:
+        raise invalid(f"A plug-in's store lists at most {RELAY_PATHS_MAX} {what}.")
+    for path in paths:
+        if (
+            not path.startswith("/")
+            or len(path) > RELAY_PATH_MAX_CHARS
+            or any(bad in path for bad in ("..", "//", "?", "#", "\\"))
+        ):
+            raise invalid(
+                f"{what.capitalize()} {path!r}: each is a path starting with /, "
+                f"at most {RELAY_PATH_MAX_CHARS} characters, with no .., //, "
+                "query or fragment."
+            )
+    return require_unique(list(paths), what[:-1] if what.endswith("s") else what)
 
 
 def _check_urls(screens: ScreensPart | None) -> list[str]:
@@ -250,9 +290,18 @@ def check_basics(manifest: PluginManifest) -> Basics:
     )
     base_url: str | None = None
     item_types: list[dict[str, Any]] = []
+    relay_url: str | None = None
+    open_paths: list[str] = []
+    self_checked_paths: list[str] = []
     if manifest.items is not None:
         base_url = require_base_url(manifest.items.base_url)
         item_types = [t.as_json() for t in item_types_of(manifest.items.types)]
+        if manifest.items.relay_url is not None:
+            relay_url = require_base_url(manifest.items.relay_url)
+        open_paths = _check_relay_paths(manifest.items.open_paths, "open paths")
+        self_checked_paths = _check_relay_paths(
+            manifest.items.self_checked_paths, "self-checked paths"
+        )
     if len(json.dumps(manifest.settings)) > SETTINGS_MAX_BYTES:
         raise invalid(f"A plug-in's settings are at most {SETTINGS_MAX_BYTES} bytes.")
     return Basics(
@@ -261,6 +310,9 @@ def check_basics(manifest: PluginManifest) -> Basics:
         description=description,
         base_url=base_url,
         item_types=item_types,
+        relay_url=relay_url,
+        open_paths=open_paths,
+        self_checked_paths=self_checked_paths,
         urls=_check_urls(manifest.screens),
         room_kinds=_check_kinds(manifest.rooms),
         agents=_check_agents(manifest.agents),

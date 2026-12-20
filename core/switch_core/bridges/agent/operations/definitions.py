@@ -41,6 +41,7 @@ from switch_core.bridges.agent.operations.agent_management import (
 from switch_core.bridges.agent.operations.context import (
     bound_rooms,
     caller_session,
+    caller_switch_url,
     client_txn_id,
     connected_room,
     counting_reader,
@@ -642,14 +643,17 @@ async def get_item_pass(item_id: str, access: str) -> dict[str, Any]:
             look at the item, "write" to change it.
 
     Returns:
-        {pass, url, expires_at}. `url` is the plugin's base address and
-        `pass` the token to present to it, as the item type's
-        `instructions` describe. The pass lasts five minutes (`expires_at`,
-        ISO 8601); ask for a new one rather than keeping it.
+        {pass, url, expires_at}. `url` is where you reach the plug-in's store
+        (through Switch, at the address you reach Switch at) and `pass` the
+        token to present there, as the item type's `instructions` describe.
+        The pass lasts five minutes (`expires_at`, ISO 8601); ask for a new
+        one rather than keeping it.
     """
     agent_id = get_agent_id()
     protocol = get_protocol()
-    return await protocol.get_item_pass(agent_id, item_id, access)
+    return await protocol.get_item_pass(
+        agent_id, item_id, access, switch_url=caller_switch_url()
+    )
 
 
 @operation

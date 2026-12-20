@@ -324,6 +324,7 @@ def create_agent_bridge_app(
         request_max_bytes=config.request_max_bytes,
         upload_max_bytes=config.upload_max_bytes,
         skill_import_max_bytes=config.skill_limits.import_body_max_bytes,
+        plugin_relay_max_bytes=config.plugin_relay_max_bytes,
     )
 
     return app, protocol

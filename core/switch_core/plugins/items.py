@@ -58,6 +58,11 @@ class KnownPlugin:
     base_url: str
     secret: str
     item_types: list[ItemType]
+    # Where the relay reaches the store, and what it lets through with no
+    # Switch pass (`relay.py`).
+    relay_url: str
+    open_paths: tuple[str, ...]
+    self_checked_paths: tuple[str, ...]
 
     def item_type(self, name: str) -> ItemType | None:
         return next((t for t in self.item_types if t.name == name), None)
@@ -215,6 +220,9 @@ class RoomItems:
             base_url=plugin.base_url,
             secret=self._keyring.decrypt(plugin.encrypted_secret),
             item_types=stored_item_types(plugin.item_types),
+            relay_url=plugin.relay_url or plugin.base_url,
+            open_paths=tuple(plugin.open_paths),
+            self_checked_paths=tuple(plugin.self_checked_paths),
         )
 
     # ── A room's items ──────────────────────────────────────────────────────

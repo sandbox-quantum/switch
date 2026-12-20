@@ -155,6 +155,7 @@ from switch_core.events import (
 from switch_core.messages.recorded_types import MEMBERSHIP_EVENT_TYPE
 from switch_core.platform_access import administers_on_record
 from switch_core.plugins.items import agent_item, agent_item_types, issue_pass
+from switch_core.plugins.relay import relay_url
 from switch_core.plugins.service import kind_refusal
 from switch_core.quotas import UNLIMITED, CreationQuotas, require_agent_room
 from switch_core.room_invites import (
@@ -4559,10 +4560,13 @@ class AgentCore:
         return agent_item(item, found)
 
     async def get_item_pass(
-        self, agent_id: str, item_id: str, access: str
+        self, agent_id: str, item_id: str, access: str, *, switch_url: str
     ) -> dict[str, Any]:
         """A pass to the item for the agent, which must be in the item's
-        room, for an access the item's type lists."""
+        room, for an access the item's type lists, and the address to use it
+        at: the plug-in's store through Switch's relay, at `switch_url`, the
+        address the agent reached Switch at (`plugins/relay.py`). An agent
+        may be somewhere the store itself cannot be reached from."""
         async with self._bound_session() as session:
             found = await _ROOM_ITEMS.get(session, item_id)
         if found is None:
@@ -4579,7 +4583,7 @@ class AgentCore:
         )
         return {
             "pass": issued.token,
-            "url": issued.url,
+            "url": relay_url(switch_url, plugin.id),
             "expires_at": issued.expires_at.isoformat(),
         }
 

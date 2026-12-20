@@ -33,6 +33,7 @@ from switch_core.bridges.agent.operations.callctx import (
     CallContext,
     CallerSession,
     call_context,
+    switch_url_of,
 )
 from switch_core.bridges.agent.operations.workspace_invites import (
     InvitationLimitReached,
@@ -132,6 +133,7 @@ async def call_operation(
     connection_id: str | None,
     session: CallerSession | None,
     client_txn_id: str | None = None,
+    switch_url: str | None = None,
 ) -> Any:
     """Run one operation on behalf of an agent.
 
@@ -181,6 +183,7 @@ async def call_operation(
             session_key=connection_id,
             session=session,
             client_txn_id=client_txn_id,
+            switch_url=switch_url,
         )
     ):
         try:
@@ -423,6 +426,7 @@ async def post_operation(
             connection_id=session_key,
             session=caller,
             client_txn_id=key,
+            switch_url=switch_url_of(request.url.scheme, request.url.netloc),
         )
     except Exception as exc:
         status = refusal_status(exc)

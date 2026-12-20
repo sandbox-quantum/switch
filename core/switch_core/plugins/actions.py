@@ -176,6 +176,9 @@ def check_manifest(manifest: PluginManifest) -> CheckedPlugin:
         description=basics.description,
         base_url=basics.base_url,
         item_types=basics.item_types,
+        relay_url=basics.relay_url,
+        open_paths=basics.open_paths,
+        self_checked_paths=basics.self_checked_paths,
         urls=basics.urls,
         room_kinds=basics.room_kinds,
         actions=[

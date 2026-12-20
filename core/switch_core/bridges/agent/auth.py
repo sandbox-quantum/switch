@@ -111,7 +111,9 @@ PUBLIC_PATH_PREFIXES: tuple[str, ...] = (
     # origin from the platform's signature before it does anything else.
     MESSAGING_INSTALL_PREFIX,
     # A plugin's change notices: proved by the signature made with the secret
-    # the plugin shares with Switch (`plugins/notices.py`).
+    # the plugin shares with Switch (`plugins/notices.py`). And agents'
+    # requests to a plug-in's store through the relay, each carrying a pass
+    # Switch signed (`plugins/relay.py`).
     PLUGIN_PATH_PREFIX,
 )
 

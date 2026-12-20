@@ -231,6 +231,10 @@ function PluginCard({
               <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 Keeps {plugin.store.itemTypes.map((type) => type.name).join(", ")}
               </Typography>
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                Agents reach it through Switch
+                {plugin.store.relayUrl ? `, which forwards to ${plugin.store.relayUrl}` : ""}
+              </Typography>
             </>
           ) : (
             <Typography variant="body2">None</Typography>
