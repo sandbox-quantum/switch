@@ -772,6 +772,47 @@ describe('muse item-mapping edge cases', () => {
     expect(pickMuseApprovalChoice(persistentOnly, 'decline')).toBeUndefined();
   });
 
+  it('does not escalate accept decision to session-scoped choices or synthesize accept when once is absent', () => {
+    const sessionAndDeny = [
+      {
+        choiceId: 'sess_1',
+        decision: 'approved',
+        scope: 'session',
+        label: 'Allow for session',
+      },
+      {
+        choiceId: 'deny_1',
+        decision: 'denied',
+        scope: 'once',
+        label: 'Deny',
+      },
+    ];
+    expect(pickMuseApprovalChoice(sessionAndDeny, 'accept')).toBeUndefined();
+    expect(pickMuseApprovalChoice(sessionAndDeny, 'acceptForSession')?.choiceId).toBe('sess_1');
+    expect(pickMuseApprovalChoice(sessionAndDeny, 'decline')?.choiceId).toBe('deny_1');
+
+    const mapped = mapMuseApprovalRequest(
+      {
+        approvalId: 'appr-sess-only',
+        sessionId: 'muse-sess-1',
+        turnId: 't-1',
+        itemId: 'i-1',
+        toolCallId: 'tc-1',
+        toolName: 'bash',
+        rawArgs: '{"command":"ls"}',
+        subject: { kind: 'shell', command: 'ls' },
+        availableChoices: sessionAndDeny,
+        currentRequirementId: { kind: 'shell', sourceIndex: 0 },
+      },
+      new Set(),
+      new Set()
+    );
+    expect(mapped.options).toEqual([
+      { decision: 'acceptForSession', label: 'Allow for session' },
+      { decision: 'decline', label: 'Deny' },
+    ]);
+  });
+
   it('handles missing top-level toolName in approval/request', () => {
     const mapped = mapMuseApprovalRequest(
       {
