@@ -1718,8 +1718,8 @@ def _step_card(
     block's own glyph from its cards, and one failed step does not make a
     failed turn.
 
-    Opened, the card shows what the call was where the agent's words replaced
-    it in the name, then what its host reported of it.
+    The card is its one line and opens to nothing: Slack draws a card with
+    details as a disclosure of its own inside the status.
     """
     name = _named(item)
     if at_work:
@@ -1734,20 +1734,11 @@ def _step_card(
         if state and seconds is not None and seconds >= 5:
             state += f" · {_took(seconds)}"
     suffix = f" · {state}" if state else ""
-    card: dict[str, Any] = {
+    return {
         "task_id": _task_id(item.item_id),
         "title": _truncate(name, _MAX_PLAN_TASK_TITLE - len(suffix)) + suffix,
         "status": "in_progress" if at_work else "complete",
     }
-    called = " ".join(plain_text(item.title).split()) if item.title else ""
-    details = [
-        called if called and called not in name else "",
-        plain_text(item.text) if item.text else "",
-    ]
-    shown = "\n".join(part for part in details if part)
-    if shown:
-        card["details"] = _rich_text(_truncate_prose(shown, _MAX_PLAN_TASK_DETAILS))
-    return card
 
 
 def _status(

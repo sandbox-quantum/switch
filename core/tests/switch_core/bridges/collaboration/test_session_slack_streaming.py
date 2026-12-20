@@ -259,23 +259,19 @@ async def test_a_detail_is_rich_text_because_that_is_what_a_card_takes() -> None
     """
     client = FakeWebClient()
     adapter = _adapter(client)
-    steps = [
-        _tool(f"t{n}", "Read config.yaml", status="completed").model_copy(
-            update={"description": f"Check setting {n}"}
-        )
-        for n in range(2)
-    ]
+    said = _tool("s1", "", status="completed").model_copy(
+        update={"kind": "assistant-message", "text": "The setting is on."}
+    )
 
-    await adapter.post_rich(CHANNEL, "Agent", TurnActivity(steps, _turn()), THREAD)
+    await adapter.post_rich(CHANNEL, "Agent", TurnActivity([said], _turn()), THREAD)
 
-    first, second, _ = _steps(client)
-    assert first["title"] == "Check setting 0 · OK"
-    assert second["details"] == {
+    remark, _ = _steps(client)
+    assert remark["details"] == {
         "type": "rich_text",
         "elements": [
             {
                 "type": "rich_text_section",
-                "elements": [{"type": "text", "text": "Read config.yaml"}],
+                "elements": [{"type": "text", "text": "The setting is on."}],
             }
         ],
     }
@@ -450,8 +446,7 @@ async def test_a_step_title_is_not_escaped_because_nothing_in_it_is_parsed() -> 
 
     assert _pages(client)[0]["title"] == said
     assert [card["title"] for card in _steps(client)] == ["Read the notes", said]
-    [section] = _steps(client)[1]["details"]["elements"]
-    assert section["elements"] == [{"type": "text", "text": shell}]
+    assert "details" not in _steps(client)[1]
 
 
 # ── Ending ───────────────────────────────────────────────────────────────────
