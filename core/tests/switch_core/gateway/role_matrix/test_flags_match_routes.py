@@ -10,14 +10,29 @@ error above all, fails it either way.
 
 from __future__ import annotations
 
+import json
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+import pytest_asyncio
+from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
+from switch_core import box_cluster
+from switch_core.db.engine import create_session_factory
+from switch_core.db.models import TENANT_ZERO_ID
+from switch_core.tenant_context import tenant_scope
+from tests.conftest import empty_the_database
 from tests.switch_core.gateway.role_matrix.access import OK
 from tests.switch_core.gateway.role_matrix.harness import (
+    People,
     Persona,
     build_gateway,
     client,
@@ -25,6 +40,63 @@ from tests.switch_core.gateway.role_matrix.harness import (
 )
 from tests.switch_core.gateway.role_matrix.routes import Ask
 from tests.switch_core.gateway.role_matrix.world import World
+
+_MODULE_ASYNC = pytest.mark.asyncio(loop_scope="module")
+_PERSONA_PLACEHOLDERS = ("{self_id}", "{email_domain}")
+
+
+def _uses_persona_placeholder(ask: Ask) -> bool:
+    parts: list[str] = [ask.path, *ask.params.values()]
+    if ask.json is not None:
+        parts.append(json.dumps(ask.json))
+    return any(p in text for p in _PERSONA_PLACEHOLDERS for text in parts)
+
+
+class _MatrixEnv:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        session_factory: async_sessionmaker[AsyncSession],
+        gateway: FastAPI,
+    ) -> None:
+        self.engine = engine
+        self.session_factory = session_factory
+        self.gateway = gateway
+        self.people: People | None = None
+        self.dirty = True
+
+    async def reset(self) -> People:
+        await empty_the_database(self.engine)
+        self.gateway.state.matrix_lifecycle.agents.clear()
+        self.people = await seed_people(self.session_factory)
+        self.dirty = False
+        return self.people
+
+    async def ready_people(self, *, read_only: bool) -> People:
+        if read_only and not self.dirty and self.people is not None:
+            return self.people
+        people = await self.reset()
+        if not read_only:
+            self.dirty = True
+        return people
+
+
+@pytest.fixture(autouse=True)
+def _no_box_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(box_cluster, "_process_on", False)
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def matrix_env(postgres_schema: str) -> AsyncIterator[_MatrixEnv]:
+    engine = create_async_engine(postgres_schema)
+    session_factory = create_session_factory(engine)
+    gateway = build_gateway(session_factory)
+    try:
+        with tenant_scope(TENANT_ZERO_ID):
+            yield _MatrixEnv(engine, session_factory, gateway)
+    finally:
+        await engine.dispose()
+
 
 G = "/gateway"
 REFUSED = frozenset({403, 404, 410})
@@ -767,18 +839,29 @@ def _claim(thing: dict[str, Any], owner_id: str) -> dict[str, Any]:
     return next(claim for claim in thing["claimed_by"] if claim["user_id"] == owner_id)
 
 
+@_MODULE_ASYNC
 @pytest.mark.parametrize("name", sorted(CHECKS))
 async def test_a_flag_says_what_its_route_does(
-    session_factory: async_sessionmaker[AsyncSession], name: str
+    matrix_env: _MatrixEnv, name: str
 ) -> None:
     check = CHECKS[name]
-    gateway = build_gateway(session_factory)
-    people = await seed_people(session_factory)
+    read_only = (
+        check.act.method == "GET"
+        and not _uses_persona_placeholder(check.read)
+        and not _uses_persona_placeholder(check.act)
+    )
+    people = await matrix_env.ready_people(read_only=read_only)
     wrong: list[str] = []
     told: dict[bool, int] = {True: 0, False: 0}
-    async with client(gateway) as http:
+    async with client(matrix_env.gateway) as http:
         for persona in Persona:
-            world = World(session_factory, people, persona.value, http, gateway)
+            world = World(
+                matrix_env.session_factory,
+                people,
+                persona.value,
+                http,
+                matrix_env.gateway,
+            )
             # Made before it is read about, so the list holds it.
             wanted = (
                 None
