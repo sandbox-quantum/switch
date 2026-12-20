@@ -48,6 +48,9 @@ export function ManagedRunLocationNotice({
 }) {
   const queryClient = useQueryClient();
   const [enabling, setEnabling] = useState(false);
+  // Why the last turn-on failed, kept in view: a refusal says what to do on
+  // the host, which a toast would take away before it could be followed.
+  const [problem, setProblem] = useState<string | null>(null);
   const notice = newAgentMachineNotice(machine, { label, sshHost });
 
   if (enabling)
@@ -72,6 +75,7 @@ export function ManagedRunLocationNotice({
 
   async function enable(choice: MachineSetupChoice) {
     setEnabling(true);
+    setProblem(null);
     try {
       if (sshHost) {
         await rpc.hostControllers.enable({ sshHost, serverId, workspaceId, ...choice });
@@ -86,6 +90,7 @@ export function ManagedRunLocationNotice({
         sshHost ? `Could not make ${label} a machine.` : 'Could not turn on managed agents here.'
       );
       toast({ title: headline, description: detail ?? undefined, variant: 'destructive' });
+      if (sshHost) setProblem(detail ? `${headline} ${detail}` : headline);
     } finally {
       setEnabling(false);
     }
@@ -106,6 +111,11 @@ export function ManagedRunLocationNotice({
             busy={enabling}
             onConfirm={(choice) => void enable(choice)}
           />
+        )}
+        {problem && (
+          <p role="alert" className="[overflow-wrap:anywhere] whitespace-pre-line text-destructive">
+            {problem}
+          </p>
         )}
       </div>
     </div>

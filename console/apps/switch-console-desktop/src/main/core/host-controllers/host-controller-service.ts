@@ -901,7 +901,7 @@ export class HostControllerService {
       ? `${standardUnitName(folder)}.service`
       : hostControllerUnit(serverId);
     return new HostAlreadyHeldError(
-      `${sshHost} already runs controller ${held[2]} in this Console’s folder, and it isn’t one Console can take back (it isn’t yours, or Switch couldn’t be asked), so nothing was set up${spare ? ' and the device just enrolled was removed' : ''}. To use this host: 1. On the host, stop it and remove its folder: “systemctl --user disable --now ${unit}; rm -rf ${folder}”. 2. If its device is yours, remove it under Settings → Devices. 3. Set the host up again.`
+      `${sshHost} already runs controller ${held[2]} in this Console’s folder, and it isn’t one Console can take back (it isn’t yours, or Switch couldn’t be asked), so nothing was set up${spare ? ' and the device just enrolled was removed' : ''}. To use this host:\n1. On the host, stop it and remove its folder: “systemctl --user disable --now ${unit}; rm -rf ${folder}”.\n2. If its device is yours, remove it under Settings → Devices.\n3. Set the host up again.`
     );
   }
 
