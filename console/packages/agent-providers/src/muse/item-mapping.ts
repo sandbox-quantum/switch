@@ -295,8 +295,14 @@ export function mapMuseApprovalRequest(
   const mcpServer = matchMcpServerName(resolvedToolName, mcpServerNames);
   const connector = mcpServer && connectorMcpServers.has(mcpServer) ? mcpServer : undefined;
   const isFileEdit =
-    (subject.kind === 'fileAccess' && subject.access === 'write') ||
-    FILE_EDIT_TOOL_NAMES.has(resolvedToolName.toLowerCase());
+    subject.kind === 'fileAccess'
+      ? subject.access === 'write'
+      : subject.kind !== 'shell' &&
+        subject.kind !== 'network' &&
+        !mcpServer &&
+        !subject.command?.trim() &&
+        !subject.host?.trim() &&
+        FILE_EDIT_TOOL_NAMES.has(resolvedToolName.toLowerCase());
 
   let requestType: RequestType;
   let title: string;
