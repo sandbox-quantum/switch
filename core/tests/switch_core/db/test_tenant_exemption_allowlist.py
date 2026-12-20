@@ -524,6 +524,11 @@ _RAW_SESSION_FACTORY_MODULES = {
     # unbound sessions on `cloud_machines` (the held wake), `box_update_targets`
     # (the updates seen) and `server_audit_events` (its alert), all global.
     "switch_core.visibility.critical_wake",
+    # The automatic rollback of stuck boxes and Core's no-room retries: unbound
+    # sessions on `cloud_machines` (its marks and retry schedule),
+    # `box_update_targets` (the updates seen) and `server_audit_events` (its
+    # alerts), all global, each machine read again under its lock.
+    "switch_core.visibility.box_rollback",
     #
     # ── Factories handed in as `factory`. The check below only
     # saw calls named `session_factory` until it was widened to bare
