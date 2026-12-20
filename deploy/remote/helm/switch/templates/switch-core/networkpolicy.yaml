@@ -60,6 +60,15 @@ spec:
         - protocol: TCP
           port: 8000
     {{- end }}
+    {{- with .Values.plugins.ingressFrom }}
+    # Plug-ins run elsewhere (plugins.ingressFrom), on the API: their stores'
+    # change notices, and their web apps' /gateway calls.
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 8000
+    {{- end }}
     {{- if $core.teamsBridge.enabled }}
     - from:
         - podSelector:

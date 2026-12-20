@@ -242,6 +242,7 @@ jobs:
               - 'scripts/check_chart_decision.py'
               - 'scripts/check_chart_design_store.py'
               - 'scripts/check_chart_playground_plugin.py'
+              - 'scripts/check_chart_plugins.py'
               - 'playground/plugin.json'
               - 'playground/designer/INSTRUCTIONS.md'
               - 'scripts/check_chart_sign_in.py'
@@ -738,6 +739,11 @@ jobs:
         # designer instructions, and SWITCH_PLUGINS carries the plug-in with
         # the playground's screens and the designer.
         run: python3 scripts/check_chart_playground_plugin.py
+
+      - name: Plug-ins run elsewhere are declared to switch-core
+        # plugins.declared lands in SWITCH_PLUGINS with each one's secret
+        # from the Secret named, and plugins.ingressFrom reaches the API port.
+        run: python3 scripts/check_chart_plugins.py
 
       - name: Sign-in settings render as configured
         # WorkOS mode signs in through AuthKit with the password form off by
