@@ -222,10 +222,6 @@ class _TurnDrawn:
     nudged: bool = False
     # Whether the asking message carries how the turn ended, which is added once.
     ended_marked: bool = False
-    # When the status on an agent's post was last redrawn, and what was at
-    # work then (the adapter's `at_work`).
-    redrawn_at: datetime | None = None
-    at_work: tuple[int, bool] = (0, False)
 
 
 @dataclass
@@ -1448,7 +1444,6 @@ class AgentSessionActivityPublisher:
             elapsed,
             interrupt_turn_id=interrupt_turn_id,
             awaiting=awaiting,
-            finished_order=view.finished_order,
             step_seconds=view.step_seconds(now),
         )
         state = status_state(
@@ -1632,7 +1627,6 @@ class AgentSessionActivityPublisher:
             elapsed,
             interrupt_turn_id=interrupt_turn_id,
             awaiting=awaiting,
-            finished_order=view.finished_order,
             step_seconds=view.step_seconds(now),
         )
         shown = status_state(
@@ -1730,35 +1724,17 @@ class AgentSessionActivityPublisher:
                 drawing.drawn_on = None
                 await self._record_removed(post)
         elif drawn.status_state != state or drawing.drawn_on != anchor:
-            at_work = self._adapter.at_work(activity)
-            wait = self._spacing_left(drawn, at_work)
-            if wait and drawing.drawn_on == anchor and not settled:
-                self._enqueue_later(key, wait, _SOON)
-            else:
-                await self._adapter.show_status_on_post(channel, anchor, activity)
-                drawn.status_state = state
-                drawn.redrawn_at = datetime.now(UTC)
-                drawn.at_work = at_work
-                drawing.drawn_on = anchor
-                if settled:
-                    await self._stamp_drawn(post)
+            await self._adapter.show_status_on_post(channel, anchor, activity)
+            drawn.status_state = state
+            drawing.drawn_on = anchor
+            if settled:
+                await self._stamp_drawn(post)
         if settled:
             self._live_turns.pop(key, None)
             self._on_posts.pop(key, None)
         else:
             self._live_turns[key] = agent_id
             drawn.clock_due = self._redraw_due(drawn, elapsed)
-
-    def _spacing_left(self, drawn: _TurnDrawn, at_work: tuple[int, bool]) -> float:
-        """Seconds a redraw of a status on an agent's post must still wait
-        (`status_spacing_seconds`), or 0 when it may go out now: none was
-        drawn yet, enough time has passed, or more is at work than then —
-        more tasks, or as many with one now in the foreground."""
-        spacing = self._adapter.status_spacing_seconds
-        if spacing is None or drawn.redrawn_at is None or at_work > drawn.at_work:
-            return 0.0
-        since = (datetime.now(UTC) - drawn.redrawn_at).total_seconds()
-        return max(spacing - since, 0.0)
 
     def _redraw_due(self, drawn: _TurnDrawn, elapsed: float | None) -> datetime:
         """When a running turn is next due a redraw with no change of its own."""
