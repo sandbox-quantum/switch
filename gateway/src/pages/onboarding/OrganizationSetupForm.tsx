@@ -3,7 +3,9 @@ import { OrganizationSetupForm as SharedOrganizationSetupForm } from "@switch-co
 import { useRef } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { createTenant, needsOrganizationSignIn, oidcLoginUrl } from "../../data/api";
+import { needsOrganizationSignIn } from "@switch-console/switch-client/contracts/account";
+import { oidcLoginUrl } from "../../data/signIn";
+import { accountClient } from "../../data/clients";
 import { ONBOARDING_TELEMETRY } from "../../telemetry/onboarding";
 
 /** Setting up the organization where organizations are kept in the account
@@ -22,7 +24,7 @@ export default function OrganizationSetupForm({ landing }: { landing: string }) 
     <SharedOrganizationSetupForm
       createOrganization={async (name) => {
         wasInWorkspace.current = session?.tenant != null;
-        await createTenant(name);
+        await accountClient.createTenant(name);
       }}
       onCreated={async () => {
         if (wasInWorkspace.current) {

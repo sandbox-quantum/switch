@@ -1,16 +1,20 @@
-import { useState } from 'react';
-import type { ChatActivityItem } from '../contracts/activity';
-import type { ToolDetail } from '../contracts/reasoning';
-import { useChatHost } from '../host';
-import { toolDuration, toolStartedAt, type ToolState } from '../model/activity-join';
-import { cn } from '../model/cn';
+import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
+import type { ToolDetail } from '@switch-console/switch-client/contracts/reasoning';
+import {
+  toolDuration,
+  toolStartedAt,
+  type ToolState,
+} from '@switch-console/switch-client/model/activity-join';
 import {
   customConnectorSlug,
   presentTool,
   shortPath,
   type ToolDetailView,
   type ToolPresentation,
-} from '../model/tool-presentation';
+} from '@switch-console/switch-client/model/tool-presentation';
+import { useState } from 'react';
+import { useChatHost } from '../host';
+import { cn } from '../model/cn';
 import {
   DoneMark,
   LiveElapsed,

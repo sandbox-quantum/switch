@@ -4,7 +4,7 @@ import type {
   ChatApprovalAnswer,
   ChatControlCommand,
   RoomActivity,
-} from '@switch-console/chat-ui/contracts/activity';
+} from '@switch-console/switch-client/contracts/activity';
 import type {
   ChatCommand,
   ChatMember,
@@ -15,7 +15,7 @@ import type {
   ChatUpload,
   ChatUploadInput,
   WorkspaceMember,
-} from '@switch-console/chat-ui/contracts/chats';
+} from '@switch-console/switch-client/contracts/chats';
 import { listManagedAgentRecords } from '@main/core/agent-migration/managed-agents-store';
 import { getAgentLocation } from '@main/core/agents/agent-location';
 import { getAgents } from '@main/core/agents/getAgents';

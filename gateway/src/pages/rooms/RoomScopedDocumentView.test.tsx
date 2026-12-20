@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RoomDocumentDetail } from "../../data/api";
-import * as api from "../../data/api";
+import { roomSettingsClient } from "../../data/clients";
 import * as hooks from "../../data/hooks";
 import RoomScopedDocumentView from "./RoomScopedDocumentView";
 
@@ -14,10 +13,7 @@ vi.mock("../../data/hooks", () => ({
   useRoomDocument: vi.fn(),
 }));
 
-vi.mock("../../data/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../data/api")>();
-  return { ...actual, detachDocumentFromRoom: vi.fn() };
-});
+vi.mock("../../data/clients", () => ({ roomSettingsClient: { setResourceAttached: vi.fn() } }));
 
 function showDocument(canRemove: boolean, scope: "room" | "global" = "room") {
   vi.mocked(hooks.useRoomDocument).mockReturnValue({
@@ -26,9 +22,11 @@ function showDocument(canRemove: boolean, scope: "room" | "global" = "room") {
       name: "Notes",
       description: "",
       content: "hello",
-      scope,
-      can_remove: canRemove,
-    } as RoomDocumentDetail,
+      instructions: "",
+      roomScoped: scope === "room",
+      createdByAgentName: null,
+      canRemove,
+    },
     loading: false,
     error: null,
     refetch: vi.fn(),
@@ -65,16 +63,16 @@ describe("RoomScopedDocumentView", () => {
   });
 
   it("asks before deleting, and keeps asking with the server's reason when it fails", async () => {
-    vi.mocked(api.detachDocumentFromRoom).mockRejectedValue(new Error("Not allowed"));
+    vi.mocked(roomSettingsClient.setResourceAttached).mockRejectedValue(new Error("Not allowed"));
     showDocument(true);
     render(<RoomScopedDocumentView />);
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    expect(api.detachDocumentFromRoom).not.toHaveBeenCalled();
+    expect(roomSettingsClient.setResourceAttached).not.toHaveBeenCalled();
 
     const dialog = await screen.findByRole("dialog", { name: "Delete Notes?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete document" }));
 
-    await waitFor(() => expect(api.detachDocumentFromRoom).toHaveBeenCalledWith("r1", "d1"));
+    await waitFor(() => expect(roomSettingsClient.setResourceAttached).toHaveBeenCalledWith("r1", "documents", "d1", false));
     expect((await within(dialog).findByRole("alert")).textContent).toContain("Not allowed");
   });
 });

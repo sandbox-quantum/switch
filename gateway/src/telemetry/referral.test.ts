@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { oidcLoginUrl } from "../data/api";
+import { oidcLoginUrl } from "../data/signIn";
 import { captureReferral, referralOf, signUpReferral } from "./referral";
 
 afterEach(() => sessionStorage.clear());

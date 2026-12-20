@@ -1,7 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../data/AuthContext";
-import type { CurrentOrganization, OrganizationMemberEntry } from "../../data/api";
+import type {
+  CurrentOrganization,
+  OrganizationMemberEntry,
+} from "@switch-console/switch-client/contracts/workspace";
 import { type Answer, type Call, answerFetch } from "../../test/answerFetch";
 import { OrganizationUsersPage } from "./OrganizationPage";
 

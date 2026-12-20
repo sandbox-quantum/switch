@@ -17,7 +17,7 @@ import {
   buddySignInTurn,
 } from "@switch-console/chat-ui/model/buddy-setup";
 import type { BrowserSignInState } from "@switch-console/chat-ui/contracts/machine-logins";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import {
   OpenAiKeyMenu,
   OpenAiKeyPanel,
@@ -73,17 +73,11 @@ import { QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
 import { ChevronLeft, CircleAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { fetchAuthConfig } from "../../data/api";
+import { fetchAuthConfig } from "../../data/signIn";
 import { useAuth } from "../../data/AuthContext";
-import {
-  type Controller,
-  type ProviderInfo,
-  cloudMachineLifecycle,
-  fetchProviders,
-  providerSupport,
-  removeGivenLogin,
-  sendSignInCode,
-} from "../../data/management";
+import { providerSupport } from "../../data/management";
+import type { Controller, ProviderInfo } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import {
   PROVIDERS_KEY,
   browserSignInHost,
@@ -262,7 +256,7 @@ export default function GetStartedPage() {
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const [providersError, setProvidersError] = useState<string | null>(null);
   useEffect(() => {
-    fetchProviders().then(setProviders, (caught: unknown) =>
+    managementClient.providers().then(setProviders, (caught: unknown) =>
       setProvidersError(message(caught, "The AI providers Switch runs could not be read.")),
     );
   }, []);
@@ -1203,7 +1197,7 @@ function ProviderPage({
                         queryKey={PROVIDERS_KEY}
                         give={(login) => giveMachineLogin(controller, selected.id, providerLogin(login))}
                         outcome={(operationId) => loginOutcome(controller.id, operationId)}
-                        withdraw={() => removeGivenLogin(controller.id, selected.id)}
+                        withdraw={() => managementClient.removeProviderLogin(controller.id, selected.id)}
                         failureText={failureText}
                         sealing={null}
                         onClose={() => {
@@ -1692,7 +1686,7 @@ function SettingUpPage({
     if (!needsWaking(machine) && !putAway) return;
     woken.current = true;
     (putAway
-      ? cloudMachineLifecycle(machine.machine_id, "start", machine.revision)
+      ? managementClient.cloudMachineLifecycle(machine.machine_id, "start", machine.revision)
       : wakeCloudMachine(machine)
     )
       .then(() => refresh())
@@ -1907,7 +1901,7 @@ function SettingUpPage({
               onClick={() => {
                 step("device_retry");
                 setError(null);
-                cloudMachineLifecycle(machine!.machine_id, "retry", machine!.revision)
+                managementClient.cloudMachineLifecycle(machine!.machine_id, "retry", machine!.revision)
                   .then(() => refresh())
                   .catch((caught: unknown) =>
                     setError(message(caught, `${deviceName} could not be started again.`)),
@@ -1955,7 +1949,7 @@ function SettingUpPage({
                   providerName={name}
                   account={account}
                   state={signInState}
-                  sendCode={(code) => sendSignInCode(signInId, code)}
+                  sendCode={(code) => managementClient.sendSignInCode(signInId, code)}
                   openPage={null}
                   failureText={failureText}
                   centered

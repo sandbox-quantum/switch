@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from switch_core.agent_runs import TRACE_OPENING
-from switch_core.chats import MEMBER_CLIENT_TYPE
+from switch_core.chats import MEMBER_CLIENT_TYPE, room_kind_of
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AGENT_CHANGE_KEY,
@@ -122,6 +122,8 @@ class ChatSummary(CamelModel):
     # Shown messages past the viewer's read position, less their own.
     unread_count: int
     last_message: ChatLastMessage | None
+    # The client app's own kind of room (`ROOM_KIND_KEY`); None for a chat.
+    room_kind: str | None
 
 
 class ChatSender(CamelModel):
@@ -434,6 +436,7 @@ async def chat_summaries(
                     if last is not None
                     else None
                 ),
+                room_kind=room_kind_of(room),
             )
         )
     return summaries

@@ -1149,6 +1149,7 @@ async def test_the_stream_ends_at_its_next_re_read_once_the_sessions_are_ended(
             TENANT,
             chats.alice,
             {},
+            room_kind=None,
             ping_seconds=60.0,
             recheck_seconds=0.05,
             reread_seconds=0.05,
@@ -1171,6 +1172,7 @@ async def test_the_activity_stream_ends_once_the_sessions_are_ended(
             chats.service,
             TENANT,
             chats.alice,
+            room_kind=None,
             ping_seconds=60.0,
             recheck_seconds=0.05,
             reread_seconds=0.05,
@@ -1195,6 +1197,7 @@ def _stream(
             "00000000-0000-0000-0000-000000000000",
             user,
             after,
+            room_kind=None,
             ping_seconds=60.0,
             recheck_seconds=recheck,
             reread_seconds=recheck,
@@ -1529,6 +1532,7 @@ def _stream_on(process: _Process, user: User) -> _Events:
             TENANT,
             user,
             {},
+            room_kind=None,
             ping_seconds=60.0,
             recheck_seconds=3600.0,
             reread_seconds=3600.0,
@@ -2086,6 +2090,7 @@ def _activity_stream(
             chats.service,
             "00000000-0000-0000-0000-000000000000",
             user,
+            room_kind=None,
             ping_seconds=ping_seconds,
             recheck_seconds=recheck_seconds,
             reread_seconds=recheck_seconds,
@@ -2283,7 +2288,7 @@ async def test_the_activity_stream_wakes_only_for_the_readers_rooms(
     turn_items = chats.service.turn_items
 
     async def counted_frames(*args: Any) -> Any:
-        wakes.append(args[3].key)
+        wakes.append(args[4].key)
         return await frames_of(*args)
 
     async def counted_turn_items(*args: Any) -> Any:
@@ -2469,6 +2474,7 @@ def _activity_stream_on(process: _Process, user: User) -> _Events:
             process.service,
             TENANT,
             user,
+            room_kind=None,
             ping_seconds=60.0,
             recheck_seconds=3600.0,
             reread_seconds=3600.0,

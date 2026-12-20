@@ -7,7 +7,8 @@ import DataTable, {
   TableEmptyState,
 } from "../../components/DataTable";
 import { useAuth } from "../../data/AuthContext";
-import { type PackageDetail, loadPackages } from "../../data/api";
+import type { PackageDetail } from "@switch-console/switch-client/contracts/resources";
+import { resourcesClient } from "../../data/clients";
 import { useLoad } from "../workspace/useLoad";
 import {
   ListBody,
@@ -21,6 +22,8 @@ import {
   resourceSearchText,
   useRefetchOnRefresh,
 } from "./resourceList";
+
+const listPackages = () => resourcesClient.packages();
 
 interface Props {
   refreshKey: number;
@@ -38,7 +41,7 @@ export default function PackagesTab({ refreshKey }: Props) {
   const navigate = useNavigate();
   const { session, capabilities } = useAuth();
   const administers = capabilities.administersWorkspace;
-  const { data, error, loading, refetch } = useLoad(loadPackages);
+  const { data, error, loading, refetch } = useLoad(listPackages);
   useRefetchOnRefresh(refreshKey, refetch);
   const rows = useMemo(() => data ?? [], [data]);
   const workspace = session?.tenant?.name ?? "this workspace";

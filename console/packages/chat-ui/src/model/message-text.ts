@@ -1,4 +1,4 @@
-import type { ChatMessage } from '../contracts/chats';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
 import { attachmentFilename } from './attachment-filename';
 
 /**

@@ -1,9 +1,9 @@
 import { cleanup, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import CreateWorkspaceForm from './CreateWorkspaceForm';
-import * as api from '../../data/api';
+import { accountClient } from '../../data/clients';
 
-vi.mock('../../data/api');
+vi.mock('../../data/clients', () => ({ accountClient: { createTenant: vi.fn() } }));
 
 const auth = vi.hoisted(() => ({
   session: { tenant: { id: 't1' } } as { tenant: { id: string } | null } | null,
@@ -48,7 +48,7 @@ describe('CreateWorkspaceForm', () => {
   });
 
   it('creates tenant and redirects on submit', async () => {
-    vi.mocked(api.createTenant).mockResolvedValue({ id: 'tenant-1', name: 'Acme Corp' } as never);
+    vi.mocked(accountClient.createTenant).mockResolvedValue({ id: 'tenant-1', name: 'Acme Corp' } as never);
 
     render(<CreateWorkspaceForm landing="/get-started" />);
     const input = screen.getByLabelText(/organization name/i);
@@ -56,7 +56,7 @@ describe('CreateWorkspaceForm', () => {
     fireEvent.submit(input.closest('form')!);
 
     await waitFor(() => {
-      expect(api.createTenant).toHaveBeenCalledWith('Acme Corp');
+      expect(accountClient.createTenant).toHaveBeenCalledWith('Acme Corp');
       expect(window.location.assign).toHaveBeenCalledWith('/get-started');
     });
   });
@@ -64,7 +64,7 @@ describe('CreateWorkspaceForm', () => {
   it('reads the session again in place for someone in no workspace yet', async () => {
     auth.session = { tenant: null };
     auth.refresh.mockResolvedValue(undefined);
-    vi.mocked(api.createTenant).mockResolvedValue({ id: 'tenant-1', name: 'Acme Corp' } as never);
+    vi.mocked(accountClient.createTenant).mockResolvedValue({ id: 'tenant-1', name: 'Acme Corp' } as never);
 
     render(<CreateWorkspaceForm landing="/get-started" />);
     const input = screen.getByLabelText(/organization name/i);
@@ -77,7 +77,7 @@ describe('CreateWorkspaceForm', () => {
   });
 
   it('shows error when creation fails', async () => {
-    vi.mocked(api.createTenant).mockRejectedValue(new Error('Name already taken'));
+    vi.mocked(accountClient.createTenant).mockRejectedValue(new Error('Name already taken'));
 
     render(<CreateWorkspaceForm />);
     const input = screen.getByLabelText(/organization name/i);
@@ -103,7 +103,7 @@ describe('CreateWorkspaceForm', () => {
   });
 
   it('trims whitespace from name', async () => {
-    vi.mocked(api.createTenant).mockResolvedValue({} as never);
+    vi.mocked(accountClient.createTenant).mockResolvedValue({} as never);
 
     render(<CreateWorkspaceForm />);
     const input = screen.getByLabelText(/organization name/i);
@@ -111,7 +111,7 @@ describe('CreateWorkspaceForm', () => {
     fireEvent.submit(input.closest('form')!);
 
     await waitFor(() => {
-      expect(api.createTenant).toHaveBeenCalledWith('Acme Corp');
+      expect(accountClient.createTenant).toHaveBeenCalledWith('Acme Corp');
     });
   });
 });

@@ -1,3 +1,4 @@
+import type { CustomConnectorFacts } from '@switch-console/switch-client/contracts/connectors';
 import type { ComponentProps, ComponentType } from 'react';
 
 /** The one fix a card or profile offers: set the app up, or turn it on for the workspace. */
@@ -70,20 +71,7 @@ export type ConnectorCardView = {
  * catalogue connector). Its icon is inline, so no app needs an authenticated
  * image request to draw it.
  */
-export type CustomConnectorFacts = {
-  /** `personal`: the one who added it alone; `workspace`: everyone in it. */
-  audience: 'personal' | 'workspace';
-  added_by: { id: string; name: string };
-  added_at: string;
-  url: string;
-  header_name: string | null;
-  header_prefix: string | null;
-  icon_data_url: string | null;
-  /** The person looking added it or administers the workspace. */
-  can_edit: boolean;
-  /** The person looking administers the workspace. */
-  can_change_audience: boolean;
-};
+export type { CustomConnectorFacts };
 
 /** "Custom", then who can use it: "Only you" for one person's own, "Shared" for everyone's. */
 export function customTags(custom: Pick<CustomConnectorFacts, 'audience'>): ConnectorTag[] {

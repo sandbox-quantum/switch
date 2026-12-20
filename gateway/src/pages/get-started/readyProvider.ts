@@ -1,13 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "../../data/AuthContext";
 import { buddySetupOffered } from "../../data/capabilities";
-import {
-  type Controller,
-  type ManagedAgent,
-  type ProviderInfo,
-  fetchControllers,
-  fetchProviders,
-} from "../../data/management";
+import type {
+  Controller,
+  ManagedAgent,
+  ProviderInfo,
+} from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import { useOwnManagedAgents } from "./buddyPresence";
 import { fetchHostedMachines } from "./onboarding";
 
@@ -43,7 +42,7 @@ async function fetchCloudDeviceReport(): Promise<CloudDeviceReport> {
   const hosted = await fetchHostedMachines();
   const machine = hosted.machines[0] ?? null;
   if (machine === null) return { hasDevice: false, controller: null, providers: [] };
-  const [controllers, providers] = await Promise.all([fetchControllers(), fetchProviders()]);
+  const [controllers, providers] = await Promise.all([managementClient.controllers(), managementClient.providers()]);
   return {
     hasDevice: true,
     controller: controllers.find((each) => each.id === machine.controller_id) ?? null,

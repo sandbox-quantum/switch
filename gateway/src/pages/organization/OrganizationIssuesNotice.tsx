@@ -1,6 +1,7 @@
 import { Alert, AlertTitle, Box } from "@mui/material";
 import { useCallback } from "react";
-import { type OrganizationIssue, fetchOrganizationIssues } from "../../data/api";
+import type { OrganizationIssue } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import { useLoad } from "../workspace/useLoad";
 
 function describe(issue: OrganizationIssue): string {
@@ -28,7 +29,7 @@ function describe(issue: OrganizationIssue): string {
  * Nothing at all when there is nothing, or when the caller is not one the
  * server answers (the platform operator while the organization has admins). */
 export default function OrganizationIssuesNotice() {
-  const load = useCallback(() => fetchOrganizationIssues(), []);
+  const load = useCallback(() => workspaceClient.organizationIssues(), []);
   const { data: issues, error, errorStatus } = useLoad(load);
   if (errorStatus === 403) return null;
   if (error) {

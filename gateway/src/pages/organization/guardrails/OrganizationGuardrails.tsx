@@ -15,13 +15,8 @@ import ConfirmDialog from "../../../components/ConfirmDialog";
 import InfoTip from "../../../components/InfoTip";
 import RowActionsMenu from "../../../components/RowActionsMenu";
 import SuccessSnackbar from "../../../components/SuccessSnackbar";
-import {
-  type OrganizationGuardrails as Guardrails,
-  connectOrganizationGuardrails,
-  disconnectOrganizationGuardrails,
-  fetchOrganizationGuardrails,
-  setOrganizationGuardrailsSharing,
-} from "../../../data/api";
+import type { OrganizationGuardrails as Guardrails } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../../data/clients";
 import { MONO_SX, formatDate } from "../../../theme/format";
 import GuardrailPolicyCard from "../../guardrails/GuardrailPolicyCard";
 import { useLoad } from "../../workspace/useLoad";
@@ -41,7 +36,7 @@ const MIN_KEY_LENGTH = 8;
  * checked with Switch Trust before it is kept; the policy once connected;
  * and disconnecting it. Its admins only, as the route table admits. */
 export default function OrganizationGuardrails({ organizationName }: { organizationName: string }) {
-  const load = useCallback(() => fetchOrganizationGuardrails(), []);
+  const load = useCallback(() => workspaceClient.organizationGuardrails(), []);
   const { data, error, loading, refetch } = useLoad(load);
   const [setting, setSetting] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
@@ -56,7 +51,7 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
   };
 
   const disconnect = async () => {
-    await disconnectOrganizationGuardrails();
+    await workspaceClient.disconnectOrganizationGuardrails();
     setNotice("Switch Trust is disconnected. Nothing is checked until a policy is connected.");
     await refetch();
   };
@@ -65,7 +60,7 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
     setSharing(true);
     setSharingError(null);
     try {
-      await setOrganizationGuardrailsSharing(on);
+      await workspaceClient.setOrganizationGuardrailsSharing(on);
       setNotice(
         on
           ? "Agent instructions are shared with Switch Trust's inventory."
@@ -210,7 +205,7 @@ function ConnectForm({
     setBusy(true);
     setError(null);
     try {
-      await onConnected(await connectOrganizationGuardrails(policyId.trim(), apiKey.trim()));
+      await onConnected(await workspaceClient.connectOrganizationGuardrails(policyId.trim(), apiKey.trim()));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);

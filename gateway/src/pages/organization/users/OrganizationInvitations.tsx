@@ -13,17 +13,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConfirmDialog from "../../../components/ConfirmDialog";
 import DataTable, { type TableColumn, TableEmptyState } from "../../../components/DataTable";
 import RowActionsMenu from "../../../components/RowActionsMenu";
-import {
-  type OrganizationInvitation,
-  type OrganizationRole,
-  fetchOrganizationInvitations,
-  inviteToOrganization,
-  needsOrganizationSignIn,
-  organizationSignInUrl,
-  organizationToSignInTo,
-  resendOrganizationInvitation,
-  revokeOrganizationInvitation,
-} from "../../../data/api";
+import type {
+  OrganizationInvitation,
+  OrganizationRole,
+} from "@switch-console/switch-client/contracts/workspace";
+import { needsOrganizationSignIn } from "@switch-console/switch-client/contracts/account";
+import { organizationSignInUrl, organizationToSignInTo } from "../../../data/signIn";
+import { workspaceClient } from "../../../data/clients";
 import { formatDate, formatDateTime } from "../../../theme/format";
 import { RECENTLY_EXPIRED_MS } from "../../workspace/InviteLinksSection";
 import { signInThenMake, takeKeptChange } from "../afterSignIn";
@@ -117,7 +113,7 @@ export default function OrganizationInvitations({
   const reload = useCallback(async () => {
     const mine = ++latest.current;
     try {
-      const read = await fetchOrganizationInvitations();
+      const read = await workspaceClient.organizationInvitations();
       if (mine !== latest.current) return;
       setInvitations(read);
       setLoadError(null);
@@ -160,7 +156,7 @@ export default function OrganizationInvitations({
       const done: string[] = [];
       for (const [index, email] of emails.entries()) {
         try {
-          await inviteToOrganization(email, role);
+          await workspaceClient.inviteToOrganization(email, role);
           done.push(email);
         } catch (err) {
           if (signInFor({ invite: { emails: emails.slice(index), role } }, err, replayed)) return;
@@ -180,7 +176,7 @@ export default function OrganizationInvitations({
       setError(null);
       setNotice(null);
       try {
-        await resendOrganizationInvitation(id);
+        await workspaceClient.resendOrganizationInvitation(id);
         setNotice(`Invitation sent to ${email} again.`);
         await reload();
       } catch (err) {
@@ -232,7 +228,7 @@ export default function OrganizationInvitations({
       setError(null);
       setNotice(null);
       try {
-        await revokeOrganizationInvitation(id);
+        await workspaceClient.revokeOrganizationInvitation(id);
       } catch (err) {
         if (signInFor({ revoke: { id, email } }, err, replayed)) return;
         throw err;

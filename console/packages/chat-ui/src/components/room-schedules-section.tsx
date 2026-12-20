@@ -1,13 +1,13 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react';
-import { useState } from 'react';
 import type {
   RoomPermissions,
   RoomSchedule,
   RoomScheduleDraft,
-  RoomSettingsHost,
   RoomSettingsRoom,
-} from '../contracts/room-settings';
+} from '@switch-console/switch-client/contracts/room-settings';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import type { RoomSettingsHost } from '../contracts/room-settings';
 import {
   describeTiming,
   knownTimezone,

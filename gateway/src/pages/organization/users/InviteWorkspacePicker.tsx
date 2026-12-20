@@ -9,7 +9,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useId, useState } from "react";
-import type { OrganizationWorkspace } from "../../../data/api";
+import type { OrganizationWorkspace } from "@switch-console/switch-client/contracts/workspace";
 
 /** Which of the organization's workspaces an invite link is for, before the
  * link itself is made (`CreateInvitationDialog`): a link brings someone into

@@ -42,7 +42,7 @@ from switch_core.bridges.collaboration.models import (
     RetireOutcome,
 )
 from switch_core.bridges.resource.service import ResourceService
-from switch_core.chats import is_console_chat
+from switch_core.chats import ROOM_KIND_KEY, is_console_chat
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
@@ -76,6 +76,7 @@ from switch_core.db.stores.room_store import (
     readable_by,
 )
 from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.decision.routing import RoomRouting, RoutingMode, routing_metadata
 from switch_core.provisioning import Provisioning
 from switch_core.quotas import (
     UNLIMITED,
@@ -282,12 +283,26 @@ class RoomCreateConfig(BaseModel):
     # The Switch Console chat creation this room is for, stamped into the
     # room's metadata in the same insert so a retried creation finds it.
     chat_operation_id: str | None = None
+    # The client app's own kind of room (`ROOM_KIND_KEY`), stamped into the
+    # room's metadata; None for an ordinary room.
+    room_kind: str | None = None
+    # Starts the room in Mentions only, as `!follow-ups off` would leave it.
+    follow_ups_off: bool = False
     # `{agent_id, body}`: what that agent says as it joins, in place of its
     # usual line. Stamped with the room, so it is there before the agent is.
     agent_greeting: dict[str, str] | None = None
     # The linked channel's name when the room is named after it (a bridge's
     # own room), so it follows the channel's renames (`NAME_SOURCE_KEY`).
     named_after_channel: str | None = None
+
+
+_MENTIONS_ONLY_METADATA: dict[str, object] = {
+    key: value
+    for key, value in routing_metadata(
+        RoomRouting(RoutingMode.MENTIONS_ONLY, None)
+    ).items()
+    if value is not None
+}
 
 
 def _acting(config: RoomCreateConfig) -> Principal:
@@ -1717,6 +1732,12 @@ class RoomService:
                         if config.chat_operation_id is not None
                         else {}
                     ),
+                    **(
+                        {ROOM_KIND_KEY: config.room_kind}
+                        if config.room_kind is not None
+                        else {}
+                    ),
+                    **(_MENTIONS_ONLY_METADATA if config.follow_ups_off else {}),
                     **(
                         {"user_external_id": config.user_external_id}
                         if config.user_external_id is not None

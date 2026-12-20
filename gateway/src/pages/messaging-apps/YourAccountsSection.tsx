@@ -6,7 +6,9 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import BrandTile from "../../components/connectors/BrandTile";
 import InfoTip from "../../components/InfoTip";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
-import { ApiError, type BridgeDetail, cancelLinkRequest, releaseBridgeIdentity } from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { linkTargetFor } from "../../data/channelLinks";
 import { formatDate, platformLabel, sentenceCase } from "../../theme/format";
 import {
@@ -145,7 +147,7 @@ export default function YourAccountsSection({
     setCancelling(line.id);
     setError(null);
     try {
-      await cancelLinkRequest(app.bridge_id, line.id);
+      await messagingClient.cancelLinkRequest(app.bridge_id, line.id);
       setFocusApp(app.bridge_id);
     } catch (e) {
       // Nothing was waiting: confirmed from the account since this row was
@@ -276,7 +278,7 @@ export default function YourAccountsSection({
         onConfirm={async () => {
           if (toUnlink === null) return;
           try {
-            await releaseBridgeIdentity(toUnlink.app.bridge_id, toUnlink.line.id);
+            await messagingClient.releaseBridgeIdentity(toUnlink.app.bridge_id, toUnlink.line.id);
             setFocusApp(toUnlink.app.bridge_id);
             setNotice(`Unlinked ${toUnlink.line.name}.`);
           } finally {

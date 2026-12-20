@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { runInAction } from 'mobx';
 import { act, createElement } from 'react';

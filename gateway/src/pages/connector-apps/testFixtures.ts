@@ -1,4 +1,4 @@
-import type { ConnectorApp } from "../../data/api";
+import type { ConnectorApp } from "@switch-console/switch-client/contracts/connectors";
 
 /** A connector app as the server lists it, with placeholder values. */
 export function app(overrides: Partial<ConnectorApp> = {}): ConnectorApp {

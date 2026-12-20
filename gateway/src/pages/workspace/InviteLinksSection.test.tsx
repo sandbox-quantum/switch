@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Invitation, Member } from "../../data/api";
+import type { Invitation, Member } from "@switch-console/switch-client/contracts/workspace";
 import { formatDateTime } from "../../theme/format";
 import InviteLinksSection from "./InviteLinksSection";
 import { announceInvitationCreated } from "./invitationEvents";
