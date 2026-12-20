@@ -3533,7 +3533,8 @@ class RoomService:
         The oldest when there are several. None when no other bridge of the
         bound tenant shares this one's channel ids or none has a room for it.
         """
-        require_tenant_id()
+        tenant_id = require_tenant_id()
+        await self._require_tenant_bridge(bridge_id)
         bridge = self._collab_lifecycle.get(bridge_id)
         if bridge is None:
             return None
@@ -3541,16 +3542,24 @@ class RoomService:
         if not scope:
             return None
         found: list[Room] = []
-        async with self._session_factory() as session:
-            for room in await self._room_store.get_by_channel_elsewhere(
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            for candidate in await self._room_store.get_by_channel_elsewhere(
                 session, bridge_id, external_channel_id
             ):
+                room = _in_bound_tenant(candidate)
+                if room is None:
+                    continue
                 assert room.bridge_id is not None
-                other = await self._collab_bridge_store.get(session, room.bridge_id)
+                other = _in_bound_tenant(
+                    await self._collab_bridge_store.get(session, room.bridge_id)
+                )
                 if other is None or other.type != bridge.bridge_type:
                     continue
                 running = self._collab_lifecycle.get(other.id)
-                if running is not None:
+                if (
+                    running is not None
+                    and getattr(running, "tenant_id", tenant_id) == tenant_id
+                ):
                     other_scope = running.adapter.channel_scope()
                 else:
                     try:
@@ -3600,16 +3609,20 @@ class RoomService:
         channel a room did not have. Here the room already holds this
         channel, so the move shows it to nobody who could not already read it.
         """
-        require_tenant_id()
-        async with self._session_factory() as session:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
             old_bridge_id, channel_id = room.bridge_id, room.external_channel_id
             if old_bridge_id is None or channel_id is None:
                 raise ValueError(f"Room {room_id} is not bridged")
-            old_bridge = await self._collab_bridge_store.get(session, old_bridge_id)
-            new_bridge = await self._collab_bridge_store.get(session, bridge_id)
+            old_bridge = _in_bound_tenant(
+                await self._collab_bridge_store.get(session, old_bridge_id)
+            )
+            new_bridge = _in_bound_tenant(
+                await self._collab_bridge_store.get(session, bridge_id)
+            )
             if old_bridge is None or new_bridge is None:
                 raise ValueError(
                     f"Room {room_id} cannot move from bridge {old_bridge_id} to "
@@ -3656,7 +3669,7 @@ class RoomService:
 
         threads, renamed = 0, False
         try:
-            async with self._session_factory() as session:
+            async with tenant_session(self._session_factory, room.tenant_id) as session:
                 threads = await BridgeMessageMapStore().move_channel(
                     session,
                     from_bridge_id=old_bridge_id,
@@ -3705,7 +3718,8 @@ class RoomService:
 
     async def _bound_bridge(self, room_id: str) -> str | None:
         """The bridge a room is bound to now, read afresh."""
-        async with self._session_factory() as session:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             return room.bridge_id if room is not None else None
 
@@ -3715,25 +3729,32 @@ class RoomService:
         brought in through that one (`take_over_room`). Written as no
         departure: nobody left, they are reached through another app.
         Returns how many were in the room."""
-        require_tenant_id()
-        async with self._session_factory() as session:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
             clients = [
                 client
                 for person in people
-                if (client := await session.get(Client, person.client_id)) is not None
+                if _in_bound_tenant(person) is not None
+                and (
+                    client := _in_bound_tenant(
+                        await session.get(Client, person.client_id)
+                    )
+                )
+                is not None
             ]
         removed = 0
-        for client in clients:
-            if (
-                await self._provisioning.kick_user(
-                    room.transport_room_id, client.transport_user_id, announce=False
-                )
-                is not False
-            ):
-                removed += 1
+        with tenant_scope(room.tenant_id):
+            for client in clients:
+                if (
+                    await self._provisioning.kick_user(
+                        room.transport_room_id, client.transport_user_id, announce=False
+                    )
+                    is not False
+                ):
+                    removed += 1
         if removed:
             self.room_changed(room.tenant_id, room_id)
         return removed
