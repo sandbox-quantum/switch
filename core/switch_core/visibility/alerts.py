@@ -133,17 +133,17 @@ class Condition(StrEnum):
     # The box image rollout's automatic rollback (`box_rollback`), each raised
     # and cleared by it only. Per target (the update's short digest), with a
     # count and the boxes on the Alerts tab: boxes moved back that didn't come
-    # ready on their old image either (A21), and boxes moved back from a
-    # critical update, open until each runs it or a newer one (A22). The
-    # rollout held while boxes it moved wait for room (A23, the capacity
-    # pause). Per box: Core's retries of a start with no room ran out (A24),
-    # and a box stuck on the target left for a person, not moved back (A25:
+    # ready on their old image either (A23), and boxes moved back from a
+    # critical update, open until each runs it or a newer one (A24). The
+    # rollout held while boxes it moved wait for room (A25, the capacity
+    # pause). Per box: Core's retries of a start with no room ran out (A26),
+    # and a box stuck on the target left for a person, not moved back (A27:
     # it came ready there first, or there's nothing to move it back to).
-    BOX_ROLLBACK_FAILED = "box_rollback_failed"  # A21
-    BOX_HELD_BACK_ON_CRITICAL = "box_held_back_on_critical"  # A22
-    ROLLOUT_CAPACITY_PAUSE = "rollout_capacity_pause"  # A23
-    BOX_NO_ROOM_GAVE_UP = "box_no_room_gave_up"  # A24
-    BOX_STUCK_LEFT_FOR_A_PERSON = "box_stuck_left_for_a_person"  # A25
+    BOX_ROLLBACK_FAILED = "box_rollback_failed"  # A23
+    BOX_HELD_BACK_ON_CRITICAL = "box_held_back_on_critical"  # A24
+    ROLLOUT_CAPACITY_PAUSE = "rollout_capacity_pause"  # A25
+    BOX_NO_ROOM_GAVE_UP = "box_no_room_gave_up"  # A26
+    BOX_STUCK_LEFT_FOR_A_PERSON = "box_stuck_left_for_a_person"  # A27
 
 
 class TargetType(StrEnum):
@@ -226,7 +226,7 @@ CAP_TARGETS = frozenset({"rate", "ceiling"})
 # A14's two targets: the operator's live boxes at 80% and at 95% of its ceiling.
 BOX_MAP_TARGETS = frozenset({"box_map_80", "box_map_95"})
 
-# A21 to A23's target: a box image update's short digest.
+# A23 to A25's target: a box image update's short digest.
 IMAGE_TARGET_RE = re.compile(r"[0-9a-f]{12}")
 
 # The one target A7 has: the operator's cluster report as a whole.
@@ -743,7 +743,7 @@ async def overview_alerts(
     figure with a current one: the audit log is append-only, so a raised
     alert's own row keeps the figure it was raised with (A11's count).
     `live_boxes`, the same way, adds the boxes an open per-target alert names
-    now (`boxes`, keyed ids): A21 and A22's lists."""
+    now (`boxes`, keyed ids): A23 and A24's lists."""
     moment = now or datetime.now(UTC)
     since = moment - window
     rows = (
