@@ -98,8 +98,24 @@ def recording(seen: list[httpx.Request], answer: Callable[[], httpx.Response]) -
 
 
 def test_the_relay_address_is_on_switch_at_the_callers_address() -> None:
-    assert relay_url("http://10.0.0.5:8000/", "p1") == (
+    assert relay_url("http://10.0.0.5:8000/", "p1", frozenset()) == (
         "http://10.0.0.5:8000/plugins/v1/stores/p1"
+    )
+
+
+def test_a_host_reached_over_tls_ended_in_front_gets_https() -> None:
+    hosts = frozenset({"switch.private.example"})
+    assert relay_url("http://Switch.Private.example", "p1", hosts) == (
+        "https://Switch.Private.example/plugins/v1/stores/p1"
+    )
+    assert relay_url("http://switch.private.example:80", "p1", hosts) == (
+        "https://switch.private.example/plugins/v1/stores/p1"
+    )
+    assert relay_url("http://elsewhere.example", "p1", hosts) == (
+        "http://elsewhere.example/plugins/v1/stores/p1"
+    )
+    assert relay_url("https://elsewhere.example", "p1", hosts) == (
+        "https://elsewhere.example/plugins/v1/stores/p1"
     )
 
 

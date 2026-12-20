@@ -40,6 +40,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Request
@@ -64,13 +65,13 @@ FORWARDED_REQUEST_HEADERS = (
     "content-type",
     "content-encoding",
     "accept",
-    "accept-encoding",
     "if-none-match",
     "if-modified-since",
 )
+# The answer comes back decoded, so its encoding is not passed on, and the
+# store is not asked for one.
 FORWARDED_ANSWER_HEADERS = (
     "content-type",
-    "content-encoding",
     "content-disposition",
     "cache-control",
     "etag",
@@ -85,10 +86,18 @@ INERT_HEADERS = {
 }
 
 
-def relay_url(switch_url: str, plugin_id: str) -> str:
+def relay_url(switch_url: str, plugin_id: str, https_hosts: frozenset[str]) -> str:
     """Where an agent that reached Switch at `switch_url` reaches the store
-    of the plug-in `plugin_id`."""
-    return f"{switch_url.rstrip('/')}{PLUGIN_RELAY_PREFIX}{plugin_id}"
+    of the plug-in `plugin_id`. A request on one of `https_hosts` came over
+    TLS ended in front of Switch, so it looks like http here: its address is
+    https (`SwitchConfig.https_hosts`)."""
+    parts = urlsplit(switch_url.rstrip("/"))
+    scheme, netloc = parts.scheme, parts.netloc
+    if scheme == "http" and parts.hostname and parts.hostname.lower() in https_hosts:
+        scheme = "https"
+        if parts.port == 80:
+            netloc = netloc.rsplit(":", 1)[0]
+    return f"{scheme}://{netloc}{parts.path}{PLUGIN_RELAY_PREFIX}{plugin_id}"
 
 
 def _refusal(status: int, message: str) -> JSONResponse:
@@ -245,7 +254,7 @@ def create_plugin_relay_router(
         async def body() -> AsyncIterator[bytes]:
             sent = 0
             try:
-                async for chunk in answer.aiter_raw():
+                async for chunk in answer.aiter_bytes():
                     sent += len(chunk)
                     if sent > max_bytes:
                         logger.warning(

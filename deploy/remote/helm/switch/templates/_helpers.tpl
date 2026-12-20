@@ -1223,6 +1223,10 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: GATEWAY_PUBLIC_URL
   value: {{ .Values.switchCore.gatewayPublicUrl | quote }}
 {{- end }}
+{{- with .Values.switchCore.tlsTerminatedHosts }}
+- name: TLS_TERMINATED_HOSTS
+  value: {{ toJson . | quote }}
+{{- end }}
 - name: PLUGIN_RELAY_MAX_BYTES
   value: {{ include "switch.skillLimitInt" (dict "name" "plugins.relayMaxBytes" "value" .Values.plugins.relayMaxBytes "min" 1024) | quote }}
 {{- if .declarePlugins }}
