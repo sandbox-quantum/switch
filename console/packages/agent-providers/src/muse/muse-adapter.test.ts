@@ -1,6 +1,10 @@
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ProviderConversationUnavailableError,
+  ProviderSessionError,
   SteerNotSentError,
   type ProviderSessionStartInput,
 } from '../adapter';
@@ -827,6 +831,128 @@ describe('MuseAdapter', () => {
     ).toBe(false);
 
     await adapter.stopAll();
+  });
+
+  it('refuses attachments with paths outside the workspace or path traversal', async () => {
+    const adapter = createMuseAdapter();
+    await adapter.startSession(baseStartInput());
+
+    for (const attachment of [
+      { path: '/etc/passwd', mimeType: 'image/png' },
+      { path: '../../../../../etc/shadow', mimeType: 'text/plain' },
+      { path: '/tmp/work/../outside.txt', mimeType: 'text/plain' },
+      { path: 'invalid\0path.txt', mimeType: 'text/plain' },
+    ]) {
+      await expect(
+        adapter.sendTurn({
+          sessionId: 'sess-1',
+          turnId: 'turn-1',
+          text: 'look',
+          attachments: [attachment],
+        })
+      ).rejects.toBeInstanceOf(ProviderSessionError);
+    }
+
+    await adapter.stopAll();
+  });
+
+  it('refuses attachments whose symlink target resolves outside the workspace or to nothing', async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'switch-muse-test-'));
+    try {
+      const symlinkOutside = join(tmpDir, 'symlink.png');
+      const symlinkDangling = join(tmpDir, 'dangling.txt');
+      await symlink('/etc/passwd', symlinkOutside);
+      await symlink(join(tmpDir, '..', 'not-there.txt'), symlinkDangling);
+
+      const adapter = createMuseAdapter();
+      await adapter.startSession(baseStartInput({ cwd: tmpDir }));
+
+      await expect(
+        adapter.sendTurn({
+          sessionId: 'sess-1',
+          turnId: 'turn-1',
+          text: 'look',
+          attachments: [{ path: symlinkOutside, mimeType: 'image/png' }],
+        })
+      ).rejects.toBeInstanceOf(ProviderSessionError);
+
+      await expect(
+        adapter.sendTurn({
+          sessionId: 'sess-1',
+          turnId: 'turn-1',
+          text: 'look',
+          attachments: [{ path: symlinkDangling, mimeType: 'text/plain' }],
+        })
+      ).rejects.toBeInstanceOf(ProviderSessionError);
+
+      await adapter.stopAll();
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts valid relative, workspace, and staged attachment paths', async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'switch-muse-test-'));
+    try {
+      const workspace = join(tmpDir, 'workspace');
+      const staged = join(tmpDir, 'session', 'attachments');
+      await mkdir(workspace);
+      await mkdir(join(staged, 'abc'), { recursive: true });
+      const imageBytes = Buffer.from('fake-png-content');
+      await writeFile(join(workspace, 'image.png'), imageBytes);
+      await writeFile(join(staged, 'abc', 'plot.txt'), 'staged');
+      await writeFile(join(tmpDir, 'session', 'config.json'), '{}');
+
+      const adapter = createMuseAdapter();
+      await adapter.startSession(baseStartInput({ cwd: workspace, attachmentRoot: staged }));
+      const server = servers[0]!;
+      server.reply('turn/start', {
+        commandId: 'cmd-att',
+        disposition: 'started',
+        startedNewTurn: true,
+        status: 'accepted',
+        turnId: 'native-turn-att',
+      });
+
+      await adapter.sendTurn({
+        sessionId: 'sess-1',
+        turnId: 'turn-1',
+        text: 'process files',
+        attachments: [
+          { path: 'image.png', mimeType: 'image/png' },
+          { path: join(staged, 'abc', 'plot.txt'), mimeType: 'text/plain' },
+        ],
+      });
+
+      const turnStartReq = server.received.find((m) => m.method === 'turn/start');
+      const expectedPlotPath = resolve(await realpath(staged), 'abc', 'plot.txt');
+      expect(turnStartReq?.params).toMatchObject({
+        input: [
+          {
+            type: 'text',
+            text: `process files\n\nAttached files:\n- ${expectedPlotPath}`,
+          },
+          {
+            type: 'image',
+            base64Data: imageBytes.toString('base64'),
+            mediaType: 'image/png',
+          },
+        ],
+      });
+
+      await expect(
+        adapter.sendTurn({
+          sessionId: 'sess-1',
+          turnId: 'turn-2',
+          text: 'look',
+          attachments: [{ path: join(tmpDir, 'session', 'config.json'), mimeType: 'text/plain' }],
+        })
+      ).rejects.toBeInstanceOf(ProviderSessionError);
+
+      await adapter.stopAll();
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
