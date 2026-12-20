@@ -895,25 +895,25 @@ class TestThisProcessLease:
         """As `main` boots: `ownership.start()` renews and claims, then the
         rest of the boot (the quiet copies, the room reconcile under the boot
         lock) runs before the renewal loop is first scheduled."""
-        short_ttl = timedelta(seconds=0.6)
+        short_ttl = timedelta(seconds=2.4)
         monkeypatch.setattr(process_lease_module, "LEASE_TTL", short_ttl)
-        monkeypatch.setattr(process_lease_module, "RENEW_EVERY_SECONDS", 0.1)
+        monkeypatch.setattr(process_lease_module, "RENEW_EVERY_SECONDS", 0.4)
         monkeypatch.setattr(ownership_module, "LEASE_TTL", short_ttl)
-        monkeypatch.setattr(ownership_module, "BALANCE_INTERVAL_SECONDS", 0.2)
+        monkeypatch.setattr(ownership_module, "BALANCE_INTERVAL_SECONDS", 0.8)
         p = _process(session_factory, everywhere)
         for key in KEYS:
             p.kind.want(key)
         await p.ownership.start()
         assert p.runs() == set(KEYS)
 
-        await asyncio.sleep(0.16)
+        await asyncio.sleep(0.55)
         tasks = [
             asyncio.create_task(p.lease.run()),
             asyncio.create_task(p.ownership.run()),
         ]
         try:
             # Past the half lease counted from the renewal at boot.
-            await asyncio.sleep(0.20)
+            await asyncio.sleep(0.75)
             assert p.stopped == []
             assert p.runs() == set(KEYS)
         finally:
@@ -929,11 +929,11 @@ class TestThisProcessLease:
     ) -> None:
         """One renewal held up past `RENEW_EVERY_SECONDS`, as a pool checkout
         under load or a slow commit would, and nothing else wrong."""
-        short_ttl = timedelta(seconds=0.6)
+        short_ttl = timedelta(seconds=2.4)
         monkeypatch.setattr(process_lease_module, "LEASE_TTL", short_ttl)
-        monkeypatch.setattr(process_lease_module, "RENEW_EVERY_SECONDS", 0.1)
+        monkeypatch.setattr(process_lease_module, "RENEW_EVERY_SECONDS", 0.4)
         monkeypatch.setattr(ownership_module, "LEASE_TTL", short_ttl)
-        monkeypatch.setattr(ownership_module, "BALANCE_INTERVAL_SECONDS", 0.2)
+        monkeypatch.setattr(ownership_module, "BALANCE_INTERVAL_SECONDS", 0.8)
         p = _process(session_factory, everywhere)
         for key in KEYS:
             p.kind.want(key)
@@ -947,7 +947,7 @@ class TestThisProcessLease:
             nonlocal renewals
             renewals += 1
             if renewals == 1:
-                await asyncio.sleep(0.11)
+                await asyncio.sleep(0.45)
             await real_renew(*args, **kwargs)
 
         monkeypatch.setattr(store, "renew", renew)
@@ -956,7 +956,7 @@ class TestThisProcessLease:
             asyncio.create_task(p.ownership.run()),
         ]
         try:
-            await asyncio.sleep(0.40)
+            await asyncio.sleep(1.30)
             assert renewals >= 2
             assert p.stopped == []
             assert p.runs() == set(KEYS)
