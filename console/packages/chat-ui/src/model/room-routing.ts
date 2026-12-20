@@ -3,7 +3,7 @@ import type {
   RoomRouting,
   RoutingAgent,
   RoutingMode,
-} from '../contracts/room-settings';
+} from '@switch-console/switch-client/contracts/room-settings';
 
 /** Each routing mode's name, the same in every surface and in `!routing`'s replies. */
 export const ROUTING_MODE_LABELS = {

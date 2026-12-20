@@ -3,15 +3,13 @@ import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useCallback, useEffect, useState } from "react";
-import {
-  type AddressedInvitation,
-  acceptMyInvitation,
-  emailUnverified,
-  fetchMyInvitations,
-} from "../../data/api";
+import { type AddressedInvitation, emailUnverified } from "@switch-console/switch-client/contracts/account";
+import { accountClient } from "../../data/clients";
 import { failureReason } from "../../telemetry/failure";
 import { reportDone, reportFailed } from "../../telemetry/onboarding";
 import ConfirmEmailNotice from "./ConfirmEmailNotice";
+
+const fetchMyInvitations = (...args: Parameters<typeof accountClient.myInvitations>) => accountClient.myInvitations(...args);
 
 // `unconfirmed`: refused because the account hasn't confirmed its address.
 type Answer<T> = { rows: T[]; error: string | null; unconfirmed: boolean; loading: boolean };
@@ -109,7 +107,7 @@ export function WorkspaceOfferRows({
           onClick={() =>
             void enter(
               invitation.id,
-              () => acceptMyInvitation(invitation),
+              () => accountClient.acceptMyInvitation(invitation),
               `Could not join ${invitation.tenant_name}.`,
             )
           }

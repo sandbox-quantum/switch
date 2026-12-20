@@ -1,7 +1,10 @@
 import { LicenseStep as SharedLicenseStep, useLicenseText as useSharedLicenseText } from "@switch-console/chat-ui/components/license-step";
 import type { LicenseAcceptance, LicenseText } from "@switch-console/chat-ui/contracts/onboarding";
-import { acceptLicense, fetchLicense } from "../../data/api";
+import { accountClient } from "../../data/clients";
 import { ONBOARDING_TELEMETRY } from "../../telemetry/onboarding";
+
+const acceptLicense = (...args: Parameters<typeof accountClient.acceptLicense>) => accountClient.acceptLicense(...args);
+const fetchLicense = (...args: Parameters<typeof accountClient.license>) => accountClient.license(...args);
 
 /** The license Switch is offered under, as the server ships it. */
 export function useLicenseText(): { license: LicenseText | null; error: string | null } {

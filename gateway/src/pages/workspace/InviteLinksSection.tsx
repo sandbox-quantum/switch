@@ -17,14 +17,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import DataTable, { type TableColumn, TableEmptyState } from "../../components/DataTable";
 import RowActionsMenu from "../../components/RowActionsMenu";
-import {
-  type CreatedInvitation,
-  type Invitation,
-  type Member,
-  createInvitation,
-  fetchInvitations,
-  revokeInvitation,
-} from "../../data/api";
+import type {
+  CreatedInvitation,
+  Invitation,
+  Member,
+} from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import { inviteUrl } from "../../data/sessionState";
 import { EM_DASH, formatDate, formatDateTime } from "../../theme/format";
 import { CopyThenDone, CopyableLink, linkSummary } from "./CreateInvitationDialog";
@@ -103,7 +101,7 @@ interface Props {
  * token is shown once, when it is made, so nothing here can show it again.
  * Only an active one can be revoked: the server refuses one that has ended. */
 export default function InviteLinksSection({ tenantId, members }: Props) {
-  const load = useCallback(() => fetchInvitations(tenantId), [tenantId]);
+  const load = useCallback(() => workspaceClient.invitations(tenantId), [tenantId]);
   const { data: invitations, error, loading, refetch } = useLoad(load);
   useInvitationCreated(refetch);
   const [showEnded, setShowEnded] = useState(false);
@@ -230,7 +228,7 @@ export default function InviteLinksSection({ tenantId, members }: Props) {
   );
 
   const revoke = async (invitation: Invitation) => {
-    await revokeInvitation(tenantId, invitation.id);
+    await workspaceClient.revokeInvitation(tenantId, invitation.id);
     await refetch();
   };
 
@@ -242,14 +240,14 @@ export default function InviteLinksSection({ tenantId, members }: Props) {
     setResending(invitation.id);
     setResendError(null);
     try {
-      const created = await createInvitation(tenantId, {
+      const created = await workspaceClient.createInvitation(tenantId, {
         role: invitation.role,
         email: invitation.email,
         ...EMAIL_INVITE,
       });
       if (invitationStatus(invitation, Date.now()) === "Active") {
         try {
-          await revokeInvitation(tenantId, invitation.id);
+          await workspaceClient.revokeInvitation(tenantId, invitation.id);
         } catch (err) {
           setResendError(
             `The new invite was made, but the old one could not be revoked: ${

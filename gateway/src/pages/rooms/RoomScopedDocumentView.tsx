@@ -14,7 +14,7 @@ import {
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import { detachDocumentFromRoom } from "../../data/api";
+import { roomSettingsClient } from "../../data/clients";
 import { useRoomDocument } from "../../data/hooks";
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 
@@ -56,13 +56,13 @@ export default function RoomScopedDocumentView() {
     );
   }
 
-  const isRoomScoped = doc.scope === "room";
+  const isRoomScoped = doc.roomScoped;
 
   // A room-scoped document lives only here, so removing it deletes it. An
   // attached one is only unlinked from the room. Failing, it throws, and the
   // dialog stays open with the server's reason.
   const handleDelete = async () => {
-    await detachDocumentFromRoom(roomId, documentId);
+    await roomSettingsClient.setResourceAttached(roomId, "documents", documentId, false);
     navigate(`/rooms/${roomId}`);
   };
 
@@ -88,9 +88,9 @@ export default function RoomScopedDocumentView() {
                 {doc.description}
               </Typography>
             )}
-            {doc.created_by_agent_name && (
+            {doc.createdByAgentName && (
               <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                Created by agent {doc.created_by_agent_name}
+                Created by agent {doc.createdByAgentName}
               </Typography>
             )}
           </Stack>
@@ -129,7 +129,7 @@ export default function RoomScopedDocumentView() {
 
           <Divider />
 
-          {doc.can_remove && (
+          {doc.canRemove && (
             <Stack direction="row" sx={{ justifyContent: "flex-end" }}>
               {isRoomScoped ? (
                 <Button color="error" startIcon={<Trash2 size="1em" />} onClick={() => setConfirming(true)}>

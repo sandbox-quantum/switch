@@ -13,6 +13,7 @@ from sqlalchemy import insert
 
 from switch_core.bridges.collaboration.adapter import (
     RefusalKind,
+    RemovalFailed,
     RequestCard,
     RichContent,
     RichContentFailed,
@@ -76,6 +77,10 @@ class RefusedForNow(RichContentFailed):
     """A refusal `RecordingPlatform` says is worth a few more attempts."""
 
 
+class RemovalRefusedForGood(RemovalFailed):
+    """A removal `RecordingPlatform` says no retry will change."""
+
+
 @dataclass
 class RecordingPlatform:
     """Duck-typed `PlatformAdapter`: only what the publisher calls."""
@@ -93,7 +98,6 @@ class RecordingPlatform:
     removes_cleared_attention: bool = False
     removes_finished_status: bool = False
     keeps_stopped_status: bool = False
-    status_spacing_seconds: float | None = None
     # What `activity_closes_in` answers for every message posted.
     closes_in: float | None = None
     supports_activity_reactions: bool = True
@@ -122,6 +126,10 @@ class RecordingPlatform:
     # Raised by `post_request_outcome`, one per attempt, until none are left.
     outcome_errors: list[Exception] = field(default_factory=list)
     outcome_attempts: int = 0
+    # Raised for every removal, and for every redraw, while set.
+    removal_error: RemovalFailed | None = None
+    removal_attempts: int = 0
+    update_error: RichContentFailed | None = None
     first_reply: bool = True
     _next: int = 0
 
@@ -168,6 +176,8 @@ class RecordingPlatform:
         content: RichContent,
         thread_root_id: str | None,
     ) -> None:
+        if self.update_error is not None:
+            raise self.update_error
         self.drawn.append(
             Drawn("update_rich", channel_id, message_ref, thread_root_id, content)
         )
@@ -190,14 +200,11 @@ class RecordingPlatform:
         return self._ref()
 
     def classify_refusal(self, exc: BaseException) -> RefusalKind:
-        if isinstance(exc, RefusedForGood):
+        if isinstance(exc, (RefusedForGood, RemovalRefusedForGood)):
             return "permanent"
         if isinstance(exc, RefusedForNow):
             return "bounded"
         return "transient"
-
-    def at_work(self, activity: TurnActivity) -> tuple[int, bool]:
-        return (0, False)
 
     def rich_updates_held_for(self) -> float:
         return self.held_for
@@ -234,6 +241,9 @@ class RecordingPlatform:
         return ref
 
     async def remove_publication(self, channel_id: str, message_ref: str) -> None:
+        self.removal_attempts += 1
+        if self.removal_error is not None:
+            raise self.removal_error
         self.drawn.append(
             Drawn("remove_publication", channel_id, message_ref, None, None)
         )

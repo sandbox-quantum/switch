@@ -43,12 +43,7 @@ class TurnView:
     # The Switch messages people steered into this turn while it ran, in the
     # order they arrived: each carries the work marker until the turn ends.
     steered_messages: list[str]
-    # The turn's settled calls in the order they finished: when their row last
-    # moved, which for a call that left work in the background is when that
-    # work ended.
-    finished_order: tuple[str, ...]
-    # Each tool call's start, and its finish once it has settled (as in
-    # `finished_order`), by item id.
+    # Each tool call's start, and its finish once it has settled, by item id.
     step_times: dict[str, tuple[datetime, datetime | None]]
 
     @property
@@ -180,17 +175,6 @@ def turn_view(rows: list[AgentSessionActivityItem]) -> TurnView | None:
             for step in steps
             if step.kind == "tool-activity"
         },
-        finished_order=tuple(
-            step.item_id
-            for step in sorted(
-                (
-                    step
-                    for step in steps
-                    if step.kind == "tool-activity" and step.status != "in-progress"
-                ),
-                key=lambda step: step.updated_at,
-            )
-        ),
     )
 
 

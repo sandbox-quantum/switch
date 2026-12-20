@@ -1,4 +1,6 @@
-import { createRoomSettingsClient } from "@switch-console/chat-ui/client/room-settings-client";
+import {
+  createRoomSettingsClient,
+} from "@switch-console/switch-client/client/room-settings-client";
 import { confirmLeaveChat } from "@switch-console/chat-ui/components/chat-actions";
 import {
   ChatConfiguration,
@@ -6,13 +8,13 @@ import {
   RoomConfiguration,
 } from "@switch-console/chat-ui/components/room-configuration-panel";
 import { RoomResources } from "@switch-console/chat-ui/components/room-resources-panel";
+import type { RoomSettingsHost } from "@switch-console/chat-ui/contracts/room-settings";
 import type {
   RoomRouting,
   RoomSettingsDetail,
-  RoomSettingsHost,
   RoomSettingsRoom,
-} from "@switch-console/chat-ui/contracts/room-settings";
-import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
+} from "@switch-console/switch-client/contracts/room-settings";
+import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import { AgentAvatar, useChatHost } from "@switch-console/chat-ui/host";
 import { isConsoleGroupChatSummary } from "@switch-console/chat-ui/model/agent-conversations";
 import {
@@ -39,9 +41,12 @@ import { observer } from "mobx-react-lite";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { loadAgents, loadRooms } from "../../data/api";
+import { agentDirectory } from "../../data/clients";
+import { roomsClient } from "../../data/clients";
 import { ROOMS_LIST_PATH } from "../rooms/roomsListPath";
 import { callGateway, webFailures } from "./webChatClient";
+
+const listAgentEntries = () => agentDirectory.listEntries();
 
 export const webRoomSettingsClient = createRoomSettingsClient({ call: callGateway });
 
@@ -68,7 +73,7 @@ function useWebRoomSettingsHost(
   const navigate = useNavigate();
   const { session } = useAuth();
   const chatHost = useChatHost();
-  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: loadRooms });
+  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: () => roomsClient.list({ includeArchived: false }) });
   const client = webRoomSettingsClient;
   const store = (room: RoomSettingsDetail, renamed: boolean) => {
     queryClient.setQueryData(roomSettingsKey(roomId), room);
@@ -248,7 +253,7 @@ const FullRoomConfiguration = observer(function FullRoomConfiguration({
   const [deleting, setDeleting] = useState<RoomSettingsRoom | null>(null);
   const host = useWebRoomSettingsHost(roomId, setDeleting);
   const query = useRoomSettings(roomId, true);
-  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents });
+  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: listAgentEntries });
 
   if (!query.data) return <RoomReadState query={query} />;
   const room = query.data;

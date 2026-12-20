@@ -1,3 +1,4 @@
+import { failureText } from '@switch-console/switch-client/model/failures';
 import { KeyRound, TriangleAlert } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import type {
@@ -5,7 +6,6 @@ import type {
   GiveAgentSecretInput,
   SecretAnswerResult,
 } from '../contracts/agent-secrets';
-import { failureText } from '../model/failures';
 import { Alert, AlertDescription } from '../primitives/alert';
 import { Button } from '../primitives/button';
 import { RelativeTime } from '../primitives/relative-time';

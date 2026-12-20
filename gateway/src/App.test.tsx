@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { AppRoutes } from "./App";
 import { freeBetaShownKey } from "./components/FreeBeta";
 import { preferReducedMotion } from "./test/reducedMotion";
-import type { Session, TenantMembership } from "./data/api";
+import type { Session, TenantMembership } from "@switch-console/switch-client/contracts/workspace";
 import { AuthProvider } from "./data/AuthContext";
 import { gatewayFetch } from "./data/gatewayFetch";
 import type { FeatureFlagKey } from "./data/featureFlags";

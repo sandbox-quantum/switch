@@ -1,0 +1,123 @@
+name: Switch client release
+
+# Releases the client library (console/packages/switch-client) as
+# @sandboxaq/switch-client: a tag `switch-client-v<version>` builds the package
+# and attaches it, packed as a .tgz, to a GitHub release for that tag. The tag
+# must name the version package.json declares, so a tag can never release a
+# number the repo does not say. Only the repository's own token is needed. The
+# release is never marked Latest, which is Switch Console's update feed.
+#
+# An outside project installs it by the release file's address; see the
+# package's README.
+#
+# Publishing to npm as well is one step away: set the repository variable
+# PUBLISH_TO_NPM to "true" and add an npm token for the @sandboxaq scope as the
+# secret NPM_TOKEN.
+
+on:
+  push:
+    tags:
+      - 'switch-client-v*'
+
+permissions:
+  contents: write
+  id-token: write
+
+defaults:
+  run:
+    working-directory: console
+
+jobs:
+  release:
+    name: Build and release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 11.5.3
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: console/.nvmrc
+          cache: pnpm
+          cache-dependency-path: console/pnpm-lock.yaml
+          registry-url: https://registry.npmjs.org
+
+      - name: Check the tag names package.json's version
+        id: version
+        working-directory: console/packages/switch-client
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "$TAG" != "switch-client-v$version" ]; then
+            echo "::error::Tag $TAG does not match package.json, which declares switch-client-v$version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter @switch-console/switch-client...
+
+      - name: Typecheck
+        working-directory: console/packages/switch-client
+        run: pnpm typecheck
+
+      - name: Build the package
+        working-directory: console/packages/switch-client
+        run: pnpm build
+
+      - name: Pack it
+        id: pack
+        working-directory: console/packages/switch-client/dist/package
+        run: |
+          file="$(npm pack --silent)"
+          echo "file=console/packages/switch-client/dist/package/$file" >> "$GITHUB_OUTPUT"
+
+      - name: Create the GitHub release with the package attached
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+          FILE: ${{ steps.pack.outputs.file }}
+        run: |
+          # Never Latest: Switch Console's stable updates read whichever release
+          # GitHub calls Latest (`/releases/latest`), and this one carries no
+          # installers. It is no prerelease either, and its tag is not a canary's,
+          # so the canary feed passes it by too.
+          gh release create "$TAG" "$FILE" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "@sandboxaq/switch-client $VERSION" \
+            --notes "The Switch client library, $VERSION. Install it with: npm install https://github.com/${{ github.repository }}/releases/download/$TAG/$(basename "$FILE")" \
+            --latest=false
+
+      - name: Verify the release is not Latest
+        # Checked against GitHub itself, as the Console canary is: a library
+        # release that became Latest would be Switch Console's update feed, so
+        # one that did goes back to draft.
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          echo "Latest=$latest"
+          if [ "$latest" = "$TAG" ]; then
+            echo "::error::$TAG became the repository's Latest release. Reverting it to a draft."
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=true
+            exit 1
+          fi
+
+      - name: Publish to npm
+        if: vars.PUBLISH_TO_NPM == 'true'
+        working-directory: console/packages/switch-client/dist/package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public --provenance

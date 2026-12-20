@@ -11,14 +11,12 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import InfoTip from "../../components/InfoTip";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { useAuth } from "../../data/AuthContext";
-import {
-  type UnavailableCode,
-  type WorkspaceService,
-  type WorkspaceServices,
-  clearWorkspaceService,
-  fetchWorkspaceServices,
-  setWorkspaceService,
-} from "../../data/api";
+import type {
+  UnavailableCode,
+  WorkspaceService,
+  WorkspaceServices,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import ConnectorIcon from "../connectors/ConnectorIcon";
 import { UNAVAILABLE, cardViewer, setUpPath } from "../connectors/connectorProfile";
 import { useLoad } from "./useLoad";
@@ -136,7 +134,7 @@ interface Change {
 export default function WorkspaceConnectorsPage() {
   const { session, capabilities } = useAuth();
   const navigate = useNavigate();
-  const load = useCallback(() => fetchWorkspaceServices(), []);
+  const load = useCallback(() => connectorsClient.workspaceServices(), []);
   const { data, error, loading, refetch } = useLoad<WorkspaceServices>(load);
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState<string | null>(null);
@@ -185,10 +183,10 @@ export default function WorkspaceConnectorsPage() {
   };
 
   const switchTo = (service: WorkspaceService, enabled: boolean) =>
-    request({ service, enabled, run: () => setWorkspaceService(service.slug, enabled) });
+    request({ service, enabled, run: () => connectorsClient.setWorkspaceService(service.slug, enabled) });
 
   const goBackToDefault = (service: WorkspaceService, enabled: boolean) =>
-    request({ service, enabled, run: () => clearWorkspaceService(service.slug) });
+    request({ service, enabled, run: () => connectorsClient.clearWorkspaceService(service.slug) });
 
   const confirmation = confirming && offConfirmation(confirming.service, confirming.enabled, workspace);
 

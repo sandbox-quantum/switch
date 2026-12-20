@@ -677,8 +677,8 @@ async def test_a_turn_activity_card_is_unaffected_by_the_request_card_change() -
 
 async def test_the_one_message_leads_with_the_step_it_is_on_and_its_clock() -> None:
     """Its header says what the agent is doing right now, in its own words
-    and never the tool's name, and how many other tasks are at work; the last
-    card says how long the turn has run."""
+    where it gave them, and how long the whole turn has run; every step still
+    at work is a card of its own, spinning."""
     items = await _items()
     earlier = _item(
         itemId="earlier",
@@ -699,9 +699,11 @@ async def test_the_one_message_leads_with_the_step_it_is_on_and_its_clock() -> N
 
     plan = drawn.blocks[0]
     assert plan["type"] == "plan"
-    assert plan["title"] == "Check the retry settings · 2 more"
-    assert _listed(plan["tasks"][0])[0] == "Find the retry callers"
-    assert plan["tasks"][-1]["title"].startswith("2m · ")
+    assert plan["title"] == "Check the retry settings · 2m"
+    assert [(task["title"], task["status"]) for task in plan["tasks"][-2:]] == [
+        ("Find the retry callers", "in_progress"),
+        ("Check the retry settings", "in_progress"),
+    ]
 
 
 async def test_a_turn_with_nothing_to_plan_yet_still_shows_it_is_working() -> None:
@@ -730,8 +732,8 @@ def _said(text: str, *, item_id: str = "said", status: str = "completed") -> Ite
 
 
 def _worst_turn() -> list[Item]:
-    """More calls open and more finished than a card lists, each of them titled
-    and described at length in the costliest language there is to send."""
+    """More calls open and more finished than a status shows, each of them
+    titled and described at length in the costliest language there is to send."""
     return [
         _item(
             itemId=f"{status}-{index}",
@@ -745,8 +747,8 @@ def _worst_turn() -> list[Item]:
 
 
 def _worst_running() -> TurnUpsert:
-    """A running turn with more work left in the background than a card lists,
-    described at the same length."""
+    """A running turn with more work left in the background than a status
+    shows, described at the same length."""
     return TurnUpsert.model_validate(
         {
             "type": "turn.upsert",
@@ -779,7 +781,7 @@ async def test_the_worst_streamed_message_is_one_slack_would_accept() -> None:
     """
     drawn = render_activity_stream(_worst_turn(), _worst_running(), elapsed_seconds=90)
 
-    assert [len(block["tasks"]) for block in drawn.blocks] == [3]
+    assert [len(block["tasks"]) for block in drawn.blocks] == [50]
     assert _streamed_bytes(drawn) < ACCEPTED_BYTES
 
 
@@ -789,17 +791,17 @@ async def test_the_worst_ordinary_post_is_one_slack_would_accept() -> None:
     measurement."""
     drawn = render_activity_plan(_worst_turn(), _worst_running(), elapsed_seconds=90)
 
-    assert len(drawn.blocks[0]["tasks"]) == 3
+    assert len(drawn.blocks[0]["tasks"]) == 50
     assert len(json.dumps(drawn.blocks).encode()) < POST_ACCEPTED_BYTES
 
 
-async def test_running_steps_are_listed_by_description_and_never_by_command() -> None:
+async def test_running_steps_are_named_by_description_over_the_command_behind() -> None:
     drawn = render_activity_plan(_worst_turn()[:2], _turn("running"))
 
-    other, _ = drawn.blocks[0]["tasks"]
     assert drawn.blocks[0]["title"].startswith("字")
-    assert other["title"].startswith("字")
-    assert "漢" not in json.dumps(drawn.blocks, ensure_ascii=False)
+    for card in drawn.blocks[0]["tasks"]:
+        assert card["title"].startswith("字")
+        assert _listed(card)[0].startswith("漢")
 
 
 async def test_the_header_still_counts_calls_rather_than_everything_drawn() -> None:
@@ -814,9 +816,10 @@ async def test_the_header_still_counts_calls_rather_than_everything_drawn() -> N
     assert "1 tool call" in drawn.blocks[0]["title"]
 
 
-async def test_a_long_turn_heading_never_names_the_tool_it_is_running() -> None:
+async def test_a_long_turn_heading_is_the_step_it_is_on_and_nothing_else() -> None:
     """However much the agent did before it, the heading of a long turn says
-    what the agent is doing in its own words, never the tool behind it."""
+    what the agent is doing in its own words; what was dropped is said by the
+    first card instead."""
     talked = [_said(f"Thinking {n}.", item_id=f"said-{n}") for n in range(10)]
     calls = [
         _item(itemId=f"call-{n}", title=f"Tool {n}", status="completed")
@@ -832,7 +835,9 @@ async def test_a_long_turn_heading_never_names_the_tool_it_is_running() -> None:
 
     [plan] = [block for block in drawn.blocks if block["type"] == "plan"]
     assert plan["title"] == "Find callers"
-    assert [task["title"] for task in _turn_cards(plan)] == ["44 completed tasks"]
+    assert len(plan["tasks"]) == 50
+    assert plan["tasks"][0]["title"] == "6 earlier steps not shown"
+    assert plan["tasks"][-1]["title"] == "Find callers"
 
 
 async def test_activity_shows_how_messages_were_delivered() -> None:
@@ -871,14 +876,17 @@ def test_activity_cards_identify_each_steered_message() -> None:
     text = render_activity_text(items, _turn())
     assert "Steered into this turn: Use file A" in text
     assert "Original prompt" not in text
-    # The expanded status counts them, the message that started the turn too,
-    # rather than listing them.
+    # The expanded status lists them the same way, and not the message that
+    # started the turn.
     for drawn in (
         render_activity_plan(items, _turn()),
         render_activity_stream(items, _turn()),
     ):
         [plan] = drawn.blocks
-        assert plan["tasks"][-1]["title"] == "Replying to 3 messages"
+        assert [task["title"] for task in plan["tasks"][:2]] == [
+            "Steered into this turn: Use file A",
+            "Steered into this turn: Use file B",
+        ]
         assert "Original prompt" not in json.dumps(drawn.blocks)
 
     mention = _item(kind="user-message", delivery="steered", text="<!here>")
@@ -908,4 +916,4 @@ def test_activity_plan_fallback_text_escapes_mrkdwn_and_preserves_plain_title() 
         [_item(itemId="tool-2", status="in-progress", title="Read config.py")],
         _turn(),
     )
-    assert plain.text == "Running a tool call"
+    assert plain.text == "Read config.py"

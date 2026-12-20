@@ -13,7 +13,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useState } from "react";
-import type { ChatClaim } from "../../data/api";
+import type { ChatClaim } from "@switch-console/switch-client/contracts/messaging";
 import { MONO_SX, platformLabel } from "../../theme/format";
 
 interface Props {

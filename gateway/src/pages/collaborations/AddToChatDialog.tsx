@@ -9,7 +9,7 @@ import {
   Stack,
   Typography,
 } from "@mui/material";
-import type { BridgeDetail } from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
 
 interface Props {
   /** The bridge to add to a chat, or null when the dialog is closed. */

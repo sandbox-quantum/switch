@@ -1701,6 +1701,10 @@ class MessageRouter:
         if conversation is None:
             return _Plan()
         deliveries: list[tuple[AgentRecipient, Delivery]] = []
+        # The refusal the room's one agent posts for a sender it may not
+        # answer (`AgentRecipient.decide_follow_up`): work left for after the
+        # commit, not a delivery.
+        refusals: list[tuple[AgentRecipient, Delivery]] = []
         routes: list[ConversationRoute] = []
         for recipient in recipients:
             decision = await conversation.decide(
@@ -1713,10 +1717,12 @@ class MessageRouter:
                 deliveries.append((recipient, delivery))
                 if decision.route is not None:
                     routes.append(decision.route)
+            elif delivery.after is not None:
+                refusals.append((recipient, delivery))
         if not deliveries and conversation.auto_route_on:
             if await self._asks_for_a_decision(session, conversation):
                 count_untagged("decided")
-                return _Plan(undecided=True)
+                return _Plan(deliveries=refusals, undecided=True)
             if await conversation.from_a_person(session):
                 count_untagged(
                     "skipped_empty"
@@ -1737,7 +1743,7 @@ class MessageRouter:
             and await conversation.from_a_person(session)
         ):
             count_untagged("gate_closed")
-        return _Plan(deliveries=deliveries)
+        return _Plan(deliveries=deliveries + refusals)
 
     async def _conversation_of(
         self,

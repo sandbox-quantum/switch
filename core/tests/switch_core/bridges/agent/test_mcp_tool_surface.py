@@ -18,6 +18,7 @@ from switch_core.bridges.agent.operations import all_operations
 from switch_core.bridges.agent.operations.agent_management import (
     AGENT_MANAGEMENT_OPERATIONS,
 )
+from switch_core.bridges.agent.operations.definitions import PLUGIN_OPERATIONS
 from switch_core.bridges.agent.operations.registry import (
     disable_operation_group,
     enable_operation_group,
@@ -58,11 +59,32 @@ SKILL_LIBRARY_TOOLS = {
 async def tool_names() -> AsyncIterator[set[str]]:
     enable_operation_group(AGENT_MANAGEMENT_OPERATIONS)
     enable_operation_group(SKILL_LIBRARY_OPERATIONS)
+    enable_operation_group(PLUGIN_OPERATIONS)
     try:
         yield {tool.name for tool in await mcp.list_tools()}
     finally:
+        disable_operation_group(PLUGIN_OPERATIONS)
         disable_operation_group(SKILL_LIBRARY_OPERATIONS)
         disable_operation_group(AGENT_MANAGEMENT_OPERATIONS)
+
+
+PLUGIN_TOOLS = {
+    "list_room_items",
+    "add_room_item",
+    "get_item_pass",
+    "list_plugins",
+    "run_plugin_action",
+}
+
+
+async def test_plugin_tools_exist_only_with_their_group_enabled() -> None:
+    assert not PLUGIN_TOOLS & {tool.name for tool in await mcp.list_tools()}
+    enable_operation_group(PLUGIN_OPERATIONS)
+    try:
+        names = {tool.name for tool in await mcp.list_tools()}
+    finally:
+        disable_operation_group(PLUGIN_OPERATIONS)
+    assert PLUGIN_TOOLS <= names
 
 
 async def test_agent_management_tools_exist_only_with_their_group_enabled() -> None:

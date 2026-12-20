@@ -208,6 +208,8 @@ async def env(session_factory: async_sessionmaker[AsyncSession]):
         session_factory=fake_protocol.session_factory,
         room_group_store=fake_protocol.room_group_store,
         console_rooms=None,
+        room_items=None,
+        decisions=None,
         client_lifecycle=fake_protocol.client_lifecycle,
         telemetry=fake_protocol.telemetry,
     )

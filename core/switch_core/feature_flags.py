@@ -175,6 +175,23 @@ def agent_secrets_enabled(flags: Mapping[str, bool]) -> bool:
 # off, and Console then installs as it always has.
 CONSOLE_STANDARD_HOST_INSTALL = "console_standard_host_install"
 
+# Plug-ins: what a workspace installs on top of Switch from one manifest (a
+# store keeping items in rooms, a web app's screens, room kinds and their
+# actions, agents, settings). Off, the gateway's `/plugins` and room-item
+# routes and the stores' change notices are not mounted (`gateway/app.py`,
+# `main.py`), the agent tools for plug-ins and room items are not offered
+# (`bridges/agent/app.py`), a plug-in's screens are no place for sign-in to
+# hand back to (`plugins/urls.py`), and declaring one in SWITCH_PLUGINS stops
+# the server. Nothing saved is deleted, and rooms of a plug-in's kind still
+# refuse to be made any other way.
+PLUGINS = "plugins"
+
+
+def plugins_enabled(flags: Mapping[str, bool]) -> bool:
+    """Whether this deployment turned plug-ins on: every plug-in gate asks this."""
+    return flags.get(PLUGINS, False)
+
+
 # Flags a machine's agent controller acts on itself, what it looks for and
 # runs on the machine: every status answer carries each one's value
 # (`management/service.py`). A controller treats one it is not sent as off.
@@ -256,5 +273,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         SKILLS,
         AGENT_SECRETS,
         CONSOLE_STANDARD_HOST_INSTALL,
+        PLUGINS,
     }
 )

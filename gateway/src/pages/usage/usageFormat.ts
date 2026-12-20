@@ -1,4 +1,4 @@
-import type { UsageMetric } from "../../data/api";
+import type { UsageMetric } from "@switch-console/switch-client/contracts/workspace";
 
 const METRIC_LABELS: Record<UsageMetric, string> = {
   messages: "Messages",

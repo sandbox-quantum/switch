@@ -13,8 +13,8 @@ const saveAttachment = vi.hoisted(() => vi.fn());
 const toast = vi.hoisted(() => vi.fn());
 
 import { ChatAttachments } from '@switch-console/chat-ui/components/chat-attachments';
-import type { ChatAttachment } from '@switch-console/chat-ui/contracts/chats';
 import { withChatHost } from '@switch-console/chat-ui/testing';
+import type { ChatAttachment } from '@switch-console/switch-client/contracts/chats';
 import '@renderer/index.css';
 
 let container: HTMLDivElement | null = null;

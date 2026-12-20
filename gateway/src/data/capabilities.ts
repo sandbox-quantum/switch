@@ -1,5 +1,12 @@
-import type { CurrentTenant, Session } from "./api";
-import { AGENT_MANAGEMENT, type FeatureFlagKey, type FeatureFlags, HOSTED_AGENTS, SKILLS } from "./featureFlags";
+import type { CurrentTenant, Session } from "@switch-console/switch-client/contracts/workspace";
+import {
+  AGENT_MANAGEMENT,
+  type FeatureFlagKey,
+  type FeatureFlags,
+  HOSTED_AGENTS,
+  PLUGINS,
+  SKILLS,
+} from "./featureFlags";
 
 /** What the signed-in person may do across the dashboard, from the server's
  * own answers: the session, the current workspace and the deployment's
@@ -115,6 +122,7 @@ function feature(flag: FeatureFlagKey, what: string): Rule {
 export const agentManagement = feature(AGENT_MANAGEMENT, "Agent management isn't");
 export const gatewayOnboarding = feature(HOSTED_AGENTS, "Getting started on the web isn't");
 export const skills = feature(SKILLS, "Skills aren't");
+export const plugins = feature(PLUGINS, "Plug-ins aren't");
 
 /** Allowed when any rule allows; otherwise the first rule's refusal. */
 export function anyOf(first: Rule, ...rest: Rule[]): Rule {

@@ -6,12 +6,13 @@ import type {
   ServiceConnection,
   ServiceGrant,
   ServiceInWorkspace,
-} from "../../data/api";
+} from "@switch-console/switch-client/contracts/connectors";
 import { useAuth } from "../../data/AuthContext";
 import { pastedConnector, serviceConnection } from "../../test/serviceConnection";
 import ConnectorPage from "./ConnectorPage";
 import { accountChangedIntro } from "./GrantReach";
 import { SWITCH_TO_TOKEN_NOTE } from "./PasteDialog";
+import { agentListEntry } from "../../test/agentFixtures";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
@@ -439,8 +440,8 @@ describe("a connector's page", () => {
       {
         "PUT /agents/a2/service-grants/example": { grant: grant(), warning: null },
         "GET /agents": [
-          { id: "a1", connector_type: "Codex CLI", icon_url: "https://example.com/builder.png" },
-          { id: "a2", connector_type: "Claude Code", icon_url: "https://example.com/planner.png" },
+          agentListEntry({ id: "a1", connector_type: "Codex CLI", icon_url: "https://example.com/builder.png"  }),
+          agentListEntry({ id: "a2", connector_type: "Claude Code", icon_url: "https://example.com/planner.png"  }),
         ],
       },
     );
@@ -662,7 +663,7 @@ describe("a connector's page", () => {
       },
       {
         "DELETE /service-connections/example/people/u2": { warning: null },
-        "GET /agents": [{ id: "b1", connector_type: "Codex CLI" }],
+        "GET /agents": [agentListEntry({ id: "b1", connector_type: "Codex CLI" })],
       },
     );
     renderPage();
