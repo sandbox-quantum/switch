@@ -18,7 +18,7 @@ Outside this repo, install `@sandboxaq/switch-client` from the file attached
 to its GitHub release, by the file's address:
 
 ```sh
-npm install https://github.com/sandbox-quantum/switch/releases/download/switch-client-v0.1.0/sandboxaq-switch-client-0.1.0.tgz
+npm install https://github.com/sandbox-quantum/switch/releases/download/switch-client-v0.2.0/sandboxaq-switch-client-0.2.0.tgz
 ```
 
 (with pnpm or yarn, `pnpm add` / `yarn add` the same address). Then import by

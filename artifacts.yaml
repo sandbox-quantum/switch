@@ -100,7 +100,7 @@ artifacts:
       settings, live updates and the stores that hold them. The dashboard and
       the playground use its sources in the repo; outside it, it ships as
       a package attached to its GitHub release.
-    version: 0.1.0
+    version: 0.2.0
     declared_in: console/packages/switch-client/package.json
     published_as: "@sandboxaq/switch-client"
 

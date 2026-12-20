@@ -23,7 +23,7 @@ export const ARTIFACT_VERSIONS = {
   'switch-core': '0.33.3',
   'switch-console': '0.42.1',
   'agent-runtime': '0.8.8',
-  'switch-client': '0.1.0',
+  'switch-client': '0.2.0',
   sidecar: '1.9.12',
   gateway: '0.33.3',
   'switch-decision': '0.33.3',
