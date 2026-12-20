@@ -28,6 +28,7 @@ const consoleRecordSchema = z.object({
   // unreadable here; it is kept as it is and shown as an unknown reason.
   reason: z.string().optional(),
   reasonDetail: z.string().optional(),
+  tookBackAt: z.string().optional(),
 });
 
 const standardRecordSchema = z.object({
@@ -42,6 +43,7 @@ const standardRecordSchema = z.object({
   node: z.string().min(1),
   installedVersion: z.string().min(1),
   enrolledAt: z.string(),
+  tookBackAt: z.string().optional(),
   cleanup: z
     .object({
       reason: z.string(),

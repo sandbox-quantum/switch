@@ -39,9 +39,15 @@ export function isHostControllerReason(value: string): value is HostControllerRe
  * own, carried and replaced by Console, and why.
  */
 export type HostControllerRuns =
-  | { kind: 'standard'; installedVersion: string }
+  | { kind: 'standard'; installedVersion: string; tookBack?: true }
   /** `unknown`: a reason a newer Console recorded, which this one can't name. */
-  | { kind: 'console'; reason: HostControllerReason | 'unknown'; detail?: string | null };
+  | {
+      kind: 'console';
+      reason: HostControllerReason | 'unknown';
+      detail?: string | null;
+      /** Console took this controller back at setup, finding it already on the host. */
+      tookBack?: true;
+    };
 
 /** What the server offers to install on an SSH host, and whether this Console is a development build. */
 export type HostControllerSetupOffer = {

@@ -254,6 +254,64 @@ if (o.supervision === 'systemd') {
 }
 `;
 
+/**
+ * What is already enrolled in this Console's own folders for a server on the
+ * host, before setting it up: its carried `console-<serverId>` and its
+ * standard `server-<serverId>`. Each workspace folder there (and a base that
+ * holds a controller itself, from before workspace folders) is asked with the
+ * controller's own `status`: the folder's own release when it has one, this
+ * Console's bundle otherwise. Nothing is changed.
+ *
+ * Options: `{ node, bundle, bases: [{ kind: 'console' | 'standard', base }] }`.
+ * Prints `{ found: [{ kind, base, dataDir, controllerId, revoked, version, problem }] }`.
+ */
+export const ENROLLED_HERE_SCRIPT = String.raw`${EXPAND}
+const o = JSON.parse(process.argv[1]);
+const found = [];
+const cliIn = (dir) => path.join(dir, 'releases', 'current', 'lib', 'node_modules', 'switch-agent-controller');
+for (const { kind, base: given } of o.bases) {
+  const base = expand(given);
+  const folders = [];
+  if (fs.existsSync(path.join(base, 'controller.db'))) folders.push({ dataDir: base, args: ['--data-dir', base] });
+  const root = path.join(base, 'workspace-controllers');
+  let servers = [];
+  try { servers = fs.readdirSync(root); } catch (e) {}
+  for (const server of servers) {
+    let workspaces = [];
+    try { workspaces = fs.readdirSync(path.join(root, server)); } catch (e) {}
+    for (const workspace of workspaces)
+      if (/^workspace-/.test(workspace) && fs.existsSync(path.join(root, server, workspace, 'controller.db')))
+        folders.push({ dataDir: path.join(root, server, workspace), args: ['--data-dir', base, '--workspace', server + '/' + workspace.replace(/^workspace-/, '')] });
+  }
+  for (const folder of folders) {
+    const own = kind === 'standard' ? cliIn(folder.dataDir) : null;
+    const cli = own && fs.existsSync(path.join(own, 'cli.mjs')) ? path.join(own, 'cli.mjs') : expand(o.bundle);
+    let version = null;
+    if (own) { const manifest = readJson(path.join(own, 'package.json')); version = manifest && typeof manifest.version === 'string' ? manifest.version : null; }
+    const result = cp.spawnSync(o.node, [cli, 'status', ...folder.args], { encoding: 'utf8', timeout: 30000 });
+    const out = String(result.stdout || '');
+    const id = /^Controller:\s+(\S+)/m.exec(out);
+    const problem = id ? null : (String(result.stderr || out).trim().split('\n').filter(Boolean).pop() || ('exit ' + result.status));
+    found.push({ kind, base: given, dataDir: folder.dataDir, controllerId: id ? id[1] : null, revoked: /^Revoked at:/m.test(out), version, problem });
+  }
+}
+console.log(JSON.stringify({ found }));
+`;
+
+export const enrolledHereResultSchema = z.object({
+  found: z.array(
+    z.object({
+      kind: z.enum(['console', 'standard']),
+      base: z.string(),
+      dataDir: z.string(),
+      controllerId: z.string().nullable(),
+      revoked: z.boolean(),
+      version: z.string().nullable(),
+      problem: z.string().nullable(),
+    })
+  ),
+});
+
 export const statusResultSchema = z.object({
   running: z.boolean(),
   state: z.string(),

@@ -17,6 +17,8 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   ENROLL_SCRIPT,
+  ENROLLED_HERE_SCRIPT,
+  enrolledHereResultSchema,
   enrollResultSchema,
   nodeIsNewEnough,
   PREPARE_SCRIPT,
@@ -545,5 +547,65 @@ describe('a standard install on the host, while a controller is being installed'
       { PATH: stubSystemctl().path, XDG_CONFIG_HOME: config }
     );
     expect(readdirSync(units)).toEqual([]);
+  });
+});
+
+describe('what is enrolled in this Console’s folders already', () => {
+  it('asks each workspace folder with the controller’s status, a standard one through its own release', async () => {
+    const carried = join(home, 'state', 'console-s1');
+    const standard = join(home, 'state', 'server-s1');
+    const placed = (base: string, workspace: string) =>
+      join(base, 'workspace-controllers', 'switch.example', `workspace-${workspace}`);
+    for (const dir of [placed(carried, 'a'), placed(carried, 'b'), placed(standard, 'a')]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'controller.db'), '');
+    }
+    // A stand-in `status`: which controller the folder holds, and whether it was revoked.
+    const status = (who: string) =>
+      `const w = process.argv[process.argv.indexOf('--workspace') + 1];
+       if (w.endsWith('/b')) { console.log('Controller:     c-b (\\"x\\")'); console.log('Revoked at:     2026-12-20'); }
+       else console.log('Controller:     ${who} (\\"x\\")');`;
+    const bundle = join(home, 'bundle.mjs');
+    writeFileSync(bundle, status('c-carried'));
+    const own = join(
+      placed(standard, 'a'),
+      'releases',
+      'current',
+      'lib',
+      'node_modules',
+      'switch-agent-controller'
+    );
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(own, 'cli.mjs'), status('c-standard'));
+    writeFileSync(
+      join(own, 'package.json'),
+      JSON.stringify({ version: '0.33.4-dev.1002.ga99bd0c' })
+    );
+
+    const result = enrolledHereResultSchema.parse(
+      await run(ENROLLED_HERE_SCRIPT, {
+        node: process.execPath,
+        bundle,
+        bases: [
+          { kind: 'standard', base: standard },
+          { kind: 'console', base: carried },
+        ],
+      })
+    );
+    expect(result.found).toEqual([
+      expect.objectContaining({
+        kind: 'standard',
+        controllerId: 'c-standard',
+        revoked: false,
+        version: '0.33.4-dev.1002.ga99bd0c',
+      }),
+      expect.objectContaining({
+        kind: 'console',
+        controllerId: 'c-carried',
+        revoked: false,
+        dataDir: placed(carried, 'a'),
+      }),
+      expect.objectContaining({ kind: 'console', controllerId: 'c-b', revoked: true }),
+    ]);
   });
 });

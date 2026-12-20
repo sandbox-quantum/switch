@@ -51,4 +51,10 @@ describe('the Agent controller card', () => {
       'a reason this version can’t name'
     );
   });
+
+  it('says when Console took back the controller it found on the host', () => {
+    expect(
+      hostControllerView({ kind: 'console', reason: 'chosen', tookBack: true }, null).lines
+    ).toContain('Took back the controller already on this host.');
+  });
 });

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
+import type { z } from 'zod';
 import { MovedAgentsHereError } from '@shared/core/agent-migration/agent-migration';
 import type {
   HostControllerEnrollment,
@@ -16,6 +17,8 @@ import type {
 import { isHostControllerReason } from '@shared/core/host-controllers/host-controllers';
 import {
   ENROLL_SCRIPT,
+  ENROLLED_HERE_SCRIPT,
+  enrolledHereResultSchema,
   enrollResultSchema,
   INSTALL_RELEASE_SCRIPT,
   INSTALL_SERVICE_SCRIPT,
@@ -69,6 +72,8 @@ export type ConsoleHostRecord = {
   reason?: string;
   /** What went wrong, for `install_failed`: the error the standard install ended with. */
   reasonDetail?: string;
+  /** When Console took back this controller, found already on the host at setup, rather than enrolling one. */
+  tookBackAt?: string;
 };
 
 /**
@@ -93,6 +98,8 @@ export type StandardHostRecord = {
   /** The release it was installed at; it moves on by itself after. */
   installedVersion: string;
   enrolledAt: string;
+  /** When Console took back this controller, found already on the host at setup, rather than enrolling one. */
+  tookBackAt?: string;
   /**
    * Set when the install failed after enrolling and the clean-up didn't
    * finish: the controller may still be enrolled in Switch (`revoked` false)
@@ -488,6 +495,16 @@ export class HostControllerService {
         const cleaned = await this.finishCleanup(sshHost, serverId, shell, { force: false });
         await this.refuseBesidePending(sshHost, serverId);
         const { prepared, bundle } = await this.deploy(shell, sshHost, serverId);
+        // This Console's own controller for the server may be on the host
+        // already (its record lost, say): take it back rather than enroll.
+        if (
+          await this.takeBack(shell, { sshHost, serverId, workspaceId }, prepared, bundle, {
+            reason:
+              options.reason ??
+              (ownController ? (this.deps.devBuild ? 'dev_build' : 'chosen') : 'installed_before'),
+          })
+        )
+          return;
         let reason =
           options.reason ??
           consoleControllerReason(
@@ -515,6 +532,9 @@ export class HostControllerService {
             );
             return;
           } catch (error) {
+            // A controller already enrolled there, still running: a second
+            // install would be a second device on the host. Stop and say how.
+            if (error instanceof HostAlreadyHeldError) throw error;
             this.deps.log.warn(
               'The standard install failed on an SSH host; installing this Console’s controller instead',
               { sshHost, serverId, error: message(error) }
@@ -566,7 +586,8 @@ export class HostControllerService {
         ]),
         (value) => enrollResultSchema.parse(value)
       );
-      if (!outcome.ok) throw new Error(`The host could not be enrolled: ${outcome.reason}`);
+      if (!outcome.ok)
+        throw await this.enrollmentRefusal(sshHost, serverId, workspaceId, outcome.reason);
       if (!outcome.controllerId)
         throw new Error('The controller enrolled, but did not say which controller it is.');
       enrolled = {
@@ -655,7 +676,8 @@ export class HostControllerService {
         ]),
         (value) => enrollResultSchema.parse(value)
       );
-      if (!outcome.ok) throw new Error(`The host could not be enrolled: ${outcome.reason}`);
+      if (!outcome.ok)
+        throw await this.enrollmentRefusal(sshHost, serverId, workspaceId, outcome.reason);
       if (!outcome.controllerId)
         throw new Error('The controller enrolled, but did not say which controller it is.');
       if (!posix.isAbsolute(outcome.dataDir)) {
@@ -728,6 +750,161 @@ export class HostControllerService {
       else await this.removeUnenrolled(shell, base, packageDir);
       throw error;
     }
+  }
+
+  /**
+   * Takes back this Console's own controller for the server when one is on
+   * the host already: in its carried `console-<serverId>` or its standard
+   * `server-<serverId>` folder, the signed-in user's by Switch's own Devices
+   * list (not by what the host says), not revoked, and running or started
+   * now. Its record is written as it runs, and nothing is enrolled: a
+   * standard one keeps updating itself, a carried one is started on this
+   * Console's bundle as a restart does. False, with nothing kept, when there
+   * is none to take back or it can't be got running: setup goes on as before.
+   */
+  private async takeBack(
+    shell: HostShell,
+    target: { sshHost: string; serverId: string; workspaceId: string },
+    prepared: PrepareResult,
+    bundle: string,
+    carried: { reason: HostControllerReason }
+  ): Promise<boolean> {
+    const { sshHost, serverId, workspaceId } = target;
+    let found: EnrolledHere[];
+    try {
+      found = parseLast(
+        await shell.script(ENROLLED_HERE_SCRIPT, [
+          JSON.stringify({
+            node: prepared.execPath,
+            bundle,
+            bases: [
+              { kind: 'standard', base: standardHostBase(serverId) },
+              { kind: 'console', base: hostControllerDataDir(serverId) },
+            ],
+          }),
+        ]),
+        (value) => enrolledHereResultSchema.parse(value)
+      ).found;
+    } catch (error) {
+      this.deps.log.warn('Could not read what is enrolled on an SSH host already', {
+        sshHost,
+        error: message(error),
+      });
+      return false;
+    }
+    const standing = new Map<string, DeviceStanding>();
+    for (const one of found)
+      if (one.controllerId && !one.revoked && !standing.has(one.controllerId))
+        standing.set(one.controllerId, await this.standingOf(workspaceId, one.controllerId));
+    const chosen = controllerToTakeBack(found, (id) => standing.get(id) ?? 'unknown');
+    if (!chosen?.controllerId) return false;
+    this.setPhase(sshHost, serverId, { kind: 'installing', step: 'Taking back the controller…' });
+    const now = new Date(this.deps.now()).toISOString();
+    const record: HostControllerRecord =
+      chosen.kind === 'standard'
+        ? {
+            kind: 'standard',
+            sshHost,
+            serverId,
+            controllerId: chosen.controllerId,
+            workspaceId,
+            name: prepared.hostname,
+            base: chosen.base,
+            dataDir: chosen.dataDir,
+            unit: standardUnitName(chosen.dataDir),
+            node: prepared.execPath,
+            installedVersion: chosen.version ?? 'unknown',
+            enrolledAt: now,
+            tookBackAt: now,
+          }
+        : {
+            kind: 'console',
+            sshHost,
+            serverId,
+            controllerId: chosen.controllerId,
+            workspaceId,
+            name: prepared.hostname,
+            supervision: prepared.systemd ? 'systemd' : 'detached',
+            dataDir: chosen.dataDir,
+            bundle,
+            sharedHost: await this.deps.bundles.sharedHost(sshHost),
+            node: prepared.execPath,
+            path: prepared.path,
+            enrolledAt: now,
+            reason: carried.reason,
+            tookBackAt: now,
+          };
+    try {
+      await this.deps.records.set(record);
+      if (record.kind === 'standard') {
+        if ((await this.process(record)).kind !== 'running')
+          await shell.script(STANDARD_RESTART_SCRIPT, [JSON.stringify({ unit: record.unit })]);
+        await this.waitUntilUp(record);
+      } else {
+        // As a restart does: this Console's bundle, on the folder it has.
+        await this.stopOn(shell, record, { turnOff: false, wipe: false });
+        await this.start(shell, record, prepared.home);
+        if ((await this.process(record)).kind !== 'running')
+          throw new Error('The controller did not start again.');
+      }
+    } catch (error) {
+      await this.deps.records.delete(sshHost, serverId, record.kind);
+      this.deps.log.warn('Could not take back the controller already on an SSH host', {
+        sshHost,
+        serverId,
+        controllerId: record.controllerId,
+        error: message(error),
+      });
+      return false;
+    }
+    this.deps.log.info('Took back the controller already on an SSH host', {
+      sshHost,
+      serverId,
+      controllerId: record.controllerId,
+      kind: record.kind,
+    });
+    return true;
+  }
+
+  /** Whether Switch lists the controller as the signed-in user's in the workspace, and not revoked. */
+  private async standingOf(workspaceId: string, controllerId: string): Promise<DeviceStanding> {
+    const remote = await this.deps.management.read(workspaceId, controllerId);
+    if (remote.kind !== 'ok') return 'unknown';
+    if (!remote.controller) return 'not_mine';
+    return remote.controller.state === 'revoked' ? 'revoked' : 'mine';
+  }
+
+  /**
+   * Enrolling was refused. When it was because this Console's folder on the
+   * host already holds a controller that still runs, nothing more is tried
+   * (a second install would be a second device beside it): the device Switch
+   * enrolled for nothing is revoked, and the person is told how to clear the
+   * folder. The error to throw, for any refusal.
+   */
+  private async enrollmentRefusal(
+    sshHost: string,
+    serverId: string,
+    workspaceId: string,
+    reason: string
+  ): Promise<Error> {
+    const held = /but (\S+) already holds controller (\S+)/.exec(reason);
+    if (!held) return new Error(`The host could not be enrolled: ${reason}`);
+    const spare = /Switch enrolled controller (\S+),/.exec(reason)?.[1];
+    if (spare)
+      await this.deps.management.revoke(workspaceId, spare).catch((error: unknown) =>
+        this.deps.log.warn('Could not remove the device a refused enrollment made', {
+          sshHost,
+          controllerId: spare,
+          error: message(error),
+        })
+      );
+    const folder = held[1] ?? '';
+    const unit = folder.includes(`/server-${serverId}/`)
+      ? `${standardUnitName(folder)}.service`
+      : hostControllerUnit(serverId);
+    return new HostAlreadyHeldError(
+      `${sshHost} already runs controller ${held[2]} in this Console’s folder, and it isn’t one Console can take back (it isn’t yours, or Switch couldn’t be asked), so nothing was set up${spare ? ' and the device just enrolled was removed' : ''}. To use this host: 1. On the host, stop it and remove its folder: “systemctl --user disable --now ${unit}; rm -rf ${folder}”. 2. If its device is yours, remove it under Settings → Devices. 3. Set the host up again.`
+    );
   }
 
   /**
@@ -1406,9 +1583,11 @@ function standardCli(dataDir: string): string {
 }
 
 function runsOf(record: HostControllerRecord): HostControllerRuns {
+  const tookBack = record.tookBackAt ? { tookBack: true as const } : {};
   return record.kind === 'standard'
-    ? { kind: 'standard', installedVersion: record.installedVersion }
+    ? { kind: 'standard', installedVersion: record.installedVersion, ...tookBack }
     : {
+        ...tookBack,
         kind: 'console',
         reason: !record.reason
           ? 'installed_before'
@@ -1428,4 +1607,29 @@ function enrollmentOf(record: HostControllerRecord): HostControllerEnrollment {
     enrolledAt: record.enrolledAt,
     dataDir: record.dataDir,
   };
+}
+
+/** A setup refused because this Console's folder on the host holds a controller that still runs. */
+export class HostAlreadyHeldError extends Error {}
+
+/** One controller found enrolled in this Console's folders on a host (`ENROLLED_HERE_SCRIPT`). */
+export type EnrolledHere = z.infer<typeof enrolledHereResultSchema>['found'][number];
+
+/** What Switch says of a controller: the signed-in user's, revoked, not theirs, or it couldn't be asked. */
+export type DeviceStanding = 'mine' | 'revoked' | 'not_mine' | 'unknown';
+
+/**
+ * Which controller found on the host Console takes back at setup, if any:
+ * one that names itself, isn't revoked on the host, and that Switch lists as
+ * the signed-in user's and not revoked. A standard one before a carried one,
+ * as the records prefer it. Anything else, unreadable included, takes none.
+ */
+export function controllerToTakeBack(
+  found: EnrolledHere[],
+  standing: (controllerId: string) => DeviceStanding
+): EnrolledHere | null {
+  const eligible = found.filter(
+    (one) => one.controllerId !== null && !one.revoked && standing(one.controllerId) === 'mine'
+  );
+  return eligible.find((one) => one.kind === 'standard') ?? eligible[0] ?? null;
 }

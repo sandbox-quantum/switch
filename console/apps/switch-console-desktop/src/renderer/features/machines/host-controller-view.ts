@@ -4,6 +4,9 @@ import type {
 } from '@shared/core/host-controllers/host-controllers';
 import type { MachineDetail } from '@shared/core/managed-agents/managed-agents';
 
+/** Console found this controller on the host at setup and took it back, rather than adding another. */
+const TOOK_BACK = 'Took back the controller already on this host.';
+
 const REASONS: Record<HostControllerReason | 'unknown', string> = {
   unknown:
     'A newer Switch Console set this host up with its own controller, for a reason this version can’t name.',
@@ -35,7 +38,11 @@ export function hostControllerView(
   if (runs.kind === 'console')
     return {
       title: 'This Console’s controller',
-      lines: [REASONS[runs.reason], ...(runs.detail ? [runs.detail] : [])],
+      lines: [
+        REASONS[runs.reason],
+        ...(runs.detail ? [runs.detail] : []),
+        ...(runs.tookBack ? [TOOK_BACK] : []),
+      ],
       badge: null,
     };
   const running = machine?.version ?? null;
@@ -51,6 +58,7 @@ export function hostControllerView(
     lines: [
       'Follows the controller release named by this Switch server.',
       running ? `Runs ${running}${installed}${names}.` : `Installed at ${runs.installedVersion}.`,
+      ...(runs.tookBack ? [TOOK_BACK] : []),
     ],
     badge: release?.current
       ? { label: 'Up to date', tone: 'ok' }
