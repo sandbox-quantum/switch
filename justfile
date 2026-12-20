@@ -343,13 +343,13 @@ playground-typecheck:
     cd playground && npm run typecheck
 
 # `just run`, also taking sign-ins and changes from the playground's dev address.
-# Install its app once (`just app-register playground/app.json`, after the
-# design store's plug-in) so single sign-on lands back in it.
+# Install its plug-in once (`just plugin-register playground/plugin.json`) so
+# single sign-on lands back in it.
 playground-switch:
     GATEWAY_EXTRA_ORIGINS='["http://localhost:5173","http://localhost:5174"]' just run
 
-# ── Design store (the playground's plug-in) ──────────────────────────────────
-# Register it first with `just plugin-register design-store/plugin.json`.
+# ── Design store (keeps the playground plug-in's designs) ────────────────────
+# Install the plug-in first with `just plugin-register playground/plugin.json`.
 
 # Serves the design store on :8300 with design-store/.env.
 design-store-dev:
@@ -365,19 +365,13 @@ design-store-test:
 seed-dev-roles:
     uv run --project core python scripts/seed_dev_roles.py
 
-# Register a plugin with the local Switch on :8000 as the .env's gateway admin,
+# Install a plug-in in the local Switch on :8000 as the .env's gateway admin,
 # from its manifest (see scripts/plugins/register.py), and print PLUGIN_ID,
-# PLUGIN_SLUG and PLUGIN_SECRET for the plugin's configuration. Needs `just up`
-# and `just run`. Pass --replace after the manifest to register it again.
+# PLUGIN_SLUG and, the first time, PLUGIN_SECRET for its store's configuration.
+# Needs `just up` and `just run`. Pass --replace after the manifest to change
+# an installed plug-in to it (its id, secret and items stay).
 plugin-register manifest *args:
     python3 scripts/plugins/register.py --switch http://127.0.0.1:8000 --email "$GATEWAY_ADMIN_EMAIL" --password "$GATEWAY_ADMIN_PASSWORD" --manifest {{ manifest }} {{ args }}
-
-# Install an app in the local Switch on :8000 as the .env's gateway admin, from
-# its manifest (see scripts/apps/register.py), replacing one installed under
-# the same slug. Register the plug-ins it names first. Needs `just up` and
-# `just run`.
-app-register manifest:
-    python3 scripts/apps/register.py --switch http://127.0.0.1:8000 --email "$GATEWAY_ADMIN_EMAIL" --password "$GATEWAY_ADMIN_PASSWORD" --manifest {{ manifest }}
 
 # ── Standalone deployment (all-in-one Docker, no host toolchain) ──────────────
 # Repo users build from source: the build override re-adds the `build:` blocks

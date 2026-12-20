@@ -622,13 +622,13 @@ class RoomSpec(BaseModel):
     # has its own kickoff. A single-room document puts ``kickoff:`` at the
     # top level, next to ``room:``.
     kickoff: str | None = None
-    # The room's kind (`chats.ROOM_KIND_KEY`): only an app's action sets it,
-    # to one of the kinds the app owns (`require_app_rooms`).
+    # The room's kind (`chats.ROOM_KIND_KEY`): only a plug-in's action sets
+    # it, to one of the kinds the plug-in owns (`check_room_setup`).
     kind: str | None = None
     # Applied once the room's agents are in it. Without it a room of a kind
     # starts in Mentions only, and any other room follows its workspace.
     routing: RoutingSpec | None = None
-    # Placed once the room exists; only by an app's action, from its plugins.
+    # Placed once the room exists; only by a plug-in's action, from its store.
     items: list[ItemSpec] = Field(default=[], max_length=ROOM_ITEMS_MAX)
     # Members of the workspace, by user id, put in a Switch Console room as
     # its creator is.
@@ -762,10 +762,10 @@ def is_console_room(bridge: str | None) -> bool:
 
 
 @dataclass(frozen=True)
-class AppRun:
-    """The app whose action a template runs as (`apps/`): the kinds of room
-    it owns, which only its actions make, and the plugins its rooms keep
-    items in."""
+class PluginRun:
+    """The plug-in whose action a template runs as (`plugins/`): the kinds of
+    room it owns, which only its actions make, and the stores its rooms keep
+    items of (its own, where it has one)."""
 
     slug: str
     action: str
@@ -786,46 +786,46 @@ def brief_of(spec: RoomSpec) -> str | None:
 
 
 def check_room_setup(
-    specs: list[RoomSpec], *, kickoff: str | None, app: AppRun | None
+    specs: list[RoomSpec], *, kickoff: str | None, plugin_run: PluginRun | None
 ) -> None:
     """Refuse what the rooms ask to be set up with that they may not have,
     before anything is created: a kind or an item outside an action of the
-    app that owns it, an app's room outside Switch Console, people or a
+    plug-in that owns it, a plug-in's room outside Switch Console, people or a
     brief in a room on a messaging app, a routing agent the room does not
     hold, and a kickoff beside a brief. `kickoff` is a single-room
     document's."""
     for spec in specs:
         console = is_console_room(spec.bridge)
-        if app is not None and not console:
+        if plugin_run is not None and not console:
             raise ValueError(
-                f"Room {spec.name!r}: an app's action makes its rooms in Switch "
+                f"Room {spec.name!r}: a plug-in's action makes its rooms in Switch "
                 f"Console, with whoever runs it in them: give it bridge: "
                 f"{CONSOLE_ROOM}"
             )
         if spec.kind is not None:
             require_room_kind(spec.kind)
-            if app is None:
+            if plugin_run is None:
                 raise ValueError(
                     f"Room {spec.name!r} sets kind {spec.kind!r}: a room of a kind "
-                    "is made only by an action of the app that owns the kind "
-                    "(list_apps lists them), not by a template of its own"
+                    "is made only by an action of the plug-in that owns the kind "
+                    "(list_plugins lists them), not by a template of its own"
                 )
-            if spec.kind not in app.room_kinds:
+            if spec.kind not in plugin_run.room_kinds:
                 raise ValueError(
-                    f"Room {spec.name!r} sets kind {spec.kind!r}, which app "
-                    f"{app.slug!r} does not own; it owns "
-                    f"{', '.join(sorted(app.room_kinds)) or 'no kind'}"
+                    f"Room {spec.name!r} sets kind {spec.kind!r}, which plug-in "
+                    f"{plugin_run.slug!r} does not own; it owns "
+                    f"{', '.join(sorted(plugin_run.room_kinds)) or 'no kind'}"
                 )
         for item in spec.items:
-            if app is None:
+            if plugin_run is None:
                 raise ValueError(
-                    f"Room {spec.name!r} places a {item.type} item: only an app's "
-                    "action places items, from the app's own plugins"
+                    f"Room {spec.name!r} places a {item.type} item: only a plug-in's "
+                    "action places items, from its own store"
                 )
-            if item.plugin not in app.plugins:
+            if item.plugin not in plugin_run.plugins:
                 raise ValueError(
                     f"Room {spec.name!r} places an item of plugin {item.plugin!r}, "
-                    f"which is not one of app {app.slug!r}'s plugins"
+                    f"which is not plug-in {plugin_run.slug!r}'s own store"
                 )
         if (spec.people or brief_of(spec)) and not console:
             raise ValueError(
@@ -1386,7 +1386,7 @@ class RoomYamlService:
         origin: AgentOrigin | None = None,
         template_name: str | None = None,
         on_room_made: Callable[[str, str], Awaitable[None]] | None = None,
-        app: AppRun | None = None,
+        plugin_run: PluginRun | None = None,
     ) -> ProvisionResult:
         """Create the room and everything the spec attaches to it.
 
@@ -1411,13 +1411,13 @@ class RoomYamlService:
         room in a group takes an admin, and attaching someone else's private
         reference or package takes the operator, as it does by hand.
 
-        ``app`` is the app whose action this is, which a room's kind and items
-        need (``check_room_setup``). The room's people, routing, items, the
+        ``plugin_run`` is the plug-in whose action this is, which a room's kind
+        and items need (``check_room_setup``). The room's people, routing, items, the
         rule letting its people in and its brief are set up once it exists;
         a failure in any of them deletes the room again. A brief is posted as
         the person, or with an agent's ``origin`` as the kickoff.
         """
-        check_room_setup([spec], kickoff=kickoff, app=app)
+        check_room_setup([spec], kickoff=kickoff, plugin_run=plugin_run)
         brief = brief_of(spec)
         if brief is not None and origin is not None:
             kickoff, brief = brief, None
@@ -1683,7 +1683,7 @@ class RoomYamlService:
         origin: AgentOrigin | None = None,
         template_name: str | None = None,
         on_room_made: Callable[[str, str], Awaitable[None]] | None = None,
-        app: AppRun | None = None,
+        plugin_run: PluginRun | None = None,
     ) -> GroupProvisionResult:
         """Provision a room group, its rooms, and the links between them.
 
@@ -1697,7 +1697,7 @@ class RoomYamlService:
         is made.
         """
         require_group_filing(is_admin)
-        check_room_setup(spec.rooms, kickoff=None, app=app)
+        check_room_setup(spec.rooms, kickoff=None, plugin_run=plugin_run)
         for room_spec in spec.rooms:
             await self._require_invitable(
                 room_spec,
@@ -1736,7 +1736,7 @@ class RoomYamlService:
                     template_name=template_name,
                     group_id=group_id,
                     on_room_made=on_room_made,
-                    app=app,
+                    plugin_run=plugin_run,
                 )
             except Exception as e:  # noqa: BLE001 - reported, not swallowed
                 errors.append(

@@ -210,7 +210,6 @@ EXPORTED: dict[str, Scope] = {
     "service_connections": "workspace",
     "custom_connectors": "workspace",
     "plugins": "workspace",
-    "apps": "workspace",
     "service_grants": "workspace",
     "service_token_issuances": "workspace",
     "collaboration_bridges": "workspace",

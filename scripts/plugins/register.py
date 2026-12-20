@@ -1,20 +1,30 @@
 #!/usr/bin/env python3
-"""Register a plugin with a local Switch, as a workspace admin.
+"""Install a plug-in in a local Switch, as a workspace admin.
 
     python3 scripts/plugins/register.py --switch http://127.0.0.1:8000 \\
         --email admin@switch.local --password ... --manifest plugin.json
 
-The manifest is what `POST /gateway/plugins` takes:
+The manifest is what `POST /gateway/plugins` takes: a slug, a name and the
+parts it has, every one optional (`core/switch_core/plugins/bundle.py`):
 
-    {"slug": "...", "name": "...", "baseUrl": "http://...",
-     "itemTypes": [{"name": "...", "instructions": "...",
-                    "accesses": ["read", "write"]}]}
+    {"slug": "...", "name": "...", "description": "...",
+     "items": {"baseUrl": "http://...", "types": [...]},
+     "screens": {"urls": ["http://localhost:5174/"]},
+     "rooms": {"kinds": ["..."], "actions": [...]},
+     "agents": [{"key": "...", "description": "...", "instructions": "..."}],
+     "settings": {}}
 
-Signs in with the password, registers the plugin in the admin's workspace and
-prints, one per line, `PLUGIN_ID=...`, `PLUGIN_SLUG=...` and `PLUGIN_SECRET=...`
-for the plugin's own configuration. The secret is shown this once. A plugin
-already registered under the slug is refused unless `--replace` is given,
-which removes it (and every item it keeps in a room) and registers it again.
+Signs in with the password, installs the plug-in in the admin's workspace and
+prints, one per line, `PLUGIN_ID=...` and `PLUGIN_SLUG=...` for the store's
+own configuration, and `PLUGIN_SECRET=...` when this install made the secret
+its store shares with Switch, shown this once. A plug-in already installed
+under the slug is refused unless `--replace` is given, which changes it to the
+manifest (`PUT /gateway/plugins/{slug}`): it keeps its id, its secret and the
+items it keeps in rooms.
+
+An agent of the manifest may name `instructionsFile` instead of
+`instructions`: a file, relative to the manifest, whose text this script puts
+in as its instructions, so long instructions stay a file of their own.
 
 Standard library only, so it runs wherever Python does.
 """
@@ -27,6 +37,7 @@ import json
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 
@@ -74,12 +85,16 @@ def main() -> int:
     parser.add_argument(
         "--replace",
         action="store_true",
-        help="remove a plugin already registered under the slug first",
+        help="change a plug-in already installed under the slug to the manifest",
     )
     args = parser.parse_args()
 
-    with open(args.manifest, encoding="utf-8") as handle:
-        manifest = json.load(handle)
+    manifest_path = Path(args.manifest)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for agent in manifest.get("agents", []):
+        if "instructionsFile" in agent:
+            source = manifest_path.parent / agent.pop("instructionsFile")
+            agent["instructions"] = source.read_text(encoding="utf-8")
     slug = manifest.get("slug")
     if not isinstance(slug, str):
         print(f"{args.manifest} has no slug.", file=sys.stderr)
@@ -99,20 +114,19 @@ def main() -> int:
             {"email": args.email, "password": args.password},
         )
         try:
-            registered = _call(opener, "POST", f"{gateway}/plugins", manifest)
+            installed = _call(opener, "POST", f"{gateway}/plugins", manifest)
         except Refused as refusal:
             if refusal.code != "PLUGIN_EXISTS":
                 raise
             if not args.replace:
                 print(
-                    f"A plugin {slug!r} is already registered. Run again with "
-                    "--replace to remove it, with every item it keeps in a "
-                    "room, and register it afresh.",
+                    f"A plug-in {slug!r} is already installed. Run again with "
+                    "--replace to change it to this manifest; it keeps its id, "
+                    "its secret and its items.",
                     file=sys.stderr,
                 )
                 return 1
-            _call(opener, "DELETE", f"{gateway}/plugins/{slug}")
-            registered = _call(opener, "POST", f"{gateway}/plugins", manifest)
+            installed = _call(opener, "PUT", f"{gateway}/plugins/{slug}", manifest)
     except Refused as refusal:
         print(f"Switch refused: {refusal}", file=sys.stderr)
         return 1
@@ -120,9 +134,15 @@ def main() -> int:
         print(f"Could not reach {args.switch}: {error.reason}", file=sys.stderr)
         return 1
 
-    print(f"PLUGIN_ID={registered['plugin']['pluginId']}")
-    print(f"PLUGIN_SLUG={registered['plugin']['slug']}")
-    print(f"PLUGIN_SECRET={registered['secret']}")
+    print(f"PLUGIN_ID={installed['plugin']['pluginId']}")
+    print(f"PLUGIN_SLUG={installed['plugin']['slug']}")
+    if installed["secret"] is not None:
+        print(f"PLUGIN_SECRET={installed['secret']}")
+    elif installed["plugin"]["store"] is not None:
+        print(
+            "Its store keeps the secret it already had.",
+            file=sys.stderr,
+        )
     return 0
 
 

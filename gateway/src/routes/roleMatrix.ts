@@ -109,7 +109,7 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/connectors", EVERYONE),
   page("/settings/guardrails", EVERYONE),
   page("/settings/message-routing", ADMINS),
-  page("/settings/apps", EVERYONE),
+  page("/settings/plugins", EVERYONE),
   page("/settings/ai-providers", EVERYONE),
   page("/settings/devices", EVERYONE),
   page("/settings/devices/:deviceId", EVERYONE),
@@ -193,7 +193,7 @@ const WORKSPACE_MENU_MEMBER = [
   "Users",
   "Room groups",
   "Guardrails",
-  "Apps",
+  "Plug-ins",
   "Your account",
 ];
 const WORKSPACE_MENU_ADMIN = [
@@ -206,7 +206,7 @@ const WORKSPACE_MENU_ADMIN = [
   "Room groups",
   "Guardrails",
   "Message routing",
-  "Apps",
+  "Plug-ins",
   "Your account",
 ];
 

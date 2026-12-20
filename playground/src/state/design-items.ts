@@ -1,7 +1,7 @@
 import type { RoomRouting } from "@switch-console/switch-client/client/chats-client";
 import type { RoomItem } from "@switch-console/switch-client/contracts/items";
 import { makeAutoObservable, runInAction } from "mobx";
-import { DESIGN_ITEM_TYPE, DESIGN_PLUGIN } from "../config";
+import { DESIGN_ITEM_TYPE, PLUGIN_SLUG } from "../config";
 import { describe, designs } from "../switch";
 
 /**
@@ -151,7 +151,7 @@ export class DesignItems {
   /** Attaches a design to a room made before designs came with their room. */
   async attach(roomId: string, title: string): Promise<void> {
     try {
-      const item = await designs.createItem(roomId, { plugin: DESIGN_PLUGIN, type: DESIGN_ITEM_TYPE, title });
+      const item = await designs.createItem(roomId, { plugin: PLUGIN_SLUG, type: DESIGN_ITEM_TYPE, title });
       runInAction(() => this.changed(item, true));
     } catch (error) {
       runInAction(() =>
@@ -167,5 +167,5 @@ export class DesignItems {
 const SEEN_KEY = "playground.seenPages";
 
 function isDesign(item: RoomItem): boolean {
-  return item.type === DESIGN_ITEM_TYPE && item.plugin.slug === DESIGN_PLUGIN;
+  return item.type === DESIGN_ITEM_TYPE && item.plugin.slug === PLUGIN_SLUG;
 }

@@ -1,8 +1,8 @@
 import type { DirectoryAgent } from "@switch-console/switch-client/contracts/agents";
 import { withPersonInRoom } from "@switch-console/switch-client/model/addressing";
-import { APP_SLUG, NEW_DESIGN_ACTION } from "../config";
+import { NEW_DESIGN_ACTION, PLUGIN_SLUG } from "../config";
 import { navigate } from "../route";
-import { agents, apps } from "../switch";
+import { agents, plugins } from "../switch";
 import { SERVER, type Workspace } from "./workspace";
 
 export type DesignPlan = {
@@ -35,9 +35,9 @@ export async function letPeopleIn(roomId: string, userIds: string[], roomAgents:
 
 /** The app's default designer, for starting a design with the defaults. */
 export async function defaultDesigner(workspace: Workspace): Promise<DirectoryAgent> {
-  const name = workspace.app.defaultDesigner;
+  const name = workspace.plugin.defaultDesigner;
   if (name === null)
-    throw new Error(workspace.app.error ?? "The playground app names no default designer; pick one in New design.");
+    throw new Error(workspace.plugin.error ?? "The playground plug-in names no default designer; pick one in New design.");
   return agents.agentNamed(name);
 }
 
@@ -48,7 +48,7 @@ export async function defaultDesigner(workspace: Workspace): Promise<DirectoryAg
  * person's agents and sends the brief, or makes nothing at all.
  */
 export async function startDesign(workspace: Workspace, plan: DesignPlan): Promise<string> {
-  const { rooms } = await apps.runAction(APP_SLUG, NEW_DESIGN_ACTION, {
+  const { rooms } = await plugins.runAction(PLUGIN_SLUG, NEW_DESIGN_ACTION, {
     name: plan.name,
     designer: plan.designer.name,
     other_agents: plan.otherAgents.map((agent) => agent.name),

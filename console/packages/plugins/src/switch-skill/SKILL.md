@@ -85,7 +85,7 @@ unfrozen; you see it the next time you read the room.
    covers the general workflow, and the room-onboarding text would duplicate
    it. You still get the room-specific payload — `participants`,
    `references`, `documents`, `packages`, `reference_types`, `linked_rooms`,
-   `roles`, `room_kind` with its `app` and `app_actions`, and the room's own
+   `roles`, `room_kind` with its `plugin` and `plugin_actions`, and the room's own
    `instructions`.
    - **Read the room's `instructions`.** They are specific to this room and
      override the defaults here.
@@ -729,32 +729,32 @@ be empty or point somewhere else entirely.
 ## Room items
 
 Some content a room works on is too large, or too much someone else's, for
-Switch to keep: a design, a dataset, a model. A **plugin** keeps it: an
-outside service that owns one type of item (or a few). Switch keeps only a
-pointer to each item placed in a room, with a short `summary` and a
-`revision` the plugin raises each time the item changes.
+Switch to keep: a design, a dataset, a model. A **plug-in** with a store keeps
+it: an outside service that owns one type of item (or a few). Switch keeps
+only a pointer to each item placed in a room, with a short `summary` and a
+`revision` the plug-in raises each time the item changes.
 
 `connect_to_room` and `get_room_detail` return the room's `items` (each
 `item_id`, `plugin`, `type`, `ref`, `title`, `summary`, `revision`,
-`updated_at`) and its `item_types` (for each plugin and type present: the
+`updated_at`) and its `item_types` (for each plug-in and type present: the
 `instructions` for working with it and the `accesses` a pass can grant).
 `list_room_items` refreshes both; pass a `room_id` to look at another room you
 are in. Read a type's `instructions` before touching an item of it: they say
-how to talk to its plugin.
+how to talk to its plug-in.
 
-A plugin has no accounts, so Switch vouches for you. `get_item_pass` with the
+A plug-in has no accounts, so Switch vouches for you. `get_item_pass` with the
 `item_id` and an `access` (`"read"` to look, `"write"` to change) returns
-`{pass, url, expires_at}`: present the `pass` to the plugin at `url` as the
+`{pass, url, expires_at}`: present the `pass` to the plug-in at `url` as the
 instructions say. Anyone in the item's room may have a pass for any access its
 type lists; out of the room, you get none. A pass lasts five minutes: ask for a
 new one when it runs out rather than keeping it. The content lives in the
-plugin, so read it there rather than guessing from the `summary`, and when you
+plug-in, so read it there rather than guessing from the `summary`, and when you
 change an item, say in the room what you changed.
 
 `add_room_item` with a `plugin` slug, a `type` and a `title` adds another item
-of a type a plugin keeps to a room you are in, such as another page of a
+of a type a plug-in keeps to a room you are in, such as another page of a
 design; everyone in the room sees it at once, empty until you write it through
-the plugin with a pass. Add one only when someone asks for it.
+the plug-in with a pass. Add one only when someone asks for it.
 
 ## Moderation: rooms, groups, agents, references and links
 
@@ -981,8 +981,8 @@ can read it and Switch stores its messages.
   `user_names`, `instructions`, `group_name`, `aliases`, `reference_ids`,
   `package_ids`, `linked_rooms`, `join_event_listeners` (the subset of
   `agent_names` that should receive `room_join` and `room_leave` events — off
-  by default). A room of an app's kind is not made here (see "Rooms of an
-  app" below). You are not a member unless your own name is in
+  by default). A room of a plug-in's kind is not made here (see "Rooms of a
+  plug-in" below). You are not a member unless your own name is in
   `agent_names`. Returns
   `{id, name, transport_room_id, caller_is_member, failed_attachments}`.
 - **`update_room`** — change an existing room, including its `aliases` map.
@@ -1184,30 +1184,35 @@ If the instance has **no** default configured and you omit `bridge_id`, the
 room is unbridged: its creator and the `user_names` you pass read it in Switch
 Console.
 
-### Rooms of an app
+### Rooms of a plug-in
 
-Some rooms belong to an app installed in the workspace (a web app built on
-Switch, such as the design playground) rather than to a messaging app or
-Switch Console. Their `room_kind` says which kind of room they are (a
-lowercase slug, such as `design`), and `app` and `app_actions` name the app
-that owns the kind and its actions; `connect_to_room` and `get_room_detail`
-report all three, null and `[]` for an ordinary room. The app lists only rooms
-of its own kinds, and those rooms stay out of Switch Console's chat lists.
+A plug-in is everything installed together in a workspace: a store keeping
+items, the screens of a web app built on Switch (such as the design
+playground), the kinds of room it owns and the actions that make them, the
+agents it needs and its settings. Some rooms belong to a plug-in rather than
+to a messaging app or Switch Console. Their `room_kind` says which kind of
+room they are (a lowercase slug, such as `design`), and `plugin` and
+`plugin_actions` name the plug-in that owns the kind and its actions;
+`connect_to_room` and `get_room_detail` report all three, null and `[]` for
+an ordinary room. The plug-in's web app lists only rooms of its own kinds, and
+those rooms stay out of Switch Console's chat lists.
 
-A room of a kind is made only by one of its app's actions: `create_room`,
+A room of a kind is made only by one of its plug-in's actions: `create_room`,
 `create_room_from_yaml` and templates of your own are refused one, naming the
-action to run. `list_apps` lists the installed apps, their actions and the
-params each takes; `run_app_action(app, action, params)` runs one, as
+action to run. `list_plugins` lists the installed plug-ins, the item types,
+room kinds, agents and settings of each, and their actions with the params
+each takes; `run_plugin_action(plugin, action, params)` runs one, as
 `run_template` runs a template, when it lets agents run it
 (`agents_may_run`). Your owner is put in every room it makes, and the action
-sets the room up as its app needs (its agents and people, its routing, the
-items its app's plugins keep). A param of type `agent` takes an agent's name,
+sets the room up as its plug-in needs (its agents and people, its routing, the
+items its store keeps). A param of type `agent` takes an agent's name,
 `person` a workspace member's user id (`get_my_context` lists them),
-`boolean` true or false; a `multiple` one takes a list. When an app's setting
-names a default for a param (the playground's `designerAgent`), pass it.
+`boolean` true or false; a `multiple` one takes a list. When a plug-in's
+setting names a default for a param (the playground's `designerAgent`), pass
+it.
 
-When you are asked, in a room of an app, for another room like it, run one of
-its `app_actions`. Confirm with the person first: it makes a real room.
+When you are asked, in a room of a plug-in, for another room like it, run one
+of its `plugin_actions`. Confirm with the person first: it makes a real room.
 
 ### DM rooms (1:1 with a user)
 
@@ -1952,9 +1957,9 @@ Every Switch tool you call in normal operation, one line each.
 - `invite_agent_to_room` — add an agent to an existing room by name.
 - `remove_agent_from_room` — take an agent out of a room by name.
 - `list_references` — re-fetch the room's references, documents and packages.
-- `list_room_items` — the items plugins keep in a room, and how to work with each type.
-- `get_item_pass` — a five-minute pass to one item, to present to its plugin.
-- `add_room_item` — add another item of a plugin's type to a room, such as a design's page.
+- `list_room_items` — the items plug-ins keep in a room, and how to work with each type.
+- `get_item_pass` — a five-minute pass to one item, to present to its plug-in.
+- `add_room_item` — add another item of a plug-in's type to a room, such as a design's page.
 - `list_all_references` — every reference your owner can read, instance-wide.
 - `load_internal_documents` — read the content of attached internal documents.
 - `read_skill` — read a Switch skill attached to you (`SKILL.md` and any companion files by relative `path`).
@@ -1977,8 +1982,8 @@ Every Switch tool you call in normal operation, one line each.
 - `list_templates`: the saved templates you can use.
 - `get_template`: one template's document, inputs and agent slots.
 - `run_template`: create the agents and rooms a saved template describes.
-- `list_apps` — the apps installed in the workspace, their actions and the params each takes.
-- `run_app_action` — run an app's action: the only way to make a room of an app's kind.
+- `list_plugins` — the plug-ins installed in the workspace, what each brings, and its actions with their params.
+- `run_plugin_action` — run a plug-in's action: the only way to make a room of a plug-in's kind.
 - `save_template`: save a template, private or shared.
 - `update_template`: change a template you saved.
 - `delete_template`: delete a template you saved.

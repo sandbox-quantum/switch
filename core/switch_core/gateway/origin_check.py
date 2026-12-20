@@ -46,9 +46,9 @@ method and the rule, never the origin, the cookie or the body.
 
 The server's own origins are those config names, built once at start
 (`gateway_public_url`, `frontend_base_url`, the host browser sign-in returns
-to, the URLs of the apps the configuration installs, `SWITCH_APPS`, and
+to, the screens of the plug-ins the configuration installs, `SWITCH_PLUGINS`, and
 `gateway_extra_origins` for local development; with none, the server doesn't
-start), and the origin of each URL an app installed in any workspace is
+start), and the origin of each URL a plug-in installed in any workspace is
 served at (`apps/urls.py`), asked only when a request names an origin config
 does not, and as fresh as that cache keeps it.
 """
@@ -149,7 +149,10 @@ def allowed_origins(config: SwitchConfig) -> frozenset[str]:
     if config.gateway_sso_enabled:
         found.append(normalise_origin(config.gateway_oidc_redirect_url))
     found.extend(
-        normalise_origin(url) for app in config.switch_apps for url in app.urls
+        normalise_origin(url)
+        for plugin in config.switch_plugins
+        if plugin.screens is not None
+        for url in plugin.screens.urls
     )
     found.extend(check_extra_origin(e) for e in config.gateway_extra_origins)
     return frozenset(o for o in found if o is not None)
@@ -162,7 +165,7 @@ def check_origin_setup(config: SwitchConfig, allowed: frozenset[str]) -> None:
         raise ValueError(
             "No server origins are configured, so the Origin check would refuse "
             "every browser request. Set GATEWAY_PUBLIC_URL (or FRONTEND_BASE_URL, "
-            "an app's urls in SWITCH_APPS, or GATEWAY_EXTRA_ORIGINS for local "
+            "a plug-in's screens in SWITCH_PLUGINS, or GATEWAY_EXTRA_ORIGINS for local "
             "development)."
         )
     if config.gateway_extra_origins:

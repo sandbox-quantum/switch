@@ -38,7 +38,7 @@ def _required(env: Mapping[str, str], name: str) -> str:
     if not value:
         raise RuntimeError(
             f"{name} is not set. Register the plug-in with Switch "
-            "(`just plugin-register design-store/plugin.json`) and put what it "
+            "(`just plugin-register playground/plugin.json`) and put what it "
             "prints in design-store/.env."
         )
     return value
@@ -56,7 +56,7 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         raise RuntimeError(
             "Set exactly one of DESIGN_STORE_PLUGIN_SLUG (the plug-in is declared in "
             "Switch's configuration) or DESIGN_STORE_PLUGIN_ID (it was registered with "
-            "`just plugin-register design-store/plugin.json`)."
+            "`just plugin-register playground/plugin.json`)."
         )
     return Settings(
         plugin_id=plugin_id,

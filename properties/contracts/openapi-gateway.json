@@ -752,104 +752,6 @@
         ]
       }
     },
-    "/apps": {
-      "GET": {
-        "has_request_body": false,
-        "parameters": [],
-        "responses": [
-          "200"
-        ]
-      },
-      "POST": {
-        "has_request_body": true,
-        "parameters": [],
-        "responses": [
-          "201",
-          "422"
-        ]
-      }
-    },
-    "/apps/{slug}": {
-      "DELETE": {
-        "has_request_body": false,
-        "parameters": [
-          {
-            "in": "path",
-            "name": "slug",
-            "required": true
-          }
-        ],
-        "responses": [
-          "204",
-          "422"
-        ]
-      },
-      "GET": {
-        "has_request_body": false,
-        "parameters": [
-          {
-            "in": "path",
-            "name": "slug",
-            "required": true
-          }
-        ],
-        "responses": [
-          "200",
-          "422"
-        ]
-      },
-      "PUT": {
-        "has_request_body": true,
-        "parameters": [
-          {
-            "in": "path",
-            "name": "slug",
-            "required": true
-          }
-        ],
-        "responses": [
-          "200",
-          "422"
-        ]
-      }
-    },
-    "/apps/{slug}/actions/{name}": {
-      "POST": {
-        "has_request_body": true,
-        "parameters": [
-          {
-            "in": "path",
-            "name": "name",
-            "required": true
-          },
-          {
-            "in": "path",
-            "name": "slug",
-            "required": true
-          }
-        ],
-        "responses": [
-          "201",
-          "422"
-        ]
-      }
-    },
-    "/apps/{slug}/manifest": {
-      "GET": {
-        "has_request_body": false,
-        "parameters": [
-          {
-            "in": "path",
-            "name": "slug",
-            "required": true
-          }
-        ],
-        "responses": [
-          "200",
-          "422"
-        ]
-      }
-    },
     "/auth/config": {
       "GET": {
         "has_request_body": false,
@@ -4131,6 +4033,71 @@
           "204",
           "422"
         ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/actions/{name}": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/manifest": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
       }
     },
     "/plugins/{slug}/secret": {
@@ -6977,5 +6944,5 @@
       }
     }
   },
-  "route_count": 474
+  "route_count": 471
 }

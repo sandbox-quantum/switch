@@ -2309,7 +2309,7 @@ class AuthConfigResponse(BaseModel):
     deployment_kind: DeploymentKind
     # The web apps besides the dashboard that a single sign-on started with
     # `next` set to an address under one of them lands back in: every URL an
-    # app installed in any workspace is served at (`apps/urls.py`), so an app
+    # plug-in installed in any workspace is served at (`plugins/urls.py`), so an app
     # not listed can say signing in that way lands on the dashboard. Where
     # each app is served, not secret.
     client_app_urls: list[str]

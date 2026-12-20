@@ -1,10 +1,10 @@
-"""Plugins and the items they keep in rooms (`plugins/`)."""
+"""Plug-ins and the items they keep in rooms (`plugins/`)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +12,14 @@ from switch_core.db.models import Plugin, RoomItem, require_tenant_id
 
 
 class PluginStore:
+    async def lock(self, session: AsyncSession) -> None:
+        """Hold the bound workspace's plug-in writes until the transaction
+        ends, so two installs cannot both find a room kind free."""
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+            {"key": f"plugins:{require_tenant_id()}"},
+        )
+
     async def list_all(self, session: AsyncSession) -> list[Plugin]:
         """Every plugin of the bound workspace, by slug."""
         return list(
@@ -38,38 +46,46 @@ class PluginStore:
         )
         return plugin
 
-    async def create(self, session: AsyncSession, plugin: Plugin) -> Plugin:
-        session.add(plugin)
-        await session.flush()
+    async def owner_of_kind(self, session: AsyncSession, kind: str) -> Plugin | None:
+        """The plug-in of the bound workspace that owns room kind `kind`."""
+        plugin: Plugin | None = await session.scalar(
+            select(Plugin).where(
+                Plugin.tenant_id == require_tenant_id(),
+                Plugin.room_kinds.contains([kind]),
+            )
+        )
         return plugin
 
-    async def put_declared(
+    async def urls(self, session: AsyncSession) -> list[str]:
+        """Every URL a plug-in of the bound workspace serves its screens at."""
+        rows = await session.scalars(
+            select(Plugin.urls).where(Plugin.tenant_id == require_tenant_id())
+        )
+        return [url for urls in rows for url in urls]
+
+    async def put(
         self,
         session: AsyncSession,
         *,
         new_id: str,
         slug: str,
-        name: str,
-        base_url: str,
-        encrypted_secret: str,
-        item_types: list[dict[str, Any]],
+        values: dict[str, Any],
+        created_by: str | None,
     ) -> Plugin:
-        """Create the plugin with `slug`, as `new_id`, or update the one there
-        is to what is given. One statement, so processes starting at once
-        cannot both create it."""
-        values: dict[str, Any] = {
-            "name": name,
-            "base_url": base_url,
-            "encrypted_secret": encrypted_secret,
-            "item_types": item_types,
-        }
+        """Create the plug-in with `slug`, as `new_id`, or replace the one
+        there is with `values` (its columns, the secret among them). One
+        statement, so processes starting at once cannot both create it."""
         statement = insert(Plugin).values(
-            tenant_id=require_tenant_id(), id=new_id, slug=slug, **values
+            tenant_id=require_tenant_id(),
+            id=new_id,
+            slug=slug,
+            created_by=created_by,
+            **values,
         )
         plugin: Plugin | None = await session.scalar(
             statement.on_conflict_do_update(
                 index_elements=[Plugin.tenant_id, Plugin.slug],
-                set_={**values, "updated_at": func.now()},
+                set_={**values, "created_by": created_by, "updated_at": func.now()},
             )
             .returning(Plugin)
             .execution_options(populate_existing=True)
@@ -80,7 +96,7 @@ class PluginStore:
     async def set_secret(
         self, session: AsyncSession, slug: str, encrypted_secret: str
     ) -> Plugin | None:
-        """Replace the plugin's secret; None where there is no such plugin."""
+        """Replace the plug-in's secret; None where there is no such plug-in."""
         plugin: Plugin | None = await session.scalar(
             update(Plugin)
             .where(Plugin.tenant_id == require_tenant_id(), Plugin.slug == slug)

@@ -21,8 +21,8 @@ import { type ChangeEvent, useCallback, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
-import type { App, AppManifest } from "@switch-console/switch-client/contracts/apps";
-import { appsClient } from "../../data/clients";
+import type { InstalledPlugin, Plugin, PluginManifest } from "@switch-console/switch-client/contracts/plugins";
+import { pluginsClient } from "../../data/clients";
 import { useLoad } from "./useLoad";
 
 function describe(cause: unknown): string {
@@ -30,7 +30,7 @@ function describe(cause: unknown): string {
 }
 
 /** `text` read as a manifest, or a sentence saying why it is not one. */
-export function parseManifest(text: string): AppManifest | string {
+export function parseManifest(text: string): PluginManifest | string {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -38,98 +38,123 @@ export function parseManifest(text: string): AppManifest | string {
     return `This is not valid JSON: ${describe(error)}`;
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return "The manifest must be a JSON object, with slug, name, urls, roomKinds, plugins, settings and actions.";
+    return "The manifest must be a JSON object, with a slug, a name and the parts the plug-in has: items, screens, rooms, agents, settings.";
   }
-  return value as AppManifest;
+  return value as PluginManifest;
 }
 
 /**
- * The apps installed in the workspace: web apps built on Switch, each with
- * the addresses people sign in to it at, the kinds of room it keeps, and the
- * actions people and agents run in it. Anyone in the workspace sees them; an
- * admin installs, changes and removes them, but for an app the server's
- * configuration installs.
+ * The plug-ins installed in the workspace: each everything installed together
+ * from one manifest, such as the design playground. A plug-in may have a store
+ * keeping items in rooms, a web app with its screens, kinds of room and the
+ * actions that make them, the agents it needs and its settings. Anyone in the
+ * workspace sees them; an admin installs, changes and removes them, but for a
+ * plug-in the server's configuration installs.
  */
-export default function AppsPage() {
+export default function PluginsPage() {
   const { capabilities, session } = useAuth();
   const admin = capabilities.administersWorkspace;
-  const load = useCallback(() => appsClient.apps(), [session?.tenant?.id]);
-  const { data: apps, error, loading, refetch } = useLoad(load);
+  const load = useCallback(() => pluginsClient.plugins(), [session?.tenant?.id]);
+  const { data: plugins, error, loading, refetch } = useLoad(load);
   const [installing, setInstalling] = useState(false);
-  const [editing, setEditing] = useState<App | null>(null);
-  const [removing, setRemoving] = useState<App | null>(null);
+  const [editing, setEditing] = useState<Plugin | null>(null);
+  const [removing, setRemoving] = useState<Plugin | null>(null);
+  const [rotating, setRotating] = useState<Plugin | null>(null);
+  const [secret, setSecret] = useState<InstalledPlugin | null>(null);
+
+  /** After a write: the list again, and the secret it made, if any, shown this once. */
+  const written = (installed: InstalledPlugin) => {
+    if (installed.secret !== null) setSecret(installed);
+    void refetch();
+  };
 
   return (
     <Box>
       <PageHeader
         title={
           <Typography variant="h5" sx={{ mb: 1 }}>
-            Apps
+            Plug-ins
           </Typography>
         }
         description={
           <Typography variant="body2" sx={{ color: "text.secondary", mb: 3 }}>
-            Web apps built on Switch, such as the design playground. Each keeps rooms of its own kind, and people and
-            agents start them through its actions.
+            What is installed in this workspace on top of Switch, such as the design playground: a store keeping
+            items in rooms, a web app, kinds of room and the actions that start them, and the agents it needs.
           </Typography>
         }
         actions={
           admin ? (
             <Button variant="contained" onClick={() => setInstalling(true)}>
-              Install app
+              Install plug-in
             </Button>
           ) : undefined
         }
       />
       {!admin && (
         <Alert severity="info" sx={{ mb: 2 }}>
-          Only a workspace admin can install, change or remove apps.
+          Only a workspace admin can install, change or remove plug-ins.
         </Alert>
       )}
       {loading && <CircularProgress size={24} />}
-      {error && <Alert severity="error">Could not read the workspace's apps: {error}</Alert>}
-      {apps && apps.length === 0 && (
-        <Typography sx={{ color: "text.secondary" }}>No app is installed in this workspace.</Typography>
+      {error && <Alert severity="error">Could not read the workspace's plug-ins: {error}</Alert>}
+      {plugins && plugins.length === 0 && (
+        <Typography sx={{ color: "text.secondary" }}>No plug-in is installed in this workspace.</Typography>
       )}
       <Stack spacing={2}>
-        {apps?.map((app) => (
-          <AppCard
-            key={app.slug}
-            app={app}
+        {plugins?.map((plugin) => (
+          <PluginCard
+            key={plugin.slug}
+            plugin={plugin}
             admin={admin}
-            onEdit={() => setEditing(app)}
-            onRemove={() => setRemoving(app)}
+            onEdit={() => setEditing(plugin)}
+            onRotate={() => setRotating(plugin)}
+            onRemove={() => setRemoving(plugin)}
           />
         ))}
       </Stack>
       {installing && (
         <InstallDialog
           onClose={() => setInstalling(false)}
-          onDone={() => {
+          onDone={(installed) => {
             setInstalling(false);
-            void refetch();
+            written(installed);
           }}
         />
       )}
       {editing && (
         <EditDialog
-          app={editing}
+          plugin={editing}
           onClose={() => setEditing(null)}
-          onDone={() => {
+          onDone={(installed) => {
             setEditing(null);
-            void refetch();
+            written(installed);
           }}
         />
       )}
+      {secret && <SecretDialog installed={secret} onClose={() => setSecret(null)} />}
+      <ConfirmDialog
+        open={rotating !== null}
+        title={`A new secret for ${rotating?.name ?? "the plug-in"}?`}
+        description="Its store stops working with the old secret at once: put the new one in its configuration straight away."
+        confirmLabel="Make a new secret"
+        tone="destructive"
+        onConfirm={async () => {
+          if (!rotating) return;
+          const installed = await pluginsClient.rotateSecret(rotating.slug);
+          setRotating(null);
+          written(installed);
+        }}
+        onClose={() => setRotating(null)}
+      />
       <ConfirmDialog
         open={removing !== null}
-        title={`Remove ${removing?.name ?? "the app"}?`}
-        description="Its rooms stay, but nobody can start new ones through it, and signing in no longer lands on its addresses. Rooms of its kind can't be made again until an app keeps that kind."
+        title={`Remove ${removing?.name ?? "the plug-in"}?`}
+        description="Every item its store keeps in a room is taken out of the room. The rooms stay, but nobody can start new ones through it, and signing in no longer lands on its addresses."
         confirmLabel="Remove"
         tone="destructive"
         onConfirm={async () => {
           if (!removing) return;
-          await appsClient.remove(removing.slug);
+          await pluginsClient.remove(removing.slug);
           setRemoving(null);
           void refetch();
         }}
@@ -150,46 +175,72 @@ function Line({ label, children }: { label: string; children: React.ReactNode })
   );
 }
 
-function AppCard({
-  app,
+function PluginCard({
+  plugin,
   admin,
   onEdit,
+  onRotate,
   onRemove,
 }: {
-  app: App;
+  plugin: Plugin;
   admin: boolean;
   onEdit: () => void;
+  onRotate: () => void;
   onRemove: () => void;
 }) {
-  const settings = Object.entries(app.settings);
+  const settings = Object.entries(plugin.settings);
   return (
     <Paper variant="outlined" sx={{ p: 2 }}>
       <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 1.5, flexWrap: "wrap" }}>
         <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-          {app.name}
+          {plugin.name}
         </Typography>
         <Typography variant="body2" sx={{ color: "text.secondary", fontFamily: "monospace" }}>
-          {app.slug}
+          {plugin.slug}
         </Typography>
-        {app.declared && <Chip size="small" label="Set by the server" />}
+        {plugin.declared && <Chip size="small" label="Set by the server" />}
         <Box sx={{ flex: 1 }} />
-        {admin && !app.declared && (
+        {admin && !plugin.declared && (
           <>
             <Button size="small" onClick={onEdit}>
               Change
             </Button>
+            {plugin.store && (
+              <Button size="small" onClick={onRotate}>
+                New secret
+              </Button>
+            )}
             <Button size="small" color="error" onClick={onRemove}>
               Remove
             </Button>
           </>
         )}
       </Stack>
+      {plugin.description && (
+        <Typography variant="body2" sx={{ mb: 1.5 }}>
+          {plugin.description}
+        </Typography>
+      )}
       <Stack spacing={0.75}>
-        <Line label="Addresses">
-          {app.urls.length === 0 ? (
+        <Line label="Store">
+          {plugin.store ? (
+            <>
+              <Typography variant="body2" sx={{ fontFamily: "monospace" }}>
+                {plugin.store.baseUrl}
+              </Typography>
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                Keeps {plugin.store.itemTypes.map((type) => type.name).join(", ")}
+              </Typography>
+            </>
+          ) : (
+            <Typography variant="body2">None</Typography>
+          )}
+        </Line>
+        <Line label="Screens">
+          {plugin.urls.length === 0 ? (
             <Typography variant="body2">None</Typography>
           ) : (
-            app.urls.map((url) => (
+            plugin.urls.map((url) => (
               <Typography key={url} variant="body2">
                 <Link href={url} target="_blank" rel="noreferrer">
                   {url}
@@ -199,21 +250,34 @@ function AppCard({
           )}
         </Line>
         <Line label="Room kinds">
-          <Typography variant="body2">{app.roomKinds.join(", ") || "None"}</Typography>
-        </Line>
-        <Line label="Plug-ins">
-          <Typography variant="body2">{app.plugins.join(", ") || "None"}</Typography>
+          <Typography variant="body2">{plugin.roomKinds.join(", ") || "None"}</Typography>
         </Line>
         <Line label="Actions">
-          {app.actions.length === 0 ? (
+          {plugin.actions.length === 0 ? (
             <Typography variant="body2">None</Typography>
           ) : (
-            app.actions.map((action) => (
+            plugin.actions.map((action) => (
               <Typography key={action.name} variant="body2">
                 {action.title}{" "}
                 <Typography component="span" variant="body2" sx={{ color: "text.secondary" }}>
                   · {action.agentsMayRun ? "people and agents" : "people only"}
                   {action.params.length > 0 && ` · asks for ${action.params.map((p) => p.name.replace(/_/g, " ")).join(", ")}`}
+                </Typography>
+              </Typography>
+            ))
+          )}
+        </Line>
+        <Line label="Agents">
+          {plugin.agents.length === 0 ? (
+            <Typography variant="body2">None</Typography>
+          ) : (
+            plugin.agents.map((agent) => (
+              <Typography key={agent.key} variant="body2">
+                <Typography component="span" variant="body2" sx={{ fontFamily: "monospace" }}>
+                  {agent.key}
+                </Typography>{" "}
+                <Typography component="span" variant="body2" sx={{ color: "text.secondary" }}>
+                  · {agent.description}
                 </Typography>
               </Typography>
             ))
@@ -229,17 +293,52 @@ function AppCard({
           </Line>
         )}
       </Stack>
-      {app.declared && (
+      {plugin.declared && (
         <Typography variant="body2" sx={{ color: "text.secondary", mt: 1.5 }}>
-          This server's configuration installs this app in every workspace, so it is changed there, not here.
+          This server's configuration installs this plug-in in every workspace, so it is changed there, not here.
         </Typography>
       )}
     </Paper>
   );
 }
 
-/** A manifest pasted or read from a file, installed as a new app. */
-function InstallDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+/** The secret a write made for a plug-in's store, shown this once. */
+function SecretDialog({ installed, onClose }: { installed: InstalledPlugin; onClose: () => void }) {
+  return (
+    <Dialog open onClose={onClose} fullWidth maxWidth="sm">
+      <DialogTitle>{installed.plugin.name}'s secret</DialogTitle>
+      <DialogContent>
+        <DialogContentText sx={{ mb: 2 }}>
+          Put these in its store's configuration now. Switch keeps the secret encrypted and will not show it again;
+          if it is lost, make a new one.
+        </DialogContentText>
+        <Stack spacing={1}>
+          <TextField label="Plug-in id" value={installed.plugin.pluginId} fullWidth slotProps={{ htmlInput: { readOnly: true } }} />
+          <TextField
+            label="Secret"
+            value={installed.secret ?? ""}
+            fullWidth
+            slotProps={{ htmlInput: { readOnly: true, style: { fontFamily: "monospace" } } }}
+          />
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button variant="contained" onClick={onClose}>
+          Done
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+/** A manifest pasted or read from a file, installed as a new plug-in. */
+function InstallDialog({
+  onClose,
+  onDone,
+}: {
+  onClose: () => void;
+  onDone: (installed: InstalledPlugin) => void;
+}) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -258,8 +357,7 @@ function InstallDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
     setBusy(true);
     setError(null);
     try {
-      await appsClient.install(manifest);
-      onDone();
+      onDone(await pluginsClient.install(manifest));
     } catch (failure) {
       setError(describe(failure));
       setBusy(false);
@@ -268,11 +366,11 @@ function InstallDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
 
   return (
     <Dialog open onClose={busy ? undefined : onClose} fullWidth maxWidth="md">
-      <DialogTitle>Install an app</DialogTitle>
+      <DialogTitle>Install a plug-in</DialogTitle>
       <DialogContent>
         <DialogContentText sx={{ mb: 2 }}>
-          Paste the app's manifest (its <code>app.json</code>), or read it from a file. The plug-ins it names must
-          already be in this workspace.
+          Paste the plug-in's manifest (its <code>plugin.json</code>), or read it from a file. A plug-in with a store
+          gets a secret to share with it, shown once when it is installed.
         </DialogContentText>
         <Button component="label" size="small" sx={{ mb: 1 }}>
           Read from a file
@@ -307,18 +405,26 @@ function InstallDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
 }
 
 /**
- * An installed app changed: its name, addresses and settings as fields, or
- * the whole manifest as JSON, actions included.
+ * An installed plug-in changed: its name, description, screens and settings
+ * as fields, or the whole manifest as JSON, every part included.
  */
-function EditDialog({ app, onClose, onDone }: { app: App; onClose: () => void; onDone: () => void }) {
-  const load = useCallback(() => appsClient.manifest(app.slug), [app.slug]);
+function EditDialog({
+  plugin,
+  onClose,
+  onDone,
+}: {
+  plugin: Plugin;
+  onClose: () => void;
+  onDone: (installed: InstalledPlugin) => void;
+}) {
+  const load = useCallback(() => pluginsClient.manifest(plugin.slug), [plugin.slug]);
   const { data: manifest, error: loadError } = useLoad(load);
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="md">
-      <DialogTitle>Change {app.name}</DialogTitle>
+      <DialogTitle>Change {plugin.name}</DialogTitle>
       {loadError && (
         <DialogContent>
-          <Alert severity="error">Could not read the app's manifest: {loadError}</Alert>
+          <Alert severity="error">Could not read the plug-in's manifest: {loadError}</Alert>
         </DialogContent>
       )}
       {!manifest && !loadError && (
@@ -331,17 +437,26 @@ function EditDialog({ app, onClose, onDone }: { app: App; onClose: () => void; o
   );
 }
 
-function EditForm({ manifest, onClose, onDone }: { manifest: AppManifest; onClose: () => void; onDone: () => void }) {
+function EditForm({
+  manifest,
+  onClose,
+  onDone,
+}: {
+  manifest: PluginManifest;
+  onClose: () => void;
+  onDone: (installed: InstalledPlugin) => void;
+}) {
   const [name, setName] = useState(manifest.name);
-  const [urls, setUrls] = useState(manifest.urls.join("\n"));
-  const [settings, setSettings] = useState(JSON.stringify(manifest.settings, null, 2));
+  const [description, setDescription] = useState(manifest.description ?? "");
+  const [urls, setUrls] = useState((manifest.screens?.urls ?? []).join("\n"));
+  const [settings, setSettings] = useState(JSON.stringify(manifest.settings ?? {}, null, 2));
   const [asJson, setAsJson] = useState(false);
   const [json, setJson] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   /** The fields as a manifest, or a sentence saying what is wrong with them. */
-  const fromFields = (): AppManifest | string => {
+  const fromFields = (): PluginManifest | string => {
     let parsed: unknown;
     try {
       parsed = JSON.parse(settings || "{}");
@@ -349,13 +464,16 @@ function EditForm({ manifest, onClose, onDone }: { manifest: AppManifest; onClos
       return `Settings are not valid JSON: ${describe(failure)}`;
     }
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "Settings must be a JSON object.";
+    const screens = urls
+      .split("\n")
+      .map((url) => url.trim())
+      .filter(Boolean);
+    const { description: _description, screens: _screens, ...rest } = manifest;
     return {
-      ...manifest,
+      ...rest,
       name: name.trim(),
-      urls: urls
-        .split("\n")
-        .map((url) => url.trim())
-        .filter(Boolean),
+      ...(description.trim() ? { description: description.trim() } : {}),
+      ...(screens.length > 0 ? { screens: { urls: screens } } : {}),
       settings: parsed as Record<string, unknown>,
     };
   };
@@ -376,7 +494,8 @@ function EditForm({ manifest, onClose, onDone }: { manifest: AppManifest; onClos
         return;
       }
       setName(current.name ?? "");
-      setUrls((current.urls ?? []).join("\n"));
+      setDescription(current.description ?? "");
+      setUrls((current.screens?.urls ?? []).join("\n"));
       setSettings(JSON.stringify(current.settings ?? {}, null, 2));
     }
     setAsJson(next);
@@ -391,8 +510,7 @@ function EditForm({ manifest, onClose, onDone }: { manifest: AppManifest; onClos
     setBusy(true);
     setError(null);
     try {
-      await appsClient.replace(manifest.slug, next);
-      onDone();
+      onDone(await pluginsClient.replace(manifest.slug, next));
     } catch (failure) {
       setError(describe(failure));
       setBusy(false);
@@ -405,7 +523,7 @@ function EditForm({ manifest, onClose, onDone }: { manifest: AppManifest; onClos
         <FormControlLabel
           sx={{ mb: 2 }}
           control={<Switch checked={asJson} onChange={(event) => switchMode(event.target.checked)} />}
-          label="Edit the whole manifest as JSON, actions included"
+          label="Edit the whole manifest as JSON, every part included"
         />
         {asJson ? (
           <TextField
@@ -422,8 +540,15 @@ function EditForm({ manifest, onClose, onDone }: { manifest: AppManifest; onClos
           <Stack spacing={2}>
             <TextField label="Name" value={name} onChange={(event) => setName(event.target.value)} fullWidth />
             <TextField
-              label="Addresses"
-              helperText="One per line: where people open the app. Signing in from one lands back there."
+              label="Description"
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              multiline
+              fullWidth
+            />
+            <TextField
+              label="Screens"
+              helperText="One address per line: where people open its web app. Signing in from one lands back there."
               value={urls}
               onChange={(event) => setUrls(event.target.value)}
               multiline
@@ -432,7 +557,7 @@ function EditForm({ manifest, onClose, onDone }: { manifest: AppManifest; onClos
             />
             <TextField
               label="Settings"
-              helperText="A JSON object the app reads, such as its default agent."
+              helperText="A JSON object the plug-in reads, such as its default agent."
               value={settings}
               onChange={(event) => setSettings(event.target.value)}
               multiline

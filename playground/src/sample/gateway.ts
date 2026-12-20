@@ -175,7 +175,7 @@ const ACTIVITY = {
 const DESIGN = {
   itemId: "i-design",
   roomId: ROOM,
-  plugin: { slug: "design-store", name: "Design store", baseUrl: `${location.origin}/sample-design` },
+  plugin: { slug: "playground", name: "Design playground", baseUrl: `${location.origin}/sample-design` },
   type: "design",
   ref: "roastery",
   title: "Landing page",
@@ -242,32 +242,39 @@ export async function sampleCall(path: string, request: ChatsRequest): Promise<R
       },
     });
   }
-  if (route === "/apps/playground")
+  if (route === "/plugins/playground")
     return json({
+      pluginId: "p-playground",
       slug: "playground",
       name: "Design playground",
+      description: "Design web pages with an agent, shown live beside the chat.",
+      store: {
+        baseUrl: `${location.origin}/sample-design`,
+        itemTypes: [{ name: "design", instructions: "A design: a static web page shown beside the chat.", accesses: ["read", "write"] }],
+      },
       urls: [`${location.origin}/`],
       roomKinds: ["design"],
-      plugins: ["design-store"],
+      agents: [{ key: "designer", description: "Builds and publishes the pages of a design room.", instructions: "" }],
       settings: { designerAgent: "designer" },
       declared: true,
+      createdAt: at(0),
       actions: [
         {
           name: "new-design",
           title: "New design",
           agentsMayRun: true,
           params: [
-            { name: "name", type: "string", required: true },
-            { name: "designer", type: "agent", required: true },
-            { name: "other_agents", type: "agents", required: false },
-            { name: "people", type: "people", required: false },
-            { name: "route_to_designer", type: "boolean", required: false, default: true },
-            { name: "brief", type: "string", required: false },
+            { name: "name", type: "string", multiple: false, required: true },
+            { name: "designer", type: "agent", multiple: false, required: true },
+            { name: "other_agents", type: "agent", multiple: true, required: false },
+            { name: "people", type: "person", multiple: true, required: false },
+            { name: "route_to_designer", type: "boolean", multiple: false, required: false, default: true },
+            { name: "brief", type: "string", multiple: false, required: false },
           ],
         },
       ],
     });
-  if (route === "/apps/playground/actions/new-design") {
+  if (route === "/plugins/playground/actions/new-design") {
     const params = (request.body as { params: { name: string } }).params;
     return json({ rooms: [summary(`r-${Date.now()}`, params.name, [DESIGNER], null)] });
   }

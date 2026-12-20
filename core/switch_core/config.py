@@ -22,8 +22,6 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from switch_core.apps.declared import check_declared_apps
-from switch_core.apps.manifest import AppManifest
 from switch_core.bridges.collaboration.inbound_limits import (
     DEFAULT_DOWNLOADS_AT_ONCE,
     DEFAULT_FILES_PER_MESSAGE,
@@ -1070,32 +1068,22 @@ class SwitchConfig(BaseSettings):
             raise ValueError("GATEWAY_EXTRA_ORIGINS holds at most 20 origins")
         return [check_extra_origin(entry) for entry in value]
 
-    # Plugins this deployment declares rather than has an admin register, as
-    # a JSON list of `{slug, name, baseUrl, itemTypes: [{name, instructions,
-    # accesses}], secretEnv}`, where `secretEnv` names the environment
-    # variable holding the plugin's shared secret. Each is kept in every
-    # workspace, with that secret, from the start on (`plugins/declared.py`).
+    # Plug-ins this deployment installs in every workspace rather than has an
+    # admin install, as a JSON list of plug-in manifests as an admin installs
+    # them (`POST /gateway/plugins`): `{slug, name, description, items,
+    # screens, rooms, agents, settings}`, every part after the name optional,
+    # with `secretEnv` naming the environment variable that holds the shared
+    # secret of one with `items`. Each is kept in every workspace, with that
+    # secret, from the start on, and neither changed nor removed through the
+    # gateway (`plugins/declared.py`). A plug-in's screens' `urls` are where a
+    # web app besides the dashboard is served; a sign-in may land there, and
+    # their origins pass the Origin check.
     switch_plugins: list[DeclaredPlugin] = []
 
     @field_validator("switch_plugins")
     @classmethod
     def _check_switch_plugins(cls, value: list[DeclaredPlugin]) -> list[DeclaredPlugin]:
         return check_declared_plugins(value)
-
-    # Apps this deployment installs in every workspace, as a JSON list of app
-    # manifests as an admin installs them (`POST /gateway/apps`): `{slug,
-    # name, urls, roomKinds, plugins, settings, actions: [{name, title,
-    # agentsMayRun, template}]}`. Kept in every workspace from the start on,
-    # after the declared plugins its `plugins` may name, and neither changed
-    # nor removed through the gateway (`apps/declared.py`). Each app's `urls`
-    # are where a web app besides the dashboard is served on Switch's site;
-    # a sign-in may land there, and their origins pass the Origin check.
-    switch_apps: list[AppManifest] = []
-
-    @field_validator("switch_apps")
-    @classmethod
-    def _check_switch_apps(cls, value: list[AppManifest]) -> list[AppManifest]:
-        return check_declared_apps(value)
 
     # The operator dashboard's build output (the `dist/` that `npm run build`
     # writes in gateway/). Set, and switch-core serves the dashboard on its own
@@ -1120,7 +1108,7 @@ class SwitchConfig(BaseSettings):
     # sign in to with the dashboard's cookie can be reached where that cookie
     # lives (`gateway/app_ui.py`). GATEWAY_APP_UI_FRAME_SRC lists the origins
     # its pages may frame. Unset: no app is served. What the app reads at run
-    # time comes from its record in Switch (GET /gateway/apps/{slug}).
+    # time comes from its plug-in in Switch (GET /gateway/plugins/{slug}).
     gateway_app_ui_dir: Path | None = None
     gateway_app_ui_path: str | None = None
     gateway_app_ui_frame_src: list[str] = []

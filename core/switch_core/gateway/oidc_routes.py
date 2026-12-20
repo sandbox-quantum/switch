@@ -422,7 +422,7 @@ async def _landing(value: str | None) -> str | None:
 
     A path is a page of the dashboard, under the one-time link's rule
     (`browser_handoff.checked_next`). An absolute URL is an address under a
-    URL an app installed in any workspace is served at (`apps/urls.py`,
+    URL a plug-in installed in any workspace is served at (`plugins/urls.py`,
     `client_apps.client_app_location`). A place either refuses is dropped
     rather than refused, since the dashboard asks for wherever it was when
     the session ended and a stray address must not stop anyone signing in."""
@@ -514,7 +514,7 @@ def _sign_in_failed(
 async def _handoff_return_to(value: str) -> str:
     """`value` if the code may go there, else a refusal: Switch Console's
     listener on this computer (`_loopback_return_to`), or a page of an app
-    installed in a workspace, under one of its `urls` (`apps/urls.py`), which
+    installed in a workspace, under one of its `urls` (`plugins/urls.py`), which
     trades the code through its own forwarder to Switch and so gets its
     session cookie on its own address. Nowhere else, so a code never goes to
     an address someone else chose."""

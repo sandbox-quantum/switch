@@ -37,7 +37,6 @@ from switch_core.agent_icon import (
 )
 from switch_core.agent_replies import agent_replied
 from switch_core.aliases import check_alias_collisions, validate_alias_format
-from switch_core.apps.service import kind_refusal
 from switch_core.attachments import parse_attachment_group
 from switch_core.authz import (
     Principal,
@@ -156,6 +155,7 @@ from switch_core.events import (
 from switch_core.messages.recorded_types import MEMBERSHIP_EVENT_TYPE
 from switch_core.platform_access import administers_on_record
 from switch_core.plugins.items import agent_item, agent_item_types, issue_pass
+from switch_core.plugins.service import kind_refusal
 from switch_core.quotas import UNLIMITED, CreationQuotas, require_agent_room
 from switch_core.room_invites import (
     require_agent_may_add_to_new_room,
@@ -221,7 +221,6 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from switch_core.agent_runs import RunService
-    from switch_core.apps.service import Apps
     from switch_core.bridges.agent.protocol.agent_management import (
         AgentManagementPort,
     )
@@ -248,6 +247,7 @@ if TYPE_CHECKING:
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
     from switch_core.organization_directory import OrganizationDirectory
     from switch_core.plugins.items import RoomItems
+    from switch_core.plugins.service import Plugins
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
     from switch_core.session_activity.outcomes import ApprovalOutcomes
@@ -576,10 +576,10 @@ class AgentCore:
     # the process wiring; None where nothing set it, and a template's routing
     # is refused.
     decisions: DecisionAvailability | None = None
-    # The apps installed in each workspace (`apps/service.py`), set by the
-    # process wiring; None where nothing set it, and anything about an app
-    # is refused.
-    apps: Apps | None = None
+    # The plug-ins installed in each workspace (`plugins/service.py`), set by
+    # the process wiring; None where nothing set it, and anything about a
+    # plug-in is refused.
+    plugins: Plugins | None = None
 
     def __init__(
         self,
@@ -3721,7 +3721,7 @@ class AgentCore:
 
         `room_kind` is refused: a room of a kind (`chats.ROOM_KIND_KEY`) is
         made only by an action of the app that owns the kind, and the refusal
-        names it (`apps/service.kind_refusal`).
+        names it (`plugins/service.kind_refusal`).
 
         `group_name`, when given, files the room under an existing room group.
         It may be a path, a bare name or an id, and is resolved to a group id
@@ -3747,8 +3747,8 @@ class AgentCore:
             if room_kind is not None:
                 raise kind_refusal(
                     room_kind,
-                    await self.apps.owner_of_kind(session, room_kind)
-                    if self.apps is not None
+                    await self.plugins.owner_of_kind(session, room_kind)
+                    if self.plugins is not None
                     else None,
                 )
             # The invite rule, as for any agent put into a room: judged as the

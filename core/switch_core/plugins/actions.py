@@ -1,11 +1,12 @@
-"""An app's actions: each a version 2 template, checked when the app is
-installed and run with the caller's inputs.
+"""A plug-in's actions: each a version 2 template, checked when the plug-in
+is installed and run with the caller's inputs.
 
 An action's template is checked by compiling it with a value of each type
 standing in for each param (`_SAMPLES`), reading the rooms it makes, and
-holding them to what an app's action may make (`rooms_yaml.check_room_setup`).
-Every room any of its branches makes is also read as written: in Switch
-Console, of one of the app's kinds or none, with items of the app's plugins.
+holding them to what a plug-in's action may make
+(`rooms_yaml.check_room_setup`). Every room any of its branches makes is also
+read as written: in Switch Console, of one of the plug-in's kinds or none,
+with items of its own store.
 """
 
 from __future__ import annotations
@@ -15,20 +16,20 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from switch_core.apps.manifest import (
+from switch_core.plugins.bundle import (
     TITLE_MAX_CHARS,
     ActionManifest,
-    AppManifest,
-    CheckedApp,
+    CheckedPlugin,
+    PluginManifest,
     check_basics,
     invalid,
-    require_slug,
     require_text,
 )
+from switch_core.plugins.manifest import require_slug
 from switch_core.rooms_yaml import (
     CONSOLE_ROOM,
-    AppRun,
     ParamSpec,
+    PluginRun,
     RoomSpec,
     check_room_setup,
     interpolate,
@@ -84,8 +85,8 @@ def _check_rooms_statically(
     action: str, template: dict[str, Any], room_kinds: list[str], plugins: list[str]
 ) -> None:
     """Every room the template could make, whatever its conditions: in Switch
-    Console, of one of the app's kinds or none, with items of the app's
-    plugins, each written out rather than taken from a param."""
+    Console, of one of the plug-in's kinds or none, with items of its own
+    store, each written out rather than taken from a param."""
     resources = template.get("resources")
     if not isinstance(resources, dict):
         return
@@ -95,13 +96,13 @@ def _check_rooms_statically(
         where = f"Action {action!r}, room {key!r}"
         if spec.get("bridge") != CONSOLE_ROOM:
             raise invalid(
-                f"{where}: an app's rooms are in Switch Console, with whoever runs "
+                f"{where}: a plug-in's rooms are in Switch Console, with whoever runs "
                 f"the action in them; write bridge: {CONSOLE_ROOM}"
             )
         kind = spec.get("kind")
         if kind is not None and kind not in room_kinds:
             raise invalid(
-                f"{where}: kind {kind!r} is not one of the app's room kinds "
+                f"{where}: kind {kind!r} is not one of the plug-in's room kinds "
                 f"({', '.join(room_kinds) or 'none'}); write one of them out"
             )
         items = spec.get("items") or []
@@ -111,8 +112,8 @@ def _check_rooms_statically(
             plugin = item.get("plugin") if isinstance(item, dict) else None
             if plugin not in plugins:
                 raise invalid(
-                    f"{where}: an item's plugin {plugin!r} is not one of the "
-                    f"app's plugins ({', '.join(plugins) or 'none'})"
+                    f"{where}: an item's plugin {plugin!r} is not this plug-in's "
+                    f"store ({', '.join(plugins) or 'it keeps no items'})"
                 )
 
 
@@ -120,7 +121,7 @@ def check_action(
     slug: str, action: ActionManifest, room_kinds: list[str], plugins: list[str]
 ) -> dict[str, Any]:
     """The action as it is stored, once its template compiles with a value
-    of each param and every room it makes may be the app's."""
+    of each param and every room it makes may be the plug-in's."""
     name = require_slug(action.name, "An action's name")
     title = require_text(action.title, f"Action {name!r}'s title", TITLE_MAX_CHARS)
     template = action.template
@@ -146,7 +147,7 @@ def check_action(
         check_room_setup(
             specs,
             kickoff=None,
-            app=AppRun(
+            plugin_run=PluginRun(
                 slug=slug,
                 action=name,
                 room_kinds=frozenset(room_kinds),
@@ -163,20 +164,26 @@ def check_action(
     }
 
 
-def check_manifest(manifest: AppManifest) -> CheckedApp:
-    """Everything about an app that needs no workspace, checked."""
+def check_manifest(manifest: PluginManifest) -> CheckedPlugin:
+    """Everything about a plug-in that needs no workspace, checked."""
     basics = check_basics(manifest)
-    return CheckedApp(
+    # A plug-in's rooms hold items of its own store, if it has one.
+    stores = [basics.slug] if basics.base_url is not None else []
+    actions = manifest.rooms.actions if manifest.rooms is not None else []
+    return CheckedPlugin(
         slug=basics.slug,
         name=basics.name,
+        description=basics.description,
+        base_url=basics.base_url,
+        item_types=basics.item_types,
         urls=basics.urls,
         room_kinds=basics.room_kinds,
-        plugins=basics.plugins,
-        settings=basics.settings,
         actions=[
-            check_action(basics.slug, action, basics.room_kinds, basics.plugins)
-            for action in manifest.actions
+            check_action(basics.slug, action, basics.room_kinds, stores)
+            for action in actions
         ],
+        agents=basics.agents,
+        settings=basics.settings,
     )
 
 

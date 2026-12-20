@@ -12,7 +12,7 @@ The pages carry the dashboard's Content-Security-Policy and refuse to be
 framed, but may frame the origins `GATEWAY_APP_UI_FRAME_SRC` names: an app
 that shows content kept by a plug-in shows it in a frame from the plug-in's
 own origin. What the app reads at run time comes from its record in Switch
-(`GET /gateway/apps/{slug}`), not from a file here.
+(`GET /gateway/plugins/{slug}`), not from a file here.
 
 It answers ahead of the bearer middleware for the same reason the dashboard
 does, and only GETs and HEADs under its path; an API route never lives there.

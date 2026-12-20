@@ -38,13 +38,13 @@
     "list_agents",
     "list_all_references",
     "list_all_rooms",
-    "list_apps",
     "list_bridges",
     "list_linked_rooms",
     "list_machines",
     "list_managed_agents",
     "list_my_secrets",
     "list_participants",
+    "list_plugins",
     "list_reference_types",
     "list_references",
     "list_roles",
@@ -70,7 +70,7 @@
     "request_own_settings",
     "request_room_settings",
     "request_secret",
-    "run_app_action",
+    "run_plugin_action",
     "run_template",
     "save_skill",
     "save_template",
@@ -125,11 +125,6 @@
     },
     {
       "route": "DELETE /gateway/api-keys/{key_id}",
-      "auth": "session",
-      "flags": []
-    },
-    {
-      "route": "DELETE /gateway/apps/{slug}",
       "auth": "session",
       "flags": []
     },
@@ -510,21 +505,6 @@
     },
     {
       "route": "GET /gateway/api-keys/{key_id}/reveal",
-      "auth": "session",
-      "flags": []
-    },
-    {
-      "route": "GET /gateway/apps",
-      "auth": "session",
-      "flags": []
-    },
-    {
-      "route": "GET /gateway/apps/{slug}",
-      "auth": "session",
-      "flags": []
-    },
-    {
-      "route": "GET /gateway/apps/{slug}/manifest",
       "auth": "session",
       "flags": []
     },
@@ -973,6 +953,16 @@
     },
     {
       "route": "GET /gateway/plugins",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/plugins/{slug}/manifest",
       "auth": "session",
       "flags": []
     },
@@ -1526,16 +1516,6 @@
       "flags": []
     },
     {
-      "route": "POST /gateway/apps",
-      "auth": "session",
-      "flags": []
-    },
-    {
-      "route": "POST /gateway/apps/{slug}/actions/{name}",
-      "auth": "session",
-      "flags": []
-    },
-    {
       "route": "POST /gateway/auth/email/confirm",
       "auth": "session",
       "flags": []
@@ -2052,6 +2032,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/plugins/{slug}/actions/{name}",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/plugins/{slug}/secret",
       "auth": "session",
       "flags": []
@@ -2449,11 +2434,6 @@
       "flags": []
     },
     {
-      "route": "PUT /gateway/apps/{slug}",
-      "auth": "session",
-      "flags": []
-    },
-    {
       "route": "PUT /gateway/auth/me/free-beta-seen",
       "auth": "session",
       "flags": []
@@ -2525,6 +2505,11 @@
     },
     {
       "route": "PUT /gateway/organizations/current/workspaces/{workspace_id}/admins",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/plugins/{slug}",
       "auth": "session",
       "flags": []
     },

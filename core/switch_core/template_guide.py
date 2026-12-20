@@ -189,10 +189,10 @@ posted as the person running the template once the room is set up (when you
 run it, as your kickoff); a room has a kickoff or a brief, not both. A room
 whose people, routing, items or brief cannot be set up is deleted again.
 
-kind and items are for an app's action (list_apps, run_app_action): kind is
-one of the room kinds the app owns, which no other template, create_room or
-chat may make, and each item, placed once the room exists, is of one of the
-app's plugins. An app's rooms are Switch Console rooms.
+kind and items are for a plug-in's action (list_plugins, run_plugin_action):
+kind is one of the room kinds the plug-in owns, which no other template,
+create_room or chat may make, and each item, placed once the room exists, is
+of one of the plug-in's item types. A plug-in's rooms are Switch Console rooms.
 
 Without bridge the room goes on the server's default messaging app; users
 needs one (make them depend on it: [{if: "{bridge}", value: [...]},

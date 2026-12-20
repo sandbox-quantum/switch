@@ -13,19 +13,26 @@ Refusals are answered as `{"detail": {"code", "message"}}`.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import Field
 
 from switch_core.chats.views import CamelModel
 from switch_core.db.models import require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.gateway.chats import CurrentUser, Service
-from switch_core.gateway.plugins import Items
+from switch_core.plugins.items import RoomItems
 from switch_core.plugins.views import RoomItemView
 
 router = APIRouter()
+
+
+def get_room_items(request: Request) -> RoomItems:
+    return request.app.state.room_items  # type: ignore[no-any-return]
+
+
+Items = Annotated[RoomItems, Depends(get_room_items)]
 
 
 class ItemList(CamelModel):

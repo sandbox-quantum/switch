@@ -22,24 +22,28 @@ just up && just migrate  # the database, and its tables
 just playground-switch   # Switch on :8000, accepting the playground's address
 ```
 
-**2. The design store.** In another terminal:
+**2. The plug-in and its design store.** In another terminal:
 
 ```sh
-just plugin-register design-store/plugin.json   # prints PLUGIN_ID and PLUGIN_SECRET (add --replace to redo)
+just plugin-register playground/plugin.json     # prints PLUGIN_ID and PLUGIN_SECRET (add --replace to change it)
 cp design-store/.env.example design-store/.env  # put them in as DESIGN_STORE_PLUGIN_ID / _SECRET
 just design-store-dev                           # the store on :8300
-just app-register playground/app.json           # installs the playground app (add --replace to redo)
 ```
 
-The app record (`playground/app.json`) is what the playground reads at run
-time: its address, its `new-design` action, and `settings.designerAgent`, the
-designer picked by default.
+`playground/plugin.json` is the whole plug-in, installed in one go: the design
+store that keeps the pages (`items`), where the playground is served
+(`screens`), the `design` room kind and its `new-design` action (`rooms`), the
+designer agent it needs (`agents`) and `settings.designerAgent`, the designer
+picked by default. The playground reads it from Switch at run time. Running
+the command again with `--replace` changes the installed plug-in to the file;
+it keeps its id, its secret and its designs.
 
 **3. The designer agent.** An agent that builds the pages, running on your
 computer. Either way, call it `designer` (or change `settings.designerAgent`
-in `playground/app.json` and register it again), and paste `designer/INSTRUCTIONS.md` into its
-instructions, with `<PUBLISH_SCRIPT>` replaced by the full path of
-`designer/publish.py` on your computer (it needs only Python 3).
+in `playground/plugin.json` and install it again with `--replace`), and paste
+`designer/INSTRUCTIONS.md` into its instructions, with `<PUBLISH_SCRIPT>`
+replaced by the full path of `designer/publish.py` on your computer (it needs
+only Python 3).
 
 - *With Switch Console* (simplest): add your local server in Console
   (`http://localhost:8000`, the admin's sign-in from step 1), then create a
@@ -92,4 +96,4 @@ playground's own address. Password sign-in posts through that forwarder;
 single sign-on goes to Switch with the playground's page as where to come
 back, a state and a PKCE challenge, comes back with a one-time code, and the
 page trades it with its verifier for the session. Switch hands back only to
-a page under the playground app's addresses (its `urls`).
+a page under the playground plug-in's addresses (its `screens` urls).

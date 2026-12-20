@@ -35,7 +35,6 @@ from fastapi import (
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.apps.service import Apps, kind_refusal
 from switch_core.body_limit import PartTooLarge, read_part
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, commands_for
 from switch_core.chats import require_room_kind
@@ -84,6 +83,7 @@ from switch_core.gateway.paging import (
     say_next,
 )
 from switch_core.messages.recorded_types import ITEM_EVENT_TYPE
+from switch_core.plugins.service import Plugins, kind_refusal
 from switch_core.plugins.views import RoomItemView
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.session_activity.listener import Change, RoomSubscription
@@ -174,8 +174,8 @@ class CreateChatRequest(CamelModel):
     group_id: str | None = None
     read_visibility: str | None = None
     write_visibility: str | None = None
-    # Refused: a room of a kind is made only by an action of the app that
-    # owns the kind (`POST /apps/{slug}/actions/{name}`), and the refusal
+    # Refused: a room of a kind is made only by an action of the plug-in that
+    # owns the kind (`POST /plugins/{slug}/actions/{name}`), and the refusal
     # names it. Older clients made rooms of a kind with it.
     room_kind: str | None = None
     # False starts the room in Mentions only (`!follow-ups off`), so only a
@@ -439,9 +439,9 @@ async def create_chat(
     if req.room_kind is not None:
         kind = room_kind_query(req.room_kind)
         assert kind is not None
-        apps: Apps = request.app.state.apps
+        plugins: Plugins = request.app.state.plugins
         async with tenant_session(service.session_factory, tenant_id) as session:
-            raise kind_refusal(kind, await apps.owner_of_kind(session, kind))
+            raise kind_refusal(kind, await plugins.owner_of_kind(session, kind))
     room = await service.create_chat(
         tenant_id,
         user,

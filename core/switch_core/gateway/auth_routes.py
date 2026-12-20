@@ -27,7 +27,6 @@ from switch_core.accounts.deletion import (
     Workspace,
 )
 from switch_core.accounts.own_organizations import OwnOrganizationsDeletion
-from switch_core.apps.urls import InstalledAppUrls
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.collaboration.lifecycle_service import (
@@ -163,6 +162,7 @@ from switch_core.observability.catalogue import AUTH_SIGN_IN_FAILURES
 from switch_core.observability.metrics import metrics
 from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.organization_directory import OrganizationDirectory
+from switch_core.plugins.urls import InstalledAppUrls
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.room_service import RoomService
 from switch_core.telemetry import emit_safely

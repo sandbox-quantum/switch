@@ -237,7 +237,6 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("custom_connectors", "owner_id"): "database cascades",
     # A plugin, an item and an app stay the workspace's, by a former member.
     ("plugins", "created_by"): "database clears",
-    ("apps", "created_by"): "database clears",
     ("room_items", "created_by"): "database clears",
     ("sign_in_flows", "user_id"): "database cascades",
     ("browser_handoffs", "user_id"): "database cascades",

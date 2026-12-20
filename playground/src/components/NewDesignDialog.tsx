@@ -45,7 +45,7 @@ export const NewDesignDialog = observer(function NewDesignDialog({ onClose }: { 
           allowed,
           people: members.filter((member) => member.userId !== session.user.id && !member.serviceAccount),
         });
-        const preferred = offered.find((agent) => agent.name === workspace.app.defaultDesigner) ?? offered[0];
+        const preferred = offered.find((agent) => agent.name === workspace.plugin.defaultDesigner) ?? offered[0];
         setDesignerId(preferred?.id ?? null);
       },
       (failure: unknown) => setError(`Could not read who can take part: ${describe(failure)}`),
@@ -128,7 +128,7 @@ export const NewDesignDialog = observer(function NewDesignDialog({ onClose }: { 
                           <Avatar name={label(agent)} seed={agent.id} agent iconUrl={agent.iconUrl} size="sm" />
                           <span>
                             {label(agent)} <small>@{agent.name}</small>
-                            {agent.name === workspace.app.defaultDesigner && <span className="tag">default</span>}
+                            {agent.name === workspace.plugin.defaultDesigner && <span className="tag">default</span>}
                           </span>
                         </label>
                       </li>
@@ -196,7 +196,7 @@ export const NewDesignDialog = observer(function NewDesignDialog({ onClose }: { 
             </div>
           </>
         )}
-        {workspace.app.error && <div className="inline-error">{workspace.app.error}</div>}
+        {workspace.plugin.error && <div className="inline-error">{workspace.plugin.error}</div>}
         {error && <div className="inline-error">{error}</div>}
         <footer style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <button type="button" className="btn ghost" onClick={onClose}>

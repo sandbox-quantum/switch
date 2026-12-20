@@ -1,12 +1,12 @@
-"""Every URL an installed app is served at, in any workspace, held in
-process.
+"""Every URL an installed plug-in's screens are served at, in any workspace,
+held in process.
 
 The Origin check (`gateway/origin_check.py`), the single sign-on landing
 (`gateway/oidc_routes._landing`) and `GET /auth/config` run before anyone
 knows which workspace a request is for, so they read the union over every
 workspace. That union is read once per workspace (`all_tenant_ids`, then a
-scoped read in each, as every cross-workspace pass does) and kept here. An
-app written through this process forgets it at once (`forget`); one written
+scoped read in each, as every cross-workspace pass does) and kept here. A
+plug-in written through this process forgets it at once (`forget`); one written
 through another replica is seen here once the union is older than
 `TTL_SECONDS`, when the next question reads it again.
 """
@@ -20,7 +20,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from switch_core.db.session_scope import tenant_session
-from switch_core.db.stores.app_store import AppStore
+from switch_core.db.stores.plugin_store import PluginStore
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.gateway.origin_check import normalise_origin
 
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# How stale the union may be on one replica after an app is installed,
+# How stale the union may be on one replica after a plug-in is installed,
 # changed or removed through another.
 TTL_SECONDS = 30.0
 
@@ -45,17 +45,17 @@ class InstalledAppUrls:
         self._session_factory = session_factory
         self._ttl = ttl_seconds
         self._clock = clock
-        self._store = AppStore()
+        self._store = PluginStore()
         self._urls: tuple[str, ...] | None = None
         self._read_at = 0.0
         self._lock = asyncio.Lock()
 
     def forget(self) -> None:
-        """Read the union again at the next question: an app was written."""
+        """Read the union again at the next question: a plug-in was written."""
         self._read_at = float("-inf")
 
     async def urls(self) -> tuple[str, ...]:
-        """Every URL an installed app is served at, sorted and once each."""
+        """Every URL an installed plug-in is served at, sorted and once each."""
         if self._urls is not None and self._clock() - self._read_at < self._ttl:
             return self._urls
         async with self._lock:
@@ -67,7 +67,7 @@ class InstalledAppUrls:
                 if self._urls is None:
                     raise
                 logger.error(
-                    "Could not read the installed apps' URLs again; the Origin "
+                    "Could not read the installed plug-ins' URLs again; the Origin "
                     "check and sign-in keep the ones read %.0f s ago",
                     self._clock() - self._read_at,
                     exc_info=True,
@@ -76,7 +76,7 @@ class InstalledAppUrls:
             return self._urls
 
     async def origins(self) -> frozenset[str]:
-        """Each installed app URL's origin, for the Origin check."""
+        """Each installed plug-in URL's origin, for the Origin check."""
         return frozenset(
             origin
             for url in await self.urls()

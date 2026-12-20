@@ -34,7 +34,7 @@ takes passes naming that slug and sends it in its change notices.
 ## Run it locally
 
 ```sh
-just plugin-register design-store/plugin.json   # prints PLUGIN_ID and PLUGIN_SECRET
+just plugin-register playground/plugin.json     # prints PLUGIN_ID and PLUGIN_SECRET
 cp design-store/.env.example design-store/.env  # put them in
 just design-store-dev                           # http://localhost:8300
 ```

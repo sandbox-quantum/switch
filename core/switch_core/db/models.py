@@ -7099,15 +7099,25 @@ class AgentSecretDelivery(TenantScoped, Base):
 
 
 class Plugin(TenantScoped, Base):
-    """An outside service that keeps one or more types of item for a
-    workspace's rooms (`plugins/`).
+    """A plug-in installed in a workspace (`plugins/`): everything installed
+    together, each part optional.
 
-    `slug` names it within the workspace. `id` is what the service names
+    Its store: `base_url`, the outside service that keeps one or more types
+    of item for the workspace's rooms, `encrypted_secret`, the secret the two
+    share (the service signs its change notices with it, Switch signs the
+    passes it hands out), and `item_types`, `{name, instructions, accesses}`
+    for each type it keeps; the first two are both set or both None. Its
+    screens: `urls`, where its web app is served, each an origin and a path.
+    Its rooms: `room_kinds`, the kinds of room only its `actions` make (a kind
+    belongs to at most one plug-in in a workspace), each action `{name,
+    title, agentsMayRun, template}` with a version 2 template. `agents`, the
+    agents it needs, `{key, description, instructions}`, and `settings`, its
+    own configuration.
+
+    `slug` names it within the workspace; `id` is what its store names
     itself by when it tells Switch an item changed, and what Switch's passes
-    name it by. `encrypted_secret` is the secret the two share: the service
-    signs its change notices with it, and Switch signs the passes it hands
-    out. `item_types` lists `{name, instructions, accesses}` for each type it
-    keeps. Registered by a workspace admin.
+    name it by. `created_by` is the admin who installed or last changed it;
+    None for one the server's configuration installs (`SWITCH_PLUGINS`).
     """
 
     __tablename__ = "plugins"
@@ -7115,14 +7125,35 @@ class Plugin(TenantScoped, Base):
         PrimaryKeyConstraint("tenant_id", "id"),
         UniqueConstraint("tenant_id", "slug", name="uq_plugins_slug"),
         CheckConstraint("slug ~ '^[a-z][a-z0-9-]{0,39}$'", name="ck_plugins_slug"),
+        CheckConstraint(
+            "(base_url IS NULL) = (encrypted_secret IS NULL)", name="ck_plugins_store"
+        ),
     )
 
     id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
     slug: Mapped[str] = mapped_column(Text, nullable=False)
     name: Mapped[str] = mapped_column(Text, nullable=False)
-    base_url: Mapped[str] = mapped_column(Text, nullable=False)
-    encrypted_secret: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    base_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    encrypted_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
     item_types: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    urls: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    room_kinds: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    # `json`, not `jsonb`: a template's keys keep the order they are written
+    # in, which is the order its params are asked and its resources made.
+    actions: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, server_default=text("'[]'::json")
+    )
+    settings: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    agents: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
     created_by: Mapped[str | None] = mapped_column(
         Text,
         ForeignKey("users.id", name="fk_plugins_created_by", ondelete="SET NULL"),
@@ -7187,54 +7218,6 @@ class RoomItem(TenantScoped, Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-
-
-class App(TenantScoped, Base):
-    """An app installed in a workspace (`apps/`): a web app people use beside
-    the dashboard, with the kinds of room it owns, the plugins its rooms keep
-    items in, and the actions that make its rooms.
-
-    `urls` are where its web app is served, each an origin and a path.
-    `room_kinds` are the kinds of room only its actions make; a kind belongs
-    to at most one app in a workspace. `plugins` names plugins of this
-    workspace by slug. `settings` is the app's own configuration, which
-    Switch stores and shows. `actions` lists `{name, title, agentsMayRun,
-    template}`, each `template` a version 2 template run with the caller's
-    inputs. `created_by` is the admin who installed or last changed it; None
-    for one the server's configuration installs (`SWITCH_APPS`).
-    """
-
-    __tablename__ = "apps"
-    __table_args__ = (
-        PrimaryKeyConstraint("tenant_id", "id"),
-        UniqueConstraint("tenant_id", "slug", name="uq_apps_slug"),
-        CheckConstraint("slug ~ '^[a-z][a-z0-9-]{0,39}$'", name="ck_apps_slug"),
-    )
-
-    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
-    slug: Mapped[str] = mapped_column(Text, nullable=False)
-    name: Mapped[str] = mapped_column(Text, nullable=False)
-    urls: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
-    room_kinds: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
-    plugins: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
-    settings: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    # `json`, not `jsonb`: a template's keys keep the order they are written
-    # in, which is the order its params are asked and its resources made.
-    actions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
-    created_by: Mapped[str | None] = mapped_column(
-        Text,
-        ForeignKey("users.id", name="fk_apps_created_by", ondelete="SET NULL"),
-        nullable=True,
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
-        nullable=False,
     )
 
 

@@ -12,7 +12,7 @@ import { AgentActivities } from "@switch-console/switch-client/stores/chat-activ
 import { type ChatsEvents, ChatsStore } from "@switch-console/switch-client/stores/chats-store";
 import { DESIGN_ROOM_KIND } from "../config";
 import { designs, isUnauthorized, openFeed, warn } from "../switch";
-import { PlaygroundApp } from "./app";
+import { PlaygroundPlugin } from "./plugin";
 import { DesignItems } from "./design-items";
 
 /** The one Switch server the playground talks to, as the stores name servers. */
@@ -42,7 +42,7 @@ export type Workspace = {
   chats: ChatsStore;
   activities: AgentActivities;
   items: DesignItems;
-  app: PlaygroundApp;
+  plugin: PlaygroundPlugin;
   identity: { userId: string; tenantId: string };
   start: () => void;
   stop: () => void;
@@ -66,7 +66,7 @@ export function createWorkspace(identity: { userId: string; tenantId: string }):
     onReset: (cb) => reset.on(cb),
   };
   const items = new DesignItems();
-  const app = new PlaygroundApp();
+  const plugin = new PlaygroundPlugin();
 
   const stream = new ChatStream({
     listChats: () => designs.listChats(),
@@ -174,11 +174,11 @@ export function createWorkspace(identity: { userId: string; tenantId: string }):
     chats,
     activities,
     items,
-    app,
+    plugin,
     identity,
     start: () => {
       void chats.connect(SERVER);
-      void app.load();
+      void plugin.load();
     },
     stop: () => {
       void chats.connect(null);

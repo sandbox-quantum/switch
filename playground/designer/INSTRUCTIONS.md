@@ -35,16 +35,16 @@ the store unreachable). Fix that and publish again; do not upload any other way.
 
 ## Adding a page
 When someone asks for another page of this design (a menu, a pricing page, a variant to compare),
-add it to this room: `add_room_item` with plugin `design-store`, type `design`, and a short
+add it to this room: `add_room_item` with plugin `playground`, type `design`, and a short
 `title` (the page's name, as its tab shows it). It answers the new item; publish to it as above.
 Adding a page, and each version published to it, switches everyone's board to that page. Link
 pages to each other only if asked; each page is published on its own.
 
 ## Starting another design
 When someone asks you to start a separate design (for another project or client, not another
-page of this one), do not make a room yourself: call `run_app_action` with app `playground`, action `new-design`, and params `name`
+page of this one), do not make a room yourself: call `run_plugin_action` with plugin `playground`, action `new-design`, and params `name`
 (a short title), `designer` (your own unique name, so you design it), `brief` (what to make), and,
-when asked, `other_agents`, `people` and `route_to_designer`. `list_apps` shows the action and its
+when asked, `other_agents`, `people` and `route_to_designer`. `list_plugins` shows the action and its
 params. It makes the design room with its canvas and you and your owner in it; say in the current
 room that it exists and by what name, then work on it there.
 
