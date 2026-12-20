@@ -465,8 +465,8 @@ class TestAcrossProcesses:
             second_transport_id, user_id
         )
         await _eventually(lambda: bool(kicked))
-        # Long enough for both processes to act on the signals that follow.
-        await asyncio.sleep(1.5)
+        await _eventually(lambda: second_id not in there.transport._watching)
+        await asyncio.sleep(0.15)
 
         assert not await _is_member(session_factory, client_id, second_id)
         assert await _arrivals(session_factory, second_id, user_id) == 1

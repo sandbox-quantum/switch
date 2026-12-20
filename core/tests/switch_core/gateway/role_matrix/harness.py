@@ -21,18 +21,24 @@ import json
 import secrets
 import tempfile
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from switch_core.accounts.organization_purge import OrganizationPurge
 from switch_core.accounts.own_organizations import OutsideSwitch
@@ -48,7 +54,9 @@ from switch_core.connections.app_credentials import ConnectorApps
 from switch_core.connections.custom import CustomConnectors
 from switch_core.connections.organization_apps import OrganizationApps
 from switch_core.connections.registry import ClientRegistration
+from switch_core.db.engine import create_session_factory
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     Organization,
     OrganizationMember,
     Tenant,
@@ -99,6 +107,7 @@ from switch_core.signals import SignalBus
 from switch_core.tenant_context import tenant_scope
 from switch_core.transport.observer import IgnoreParticipantMessages
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
+from tests.conftest import empty_the_database
 from tests.route_cache import cached_routes
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.github_seed import github_broker
@@ -115,6 +124,9 @@ from tests.switch_core.management.harness import (
     TOKEN_SECRET,
     Clock,
 )
+
+if TYPE_CHECKING:
+    from tests.switch_core.gateway.role_matrix.routes import Ask
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 
@@ -726,3 +738,59 @@ async def socket_status(gateway: FastAPI, path: str, headers: dict[str, str]) ->
     if answer["type"] == "websocket.accept":
         return 101
     return int(answer.get("status", 403))
+
+
+_PERSONA_PLACEHOLDERS = ("{self_id}", "{email_domain}")
+
+
+def uses_persona_placeholder(ask: Ask) -> bool:
+    parts: list[str] = [ask.path, *ask.params.values()]
+    if ask.json is not None:
+        parts.append(json.dumps(ask.json))
+    return any(p in text for p in _PERSONA_PLACEHOLDERS for text in parts)
+
+
+class MatrixEnv:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        session_factory: async_sessionmaker[AsyncSession],
+        gateway: FastAPI,
+    ) -> None:
+        self.engine = engine
+        self.session_factory = session_factory
+        self.gateway = gateway
+        self.people: People | None = None
+        self.dirty = True
+        self._counter = 0
+
+    def next_tag(self) -> str:
+        self._counter += 1
+        return f"r{self._counter}"
+
+    async def reset(self) -> People:
+        await empty_the_database(self.engine)
+        self.gateway.state.matrix_lifecycle.agents.clear()
+        self.people = await seed_people(self.session_factory)
+        self.dirty = False
+        return self.people
+
+    async def ready_people(self, *, read_only: bool) -> People:
+        if read_only and not self.dirty and self.people is not None:
+            return self.people
+        people = await self.reset()
+        if not read_only:
+            self.dirty = True
+        return people
+
+
+@contextlib.asynccontextmanager
+async def open_matrix_env(postgres_schema: str) -> AsyncIterator[MatrixEnv]:
+    engine = create_async_engine(postgres_schema)
+    session_factory = create_session_factory(engine)
+    gateway = build_gateway(session_factory)
+    try:
+        with tenant_scope(TENANT_ZERO_ID):
+            yield MatrixEnv(engine, session_factory, gateway)
+    finally:
+        await engine.dispose()
