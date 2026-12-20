@@ -244,8 +244,8 @@ describe("attaching a shared skill to several agents", () => {
 
     const input = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
     await waitFor(() => expect(input.disabled).toBe(false));
-    fireEvent.focus(input);
     for (const name of ["Scout", "Triage"]) {
+      fireEvent.change(input, { target: { value: name } });
       fireEvent.click(await screen.findByRole("option", { name: new RegExp(name) }));
     }
     fireEvent.click(screen.getByRole("button", { name: "Attach to 2 agents" }));
@@ -520,9 +520,12 @@ describe("attaching from the skill page", () => {
     const input = within(dialog).getByRole<HTMLInputElement>("combobox", { name: "Add agents" });
     await waitFor(() => expect(input.disabled).toBe(false));
     fireEvent.focus(input);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.change(input, { target: { value: "ops" } });
     const listbox = await screen.findByRole("listbox", { name: "Your agents" });
     expect(dialog.contains(listbox)).toBe(false);
     fireEvent.click(await screen.findByRole("option", { name: /Ops helper/ }));
+    expect(screen.queryByRole("listbox")).toBeNull();
     expect(within(dialog).getByRole("status").textContent).toContain(
       "Ops helper won't use it until Switch Console on Studio Mac is updated. It'll still be attached now.",
     );
@@ -576,7 +579,7 @@ describe("attaching from the skill page", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Attach to agents/ }));
     const input = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
     await waitFor(() => expect(input.disabled).toBe(false));
-    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "Helper" } });
     fireEvent.click(await screen.findByRole("option", { name: /Helper/ }));
     fireEvent.click(screen.getByRole("button", { name: "Attach to 1 agent" }));
     await waitFor(() => expect(getSkillCount).toBe(2));
@@ -650,7 +653,7 @@ describe("attaching from the skill page", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Attach to agents/ }));
     const input1 = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
     await waitFor(() => expect(input1.disabled).toBe(false));
-    fireEvent.focus(input1);
+    fireEvent.change(input1, { target: { value: "Helper" } });
     fireEvent.click(await screen.findByRole("option", { name: /Helper/ }));
     fireEvent.click(screen.getByRole("button", { name: "Attach to 1 agent" }));
     await waitFor(() => expect(getSkillCount).toBe(2));
@@ -659,7 +662,7 @@ describe("attaching from the skill page", () => {
     fireEvent.click(screen.getByRole("button", { name: /Attach to agents/ }));
     const input2 = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
     await waitFor(() => expect(input2.disabled).toBe(false));
-    fireEvent.focus(input2);
+    fireEvent.change(input2, { target: { value: "Scout" } });
     fireEvent.click(await screen.findByRole("option", { name: /Scout/ }));
     fireEvent.click(screen.getByRole("button", { name: "Attach to 1 agent" }));
     await screen.findByRole("heading", { name: "Release notes (latest)" });
@@ -741,7 +744,7 @@ describe("when something the page does in place fails", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Attach to agents/ }));
     const input = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
     await waitFor(() => expect(input.disabled).toBe(false));
-    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "Scout" } });
     fireEvent.click(await screen.findByRole("option", { name: /Scout/ }));
     fireEvent.click(screen.getByRole("button", { name: "Attach to 1 agent" }));
     await screen.findByText("Server error");

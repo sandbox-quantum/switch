@@ -235,6 +235,16 @@ const field = (label: string) =>
 /** The question the last confirm dialog asked. */
 const asked = () => showModal.mock.lastCall?.[1] as ConfirmActionDialogArgs;
 
+const setInputValue = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+  const proto =
+    el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+  await act(async () => {
+    setter?.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+};
+
 describe('a shared skill', () => {
   it('locks the short name for its owner, and asks before it stops reaching other people', async () => {
     rpcMock.getSkill.mockResolvedValue(skill({ othersAgentsCount: 3, othersPeopleCount: 2 }));
@@ -390,8 +400,8 @@ describe('attaching a shared skill to several agents', () => {
 
     const input = container.querySelector<HTMLInputElement>('[role="combobox"]');
     expect(input).not.toBeNull();
-    await act(async () => input?.focus());
     for (const name of ['Scout', 'Triage']) {
+      await setInputValue(input!, name);
       const opt = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((el) =>
         el.textContent?.includes(name)
       );
@@ -732,7 +742,7 @@ describe('attaching your own skill from the skill page', () => {
 
     const input = container.querySelector<HTMLInputElement>('[role="combobox"]');
     expect(input).not.toBeNull();
-    await act(async () => input?.focus());
+    await setInputValue(input!, 'ops');
     expect(document.querySelector('[role="listbox"]')?.textContent).toContain(
       'Needs an update before it can use skills · you can still attach'
     );
@@ -758,18 +768,6 @@ describe('attaching your own skill from the skill page', () => {
 });
 
 describe('sticky save bar on own skill', () => {
-  const setInputValue = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
-    const proto =
-      el instanceof HTMLTextAreaElement
-        ? HTMLTextAreaElement.prototype
-        : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-    await act(async () => {
-      setter?.call(el, value);
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-  };
-
   it('hides the bar when edits are typed back to baseline, and discards title + companion file edits without prompting on leave', async () => {
     rpcMock.getSkill.mockResolvedValue(
       skill({
@@ -1098,14 +1096,22 @@ describe('sticky save bar on own skill', () => {
 
     const settle = () => act(async () => await new Promise((r) => setTimeout(r, 30)));
 
-    // Closed dialog natural height (blur autoFocus first to measure without dropdown).
-    await act(async () => input.blur());
+    // On open, the search box has focus and the list is closed.
     await settle();
+    expect(document.activeElement).toBe(input);
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
     const closedDialogHeight = Math.round(dialog.getBoundingClientRect().height);
+
+    // Clicking or pressing ArrowDown on an empty box keeps the list closed.
+    await act(async () => input.click());
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    });
+    await settle();
     expect(document.querySelector('[role="listbox"]')).toBeNull();
 
-    // Opening the dropdown portals it outside the dialog so the dialog height never grows.
-    await act(async () => input.focus());
+    // Typing opens the dropdown portaled outside the dialog without growing the dialog.
+    await setInputValue(input, 'e');
     await settle();
     const listbox = document.querySelector<HTMLElement>('[role="listbox"]')!;
     expect(listbox).not.toBeNull();
@@ -1115,15 +1121,14 @@ describe('sticky save bar on own skill', () => {
       dialog.getBoundingClientRect().bottom
     );
 
-    // Typing filters inside the floating dropdown without changing the dialog height.
-    await setInputValue(input, 'zzzz-no-match');
-    await settle();
-    expect(listbox.textContent).toContain('None of your agents matches');
-    expect(Math.round(dialog.getBoundingClientRect().height)).toBe(closedDialogHeight);
-
-    // Clearing the filter and pressing an option in the floating list with real pointer events
-    // (pointerdown/mousedown/click) adds a chip, keeps the dialog open, and keeps the list open.
+    // Clearing the box closes the list.
     await setInputValue(input, '');
+    await settle();
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+
+    // Typing "scout" and pressing the option with real pointer events (pointerdown/mousedown/click)
+    // adds a chip, keeps the dialog open, and closes the list.
+    await setInputValue(input, 'scout');
     await settle();
     const scoutOption = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
       (el) => el.textContent?.includes('Scout')
@@ -1134,9 +1139,14 @@ describe('sticky save bar on own skill', () => {
     expect(dialog.querySelector('button[aria-label="Remove Scout"]')).not.toBeNull();
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    expect(document.querySelector('[role="listbox"]')).not.toBeNull();
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
 
-    // Escape closes the dropdown without closing the dialog.
+    // Typing again reopens the list with no-match; first Escape closes only the list, second closes the dialog.
+    await setInputValue(input, 'zzzz-no-match');
+    await settle();
+    expect(document.querySelector('[role="listbox"]')?.textContent).toContain(
+      'None of your agents matches'
+    );
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
@@ -1145,13 +1155,8 @@ describe('sticky save bar on own skill', () => {
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
 
-    // Re-opening via click and blurring (outside click inside the dialog) closes only the dropdown.
-    await act(async () => input.click());
+    await userEvent.keyboard('{Escape}');
     await settle();
-    expect(document.querySelector('[role="listbox"]')).not.toBeNull();
-    await act(async () => input.blur());
-    await settle();
-    expect(document.querySelector('[role="listbox"]')).toBeNull();
-    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(onOpenChange).toHaveBeenCalledWith(false, expect.anything());
   });
 });

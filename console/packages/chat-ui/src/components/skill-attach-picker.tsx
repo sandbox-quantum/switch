@@ -90,7 +90,8 @@ export function SkillAttachPicker({
   const grouped = groupAttachCandidates(candidates, pickedIds, query);
   const current = Math.min(active, Math.max(grouped.pickable.length - 1, 0));
   const fieldDisabled = loading || disabled;
-  const menuOpen = open && !fieldDisabled && !busy;
+  const hasQuery = query.trim() !== '';
+  const menuOpen = open && hasQuery && !fieldDisabled && !busy;
   const notice = groupOldControllerNotice(picked, vocabulary);
   const close = useCallback(() => setOpen(false), []);
 
@@ -105,6 +106,7 @@ export function SkillAttachPicker({
     onChange([...pickedIds, id]);
     setQuery('');
     setActive(0);
+    setOpen(false);
     fieldRef.current?.focus();
   };
 
@@ -170,11 +172,11 @@ export function SkillAttachPicker({
           onQueryChange={(next) => {
             setQuery(next);
             setActive(0);
-            setOpen(true);
+            setOpen(next.trim() !== '');
           }}
           open={menuOpen}
           onFocus={() => {
-            if (!fieldDisabled && !busy) setOpen(true);
+            if (!fieldDisabled && !busy && hasQuery) setOpen(true);
           }}
           onBlur={close}
           autoFocus={autoFocus}
@@ -215,6 +217,7 @@ export function SkillAttachPicker({
               return;
             }
             if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) return;
+            if (!hasQuery && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) return;
             const action = pickerKey(event.key, {
               query,
               open: menuOpen,
