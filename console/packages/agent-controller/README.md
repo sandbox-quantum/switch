@@ -781,12 +781,13 @@ A standard one keeps updating itself; Console's own is started again on this
 Console's build, as a restart does. The Agent controller card then says "Took
 back the controller already on this host".
 
-A controller there that Console can't take back (it isn't yours, or Switch
-couldn't be asked) stops the setup rather than adding a second device: Console
-removes the device the refused enrollment made and says how to clear the folder
-(stop that controller and remove its folder on the host, remove its device if
-it's yours, then set the host up again). A revoked controller there is replaced
-by a new one, as before.
+A controller there that Console can't take back stops the setup rather than
+adding a second device. When Switch answered that it isn't yours, Console says
+to stop it, remove its folder on the host and its device, then set the host up
+again; when Console couldn't check (Switch or the host couldn't be asked), it
+says to stop it and set the host up again, which takes it back if it is yours.
+The device the refused enrollment made is removed when Switch shows it never
+connected. A revoked controller there is replaced by a new one, as before.
 
 **A host whose controller Console didn't install.** A controller installed with
 `install.sh`, or by another Switch Console (another profile, or one that's gone),
