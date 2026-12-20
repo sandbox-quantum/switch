@@ -279,6 +279,8 @@ export class HostControllerService {
   private readonly retrying = new Map<string, Promise<void>>();
   /** Hosts and servers a set-up, removal or restart holds now. */
   private readonly busy = new Set<string>();
+  /** What Switch said, during the last setup of a host, of each controller found there. */
+  private readonly standings = new Map<string, Map<string, DeviceStanding>>();
   /** The next timed retry of each failed install's clean-up, and how many have failed. */
   private readonly cleanupRetries = new Map<
     string,
@@ -585,7 +587,13 @@ export class HostControllerService {
         (value) => enrollResultSchema.parse(value)
       );
       if (!outcome.ok)
-        throw await this.enrollmentRefusal(sshHost, serverId, workspaceId, outcome.reason);
+        throw await this.enrollmentRefusal(
+          sshHost,
+          serverId,
+          workspaceId,
+          outcome.reason,
+          prepared.home
+        );
       if (!outcome.controllerId)
         throw new Error('The controller enrolled, but did not say which controller it is.');
       enrolled = {
@@ -675,20 +683,25 @@ export class HostControllerService {
         (value) => enrollResultSchema.parse(value)
       );
       if (!outcome.ok)
-        throw await this.enrollmentRefusal(sshHost, serverId, workspaceId, outcome.reason);
+        throw await this.enrollmentRefusal(
+          sshHost,
+          serverId,
+          workspaceId,
+          outcome.reason,
+          prepared.home
+        );
       if (!outcome.controllerId)
         throw new Error('The controller enrolled, but did not say which controller it is.');
       if (!posix.isAbsolute(outcome.dataDir)) {
         // Enrolled in Switch but with no folder to name a unit by: revoke it,
         // so it isn't left as an offline device nobody runs.
-        await this.deps.management
-          .revoke(workspaceId, outcome.controllerId)
-          .catch((error: unknown) =>
+        await this.revokeEnrolled(workspaceId, outcome.controllerId, 'never_connected').catch(
+          (error: unknown) =>
             this.deps.log.error(
               'Could not revoke a controller that enrolled on an SSH host without naming its folder; remove it from the Machines page',
               { sshHost, controllerId: outcome.controllerId, error: message(error) }
             )
-          );
+        );
         throw new Error(
           `The controller did not say which folder it enrolled in, so its service can't be named.`
         );
@@ -769,6 +782,7 @@ export class HostControllerService {
     carried: { reason: HostControllerReason }
   ): Promise<boolean> {
     const { sshHost, serverId, workspaceId } = target;
+    this.standings.delete(key(sshHost, serverId));
     let found: EnrolledHere[];
     try {
       found = parseLast(
@@ -792,6 +806,7 @@ export class HostControllerService {
       return false;
     }
     const standing = new Map<string, DeviceStanding>();
+    this.standings.set(key(sshHost, serverId), standing);
     for (const one of found)
       if (one.controllerId && !one.revoked && !standing.has(one.controllerId))
         standing.set(one.controllerId, await this.standingOf(workspaceId, one.controllerId));
@@ -883,34 +898,86 @@ export class HostControllerService {
   /**
    * Enrolling was refused. When it was because this Console's folder on the
    * host already holds a controller that still runs, nothing more is tried
-   * (a second install would be a second device beside it): the device Switch
-   * enrolled for nothing is revoked, and the person is told how to clear the
-   * folder. The error to throw, for any refusal.
+   * (a second install would be a second device beside it). The device the
+   * refused enrollment made is revoked, when Switch shows it as the user's
+   * and never connected (the host names it, and the host isn't trusted to).
+   * What to do depends on what Switch said of the controller there: only one
+   * it answered isn't the user's gets "remove its folder and device", and a
+   * command only for a folder inside this Console's own for the server. The
+   * error to throw, for any refusal.
    */
   private async enrollmentRefusal(
     sshHost: string,
     serverId: string,
     workspaceId: string,
-    reason: string
+    reason: string,
+    home: string
   ): Promise<Error> {
     const held = /but (.+?) already holds controller (\S+)/.exec(reason);
     if (!held) return new Error(`The host could not be enrolled: ${reason}`);
     const spare = /Switch enrolled controller ([^\s,]+),/.exec(reason)?.[1];
+    let removed = false;
     if (spare)
-      await this.deps.management.revoke(workspaceId, spare).catch((error: unknown) =>
-        this.deps.log.warn('Could not remove the device a refused enrollment made', {
-          sshHost,
-          controllerId: spare,
-          error: message(error),
-        })
-      );
-    const folder = held[1] ?? '';
-    const unit = folder.includes(`/server-${serverId}/`)
-      ? `${standardUnitName(folder)}.service`
-      : hostControllerUnit(serverId);
+      removed = await this.revokeEnrolled(workspaceId, spare, 'never_connected')
+        .then((outcome) => outcome === 'revoked')
+        .catch((error: unknown) => {
+          this.deps.log.warn('Could not remove the device a refused enrollment made', {
+            sshHost,
+            controllerId: spare,
+            error: message(error),
+          });
+          return false;
+        });
+    const holder = held[2] ?? '';
+    const where = ownFolder(held[1] ?? '', home, serverId);
+    const notTheirs = this.standings.get(key(sshHost, serverId))?.get(holder) === 'not_mine';
+    const stop = where
+      ? `stop it (“systemctl --user stop ${where.unit}”, or end its process if it doesn’t run as that service)`
+      : 'stop it';
+    const steps = notTheirs
+      ? [
+          `On the host, ${stop}${where ? ` and remove its folder: “rm -rf '${where.folder.replaceAll("'", "'\\''")}'”` : ' and remove its folder'}.`,
+          'If its device is yours, remove it under Settings → Devices.',
+          'Set the host up again.',
+        ]
+      : [
+          `On the host, ${stop}.`,
+          'Set the host up again: if it is yours, Console takes it back, with its device and agents.',
+        ];
     return new HostAlreadyHeldError(
-      `${sshHost} already runs controller ${held[2]} in this Console’s folder, and it isn’t one Console can take back (it isn’t yours, or Switch couldn’t be asked), so nothing was set up${spare ? ' and the device just enrolled was removed' : ''}. To use this host:\n1. On the host, stop it (“systemctl --user disable --now ${unit}”, or end its process if it doesn’t run as that service) and remove its folder: “rm -rf '${folder.replaceAll("'", "'\\''")}'”.\n2. If its device is yours, remove it under Settings → Devices.\n3. Set the host up again.`
+      `${sshHost} already runs controller ${holder} in this Console’s folder, and ${notTheirs ? 'Switch says it isn’t yours' : 'Console couldn’t check whose it is'}, so nothing was set up${removed ? ' and the device just enrolled was removed' : ''}. To use this host:\n${steps.map((step, index) => `${index + 1}. ${step}`).join('\n')}`
     );
+  }
+
+  /**
+   * Revokes a device whose id came from what the host printed, only when
+   * Switch lists it as the user's and in the state that id's device would be
+   * in: never connected, for one that never ran; not online, for one that ran
+   * under a unit Console has just stopped or that failed. "gone" when Switch
+   * doesn't list it (not the user's, or already removed) or has revoked it.
+   */
+  private async revokeEnrolled(
+    workspaceId: string,
+    controllerId: string,
+    rule: 'never_connected' | 'not_online'
+  ): Promise<'revoked' | 'skipped' | 'gone'> {
+    const remote = await this.deps.management.read(workspaceId, controllerId);
+    if (remote.kind !== 'ok')
+      throw new Error(
+        remote.kind === 'error' ? remote.message : 'Switch has no agent management here.'
+      );
+    if (!remote.controller || remote.controller.state === 'revoked') return 'gone';
+    const state = remote.controller.state;
+    if (rule === 'never_connected' ? state !== 'unknown' : state === 'online') {
+      this.deps.log.warn('Left a device a host named alone: it is not in the state expected', {
+        controllerId,
+        state,
+        rule,
+      });
+      return 'skipped';
+    }
+    await this.deps.management.revoke(workspaceId, controllerId);
+    return 'revoked';
   }
 
   /**
@@ -1303,8 +1370,12 @@ export class HostControllerService {
     let revoked = record.cleanup.revoked;
     if (!revoked) {
       try {
-        await this.deps.management.revoke(record.workspaceId, record.controllerId);
-        revoked = true;
+        // Not while it is online: its id is what the host printed. The host
+        // part below stops it, and the next try revokes it.
+        revoked =
+          (await this.revokeEnrolled(record.workspaceId, record.controllerId, 'not_online')) !==
+          'skipped';
+        if (!revoked) problems.push('It is still online, so it wasn’t removed from Switch yet.');
       } catch (error) {
         problems.push(`Switch could not remove it: ${message(error)}`);
       }
@@ -1493,7 +1564,10 @@ export class HostControllerService {
   /** Enrolled but not running: revoke it rather than leave a machine nobody runs. */
   private async abandon(shell: HostShell, record: HostControllerRecord): Promise<void> {
     try {
-      await this.deps.management.revoke(record.workspaceId, record.controllerId);
+      // Stopped first: its id is what the host printed, and an online device
+      // is never revoked on that word alone.
+      await this.stopOn(shell, record, { turnOff: true, wipe: false }).catch(() => {});
+      await this.revokeEnrolled(record.workspaceId, record.controllerId, 'not_online');
     } catch (error) {
       this.deps.log.error(
         'Could not revoke a controller enrolled on an SSH host that could not be started; remove it from the Machines page',
@@ -1638,4 +1712,26 @@ export function controllerToTakeBack(
     (one) => one.controllerId !== null && !one.revoked && standing(one.controllerId) === 'mine'
   );
   return eligible.find((one) => one.kind === 'standard') ?? eligible[0] ?? null;
+}
+
+/**
+ * The folder a refusal named, when it is inside this Console's own folders
+ * for the server on the host (below the base, not the base), with the unit
+ * that runs it: a command is printed only for such a folder.
+ */
+export function ownFolder(
+  folder: string,
+  home: string,
+  serverId: string
+): { folder: string; unit: string } | null {
+  if (!posix.isAbsolute(folder) || posix.normalize(folder) !== folder) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f]/.test(folder)) return null;
+  const root = posix.join(home, '.local', 'state', 'switch', 'agent-controller');
+  const standard = posix.join(root, `server-${serverId}`);
+  const carried = posix.join(root, `console-${serverId}`);
+  if (folder.startsWith(`${standard}/`))
+    return { folder, unit: `${standardUnitName(folder)}.service` };
+  if (folder.startsWith(`${carried}/`)) return { folder, unit: hostControllerUnit(serverId) };
+  return null;
 }
