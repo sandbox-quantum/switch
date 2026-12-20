@@ -7106,8 +7106,11 @@ class Plugin(TenantScoped, Base):
     of item for the workspace's rooms, `encrypted_secret`, the secret the two
     share (the service signs its change notices with it, Switch signs the
     passes it hands out), and `item_types`, `{name, instructions, accesses}`
-    for each type it keeps; the first two are both set or both None. Its
-    screens: `urls`, where its web app is served, each an origin and a path.
+    for each type it keeps; the first two are both set or both None. Agents
+    reach the store through Switch's relay (`plugins/relay.py`): `relay_url`
+    is where Switch reaches it when that is not `base_url`, `open_paths` the
+    GET paths it serves with no pass, and `self_checked_paths` the GET path
+    prefixes it checks a token of its own on. Its screens: `urls`, where its web app is served, each an origin and a path.
     Its rooms: `room_kinds`, the kinds of room only its `actions` make (a kind
     belongs to at most one plug-in in a workspace), each action `{name,
     title, agentsMayRun, template}` with a version 2 template. `agents`, the
@@ -7137,6 +7140,13 @@ class Plugin(TenantScoped, Base):
     base_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     encrypted_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
     item_types: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    relay_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    open_paths: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    self_checked_paths: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
     urls: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )

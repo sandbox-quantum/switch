@@ -114,6 +114,11 @@ class StoreView(CamelModel):
 
     base_url: str
     item_types: list[ItemTypeView]
+    # Where Switch's relay reaches the store for agents, when not
+    # `base_url`, and what it lets through with no pass (`plugins/relay.py`).
+    relay_url: str | None
+    open_paths: list[str]
+    self_checked_paths: list[str]
 
 
 class AgentView(CamelModel):
@@ -150,6 +155,9 @@ class PluginView(CamelModel):
                 StoreView(
                     base_url=plugin.base_url,
                     item_types=[ItemTypeView(**entry) for entry in plugin.item_types],
+                    relay_url=plugin.relay_url,
+                    open_paths=list(plugin.open_paths),
+                    self_checked_paths=list(plugin.self_checked_paths),
                 )
                 if plugin.base_url is not None
                 else None

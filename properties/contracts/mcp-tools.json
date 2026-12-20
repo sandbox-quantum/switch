@@ -997,7 +997,7 @@
       }
     },
     {
-      "description": "Get a pass to one of a room's items, to hand to the plugin that keeps\nit. You must be in the item's room; any participant of the room may have\na pass for any access the item's type lists.\n\nArgs:\n    item_id: The item's `item_id` from `list_room_items` (or the `items`\n        of `connect_to_room` / `get_room_detail`).\n    access: What the pass allows, one of the type's `accesses`: \"read\" to\n        look at the item, \"write\" to change it.\n\nReturns:\n    {pass, url, expires_at}. `url` is the plugin's base address and\n    `pass` the token to present to it, as the item type's\n    `instructions` describe. The pass lasts five minutes (`expires_at`,\n    ISO 8601); ask for a new one rather than keeping it.",
+      "description": "Get a pass to one of a room's items, to hand to the plugin that keeps\nit. You must be in the item's room; any participant of the room may have\na pass for any access the item's type lists.\n\nArgs:\n    item_id: The item's `item_id` from `list_room_items` (or the `items`\n        of `connect_to_room` / `get_room_detail`).\n    access: What the pass allows, one of the type's `accesses`: \"read\" to\n        look at the item, \"write\" to change it.\n\nReturns:\n    {pass, url, expires_at}. `url` is where you reach the plug-in's store\n    (through Switch, at the address you reach Switch at) and `pass` the\n    token to present there, as the item type's `instructions` describe.\n    The pass lasts five minutes (`expires_at`, ISO 8601); ask for a new\n    one rather than keeping it.",
       "name": "get_item_pass",
       "parameters": {
         "additionalProperties": false,

@@ -1082,6 +1082,11 @@ class SwitchConfig(BaseSettings):
     # their origins pass the Origin check.
     switch_plugins: list[DeclaredPlugin] = []
 
+    # The largest body an agent may send a plug-in's store through Switch's
+    # relay (`plugins/relay.py`), and the largest answer it passes back: a
+    # design's upload, say. Checked before anything reads the body.
+    plugin_relay_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
+
     @field_validator("switch_plugins")
     @classmethod
     def _check_switch_plugins(cls, value: list[DeclaredPlugin]) -> list[DeclaredPlugin]:
