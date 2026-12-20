@@ -4,7 +4,8 @@ name: Switch client release
 # @sandboxaq/switch-client: a tag `switch-client-v<version>` builds the package
 # and attaches it, packed as a .tgz, to a GitHub release for that tag. The tag
 # must name the version package.json declares, so a tag can never release a
-# number the repo does not say. Only the repository's own token is needed.
+# number the repo does not say. Only the repository's own token is needed. The
+# release is never marked Latest, which is Switch Console's update feed.
 #
 # An outside project installs it by the release file's address; see the
 # package's README.
@@ -86,9 +87,33 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           FILE: ${{ steps.pack.outputs.file }}
         run: |
+          # Never Latest: Switch Console's stable updates read whichever release
+          # GitHub calls Latest (`/releases/latest`), and this one carries no
+          # installers. It is no prerelease either, and its tag is not a canary's,
+          # so the canary feed passes it by too.
           gh release create "$TAG" "$FILE" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
             --title "@sandboxaq/switch-client $VERSION" \
-            --notes "The Switch client library, $VERSION. Install it with: npm install https://github.com/${{ github.repository }}/releases/download/$TAG/$(basename "$FILE")"
+            --notes "The Switch client library, $VERSION. Install it with: npm install https://github.com/${{ github.repository }}/releases/download/$TAG/$(basename "$FILE")" \
+            --latest=false
+
+      - name: Verify the release is not Latest
+        # Checked against GitHub itself, as the Console canary is: a library
+        # release that became Latest would be Switch Console's update feed, so
+        # one that did goes back to draft.
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          echo "Latest=$latest"
+          if [ "$latest" = "$TAG" ]; then
+            echo "::error::$TAG became the repository's Latest release. Reverting it to a draft."
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=true
+            exit 1
+          fi
 
       - name: Publish to npm
         if: vars.PUBLISH_TO_NPM == 'true'
