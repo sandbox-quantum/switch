@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import type { Session } from "../data/api";
+import type { Session } from "@switch-console/switch-client/contracts/workspace";
 import { useAuth } from "../data/AuthContext";
 import { capabilitiesOf } from "../data/capabilities";
 import { ALL_OFF, type FeatureFlags } from "../data/featureFlags";

@@ -1,3 +1,4 @@
+import type { ToolKind } from '@switch-console/switch-client/model/tool-presentation';
 import {
   Bot,
   Brain,
@@ -19,7 +20,6 @@ import {
 import { motion, useReducedMotion } from 'motion/react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { cn } from '../model/cn';
-import type { ToolKind } from '../model/tool-presentation';
 
 /**
  * A turn's work as a quiet log: one compact line per step, an icon for what

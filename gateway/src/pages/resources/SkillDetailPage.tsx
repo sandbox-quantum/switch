@@ -28,15 +28,8 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import { agentPath } from "../../data/agentPaths";
 import { useAuth } from "../../data/AuthContext";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
-import {
-  type SkillDetail,
-  deleteSkill,
-  detachAgentSkill,
-  loadSkill,
-  shareSkill,
-  unshareSkill,
-  updateSkill,
-} from "../../data/api";
+import type { SkillDetail } from "@switch-console/switch-client/contracts/skills";
+import { skillsClient } from "../../data/clients";
 import { MONO_SX } from "../../theme/format";
 import {
   parseSkillFrontmatter,
@@ -174,7 +167,7 @@ export default function SkillDetailPage() {
     setGone(false);
     setAccessError(null);
     try {
-      const data = await loadSkill(id);
+      const data = await skillsClient.get(id);
       if (seq !== requestSeqRef.current) return;
       setSkill(data);
       setTitle(data.title);
@@ -218,7 +211,7 @@ export default function SkillDetailPage() {
     const seq = ++requestSeqRef.current;
     const saveSeq = saveSeqRef.current;
     try {
-      const data = await loadSkill(targetId);
+      const data = await skillsClient.get(targetId);
       if (seq !== requestSeqRef.current || targetId !== currentIdRef.current || data.id !== currentIdRef.current) {
         return;
       }
@@ -387,7 +380,7 @@ export default function SkillDetailPage() {
       if (!skill || nextDesc !== skill.description) patch.description = nextDesc;
       if (!contentUnchanged) patch.content = content;
       if (!skill || !filesMapsEqual(nextFiles, skill.files ?? {})) patch.files = nextFiles;
-      const updated = await updateSkill(id, patch);
+      const updated = await skillsClient.update(id, patch);
       saveSeqRef.current += 1;
       setSkill(updated);
       setTitle(updated.title);
@@ -457,7 +450,7 @@ export default function SkillDetailPage() {
     setAccessBusy(true);
     setAccessError(null);
     try {
-      reachChanged(await unshareSkill(id));
+      reachChanged(await skillsClient.unshare(id));
     } catch (err) {
       setAccessError(formatSkillApiError(err, ASK_FAILED.private));
     } finally {
@@ -471,7 +464,7 @@ export default function SkillDetailPage() {
     setRemoveAgentError(null);
     setRemovingAgentId(agent.id);
     try {
-      await detachAgentSkill(agent.id, targetSkillId);
+      await skillsClient.detachFromAgent(agent.id, targetSkillId);
       await refreshAgents(targetSkillId);
     } catch (err) {
       if (targetSkillId === currentIdRef.current) {
@@ -491,11 +484,11 @@ export default function SkillDetailPage() {
     if (kind === "delete") setDeleting(true);
     try {
       if (kind === "delete") {
-        await deleteSkill(id);
+        await skillsClient.delete(id);
         setDirty(false);
         navigate(SKILLS_PATH, { replace: true });
       } else {
-        reachChanged(kind === "share" ? await shareSkill(id) : await unshareSkill(id));
+        reachChanged(kind === "share" ? await skillsClient.share(id) : await skillsClient.unshare(id));
       }
     } catch (err) {
       setDeleting(false);

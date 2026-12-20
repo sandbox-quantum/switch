@@ -1,6 +1,6 @@
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { InstalledApp } from "../../data/api";
+import type { InstalledApp } from "@switch-console/switch-client/contracts/messaging";
 import DisconnectAppDialog from "./DisconnectAppDialog";
 
 const install: InstalledApp = {

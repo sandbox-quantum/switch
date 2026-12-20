@@ -4,15 +4,11 @@ import { useTheme } from "@mui/material/styles";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Link as RouterLink } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import {
-  type SkillRemovalNotice,
-  type SkillSummary,
-  dismissSkillRemovalNotice,
-  loadSkillRemovalNotices,
-  loadSkillSharingSetting,
-  previewSkillRemoval,
-  removeSkillFromWorkspace,
-} from "../../data/api";
+import type {
+  SkillRemovalNotice,
+  SkillSummary,
+} from "@switch-console/switch-client/contracts/skills";
+import { skillsClient } from "../../data/clients";
 import { absoluteTitle } from "../../theme/format";
 import { statusEdge, statusTone } from "../../theme/theme";
 import {
@@ -288,7 +284,7 @@ export function useSkillSharingState(): {
   useEffect(() => {
     let current = true;
     const failed = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
-    loadSkillSharingSetting().then(
+    skillsClient.sharingSetting(false).then(
       (setting) => {
         if (!current) return;
         setSharingOff(setting.members_can_share_skills === false);
@@ -298,7 +294,7 @@ export function useSkillSharingState(): {
         if (current) setSettingError(failed(err, "Could not check whether skill sharing is on."));
       },
     );
-    loadSkillRemovalNotices().then(
+    skillsClient.removalNotices().then(
       (rows) => {
         if (!current) return;
         setNotices(rows);
@@ -317,7 +313,7 @@ export function useSkillSharingState(): {
     setDismissError(null);
     setFailedDismiss(null);
     setNotices((rows) => rows.filter((row) => row.id !== notice.id));
-    dismissSkillRemovalNotice(notice.id).catch((err: unknown) => {
+    skillsClient.dismissRemovalNotice(notice.id).catch((err: unknown) => {
       // Said, and the notice comes back, rather than quietly reappearing.
       setDismissError(err instanceof Error ? err.message : "Could not dismiss the notice.");
       setFailedDismiss(notice);
@@ -420,7 +416,7 @@ export function useRemoveFromWorkspace({
     onError(null);
     setLoading(true);
     try {
-      const preview = await previewSkillRemoval(skillId);
+      const preview = await skillsClient.removalPreview(skillId);
       setQuestion({
         ...removeQuestionText(preview.title, preview.agents_count, preview.people_count),
         name: preview.title,
@@ -439,7 +435,7 @@ export function useRemoveFromWorkspace({
       confirmLabel="Delete for everyone"
       tone="destructive"
       onConfirm={async () => {
-        const result = await removeSkillFromWorkspace(skillId);
+        const result = await skillsClient.removeFromWorkspace(skillId);
         onRemoved(removedText(question.name, result));
       }}
       onClose={() => setQuestion(null)}

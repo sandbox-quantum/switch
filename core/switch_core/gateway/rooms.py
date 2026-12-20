@@ -154,9 +154,12 @@ from switch_core.room_service import (
 from switch_core.rooms_yaml import (
     GroupProvisionResult,
     GroupSpec,
+    PluginRun,
     ProvisionResult,
     RoomReader,
     RoomYamlService,
+    check_room_setup,
+    room_specs_of,
     template_json_schema,
 )
 from switch_core.telemetry import emit_after_commit
@@ -789,6 +792,7 @@ async def create_room_from_yaml(
         parsed = await rooms_yaml.read_template(text, inputs=inputs, builtins=builtins)
         await rooms_yaml.check_entity_params(parsed, reader=reader)
         await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
+        check_room_setup(room_specs_of(parsed), kickoff=parsed.kickoff, plugin_run=None)
         await rooms_yaml.check_invites(parsed, user_id=user.id, agent_id=None)
         if isinstance(parsed.spec, GroupSpec):
             return await rooms_yaml.provision_group(
@@ -891,7 +895,7 @@ class TemplateRunBody(BaseModel):
     template_name: str
 
 
-def _refused_run(error: AgentsNotCreated | RunUndone) -> JSONResponse:
+def refused_run(error: AgentsNotCreated | RunUndone) -> JSONResponse:
     content: dict[str, Any] = {"detail": str(error), "code": error.reason}
     if isinstance(error, AgentsNotCreated):
         content["problems"] = [p.as_dict() for p in error.problems]
@@ -924,7 +928,7 @@ async def run_template_with_agents(
     half. ``listening`` is false for an agent that was not taking events
     before the rooms were made: the kickoff may not have reached it.
     """
-    return await _run_as_person(
+    return await run_as_person(
         rooms_yaml,
         protocol,
         user,
@@ -934,6 +938,7 @@ async def run_template_with_agents(
         inputs=body.inputs,
         template_name=body.template_name,
         room_addressing={},
+        plugin_run=None,
     )
 
 
@@ -1024,7 +1029,7 @@ async def run_template_document(
             providers=offered_provider_ids(config.feature_flags),
         )
     except AgentsNotCreated as error:
-        return _refused_run(error)
+        return refused_run(error)
     except ChannelInUse as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except ValueError as e:
@@ -1039,7 +1044,7 @@ async def run_template_document(
             plan.new_agents,
         ):
             with making_from_template(template_id):
-                result = await _run_as_person(
+                result = await run_as_person(
                     rooms_yaml,
                     protocol,
                     user,
@@ -1049,6 +1054,7 @@ async def run_template_document(
                     inputs=plan.inputs or None,
                     template_name=body.template_name,
                     room_addressing=plan.room_addressing,
+                    plugin_run=None,
                 )
             if source is not None and isinstance(result, dict):
                 await record_install(
@@ -1065,7 +1071,7 @@ async def run_template_document(
                     created_by_kind="user",
                 )
     except AgentsNotCreated as error:
-        return _refused_run(error)
+        return refused_run(error)
     if isinstance(result, dict):
         report_template_run(
             protocol.telemetry,
@@ -1093,7 +1099,7 @@ async def _count_run(
         logger.exception("Could not count a run of template %s", template_id)
 
 
-async def _run_as_person(
+async def run_as_person(
     rooms_yaml: RoomYamlService,
     protocol: AgentCore,
     user: User,
@@ -1104,9 +1110,11 @@ async def _run_as_person(
     inputs: dict[str, Any] | None,
     template_name: str,
     room_addressing: dict[str, list[str]],
+    plugin_run: PluginRun | None,
 ) -> dict[str, Any] | JSONResponse:
     """Check everything, create the agents, then the rooms, as `user`; undo
-    the agents when the rooms fail."""
+    the agents when the rooms fail. `plugin_run` is the plug-in whose action
+    this is, None for any other template."""
     tenant_id = require_tenant_id()
     creator = TemplateAgents(
         protocol=protocol,
@@ -1132,6 +1140,9 @@ async def _run_as_person(
             )
             await rooms_yaml.check_entity_params(parsed, reader=reader)
             await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
+            check_room_setup(
+                room_specs_of(parsed), kickoff=parsed.kickoff, plugin_run=plugin_run
+            )
         checked = await creator.check(tenant_id, user.id, plans)
         if parsed is not None:
             await rooms_yaml.check_invites(parsed, user_id=user.id, agent_id=None)
@@ -1149,6 +1160,7 @@ async def _run_as_person(
                         creator_name=builtins["$creator"],
                         template_name=template_name,
                         on_room_made=room_made,
+                        plugin_run=plugin_run,
                     )
                 else:
                     room = await rooms_yaml.provision(
@@ -1160,6 +1172,7 @@ async def _run_as_person(
                         creator_name=builtins["$creator"],
                         template_name=template_name,
                         on_room_made=room_made,
+                        plugin_run=plugin_run,
                     )
                 if room_addressing:
                     await creator.open_to_rooms(
@@ -1175,7 +1188,7 @@ async def _run_as_person(
                     created, f"the rooms could not be created: {error}"
                 ) from error
     except (AgentsNotCreated, RunUndone) as error:
-        return _refused_run(error)
+        return refused_run(error)
     except ChannelInUse as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except ValueError as e:

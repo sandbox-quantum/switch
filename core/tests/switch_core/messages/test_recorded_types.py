@@ -14,9 +14,10 @@ from switch_core.messages.recorded_types import (
     should_record,
 )
 
-# The one custom type that is part of the conversation: a person typing
-# `!invite-agent` into a room.
-RECORDED_CUSTOM_TYPES = frozenset({"com.switch.command"})
+# The custom types recorded in a room's order: a person typing
+# `!invite-agent` into a room, and a change to one of the room's items, which
+# a client's chat stream resumes from.
+RECORDED_CUSTOM_TYPES = frozenset({"com.switch.command", "com.switch.item"})
 
 
 def test_every_dispatched_type_is_classified():

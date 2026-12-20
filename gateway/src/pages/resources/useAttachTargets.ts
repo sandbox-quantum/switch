@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
-import { type SkillSummary, loadAgentSkills } from "../../data/api";
-import { type ManagedAgent, fetchManagedAgents } from "../../data/management";
+import type { SkillSummary } from "@switch-console/switch-client/contracts/skills";
+import { skillsClient } from "../../data/clients";
+import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import { formatSkillApiError } from "./skillFiles";
 import { attachBlock } from "./skillSharing";
 import { useSkillLimits } from "./useSkillLimits";
@@ -31,7 +33,7 @@ export function useAttachTargets(skill: Pick<SkillSummary, "id" | "slug">) {
     setLoadError(null);
     void (async () => {
       try {
-        const mine = (await fetchManagedAgents())
+        const mine = (await managementClient.managedAgents())
           .filter((agent) => agent.can_edit !== false)
           .sort((a, b) => managedAgentLabel(a).localeCompare(managedAgentLabel(b)));
         if (!current) return;
@@ -40,7 +42,7 @@ export function useAttachTargets(skill: Pick<SkillSummary, "id" | "slug">) {
           mine.map(async (agent) => {
             // An agent whose skills can't be read is still offered: attaching
             // is refused where it can't be done, with the reason.
-            const has = await loadAgentSkills(agent.agent_id).catch(() => []);
+            const has = await skillsClient.agentSkills(agent.agent_id).catch(() => []);
             if (current) setAttachedTo((prev) => ({ ...prev, [agent.agent_id]: has }));
           }),
         );

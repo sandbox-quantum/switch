@@ -1,6 +1,6 @@
 import registered from "../../../console/packages/agent-providers/src/providers/support.json";
 import type { ServedProviderSupport } from "@switch-console/chat-ui/model/provider-catalogue";
-import type { AdvancedField, ProviderInfo } from "../data/management";
+import type { AdvancedField, ProviderInfo } from "@switch-console/switch-client/contracts/management";
 
 type ServedSupportAndAutoMode = Omit<ServedProviderSupport, "id"> &
   Pick<

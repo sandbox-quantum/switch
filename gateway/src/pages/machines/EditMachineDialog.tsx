@@ -9,12 +9,9 @@ import {
   TextField,
 } from "@mui/material";
 import { useEffect, useState } from "react";
-import {
-  type Controller,
-  MAX_MACHINE_DESCRIPTION,
-  MAX_MACHINE_NAME,
-  updateController,
-} from "../../data/management";
+import { MAX_MACHINE_DESCRIPTION, MAX_MACHINE_NAME } from "../../data/management";
+import type { Controller } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 
 /**
  * Renames a machine and edits its description: what the owner sees here, and
@@ -68,7 +65,7 @@ export default function EditMachineDialog({
     setSaving(true);
     setError(null);
     try {
-      const saved = await updateController(machine.id, changes);
+      const saved = await managementClient.updateController(machine.id, changes);
       onSaved(saved);
       onClose();
     } catch (err) {

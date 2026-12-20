@@ -1,4 +1,5 @@
-import type { AgentSummary, RoomSummary } from "./api";
+import type { AgentSummary } from "@switch-console/switch-client/contracts/agents";
+import type { RoomSummary } from "@switch-console/switch-client/contracts/rooms";
 import type { Capabilities } from "./capabilities";
 
 /** How much of the workspace's agents and rooms someone is shown: all of

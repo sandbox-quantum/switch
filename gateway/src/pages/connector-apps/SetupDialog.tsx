@@ -22,15 +22,14 @@ import {
   Typography,
 } from "@mui/material";
 import { type ReactNode, useEffect, useState } from "react";
-import {
-  type ConnectorApp,
-  type ConnectorAppField,
-  type ConnectorAppImpact,
-  ConnectorAppRefusal,
-  fetchConnectorAppImpact,
-  type SavedConnectorApp,
-  saveConnectorApp,
-} from "../../data/api";
+import { refusedConnectorAppField } from "@switch-console/switch-client/contracts/connectors";
+import type {
+  ConnectorApp,
+  ConnectorAppField,
+  ConnectorAppImpact,
+  SavedConnectorApp,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import {
   type Audience,
   asksForOrgAddress,
@@ -454,11 +453,11 @@ export default function SetupDialog({
     setField(null);
     try {
       if (movesPeople && impact === null) {
-        setImpact(await fetchConnectorAppImpact(scope, app.slug, clientId.trim(), pinsChanged));
+        setImpact(await connectorsClient.connectorAppImpact(scope, app.slug, clientId.trim(), pinsChanged));
         setBusy(false);
         return;
       }
-      const saved = await saveConnectorApp(scope, app.slug, {
+      const saved = await connectorsClient.saveConnectorApp(scope, app.slug, {
         client_id: clientId.trim(),
         ...secrets,
         replace: mode === "switch" || pinsChanged,
@@ -473,7 +472,7 @@ export default function SetupDialog({
       onSaved(saved);
     } catch (err) {
       setError(errorText(err));
-      setField(err instanceof ConnectorAppRefusal ? err.field : null);
+      setField(refusedConnectorAppField(err));
       setStep(2);
     } finally {
       setBusy(false);

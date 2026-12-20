@@ -68,6 +68,11 @@ class CallContext:
     # the agent's host keys every post, so a post resent after Switch restarted
     # is the one already made, never a second. Set only by the HTTP door.
     client_txn_id: str | None = None
+    # The address the caller reached Switch at, scheme and host
+    # (`switch_url_of`): an agent on a cloud box reaches it at a private
+    # address, one on a laptop at another, so this is the one address the
+    # caller is known to reach. Each front door sets it from its request.
+    switch_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +86,13 @@ class _CallContextToken:
 _current: ContextVar[CallContext | None] = ContextVar(
     "switch_call_context", default=None
 )
+
+
+def switch_url_of(scheme: str, netloc: str) -> str:
+    """The address a request reached Switch at, from its URL's scheme and
+    host: http(s), and a socket's ws(s) as the http(s) it upgraded from."""
+    web = {"ws": "http", "wss": "https"}.get(scheme, scheme)
+    return f"{web}://{netloc}"
 
 
 def set_call_context(context: CallContext) -> _CallContextToken:

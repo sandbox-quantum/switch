@@ -1,6 +1,6 @@
 import { DialogContentText } from "@mui/material";
 import { useEffect, useState } from "react";
-import type { BridgeDetail } from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
 import { platformLabel } from "../../theme/format";
 import { connectedChats, mayHoldChats } from "./deleteConnection";
 

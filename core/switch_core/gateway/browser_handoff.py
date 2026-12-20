@@ -51,6 +51,7 @@ from switch_core.gateway.auth import (
     set_session_cookie,
     signed_in_user,
 )
+from switch_core.gateway.client_apps import NEXT_MAX_LENGTH
 from switch_core.gateway.dependencies import (
     current_telemetry,
     get_config,
@@ -78,7 +79,6 @@ ENDED_DETAIL = (
     "Switch Console was signed out after it made this sign-in link. Sign in again."
 )
 
-_NEXT_MAX_LENGTH = 2048
 # A code is 43 characters; anything far longer is no code, and is refused
 # before it is hashed.
 _CODE_MAX_LENGTH = 256
@@ -132,8 +132,8 @@ def checked_next(value: str) -> str:
     def refused(reason: str) -> HTTPException:
         return HTTPException(status_code=400, detail=f"next {reason}")
 
-    if len(value) > _NEXT_MAX_LENGTH:
-        raise refused(f"is longer than {_NEXT_MAX_LENGTH} characters")
+    if len(value) > NEXT_MAX_LENGTH:
+        raise refused(f"is longer than {NEXT_MAX_LENGTH} characters")
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
         raise refused("contains a control character")
     if not value.startswith("/") or value.startswith("//"):

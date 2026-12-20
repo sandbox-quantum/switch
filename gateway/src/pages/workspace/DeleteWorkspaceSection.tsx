@@ -15,7 +15,7 @@ import {
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { deleteWorkspace } from "../../data/api";
+import { workspaceClient } from "../../data/clients";
 
 interface Props {
   tenantId: string;
@@ -43,7 +43,7 @@ export default function DeleteWorkspaceSection({ tenantId, tenantName }: Props) 
     setSubmitting(true);
     setError(null);
     try {
-      await deleteWorkspace(tenantId, typed);
+      await workspaceClient.deleteWorkspace(tenantId, typed);
       await refresh();
       navigate("/");
     } catch (e) {

@@ -3,11 +3,11 @@ import {
   type RosterPerson,
   RoomRoster,
 } from '@switch-console/chat-ui/components/room-roster';
-import { chatAgentNaming } from '@switch-console/chat-ui/contracts/chats';
 import {
   canAddToChat,
   isConsoleGroupChatSummary,
 } from '@switch-console/chat-ui/model/agent-conversations';
+import { chatAgentNaming } from '@switch-console/chat-ui/model/agent-naming';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   Dialog,

@@ -20,8 +20,10 @@ import { useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import { Link as RouterLink } from "react-router";
-import { type SkillSummary, attachAgentSkill } from "../../data/api";
-import { type ManagedAgent, fetchProviders, providerLabel } from "../../data/management";
+import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
+import type { SkillSummary } from "@switch-console/switch-client/contracts/skills";
+import { managementClient, skillsClient } from "../../data/clients";
+import { providerLabel } from "../../data/management";
 import { PROVIDERS_KEY } from "../ai-providers/DeviceProviders";
 import { WEB_PARTICIPANT_MARKS } from "../chats/WebChatHost";
 import { WEB_SERVER_ID } from "../chats/webServer";
@@ -69,7 +71,7 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
   const { agents, loadError } = targets;
   const providersQuery = useQuery({
     queryKey: [...PROVIDERS_KEY, "catalogue"],
-    queryFn: fetchProviders,
+    queryFn: () => managementClient.providers(),
     staleTime: 5 * 60_000,
   });
   const providers = providersQuery.data ?? [];
@@ -148,7 +150,7 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
     let gone = false;
     for (const agentId of pickedIds) {
       try {
-        await attachAgentSkill(agentId, skill.id);
+        await skillsClient.attachToAgent(agentId, skill.id);
         next[agentId] = true;
         newlyAttachedIds.push(agentId);
       } catch (err) {

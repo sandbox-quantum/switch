@@ -2,17 +2,14 @@ import type { SkillAttachPlaceKind } from "@switch-console/chat-ui/model/skill-a
 import type { SkillPanelAgent } from "@switch-console/chat-ui/model/skill-page";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import type { SkillAttachedAgent } from "../../data/api";
-import {
-  type ManagedAgent,
-  fetchManagedAgents,
-  fetchProviders,
-  providerLabel,
-} from "../../data/management";
+import type { ManagedAgent, ProviderInfo } from "@switch-console/switch-client/contracts/management";
+import type { SkillAttachedAgent } from "@switch-console/switch-client/contracts/skills";
+import { managementClient } from "../../data/clients";
+import { providerLabel } from "../../data/management";
 import { PROVIDERS_KEY } from "../ai-providers/DeviceProviders";
 
 const EMPTY_MANAGED: ManagedAgent[] = [];
-const EMPTY_PROVIDERS: Awaited<ReturnType<typeof fetchProviders>> = [];
+const EMPTY_PROVIDERS: ProviderInfo[] = [];
 
 function placeKindFor(agent: ManagedAgent | undefined): SkillAttachPlaceKind {
   if (!agent) return "unknown";
@@ -34,12 +31,12 @@ export function useSkillPanelAgents(attached: readonly SkillAttachedAgent[]): {
   const hasAny = attached.length > 0;
   const managedQuery = useQuery({
     queryKey: [...PROVIDERS_KEY, "managed-agents"],
-    queryFn: fetchManagedAgents,
+    queryFn: () => managementClient.managedAgents(),
     enabled: hasAny,
   });
   const providersQuery = useQuery({
     queryKey: [...PROVIDERS_KEY, "catalogue"],
-    queryFn: fetchProviders,
+    queryFn: () => managementClient.providers(),
     staleTime: 5 * 60_000,
     enabled: hasAny,
   });

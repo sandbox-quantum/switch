@@ -17,9 +17,9 @@ import type {
   ServicePasteMethod,
   SignInOutcome,
   UnavailableCode,
-} from "../../data/api";
-import { githubThroughApp } from "../../data/api";
+} from "@switch-console/switch-client/contracts/connectors";
 import type { Capabilities } from "../../data/capabilities";
+import { githubThroughApp } from "@switch-console/switch-client/contracts/connectors";
 
 /** Connected in any state: a connection that needs a fresh sign-in is still theirs. */
 export function isConnected(connection: Pick<ServiceConnection, "status">): boolean {

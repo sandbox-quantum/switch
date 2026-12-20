@@ -2,20 +2,23 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type AgentDetail, OWNER_ONLY_POLICY } from "../../data/api";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
+import { OWNER_ONLY_POLICY } from "@switch-console/switch-client/contracts/addressing";
 import AgentAddressingSetting from "./AgentAddressingSetting";
+import { agentDetail, agentListEntry } from "../../test/agentFixtures";
+import { roomSummary } from "../../test/roomFixtures";
 
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({ user: { id: "u1", name: "ada", email: "ada@example.com", is_operator: false } }),
 }));
 
-const agent = {
+const agent = agentDetail({
   id: "a1",
   name: "helper",
   owner_id: "u1",
   addressing_policy: OWNER_ONLY_POLICY,
   can_widen_addressing: true,
-} as unknown as AgentDetail;
+});
 
 /** The setting for `agent`, with what Switch answers: the pickers' lists, and the policy it saves. */
 function show(
@@ -36,7 +39,7 @@ function show(
         (path === "/gateway/collaborations"
           ? [200, [{ bridge_id: "b1", display_name: "Slack" }]]
           : path === "/gateway/agents"
-            ? [200, [{ id: "a2", name: "planner" }]]
+            ? [200, [agentListEntry({ id: "a2", name: "planner" })]]
             : path === "/gateway/agents/a1/addressing-policy"
               ? [200, agent]
               : [200, []]);
@@ -216,7 +219,7 @@ describe("AgentAddressingSetting", () => {
     const { sent } = show(
       {},
       true,
-      { "GET /gateway/rooms": [200, [{ id: "r1", name: "general" }]] },
+      { "GET /gateway/rooms": [200, [roomSummary({ id: "r1", name: "general" })]] },
       "/chats/agents/a1?section=settings&allow_agent=a2&in_room=r1",
     );
     expect((await screen.findByRole("region", { name: "Suggested rule" })).textContent).toContain(

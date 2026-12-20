@@ -7,7 +7,8 @@ import DataTable, {
   TableEmptyState,
 } from "../../components/DataTable";
 import { useAuth } from "../../data/AuthContext";
-import { type ReferenceDetail, loadReferences } from "../../data/api";
+import type { ReferenceDetail } from "@switch-console/switch-client/contracts/resources";
+import { resourcesClient } from "../../data/clients";
 import { useLoad } from "../workspace/useLoad";
 import {
   CategoryChip,
@@ -22,6 +23,8 @@ import {
   resourceSearchText,
   useRefetchOnRefresh,
 } from "./resourceList";
+
+const listReferences = () => resourcesClient.references();
 
 interface Props {
   refreshKey: number;
@@ -48,7 +51,7 @@ export default function ReferencesTab({ refreshKey }: Props) {
   const navigate = useNavigate();
   const { session, capabilities } = useAuth();
   const administers = capabilities.administersWorkspace;
-  const { data, error, loading, refetch } = useLoad(loadReferences);
+  const { data, error, loading, refetch } = useLoad(listReferences);
   useRefetchOnRefresh(refreshKey, refetch);
   const rows = useMemo(() => data ?? [], [data]);
   const workspace = session?.tenant?.name ?? "this workspace";

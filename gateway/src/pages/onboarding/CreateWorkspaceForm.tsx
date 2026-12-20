@@ -9,7 +9,7 @@ import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { createTenant } from "../../data/api";
+import { accountClient } from "../../data/clients";
 import { failureReason } from "../../telemetry/failure";
 import { reportDone, reportFailed } from "../../telemetry/onboarding";
 
@@ -33,7 +33,7 @@ export default function CreateWorkspaceForm({
     try {
       // Read before the server switches the session into the new workspace.
       const inWorkspace = session?.tenant != null;
-      await createTenant(name.trim());
+      await accountClient.createTenant(name.trim());
       reportDone("workspace_created");
       if (inWorkspace) {
         // Every page holds data for the workspace it was opened in: reload.

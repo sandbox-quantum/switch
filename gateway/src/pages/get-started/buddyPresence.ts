@@ -2,7 +2,10 @@ import { expectedBuddyName, findBuddy } from "@switch-console/chat-ui/model/budd
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "../../data/AuthContext";
 import { buddySetupOffered } from "../../data/capabilities";
-import { type ManagedAgent, fetchManagedAgents } from "../../data/management";
+import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
+
+const listManagedAgents = () => managementClient.managedAgents();
 
 /**
  * The query of the person's own managed agents, which every switch-buddy
@@ -17,7 +20,7 @@ export const MANAGED_AGENTS_QUERY_KEY = ["managed-agents"] as const;
  * `WebChatHost` provides.
  */
 export function useOwnManagedAgents(enabled: boolean) {
-  return useQuery({ queryKey: MANAGED_AGENTS_QUERY_KEY, queryFn: fetchManagedAgents, enabled });
+  return useQuery({ queryKey: MANAGED_AGENTS_QUERY_KEY, queryFn: listManagedAgents, enabled });
 }
 
 /**

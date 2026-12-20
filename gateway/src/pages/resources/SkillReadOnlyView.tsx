@@ -13,7 +13,8 @@ import { Link as RouterLink, useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { agentPath } from "../../data/agentPaths";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
-import { type SkillDetail, detachAgentSkill, duplicateSkill } from "../../data/api";
+import type { SkillDetail } from "@switch-console/switch-client/contracts/skills";
+import { skillsClient } from "../../data/clients";
 import { MONO_SX } from "../../theme/format";
 import { WEB_PARTICIPANT_MARKS } from "../chats/WebChatHost";
 import { WEB_SERVER_ID } from "../chats/webServer";
@@ -109,7 +110,7 @@ export default function SkillReadOnlyView({
     setDuplicating(true);
     setError(null);
     try {
-      const copy = await duplicateSkill(skill.id);
+      const copy = await skillsClient.duplicate(skill.id);
       const state: SkillPageState = { notice: duplicatedText(copy, skill) };
       navigate(skillPath(copy.id), { state });
     } catch (err) {
@@ -123,7 +124,7 @@ export default function SkillReadOnlyView({
     setRemoveAgentError(null);
     setRemovingAgentId(agent.id);
     try {
-      await detachAgentSkill(agent.id, skill.id);
+      await skillsClient.detachFromAgent(agent.id, skill.id);
       await onChanged();
     } catch (err) {
       setRemoveAgentError(formatSkillApiError(err, `Could not remove from ${agent.name}.`));
@@ -294,7 +295,7 @@ export default function SkillReadOnlyView({
           onConfirm={async () => {
             const target = detaching;
             if (kept) {
-              await detachAgentSkill(target.id, skill.id);
+              await skillsClient.detachFromAgent(target.id, skill.id);
               setDetaching(null);
               // Off its last agent the copy is gone, and so is this page.
               if (skill.attached_agents.length <= 1) navigate(SKILLS_PATH, { replace: true });
