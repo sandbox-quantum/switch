@@ -206,6 +206,7 @@ class _Config:
     agent_open_limit = 8
     request_max_bytes = REQUEST_CAP
     upload_max_bytes = UPLOAD_CAP
+    plugin_relay_max_bytes = 50 * 1024 * 1024
     skill_limits = DEFAULT_SKILL_LIMITS
     skill_storage_settings = SkillStorageSettings()
     feature_flags: dict[str, bool] = {}

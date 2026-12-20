@@ -64,13 +64,13 @@ FORWARDED_REQUEST_HEADERS = (
     "content-type",
     "content-encoding",
     "accept",
-    "accept-encoding",
     "if-none-match",
     "if-modified-since",
 )
+# The answer comes back decoded, so its encoding is not passed on, and the
+# store is not asked for one.
 FORWARDED_ANSWER_HEADERS = (
     "content-type",
-    "content-encoding",
     "content-disposition",
     "cache-control",
     "etag",
@@ -245,7 +245,7 @@ def create_plugin_relay_router(
         async def body() -> AsyncIterator[bytes]:
             sent = 0
             try:
-                async for chunk in answer.aiter_raw():
+                async for chunk in answer.aiter_bytes():
                     sent += len(chunk)
                     if sent > max_bytes:
                         logger.warning(
