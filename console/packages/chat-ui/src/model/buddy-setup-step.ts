@@ -1,4 +1,4 @@
-import type { ChatSummary } from '../contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 
 /** A connection to a chat app, as the setup cards read it. */
 export type RemoteBridge = {

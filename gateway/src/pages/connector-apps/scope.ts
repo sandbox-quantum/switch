@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { ConnectorAppScope } from "../../data/api";
+import type { ConnectorAppScope } from "@switch-console/switch-client/contracts/connectors";
 
 /** Whose apps the cards under it change: the server's, unless an
  * organization's page says otherwise. */

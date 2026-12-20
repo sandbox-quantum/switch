@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
+import type {
+  ChatAgent,
+  ChatMessage,
+  ChatSecretRequest,
+} from '@switch-console/switch-client/contracts/chats';
+import {
+  ChatTimeline,
+  type TimelineApi,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ChatAgent, ChatMessage, ChatSecretRequest } from '../contracts/chats';
 import { type AnswerSecretRequestProps, ChatHostProvider } from '../host';
-import { ChatTimeline, type TimelineApi } from '../stores/chat-timeline-store';
 import { stubChatHost } from '../testing';
 import { NO_ENTRANCE } from './chat-entrance';
 import { ChatTimelineView } from './chat-timeline';

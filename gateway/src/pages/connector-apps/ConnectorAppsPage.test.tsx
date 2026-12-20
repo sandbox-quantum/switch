@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ConnectorApp, ConnectorApps } from "../../data/api";
+import type { ConnectorApp, ConnectorApps } from "@switch-console/switch-client/contracts/connectors";
 import ConnectorAppsPage from "./ConnectorAppsPage";
 import { PUBLIC_URL_BANNER } from "./connectorApps";
 import { app } from "./testFixtures";

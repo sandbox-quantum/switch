@@ -1,5 +1,5 @@
 {
-  "revision": 20,
+  "revision": 21,
   "bodies": {
     "switch_core.agent_secrets.schemas.CreateSecretRequest": [
       "expires_at",
@@ -167,6 +167,9 @@
     "switch_core.gateway.organization_services.SettingBody": [
       "enabled",
       "locked"
+    ],
+    "switch_core.gateway.plugins.RunActionRequest": [
+      "params"
     ],
     "switch_core.gateway.rooms.TemplateAgentBody": [
       "addressing",

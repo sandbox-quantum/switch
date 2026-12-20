@@ -1,4 +1,4 @@
-import type { Session } from "./api";
+import type { Session } from "@switch-console/switch-client/contracts/workspace";
 
 /** Which top-level screen the app shows. Pure, so the order of precedence is
  * testable without rendering anything. */

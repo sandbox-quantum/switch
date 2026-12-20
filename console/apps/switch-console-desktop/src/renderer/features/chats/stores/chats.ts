@@ -1,6 +1,6 @@
-import { configureFailures } from '@switch-console/chat-ui/model/failures';
 import { ChatTitler } from '@switch-console/chat-ui/stores/chat-titler';
-import { type ChatsEvents, ChatsStore } from '@switch-console/chat-ui/stores/chats-store';
+import { configureFailures } from '@switch-console/switch-client/model/failures';
+import { type ChatsEvents, ChatsStore } from '@switch-console/switch-client/stores/chats-store';
 import { reaction } from 'mobx';
 import {
   cachedOwnAgents,

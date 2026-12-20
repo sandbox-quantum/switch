@@ -8,7 +8,7 @@
 import { MenuItem, Stack, TextField } from "@mui/material";
 import { useMemo, useState } from "react";
 import type { FilterOption } from "../../components/tableFilters";
-import type { RoomGroupDetail, RoomSummary } from "../../data/api";
+import type { RoomGroupDetail, RoomSummary } from "@switch-console/switch-client/contracts/rooms";
 import { ancestorChain, flattenTree, groupPathName } from "./groupTree";
 
 /** Filter values for a room with no group, owner or bridge. Not ids, so they

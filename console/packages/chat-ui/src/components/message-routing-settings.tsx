@@ -1,3 +1,4 @@
+import type { DefaultRoutingMode } from '@switch-console/switch-client/contracts/room-settings';
 import { useEffect, useRef, useState } from 'react';
 import type {
   DecisionSaveResult,
@@ -7,7 +8,6 @@ import type {
   DecisionTestOutcome,
   DefaultRouting,
 } from '../contracts/decision-routing';
-import type { DefaultRoutingMode } from '../contracts/room-settings';
 import {
   appliesText,
   type DecisionForm,

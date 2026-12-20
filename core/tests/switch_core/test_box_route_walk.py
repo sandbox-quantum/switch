@@ -30,7 +30,7 @@ from switch_core.box_cluster import (
 )
 from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
-from switch_core.feature_flags import AGENT_SECRETS, CUSTOM_CONNECTORS
+from switch_core.feature_flags import AGENT_SECRETS, CUSTOM_CONNECTORS, PLUGINS
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.hosted_controller import (
     box_controller_session,
@@ -181,6 +181,19 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/custom-connectors/{slug}/connect"),
     ("gateway", "GET", "/custom-connectors/{slug}/tools"),
     ("gateway", "PATCH", "/organizations/current/guardrails"),
+    # Plug-ins and the items they keep in rooms (the `plugins` flag).
+    ("gateway", "GET", "/plugins"),
+    ("gateway", "POST", "/plugins"),
+    ("gateway", "GET", "/plugins/{slug}"),
+    ("gateway", "PUT", "/plugins/{slug}"),
+    ("gateway", "DELETE", "/plugins/{slug}"),
+    ("gateway", "GET", "/plugins/{slug}/manifest"),
+    ("gateway", "POST", "/plugins/{slug}/secret"),
+    ("gateway", "POST", "/plugins/{slug}/actions/{name}"),
+    ("gateway", "GET", "/chats/{room_id}/items"),
+    ("gateway", "POST", "/chats/{room_id}/items"),
+    ("gateway", "DELETE", "/chats/{room_id}/items/{item_id}"),
+    ("gateway", "POST", "/chats/{room_id}/items/{item_id}/pass"),
 }
 
 
@@ -205,7 +218,9 @@ def _gated(dependant: Dependant | None) -> bool:
 
 def _apps() -> dict[str, Any]:
     # Flags that mount routes are on, so the walk sees every route.
-    gateway = _app(feature_flags_enabled=f"skills,{CUSTOM_CONNECTORS},{AGENT_SECRETS}")
+    gateway = _app(
+        feature_flags_enabled=f"skills,{CUSTOM_CONNECTORS},{AGENT_SECRETS},{PLUGINS}"
+    )
     mount_gateway_routes(gateway)  # as `Management.install` does
     bridge_config = _bridge_config()
     bridge_config.feature_flags = {AGENT_SECRETS: True}

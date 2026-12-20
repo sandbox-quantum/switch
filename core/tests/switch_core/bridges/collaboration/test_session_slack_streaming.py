@@ -123,21 +123,15 @@ def _pages(client: FakeWebClient) -> list[dict[str, Any]]:
     return [block for block in _drawn(client).values() if block["type"] == "plan"]
 
 
-def _turn_card(page: dict[str, Any]) -> dict[str, Any]:
-    """The plan's own card for the turn, which is always its last row."""
-    card = page["tasks"][-1]
-    assert card["task_id"] == "switch-turn"
-    return dict(card)
-
-
 def _cards(client: FakeWebClient) -> list[dict[str, Any]]:
-    """The turn's card as the plan currently holds it."""
-    return [_turn_card(page) for page in _pages(client)]
+    """The last card of each section: the step the turn is on, or the card
+    that stands in for one."""
+    return [dict(page["tasks"][-1]) for page in _pages(client)]
 
 
 def _steps(client: FakeWebClient) -> list[dict[str, Any]]:
-    """The cards above the turn's own, as the message is showing them."""
-    return [task for page in _pages(client) for task in page["tasks"][:-1]]
+    """Every card the message is showing, in order."""
+    return [task for page in _pages(client) for task in page["tasks"]]
 
 
 # ── Opening ──────────────────────────────────────────────────────────────────
@@ -183,10 +177,10 @@ async def test_an_update_rewrites_the_one_plan_block_in_one_chunk() -> None:
     assert [c["type"] for c in _chunks(client)[0]] == ["blocks"]
     later = _chunks(client)[1]
     assert [c["type"] for c in later] == ["blocks"]
-    assert later[0]["blocks"][0]["title"] == "Running a tool call"
+    assert later[0]["blocks"][0]["title"] == "Grep"
     assert [(t["title"], t["status"]) for t in later[0]["blocks"][0]["tasks"]] == [
-        ("Ran a tool call · OK", "complete"),
-        ("Started less than a minute ago · 2 tasks", "in_progress"),
+        ("Read · OK", "complete"),
+        ("Grep", "in_progress"),
     ]
 
 
@@ -274,61 +268,66 @@ async def test_a_detail_is_rich_text_because_that_is_what_a_card_takes() -> None
 
     await adapter.post_rich(CHANNEL, "Agent", TurnActivity(steps, _turn()), THREAD)
 
-    [done] = _steps(client)
-    assert done["details"] == {
+    first, second, _ = _steps(client)
+    assert first["title"] == "Check setting 0 · OK"
+    assert second["details"] == {
         "type": "rich_text",
         "elements": [
             {
                 "type": "rich_text_section",
-                "elements": [
-                    {
-                        "type": "text",
-                        "text": "Check setting 1 · OK\nCheck setting 0 · OK",
-                    }
-                ],
+                "elements": [{"type": "text", "text": "Read config.yaml"}],
             }
         ],
     }
 
 
-async def test_the_turn_card_is_drawn_before_anything_else_and_links_nowhere() -> None:
-    """The card is drawn before the turn has anything else to put in the
-    block, so the block is never empty."""
+async def test_a_card_is_drawn_before_the_turn_has_done_anything() -> None:
+    """A card saying what the agent is doing is drawn before the turn has
+    anything else to put in the block, so the block is never empty."""
     client = FakeWebClient()
     adapter = _adapter(client)
 
     await adapter.post_rich(CHANNEL, "Agent", TurnActivity([], _turn(), 1.0), THREAD)
 
-    card = _cards(client)[0]
-    assert "hide_title" not in card
-    assert card["title"] == "Started less than a minute ago"
-    assert "details" not in card
+    [card] = _steps(client)
+    assert card == {
+        "task_id": "switch-turn",
+        "title": "Thinking",
+        "status": "in_progress",
+    }
 
 
-async def test_the_turn_card_counts_the_tasks_and_says_how_long_it_took() -> None:
-    """The counts are for whoever opens the block, so they are the last
-    card's title rather than part of the heading everyone reads."""
+async def test_a_step_says_how_it_ended_and_the_heading_how_long_the_turn_took() -> (
+    None
+):
     client = FakeWebClient()
     adapter = _adapter(client)
 
     ref = await adapter.post_rich(
         CHANNEL, "Agent", TurnActivity([_tool("t1", "Read")], _turn(), 1.0), THREAD
     )
-    assert _cards(client)[0]["title"] == "Started less than a minute ago · 1 task"
+    assert [(card["title"], card["status"]) for card in _steps(client)] == [
+        ("Read", "in_progress")
+    ]
 
     done = _tool("t1", "Read", status="completed")
     await adapter.update_rich(
         CHANNEL, "Agent", ref, TurnActivity([done], _turn("completed"), 75.0), THREAD
     )
-    assert _cards(client)[0]["title"] == "Took 1m · 1 task"
+    assert [(card["title"], card["status"]) for card in _steps(client)] == [
+        ("Read · OK", "complete")
+    ]
+    assert "1m 15s" in _pages(client)[0]["title"]
 
 
-async def test_the_turn_card_spins_while_the_turn_runs_and_settles_with_it() -> None:
+async def test_a_last_card_spins_between_two_calls_and_goes_when_the_turn_ends() -> (
+    None
+):
     """Slack draws a block's glyph from the cards in it, and between two calls
-    a running turn may have no card of its own in progress.
+    a running turn has no step of its own in progress.
 
-    So the turn's card carries the turn's state: sent complete it would show a
-    check beside a turn still going.
+    So a last card says what the agent is doing and spins: without it the
+    block would show a check beside a turn still going.
     """
     client = FakeWebClient()
     adapter = _adapter(client)
@@ -337,13 +336,14 @@ async def test_the_turn_card_spins_while_the_turn_runs_and_settles_with_it() -> 
     ref = await adapter.post_rich(
         CHANNEL, "Agent", TurnActivity(many, _turn(), 1.0), THREAD
     )
-    running = [card["status"] for card in _cards(client)]
+    running = [(card["title"], card["status"]) for card in _cards(client)]
     await adapter.update_rich(
         CHANNEL, "Agent", ref, TurnActivity(many, _turn("completed"), 9.0), THREAD
     )
 
-    assert running == ["in_progress"]
-    assert [card["status"] for card in _cards(client)] == ["complete"]
+    assert running == [("Thinking", "in_progress")]
+    assert {card["status"] for card in _steps(client)} == {"complete"}
+    assert _cards(client)[0]["title"] == "Tool 59 · OK"
 
 
 # ── Length ───────────────────────────────────────────────────────────────────
@@ -351,9 +351,9 @@ async def test_the_turn_card_spins_while_the_turn_runs_and_settles_with_it() -> 
 
 async def test_a_turn_of_any_length_draws_the_same_one_block() -> None:
     """Slack keeps a block where it was first written and has no call that
-    removes one. The block holds where the turn stands, with what it did folded
-    into one done card, so however long the turn runs it is rewritten in place
-    and the message neither grows nor reorders."""
+    removes one. The block holds the turn's newest steps under a count of the
+    ones before them, so however long the turn runs it is rewritten in place
+    and the message neither grows past fifty cards nor reorders."""
     client = FakeWebClient()
     adapter = _adapter(client)
     many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(240)]
@@ -373,17 +373,15 @@ async def test_a_turn_of_any_length_draws_the_same_one_block() -> None:
     [block] = _drawn(client).values()
     assert block["block_id"] == "switch-steps-top"
     assert block["title"] == "Thinking · 4m"
-    assert [task["title"] for task in block["tasks"]] == [
-        "240 completed tasks",
-        "4m · 240 tasks",
-    ]
+    titles = [task["title"] for task in block["tasks"]]
+    assert len(titles) == 50
+    assert titles[:2] == ["192 earlier steps not shown", "Tool 192 · OK"]
+    assert titles[-2:] == ["Tool 239 · OK", "Thinking"]
 
 
-async def test_a_finished_call_leaves_the_running_tasks_for_the_completed_ones() -> (
-    None
-):
-    """The newest call at work leads the status and the others are listed
-    behind it, so the one that finishes moves to the completed tasks."""
+async def test_a_finished_call_settles_where_it_stands() -> None:
+    """The newest call at work leads the status; every call keeps its place in
+    the list, and the one that finishes says how it ended there."""
     client = FakeWebClient()
     adapter = _adapter(client)
     first = _tool("t1", "Read").model_copy(update={"description": "Read the config"})
@@ -393,9 +391,11 @@ async def test_a_finished_call_leaves_the_running_tasks_for_the_completed_ones()
     ref = await adapter.post_rich(
         CHANNEL, "Agent", TurnActivity([first, second], _turn(), 1.0), THREAD
     )
-    assert _pages(client)[0]["title"] == "Find callers · 1 more"
-    [running] = _steps(client)
-    assert running["title"] == "Read the config"
+    assert _pages(client)[0]["title"] == "Find callers"
+    assert [(card["title"], card["status"]) for card in _steps(client)] == [
+        ("Read the config", "in_progress"),
+        ("Find callers", "in_progress"),
+    ]
     done = first.model_copy(update={"revision": 2, "status": "completed"})
     await adapter.update_rich(
         CHANNEL,
@@ -405,18 +405,20 @@ async def test_a_finished_call_leaves_the_running_tasks_for_the_completed_ones()
         THREAD,
     )
 
-    assert _pages(client)[0]["title"] == "Run the tests · 1 more"
-    running, done = _steps(client)
-    assert running["title"] == "Find callers"
-    assert done["title"] == "Read the config · OK"
+    assert _pages(client)[0]["title"] == "Run the tests"
+    assert [(card["title"], card["status"]) for card in _steps(client)] == [
+        ("Read the config · OK", "complete"),
+        ("Find callers", "in_progress"),
+        ("Run the tests", "in_progress"),
+    ]
 
 
 # ── What the heading says ────────────────────────────────────────────────────
 
 
-async def test_the_heading_never_names_the_tool_behind_the_live_step() -> None:
-    """The heading says what the agent is doing in its own words, and never
-    the tool behind it."""
+async def test_the_heading_names_the_live_step_in_the_agents_words() -> None:
+    """The heading says what the agent is doing in its own words where it gave
+    them, wherever in the turn that step is."""
     client = FakeWebClient()
     adapter = _adapter(client)
     many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(60)]
@@ -427,9 +429,8 @@ async def test_the_heading_never_names_the_tool_behind_the_live_step() -> None:
     await adapter.post_rich(CHANNEL, "Agent", TurnActivity(many, _turn(), 40.0), THREAD)
 
     assert [page["title"] for page in _pages(client)] == ["Find who calls retry()"]
-    assert [card["title"] for card in _cards(client)] == [
-        "Started less than a minute ago · 60 tasks"
-    ]
+    [live] = [card for card in _steps(client) if card["status"] == "in_progress"]
+    assert live["title"] == "Find who calls retry()"
 
 
 async def test_a_step_title_is_not_escaped_because_nothing_in_it_is_parsed() -> None:
@@ -447,8 +448,10 @@ async def test_a_step_title_is_not_escaped_because_nothing_in_it_is_parsed() -> 
         CHANNEL, "Agent", TurnActivity([other, step], _turn(), 1.0), THREAD
     )
 
-    assert _pages(client)[0]["title"] == f"{said} · 1 more"
-    assert _steps(client)[0]["title"] == "Read the notes"
+    assert _pages(client)[0]["title"] == said
+    assert [card["title"] for card in _steps(client)] == ["Read the notes", said]
+    [section] = _steps(client)[1]["details"]["elements"]
+    assert section["elements"] == [{"type": "text", "text": shell}]
 
 
 # ── Ending ───────────────────────────────────────────────────────────────────
@@ -456,8 +459,8 @@ async def test_a_step_title_is_not_escaped_because_nothing_in_it_is_parsed() -> 
 
 async def test_a_call_left_open_when_the_turn_stops_leaves_nothing_spinning() -> None:
     """A turn can stop with a call still open, and nothing will ever close it,
-    so once the turn has stopped it is listed as unfinished among what is done
-    rather than drawn as running."""
+    so once the turn has stopped its card says unfinished rather than
+    spinning."""
     client = FakeWebClient()
     adapter = _adapter(client)
     tool = _tool("t1", "Read").model_copy(update={"description": "Read the config"})
@@ -466,19 +469,16 @@ async def test_a_call_left_open_when_the_turn_stops_leaves_nothing_spinning() ->
         CHANNEL, "Agent", TurnActivity([tool], _turn()), THREAD
     )
     assert _pages(client)[0]["title"] == "Read the config"
-    assert _steps(client) == []
+    assert [card["status"] for card in _steps(client)] == ["in_progress"]
     await adapter.update_rich(
         CHANNEL, "Agent", ref, TurnActivity([tool], _turn("interrupted"), 4.0), THREAD
     )
 
-    assert _steps(client) == [
-        {
-            "task_id": "switch-done",
-            "title": "Read the config · Unfinished",
-            "status": "complete",
-        }
-    ]
-    assert [card["status"] for card in _cards(client)] == ["complete"]
+    [card] = _steps(client)
+    assert (card["title"], card["status"]) == (
+        "Read the config · Unfinished",
+        "complete",
+    )
 
 
 async def test_the_stream_is_forgotten_once_it_is_stopped() -> None:
@@ -842,7 +842,7 @@ async def test_a_stream_slack_timed_out_has_its_turn_redrawn_in_the_same_call() 
     assert ref not in adapter._streams
     [edit] = client.updated
     assert edit["ts"] == "1.0"
-    assert edit["text"] == "Running a tool call"
+    assert edit["text"] == "Run the tests · 10m"
 
 
 async def test_a_turn_whose_last_append_was_refused_is_still_drawn_by_an_edit() -> None:
@@ -943,7 +943,7 @@ async def test_a_throttled_append_asks_the_caller_to_wait_and_keeps_the_stream(
     assert refused.value.retry_after == 7.0
     assert ref in adapter._streams
     assert [block["title"] for block in adapter._streams[ref].blocks.values()] == [
-        "Running a tool call"
+        "Read"
     ]
 
 
@@ -973,7 +973,7 @@ async def test_a_stream_opened_but_throttled_before_its_first_append_is_kept() -
 
     assert len(client.started) == 1
     assert [call["ts"] for call in client.appended] == ["1.0"]
-    assert _pages(client)[0]["title"] == "Running a tool call"
+    assert _pages(client)[0]["title"] == "Read"
 
 
 async def test_a_stream_whose_first_append_fails_is_kept_rather_than_posted_again() -> (
@@ -1847,9 +1847,9 @@ async def test_a_stranded_stream_closed_but_not_redrawn_in_time_is_waited_out() 
 
 
 async def test_child_progress_updates_the_same_stream_without_another_message() -> None:
-    """A running subagent leads the streamed plan while it runs and is listed
-    as done once it has finished; it is never a block of its own beside the
-    plan, nor a message of its own."""
+    """A running subagent leads the streamed plan while it runs and its card
+    says how it ended once it has finished; it is never a block of its own
+    beside the plan, nor a message of its own."""
     client = FakeWebClient()
     adapter = _adapter(client)
     child = _tool("child-a", "Reviewer: Check changes").model_copy(
@@ -1859,7 +1859,7 @@ async def test_child_progress_updates_the_same_stream_without_another_message() 
     content = TurnActivity([child], _turn())
     ref = await adapter.post_rich(CHANNEL, "Agent", content, THREAD)
     assert all(block["type"] == "plan" for block in _drawn(client).values())
-    assert _pages(client)[0]["title"] == "Running a sub-agent: Reviewer: Check changes"
+    assert _pages(client)[0]["title"] == "Sub-agent: Reviewer: Check changes"
     before = len(client.appended)
     await adapter.update_rich(CHANNEL, "Agent", ref, content, THREAD)
     assert len(client.appended) == before
@@ -1868,7 +1868,7 @@ async def test_child_progress_updates_the_same_stream_without_another_message() 
         CHANNEL, "Agent", ref, TurnActivity([child], _turn("completed")), THREAD
     )
     assert [task["title"] for task in _steps(client)] == [
-        "Ran a sub-agent: Reviewer: Check changes · OK"
+        "Sub-agent: Reviewer: Check changes · OK"
     ]
     assert len(client.started) == 1
     assert client.posted == []
@@ -1892,9 +1892,7 @@ async def test_a_subagent_finishing_after_its_turn_edits_the_closed_stream() -> 
     )
     assert ref not in adapter._streams
     assert client.updated == []
-    assert _pages(client)[0]["title"] == (
-        "Running a sub-agent: Find the retry setting · Waiting"
-    )
+    assert _pages(client)[0]["title"] == "Sub-agent: Find the retry setting"
     assert [card["status"] for card in _cards(client)] == ["in_progress"]
 
     done = child.model_copy(update={"revision": 2, "status": "completed"})
@@ -1904,9 +1902,8 @@ async def test_a_subagent_finishing_after_its_turn_edits_the_closed_stream() -> 
     [edit] = client.updated
     assert edit["ts"] == "1.0"
     tasks = [task for block in edit["blocks"] for task in block.get("tasks", [])]
-    assert [(task["task_id"], task["status"]) for task in tasks] == [
-        ("switch-done", "complete"),
-        ("switch-turn", "complete"),
+    assert [(task["title"], task["status"]) for task in tasks] == [
+        ("Sub-agent: Find the retry setting · OK", "complete"),
     ]
     assert len(client.started) == 1
     assert client.posted == []

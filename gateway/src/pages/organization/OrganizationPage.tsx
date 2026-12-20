@@ -1,12 +1,9 @@
 import { Alert, Box, CircularProgress, Stack, Typography } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
-import {
-  ORGANIZATION_NAME_MAX,
-  fetchCurrentOrganization,
-  needsOrganizationSignIn,
-  organizationToSignInTo,
-  renameOrganization,
-} from "../../data/api";
+import { ORGANIZATION_NAME_MAX } from "@switch-console/switch-client/contracts/workspace";
+import { needsOrganizationSignIn } from "@switch-console/switch-client/contracts/account";
+import { organizationToSignInTo } from "../../data/signIn";
+import { workspaceClient } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import { announceOrganizationRenamed } from "../../data/organizationEvents";
 import { normalizedOrgName, orgNameProblem } from "@switch-console/chat-ui/model/org-name";
@@ -26,7 +23,7 @@ import OrganizationWorkspacesSettings from "./workspaces/OrganizationWorkspacesS
 const PENDING_RENAME_KEY = "switch.pendingOrganizationRename";
 
 function useOrganization() {
-  const load = useCallback(() => fetchCurrentOrganization(), []);
+  const load = useCallback(() => workspaceClient.currentOrganization(), []);
   return useLoad(load);
 }
 
@@ -45,7 +42,7 @@ export function OrganizationGeneralPage() {
   const rename = useCallback(
     async (draft: string, replayed = false) => {
       try {
-        const { name } = await renameOrganization(draft);
+        const { name } = await workspaceClient.renameOrganization(draft);
         announceOrganizationRenamed();
         await refetch();
         setNotice(`Organization renamed to ${name}.`);

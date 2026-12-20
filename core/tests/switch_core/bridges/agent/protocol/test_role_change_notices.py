@@ -122,6 +122,7 @@ _ROOM = SimpleNamespace(
     archived_at=None,
     frozen_at=None,
     bridge_id=None,
+    metadata_=None,
 )
 _ROLE = SimpleNamespace(id="role-m", name="manager", instructions="coordinate")
 

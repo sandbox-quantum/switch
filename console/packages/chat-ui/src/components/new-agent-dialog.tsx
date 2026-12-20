@@ -1,3 +1,4 @@
+import { failureText } from '@switch-console/switch-client/model/failures';
 import {
   type ComponentType,
   type ReactNode,
@@ -20,7 +21,6 @@ import {
   type MachineRest,
   machineRestSentence,
 } from '../model/cloud-machine-state';
-import { failureText } from '../model/failures';
 import type { ModelProvider } from '../model/model-key-login';
 import {
   type NewAgentFormDeps,

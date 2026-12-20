@@ -61,6 +61,7 @@
     "@switch-console/core": "workspace:*",
     "@switch-console/plugins": "workspace:*",
     "@switch-console/shared": "workspace:*",
+    "@switch-console/switch-client": "workspace:*",
     "@typescript/native-preview": "7.0.0-dev.20260609.1",
     "ajv": "^8.17.1",
     "better-sqlite3": "^12.11.1",

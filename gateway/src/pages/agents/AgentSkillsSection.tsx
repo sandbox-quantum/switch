@@ -15,14 +15,8 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import {
-  type SkillSummary,
-  attachAgentSkill,
-  detachAgentSkill,
-  duplicateSkill,
-  loadAgentSkills,
-  loadSkills,
-} from "../../data/api";
+import type { SkillSummary } from "@switch-console/switch-client/contracts/skills";
+import { skillsClient } from "../../data/clients";
 import { MONO_SX } from "../../theme/format";
 import { statusEdge, statusTone } from "../../theme/theme";
 import { formatSkillApiError } from "../resources/skillFiles";
@@ -114,7 +108,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
     setLoading(true);
     setError(notice);
     try {
-      const [agentSkills, usable] = await Promise.all([loadAgentSkills(agentId), loadSkills("all")]);
+      const [agentSkills, usable] = await Promise.all([skillsClient.agentSkills(agentId), skillsClient.list("all", false)]);
       if (seq !== requestSeqRef.current) return;
       setAttached(agentSkills);
       setLibrary(usable);
@@ -139,7 +133,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
     setBusy(true);
     setError(null);
     try {
-      await attachAgentSkill(agentId, selectedId);
+      await skillsClient.attachToAgent(agentId, selectedId);
       setSelectedId("");
       await refresh();
     } catch (err) {
@@ -159,7 +153,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
     setBusy(true);
     setError(null);
     try {
-      await detachAgentSkill(agentId, skillId);
+      await skillsClient.detachFromAgent(agentId, skillId);
       await refresh();
     } catch (err) {
       setError(formatSkillApiError(err, "Could not detach skill."));
@@ -173,7 +167,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
     setDuplicatingId(skill.id);
     setError(null);
     try {
-      const copy = await duplicateSkill(skill.id);
+      const copy = await skillsClient.duplicate(skill.id);
       const state: SkillPageState = { notice: duplicatedText(copy, skill) };
       navigate(skillPath(copy.id), { state });
     } catch (err) {
@@ -462,7 +456,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
           tone={detachQuestion.tone}
           onConfirm={async () => {
             try {
-              await detachAgentSkill(agentId, detachKept.id);
+              await skillsClient.detachFromAgent(agentId, detachKept.id);
             } catch (err) {
               throw new Error(formatSkillApiError(err, "Could not detach skill."));
             }

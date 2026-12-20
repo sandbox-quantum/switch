@@ -162,6 +162,7 @@ EXPORTED: dict[str, Scope] = {
     "room_documents": "workspace",
     "room_packages": "workspace",
     "room_references": "workspace",
+    "room_items": "workspace",
     "room_skills": "workspace",
     "clients": "workspace",
     "client_rooms": "workspace",
@@ -208,6 +209,7 @@ EXPORTED: dict[str, Scope] = {
     # Connectors and messaging integrations.
     "service_connections": "workspace",
     "custom_connectors": "workspace",
+    "plugins": "workspace",
     "service_grants": "workspace",
     "service_token_issuances": "workspace",
     "collaboration_bridges": "workspace",
@@ -373,6 +375,7 @@ EXCLUDED_COLUMNS: dict[str, dict[str, str]] = {
     "machine_workspaces": {"enrollment_code_encrypted": _CREDENTIAL},
     "provider_connections": {"encrypted_credential": _CREDENTIAL},
     "service_connections": {"encrypted_secret": _CREDENTIAL},
+    "plugins": {"encrypted_secret": _CREDENTIAL},
     "service_token_issuances": {
         "token_sha256": _HASH,
         "encrypted_token": _CREDENTIAL,

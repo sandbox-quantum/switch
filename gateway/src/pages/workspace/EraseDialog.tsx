@@ -13,7 +13,8 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect, useMemo, useState } from "react";
-import { type Person, erasePeople } from "../../data/api";
+import type { Person } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 
 /** Identities that may be the same person as `person`: every one claimed by
  * a member who also claims `person`. Only a hint, offered unticked: claims are
@@ -79,7 +80,7 @@ export default function EraseDialog({ tenantId, person, people, onClose, onQueue
     setSubmitting(true);
     setError(null);
     try {
-      await erasePeople(tenantId, chosen);
+      await workspaceClient.erasePeople(tenantId, chosen);
       onQueued();
       onClose();
     } catch (err) {

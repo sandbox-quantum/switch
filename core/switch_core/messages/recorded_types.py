@@ -19,6 +19,16 @@ from __future__ import annotations
 # arrival from something someone said.
 MEMBERSHIP_EVENT_TYPE = "m.room.member"
 
+# A change to one of the room's items (`plugins/items.py`): recorded, so it
+# has a place in the room's order that a client's chat stream resumes from,
+# and shown to no one as conversation. The chat stream sends it as an `item`
+# frame; agents, messaging platforms and the conversation read past it.
+ITEM_EVENT_TYPE = "com.switch.item"
+# Recorded rows that are state rather than anything said: left out of every
+# read of the conversation (an agent's `read_context`, the lookback that
+# decides follow-ups), so they neither show nor take a place in its windows.
+ROOM_STATE_TYPES = frozenset({ITEM_EVENT_TYPE})
+
 # Ephemeral: presence-like state, superseded by the next one, null body.
 EPHEMERAL = frozenset({"com.switch.agent.runtime_state"})
 

@@ -7,13 +7,13 @@ import {
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { useAuth } from "../../data/AuthContext";
-import {
-  fetchDecisionSettings,
-  fetchDefaultRouting,
-  testDecisionSettings,
-  updateDecisionSettings,
-  updateDefaultRouting,
-} from "../../data/api";
+import { workspaceClient } from "../../data/clients";
+
+const fetchDecisionSettings = (...args: Parameters<typeof workspaceClient.decisionSettings>) => workspaceClient.decisionSettings(...args);
+const fetchDefaultRouting = (...args: Parameters<typeof workspaceClient.defaultRouting>) => workspaceClient.defaultRouting(...args);
+const testDecisionSettings = (...args: Parameters<typeof workspaceClient.testDecisionSettings>) => workspaceClient.testDecisionSettings(...args);
+const updateDecisionSettings = (...args: Parameters<typeof workspaceClient.updateDecisionSettings>) => workspaceClient.updateDecisionSettings(...args);
+const updateDefaultRouting = (...args: Parameters<typeof workspaceClient.updateDefaultRouting>) => workspaceClient.updateDefaultRouting(...args);
 
 function describe(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;

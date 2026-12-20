@@ -13,11 +13,8 @@ import {
 import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import TransferOwnershipSection from "../../components/TransferOwnershipSection";
-import {
-  type ReferenceDetail,
-  loadReference,
-  updateReference,
-} from "../../data/api";
+import type { ReferenceDetail } from "@switch-console/switch-client/contracts/resources";
+import { resourcesClient } from "../../data/clients";
 import { AccessChip, AccessSelect } from "../../components/AccessControls";
 import {
   LISTED_RESOURCE_HELPERS,
@@ -47,14 +44,16 @@ import { CategoryChip } from "./resourceList";
 import JsonValueForm from "./value_forms/JsonValueForm";
 import UrlsValueForm from "./value_forms/UrlsValueForm";
 
+const readReference = (id: string) => resourcesClient.getReference(id);
+
 const LIST_PATH = "/resources?tab=references";
 
 export default function ReferenceDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { data: types } = useReferenceTypes();
-  const { data: ref, setData: setRef, error, errorStatus, loading, reload } = useResourceDetail(id, loadReference);
-  const { afterTransfer, refreshNotice } = useAfterTransfer(id, loadReference, setRef, LIST_PATH);
+  const { data: ref, setData: setRef, error, errorStatus, loading, reload } = useResourceDetail(id, readReference);
+  const { afterTransfer, refreshNotice } = useAfterTransfer(id, readReference, setRef, LIST_PATH);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
   if (ref === null && loading) return <DetailLoading />;
@@ -197,7 +196,7 @@ function EditFieldsSection({
     setSaving(true);
     setError(null);
     try {
-      const updated = await updateReference(ref_.id, {
+      const updated = await resourcesClient.updateReference(ref_.id, {
         name,
         description,
         instructions,

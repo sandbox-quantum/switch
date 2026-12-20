@@ -2,15 +2,13 @@ import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links
 import { ChevronDown, ChevronRight, CircleCheck, Copy, ExternalLink } from "lucide-react";
 import { Alert, Box, Button, CircularProgress, Collapse, Link, Stack, Typography } from "@mui/material";
 import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
-import {
-  ApiError,
-  type BridgeDetail,
-  cancelLinkRequest,
-  fetchMyIdentities,
-  issueLinkCode,
-  type LinkCode,
-  type LinkedIdentity,
-} from "../../data/api";
+import type {
+  BridgeDetail,
+  LinkCode,
+  LinkedIdentity,
+} from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { openChannelLink } from "../../data/channelLinks";
 import { MONO_SX, platformLabel } from "../../theme/format";
 import {
@@ -148,7 +146,7 @@ export default function LinkConfirmation({
     onBusy(true);
     setError(null);
     try {
-      setCode(shown(await issueLinkCode(app.bridge_id, target.identityId)));
+      setCode(shown(await messagingClient.issueLinkCode(app.bridge_id, target.identityId)));
       setCopied(false);
     } catch (e) {
       if (isAppGone(e)) setAppGone(true);
@@ -206,7 +204,7 @@ export default function LinkConfirmation({
   useEffect(() => {
     if (!absent || settling.current) return;
     settling.current = true;
-    fetchMyIdentities()
+    messagingClient.myIdentities()
       .then(
         (fresh) => {
           if (!mounted.current) return;
@@ -240,7 +238,7 @@ export default function LinkConfirmation({
     try {
       // Never the full unlink: that would also drop an older link, which
       // counts today and is not what Cancel is about.
-      await cancelLinkRequest(app.bridge_id, target.identityId);
+      await messagingClient.cancelLinkRequest(app.bridge_id, target.identityId);
       onCancelled();
     } catch (e) {
       if (isAppGone(e)) setAppGone(true);
@@ -248,7 +246,7 @@ export default function LinkConfirmation({
         // Nothing was waiting. The link may have just been confirmed, or
         // dropped from the message ("Not me" removes an older link), or the
         // request cancelled meanwhile. Only the last is what Cancel asked for.
-        const fresh = await fetchMyIdentities().catch((read: unknown) => {
+        const fresh = await messagingClient.myIdentities().catch((read: unknown) => {
           setError(read instanceof Error ? read.message : "Could not cancel.");
           return null;
         });

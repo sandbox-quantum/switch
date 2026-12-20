@@ -155,9 +155,11 @@ jobs:
             gateway:
               - *shared
               - 'gateway/**'
-              # The chat UI the gateway compiles from Console's package, and
-              # the AI providers' icons it takes from Console's plugins.
+              # The chat UI and client library the gateway compiles from
+              # Console's packages, and the AI providers' icons it takes from
+              # Console's plugins.
               - 'console/packages/chat-ui/**'
+              - 'console/packages/switch-client/**'
               - 'console/packages/plugins/src/agents/impl/*/icon.ts'
               # The dashboard pages Switch Console opens, which the gateway's
               # tests check it still routes.
@@ -192,6 +194,7 @@ jobs:
               - *shared
               - 'gateway/**'
               - 'console/packages/chat-ui/**'
+              - 'console/packages/switch-client/**'
               - 'console/packages/plugins/src/agents/impl/*/icon.ts'
               - 'core/**'
               - 'console/tooling-e2e/**'
@@ -237,6 +240,7 @@ jobs:
               - 'scripts/pin_chart_images.py'
               - 'scripts/release_charts.sh'
               - 'scripts/check_chart_decision.py'
+              - 'scripts/check_chart_plugins.py'
               - 'scripts/check_chart_sign_in.py'
               - 'scripts/check_chart_skill_storage.py'
               - 'core/switch_core/config.py'
@@ -718,6 +722,11 @@ jobs:
         # Off renders nothing; on runs it, points switch-core at it and admits
         # only switch-core; an endpoint elsewhere is wired without it.
         run: python3 scripts/check_chart_decision.py
+
+      - name: Plug-ins run elsewhere are declared to switch-core
+        # plugins.declared lands in SWITCH_PLUGINS with each one's secret
+        # from the Secret named, and plugins.ingressFrom reaches the API port.
+        run: python3 scripts/check_chart_plugins.py
 
       - name: Sign-in settings render as configured
         # WorkOS mode signs in through AuthKit with the password form off by

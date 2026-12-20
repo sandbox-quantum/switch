@@ -121,6 +121,7 @@ def _room(room_id: str, name: str) -> SimpleNamespace:
         archived_at=None,
         frozen_at=None,
         bridge_id=None,
+        metadata_=None,
     )
 
 

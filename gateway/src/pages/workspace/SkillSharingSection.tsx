@@ -2,11 +2,11 @@ import { Alert, FormControlLabel, Stack, Switch, Typography } from "@mui/materia
 import { useCallback, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
-import { loadSkillSharingSetting, setSkillSharingSetting } from "../../data/api";
+import { skillsClient } from "../../data/clients";
 import { SHARING_SETTING_HELP, turnOffQuestionText } from "../resources/skillSharing";
 import { useLoad } from "./useLoad";
 
-const load = () => loadSkillSharingSetting(true);
+const load = () => skillsClient.sharingSetting(true);
 
 /**
  * Workspace settings › General › Skills: "Members can share skills", for a
@@ -25,7 +25,7 @@ export default function SkillSharingSection() {
       setSaving(true);
       setSaveError(null);
       try {
-        await setSkillSharingSetting(on);
+        await skillsClient.setSharingSetting(on);
         setNotice(on ? "Skill sharing is on." : "Skill sharing is off.");
         await refetch();
       } finally {

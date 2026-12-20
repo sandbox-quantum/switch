@@ -18,7 +18,7 @@ import {
 } from "@switch-console/chat-ui/primitives/dialog";
 import { useState } from "react";
 import BrandTile from "../../components/connectors/BrandTile";
-import type { ServiceConnection } from "../../data/api";
+import type { ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
 
 /**
  * What Connect asks first where a service can be connected at more than one

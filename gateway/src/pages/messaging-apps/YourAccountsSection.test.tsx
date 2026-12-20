@@ -1,11 +1,16 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as api from "../../data/api";
-import type { BridgeDetail, LinkedIdentity, PendingIdentity } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
+import type {
+  BridgeDetail,
+  LinkedIdentity,
+  PendingIdentity,
+} from "@switch-console/switch-client/contracts/messaging";
 import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations/testFixtures";
 import type { MyAccounts } from "./useMyAccounts";
 import { rememberLinkStart, takeLinkStart } from "./linkReturn";
 import YourAccountsSection, { type LinkOffer } from "./YourAccountsSection";
+import { messagingClient } from "../../data/clients";
 
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({
@@ -16,16 +21,9 @@ vi.mock("../../data/AuthContext", () => ({
 vi.mock("../../data/hooks", () => ({
   useBridgeTypes: () => ({ data: [], loading: false, error: null, refetch: () => {} }),
 }));
+vi.mock("../../data/clients", () => ({ messagingClient: { cancelLinkRequest: vi.fn(), releaseBridgeIdentity: vi.fn(), issueLinkCode: vi.fn(), myIdentities: vi.fn(), myPendingIdentities: vi.fn(), searchBridgeDirectory: vi.fn() } }));
 
-vi.mock("../../data/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../data/api")>()),
-  cancelLinkRequest: vi.fn(),
-  releaseBridgeIdentity: vi.fn(),
-  issueLinkCode: vi.fn(),
-  fetchMyIdentities: vi.fn(),
-  fetchMyPendingIdentities: vi.fn(),
-  searchBridgeDirectory: vi.fn(),
-}));
+
 
 function accounts(linked: LinkedIdentity[] | null, pending: PendingIdentity[] | null): MyAccounts {
   return { linked, pending, linkedReadAt: 1, pendingReadAt: 1, linkedAskedAt: 1, error: null, refresh: vi.fn() };
@@ -60,10 +58,10 @@ const slack = bridgeDetail({ bridge_id: "b1", bridge_type: "slack", display_name
 
 describe("YourAccountsSection", () => {
   beforeEach(() => {
-    vi.mocked(api.fetchMyIdentities).mockResolvedValue([]);
-    vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([]);
-    vi.mocked(api.cancelLinkRequest).mockResolvedValue();
-    vi.mocked(api.releaseBridgeIdentity).mockResolvedValue();
+    vi.mocked(messagingClient.myIdentities).mockResolvedValue([]);
+    vi.mocked(messagingClient.myPendingIdentities).mockResolvedValue([]);
+    vi.mocked(messagingClient.cancelLinkRequest).mockResolvedValue();
+    vi.mocked(messagingClient.releaseBridgeIdentity).mockResolvedValue();
   });
 
   afterEach(() => {
@@ -171,7 +169,7 @@ describe("YourAccountsSection", () => {
     expect(within(dialog).getByText(/@ada in Acme Slack will stop being recognised as you. Agents there will treat/)).toBeTruthy();
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Unlink" })));
 
-    expect(api.releaseBridgeIdentity).toHaveBeenCalledWith("b1", "a1");
+    expect(messagingClient.releaseBridgeIdentity).toHaveBeenCalledWith("b1", "a1");
     expect(mine.refresh).toHaveBeenCalled();
     expect(await screen.findByText("Unlinked @ada.")).toBeTruthy();
   });
@@ -182,17 +180,17 @@ describe("YourAccountsSection", () => {
 
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Cancel link to/ })));
 
-    expect(api.cancelLinkRequest).toHaveBeenCalledWith("b1", "a3");
+    expect(messagingClient.cancelLinkRequest).toHaveBeenCalledWith("b1", "a3");
     // Its row goes once the list is read again; focus waits on the app's own
     // button rather than falling to the top of the page.
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Link account in Acme Slack" }));
-    expect(api.releaseBridgeIdentity).not.toHaveBeenCalled();
+    expect(messagingClient.releaseBridgeIdentity).not.toHaveBeenCalled();
     expect(mine.refresh).toHaveBeenCalled();
   });
 
   it("opens the confirmation for a waiting link straight away", async () => {
-    vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([pendingIdentity({ id: "a3" })]);
-    vi.mocked(api.issueLinkCode).mockResolvedValue({
+    vi.mocked(messagingClient.myPendingIdentities).mockResolvedValue([pendingIdentity({ id: "a3" })]);
+    vi.mocked(messagingClient.issueLinkCode).mockResolvedValue({
       code: "ABCD-EFGH",
       expires_at: "2026-11-10T12:30:00Z",
       expires_in_seconds: 1800,
@@ -204,7 +202,7 @@ describe("YourAccountsSection", () => {
 
     expect(screen.getByRole("dialog", { name: "Confirm your Slack account" })).toBeTruthy();
     expect(await screen.findByTestId("link-code")).toBeTruthy();
-    expect(api.issueLinkCode).toHaveBeenCalledWith("b1", "a3");
+    expect(messagingClient.issueLinkCode).toHaveBeenCalledWith("b1", "a3");
   });
 
   it("greys out linking in an app that isn't running, and still lets an account go", () => {
@@ -276,8 +274,8 @@ describe("YourAccountsSection", () => {
   });
 
   it("cancels a link confirmed from a phone since the row was read without calling it an error", async () => {
-    vi.mocked(api.cancelLinkRequest).mockRejectedValue(
-      new api.ApiError(404, "That user has no link to this account waiting to be confirmed", "That user has no link to this account waiting to be confirmed"),
+    vi.mocked(messagingClient.cancelLinkRequest).mockRejectedValue(
+      new ApiError(404, "That user has no link to this account waiting to be confirmed", "That user has no link to this account waiting to be confirmed"),
     );
     const mine = accounts([], [pendingIdentity({ id: "a3" })]);
     section([slack], mine);
