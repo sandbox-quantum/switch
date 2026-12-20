@@ -307,6 +307,16 @@ version of their own to them without also giving them a release of their own.
   box on each pass, without waiting for the boxes moved before it. A box that
   doesn't come ready still stops the rollout. High and low updates drop the
   10% step.
+- **Boxes stuck on a box update go back by themselves.** A box that never
+  comes ready on the new version is moved back to the version it ran before,
+  once it's asleep, with no one pressing Retry: its error is cleared, and it's
+  woken only if a message or its owner was waiting. It isn't moved to that
+  version again until a newer one comes out. A box that came ready and then
+  failed is left for a person, and so is one with nothing to go back to. No
+  room in the cluster pauses the update instead, and Core retries those starts
+  on the new version for a day before telling the owner. New alerts: failed
+  rollbacks and boxes held back from a critical update (each one per update,
+  with the boxes listed), the capacity pause, and per-box warnings.
 - **Box updates no longer wait between stages, or for canary boxes.** There are
   no canary boxes any more: a low or high box update moves each box as soon as
   it is asleep, from the first pass on the new target, without waiting for the

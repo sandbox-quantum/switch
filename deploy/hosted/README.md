@@ -415,6 +415,28 @@ box from its first pass on the new target, and each owner can press Update in
 Settings › Devices as soon as the target is published (not while the rollout
 is paused or stopped). An older configuration's `rollout.canary` and
 `rollout.canary_needs_core` are accepted and ignored, with one warning.
+A box that never comes ready on the new target is stuck, and goes back by
+itself: once it's asleep (Core puts it to sleep if it isn't), the operator
+moves it back to the image it ran before its move (saved before the move),
+at most 50 a pass, never to an image `allowed_images` doesn't name. Its wakes
+are held meanwhile, and the room is told it's being updated. Core then clears
+the error its failed start left and wakes it only if a message or its owner
+was waiting; other boxes stay asleep on the old image. A box moved back is
+never moved to that target again, a resume included, until a new target. A
+box that came ready on the target before failing (a crash loop, or unhealthy)
+isn't moved back, since the new image may have changed its disk: it gets a
+warning for a person, as does one with no allowed image to go back to. One
+moved back that doesn't come ready on the old image either is never moved
+again, and is listed in its target's paging alert. Boxes moved back from a
+critical update stay listed on the Alerts tab until each runs that target or
+a newer one.
+
+No room isn't a bad image: while a box the rollout moved is waiting for room,
+the rollout moves nothing more (the capacity pause, which pages), that box's
+failure doesn't count towards the stop, and Core retries its start on the new
+image after 10, 30 and 60 minutes, then hourly for a day. Then its owner is
+told in plain words, with Retry, and the box gets a warning.
+
 Only boxes that ran well before their move count towards the stop. One pass
 moves at most `rollout.max_moves_per_pass` boxes (150) for a low or high
 update. The operator's progress is saved in the `box-rollout` ConfigMap:
