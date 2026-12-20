@@ -10,14 +10,28 @@ cannot be added without saying here who may use it.
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+import pytest_asyncio
+from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
+from switch_core import box_cluster
+from switch_core.db.engine import create_session_factory
+from switch_core.db.models import TENANT_ZERO_ID
+from switch_core.tenant_context import tenant_scope
+from tests.conftest import empty_the_database
 from tests.switch_core.gateway.role_matrix.access import Expected, matches
 from tests.switch_core.gateway.role_matrix.harness import (
     REPO_ROOT,
     SURFACE,
+    People,
     Persona,
     build_gateway,
     client,
@@ -29,10 +43,73 @@ from tests.switch_core.gateway.role_matrix.routes import (
     ROUTES,
     STREAMS,
     UNAUTHENTICATED,
+    Ask,
 )
 from tests.switch_core.gateway.role_matrix.world import World
 
 SNAPSHOT = REPO_ROOT / "console" / "tooling-e2e" / "surface" / "server-surface.json"
+_MODULE_ASYNC = pytest.mark.asyncio(loop_scope="module")
+_PERSONA_PLACEHOLDERS = ("{self_id}", "{email_domain}")
+
+
+@pytest.fixture(autouse=True)
+def _no_box_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`build_gateway` runs once per module and sets box_cluster off; keep it
+    off after conftest's per-test `_box_cluster_on` runs."""
+    monkeypatch.setattr(box_cluster, "_process_on", False)
+
+
+def _uses_persona_placeholder(ask: Ask) -> bool:
+    parts: list[str] = [ask.path, *ask.params.values()]
+    if ask.json is not None:
+        parts.append(json.dumps(ask.json))
+    return any(p in text for p in _PERSONA_PLACEHOLDERS for text in parts)
+
+
+class _MatrixEnv:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        session_factory: async_sessionmaker[AsyncSession],
+        gateway: FastAPI,
+    ) -> None:
+        self.engine = engine
+        self.session_factory = session_factory
+        self.gateway = gateway
+        self.people: People | None = None
+        self.dirty = True
+        self._counter = 0
+
+    def next_tag(self) -> str:
+        self._counter += 1
+        return f"r{self._counter}"
+
+    async def reset(self) -> People:
+        await empty_the_database(self.engine)
+        self.gateway.state.matrix_lifecycle.agents.clear()
+        self.people = await seed_people(self.session_factory)
+        self.dirty = False
+        return self.people
+
+    async def ready_people(self, *, read_only: bool) -> People:
+        if read_only and not self.dirty and self.people is not None:
+            return self.people
+        people = await self.reset()
+        if not read_only:
+            self.dirty = True
+        return people
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def matrix_env(postgres_schema: str) -> AsyncIterator[_MatrixEnv]:
+    engine = create_async_engine(postgres_schema)
+    session_factory = create_session_factory(engine)
+    gateway = build_gateway(session_factory)
+    try:
+        with tenant_scope(TENANT_ZERO_ID):
+            yield _MatrixEnv(engine, session_factory, gateway)
+    finally:
+        await engine.dispose()
 
 
 def _shown(expected: Expected) -> str:
@@ -56,28 +133,47 @@ def test_the_table_says_who_may_use_every_route_the_server_mounts() -> None:
     }
 
 
+@_MODULE_ASYNC
 async def test_the_matrix_asks_the_app_the_server_mounts(
-    session_factory: async_sessionmaker[AsyncSession],
+    matrix_env: _MatrixEnv,
 ) -> None:
     """Every route in the snapshot is mounted on the app the matrix asks, so
     an answer here is the answer a deployment gives."""
-    assert set(SURFACE._routes_by_key(build_gateway(session_factory))) == set(
-        _snapshot()
-    )
+    assert set(SURFACE._routes_by_key(matrix_env.gateway)) == set(_snapshot())
 
 
+@_MODULE_ASYNC
 @pytest.mark.parametrize("route", sorted(ROUTES))
 async def test_each_route_answers_each_persona_as_it_should(
-    session_factory: async_sessionmaker[AsyncSession], route: str
+    matrix_env: _MatrixEnv, route: str
 ) -> None:
     case = ROUTES[route]
-    gateway = build_gateway(session_factory)
-    people = await seed_people(session_factory)
+    read_only = case.ask.method == "GET" and not _uses_persona_placeholder(case.ask)
+    people = await matrix_env.ready_people(read_only=read_only)
     wrong: list[str] = []
-    async with client(gateway) as http:
+    async with client(matrix_env.gateway) as http:
+        shared_ask: Ask | None = None
+        if read_only:
+            shared_world = World(
+                matrix_env.session_factory,
+                people,
+                matrix_env.next_tag(),
+                http,
+                matrix_env.gateway,
+            )
+            shared_ask = await shared_world.fill(case.ask)
         for persona in Persona:
-            world = World(session_factory, people, persona.value, http, gateway)
-            ask = await world.fill(case.ask)
+            if shared_ask is not None:
+                ask = shared_ask
+            else:
+                world = World(
+                    matrix_env.session_factory,
+                    people,
+                    persona.value,
+                    http,
+                    matrix_env.gateway,
+                )
+                ask = await world.fill(case.ask)
             response = await http.request(
                 ask.method,
                 ask.path,
@@ -94,13 +190,13 @@ async def test_each_route_answers_each_persona_as_it_should(
     assert not wrong, f"{route} ({case.why or 'plain rule'}):\n" + "\n".join(wrong)
 
 
+@_MODULE_ASYNC
 async def test_streams_answer_whom_they_should(
-    session_factory: async_sessionmaker[AsyncSession],
+    matrix_env: _MatrixEnv,
 ) -> None:
     """The routes whose answer is a stream or a socket: each persona may open
     their own, and nobody may without a session."""
-    gateway = build_gateway(session_factory)
-    people = await seed_people(session_factory)
+    people = await matrix_env.ready_people(read_only=False)
     opened: dict[str, dict[str, int]] = {}
     for route, opens in (
         ("GET /gateway/chats/events", stream_status),
@@ -109,10 +205,12 @@ async def test_streams_answer_whom_they_should(
     ):
         path = STREAMS[route].ask.path
         opened[route] = {
-            persona.value: await opens(gateway, path, people.headers(persona))
+            persona.value: await opens(
+                matrix_env.gateway, path, people.headers(persona)
+            )
             for persona in Persona
         }
-        opened[route]["nobody"] = await opens(gateway, path, {})
+        opened[route]["nobody"] = await opens(matrix_env.gateway, path, {})
     everyone = [persona.value for persona in Persona]
     assert opened == {
         "GET /gateway/chats/events": {**dict.fromkeys(everyone, 200), "nobody": 401},
@@ -124,15 +222,21 @@ async def test_streams_answer_whom_they_should(
     }
 
 
+@_MODULE_ASYNC
 async def test_only_the_people_in_a_chat_may_upload_to_it(
-    session_factory: async_sessionmaker[AsyncSession],
+    matrix_env: _MatrixEnv,
 ) -> None:
-    gateway = build_gateway(session_factory)
-    people = await seed_people(session_factory)
+    people = await matrix_env.ready_people(read_only=False)
     answers: dict[str, int] = {}
-    async with client(gateway) as http:
+    async with client(matrix_env.gateway) as http:
         for persona in Persona:
-            world = World(session_factory, people, persona.value, http, gateway)
+            world = World(
+                matrix_env.session_factory,
+                people,
+                persona.value,
+                http,
+                matrix_env.gateway,
+            )
             ask = await world.fill(
                 STREAMS["POST /gateway/chats/{room_id}/attachments"].ask
             )
@@ -154,18 +258,18 @@ async def test_only_the_people_in_a_chat_may_upload_to_it(
     }
 
 
+@_MODULE_ASYNC
 @pytest.mark.parametrize("route", sorted(UNAUTHENTICATED))
 async def test_a_route_without_a_session_answers_everyone_alike(
-    session_factory: async_sessionmaker[AsyncSession], route: str
+    matrix_env: _MatrixEnv, route: str
 ) -> None:
     """It reads no session, so being signed in, and as whom, changes nothing."""
     method, path = route.split(" ", 1)
     path = path.replace("{service}", "github").replace(
         "{machine_id}", "no-such-machine"
     )
-    gateway = build_gateway(session_factory)
-    people = await seed_people(session_factory)
-    async with client(gateway) as http:
+    people = await matrix_env.ready_people(read_only=(method == "GET"))
+    async with client(matrix_env.gateway) as http:
         answers = {
             persona.value: (
                 await http.request(method, path, headers=people.headers(persona))
@@ -176,23 +280,29 @@ async def test_a_route_without_a_session_answers_everyone_alike(
     assert set(answers.values()) == {nobody}, answers
 
 
+@_MODULE_ASYNC
 @pytest.mark.parametrize("action", ["bulk-delete", "bulk-archive"])
 async def test_bulk_room_actions_touch_only_rooms_the_caller_may(
-    session_factory: async_sessionmaker[AsyncSession], action: str
+    matrix_env: _MatrixEnv, action: str
 ) -> None:
     """They answer everyone, skipping each room the caller may not delete or
     change, so what each persona was let do is in the count, and naming each
     room they skipped with the reason the route for that room would give: a
     room they may not see is not found, as an unknown id is."""
-    gateway = build_gateway(session_factory)
-    people = await seed_people(session_factory)
+    people = await matrix_env.ready_people(read_only=False)
     counts: dict[str, int] = {}
     refused: dict[str, list[dict[str, str]]] = {}
     room_ids: dict[str, str] = {}
     readable_ids: dict[str, str] = {}
-    async with client(gateway) as http:
+    async with client(matrix_env.gateway) as http:
         for persona in Persona:
-            world = World(session_factory, people, persona.value, http, gateway)
+            world = World(
+                matrix_env.session_factory,
+                people,
+                persona.value,
+                http,
+                matrix_env.gateway,
+            )
             room_ids[persona.value] = await world.room()
             readable_ids[persona.value] = await world.readable_room()
             body: dict[str, object] = {
