@@ -80,8 +80,10 @@ async function run(
   options: unknown,
   env: Record<string, string> = {}
 ): Promise<unknown> {
+  // Not this machine's XDG_CONFIG_HOME (a CI runner sets one): a test that wants one passes it.
+  const { XDG_CONFIG_HOME: _ownConfig, ...inherited } = process.env;
   const { stdout } = await execute(process.execPath, ['-e', script, JSON.stringify(options)], {
-    env: { ...process.env, HOME: home, ...env },
+    env: { ...inherited, HOME: home, ...env },
   });
   return JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
 }
