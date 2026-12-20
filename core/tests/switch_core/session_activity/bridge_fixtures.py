@@ -98,7 +98,6 @@ class RecordingPlatform:
     removes_cleared_attention: bool = False
     removes_finished_status: bool = False
     keeps_stopped_status: bool = False
-    status_spacing_seconds: float | None = None
     # What `activity_closes_in` answers for every message posted.
     closes_in: float | None = None
     supports_activity_reactions: bool = True
@@ -206,9 +205,6 @@ class RecordingPlatform:
         if isinstance(exc, RefusedForNow):
             return "bounded"
         return "transient"
-
-    def at_work(self, activity: TurnActivity) -> tuple[int, bool]:
-        return (0, False)
 
     def rich_updates_held_for(self) -> float:
         return self.held_for

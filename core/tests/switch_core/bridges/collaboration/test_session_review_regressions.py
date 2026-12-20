@@ -28,19 +28,15 @@ from switch_core.sessions.contract import (
 
 from .session_fixtures import _item, _turn
 from .test_session_questions_cards import FORM, _requests
-from .test_slack_status_line import _listed
 
 
 @pytest.mark.parametrize(
-    ("status", "title", "turn_card"),
-    [
-        ("running", "Thinking", "1m · 60 tasks"),
-        ("completed", "Worked for 1m 30s", "Took 1m · 60 tasks"),
-    ],
+    ("status", "title"),
+    [("running", "Thinking"), ("completed", "Worked for 1m 30s")],
 )
-def test_a_long_turn_counts_every_call_and_lists_the_newest(status, title, turn_card):
-    """A turn's finished calls fold into one card that counts every call and
-    lists only the newest, saying how many older ones it left out."""
+def test_a_long_turn_lists_its_newest_calls_and_says_how_many_it_dropped(status, title):
+    """A turn with more calls than Slack takes cards keeps the newest, each a
+    card of its own, under a first card counting the ones left out."""
     items = [
         _item(itemId=f"step-{i}", title=f"cmd {i}", description=f"Step {i}")
         for i in range(60)
@@ -49,20 +45,17 @@ def test_a_long_turn_counts_every_call_and_lists_the_newest(status, title, turn_
     plan = render_activity_plan(items, _turn(status), elapsed_seconds=90).blocks[0]
 
     assert title in plan["title"]
-    done, turn = plan["tasks"]
-    assert done["title"] == "60 completed tasks"
-    assert _listed(done) == [
-        *(f"Step {i} · OK" for i in range(59, 29, -1)),
-        "30 earlier not shown",
-    ]
-    assert turn["title"] == turn_card
+    titles = [task["title"] for task in plan["tasks"]]
+    assert len(titles) == 50
+    kept = [title for title in titles if title.startswith("Step ")]
+    assert kept == [f"Step {i} · OK" for i in range(60 - len(kept), 60)]
+    assert titles[0] == f"{60 - len(kept)} earlier steps not shown"
 
 
 @pytest.mark.parametrize("render", [render_activity_plan, render_activity_stream])
-def test_sixty_open_calls_are_one_card_listing_the_newest(render):
-    """Calls open at once are listed in one card rather than drawn as cards of
-    their own: the newest leads the status, and the card lists the next ones
-    and says how many it left out."""
+def test_sixty_open_calls_are_a_card_each_up_to_what_slack_takes(render):
+    """Calls open at once are each a spinning card: the newest leads the
+    status, and a first card counts the ones left out."""
     items = [
         _item(
             itemId=f"step-{i}",
@@ -75,17 +68,12 @@ def test_sixty_open_calls_are_one_card_listing_the_newest(render):
 
     plan = render(items, _turn("running"), elapsed_seconds=90).blocks[0]
 
-    assert plan["title"] == "Step 59 · 59 more"
-    running, turn = plan["tasks"]
-    assert (running["title"], running["status"]) == (
-        "59 more running tasks",
-        "in_progress",
-    )
-    assert _listed(running) == [
-        *(f"Step {i}" for i in range(58, 28, -1)),
-        "29 earlier not shown",
+    assert plan["title"] == "Step 59 · 1m"
+    dropped, *running = plan["tasks"]
+    assert dropped["title"] == "11 earlier steps not shown"
+    assert [(task["title"], task["status"]) for task in running] == [
+        (f"Step {i}", "in_progress") for i in range(11, 60)
     ]
-    assert turn["title"] == "1m · 60 tasks"
 
 
 def test_a_finished_plan_counts_the_steps_it_ran_not_the_ones_it_shows():
