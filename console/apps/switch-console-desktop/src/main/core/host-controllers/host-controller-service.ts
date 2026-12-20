@@ -495,16 +495,6 @@ export class HostControllerService {
         const cleaned = await this.finishCleanup(sshHost, serverId, shell, { force: false });
         await this.refuseBesidePending(sshHost, serverId);
         const { prepared, bundle } = await this.deploy(shell, sshHost, serverId);
-        // This Console's own controller for the server may be on the host
-        // already (its record lost, say): take it back rather than enroll.
-        if (
-          await this.takeBack(shell, { sshHost, serverId, workspaceId }, prepared, bundle, {
-            reason:
-              options.reason ??
-              (ownController ? (this.deps.devBuild ? 'dev_build' : 'chosen') : 'installed_before'),
-          })
-        )
-          return;
         let reason =
           options.reason ??
           consoleControllerReason(
@@ -516,6 +506,14 @@ export class HostControllerService {
             release,
             prepared
           );
+        // This Console's own controller for the server may be on the host
+        // already (its record lost, say): take it back rather than enroll.
+        if (
+          await this.takeBack(shell, { sshHost, serverId, workspaceId }, prepared, bundle, {
+            reason: reason ?? 'installed_before',
+          })
+        )
+          return;
         let detail: string | null = null;
         if (reason === null && release && !cleaned) {
           reason = 'install_failed';
