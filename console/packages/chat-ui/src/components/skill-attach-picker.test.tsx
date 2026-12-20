@@ -82,7 +82,7 @@ describe('SkillAttachPicker', () => {
     // List is visible immediately on open with no typing or focus, inside the dialog shell at a constant h-60.
     const listbox = screen.getByRole('listbox', { name: 'Your agents' });
     expect(screen.getByTestId('dialog-shell').contains(listbox)).toBe(true);
-    expect(listbox.className).toContain('h-60');
+    expect(listbox.classList.contains('h-60')).toBe(true);
     expect(listbox.style.height).toBe('');
 
     expect(listbox.textContent).toContain(
@@ -144,7 +144,7 @@ describe('SkillAttachPicker', () => {
       />
     );
     const listbox = screen.getByRole('listbox', { name: 'Your agents' });
-    expect(listbox.className).toContain('h-60');
+    expect(listbox.classList.contains('h-60')).toBe(true);
     expect(listbox.style.height).toBe('');
 
     rerender(
@@ -160,14 +160,14 @@ describe('SkillAttachPicker', () => {
         marks={TEST_MARKS}
       />
     );
-    expect(listbox.className).toContain('h-60');
+    expect(listbox.classList.contains('h-60')).toBe(true);
     expect(listbox.style.height).toBe('');
     expect(screen.getAllByRole('option')).toHaveLength(3);
 
     const input = screen.getByRole('combobox', { name: 'Add agents' });
     fireEvent.change(input, { target: { value: 'zzzz-no-match' } });
     expect(listbox.textContent).toContain('None of your agents matches');
-    expect(listbox.className).toContain('h-60');
+    expect(listbox.classList.contains('h-60')).toBe(true);
 
     // Escape does not collapse the list and is not swallowed, so the dialog can close on the first press.
     const notPrevented = fireEvent.keyDown(input, { key: 'Escape' });
