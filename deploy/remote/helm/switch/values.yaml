@@ -34,9 +34,10 @@ ingress:
   className: ""
   host: ""
   # Extra annotations, merged over the managed defaults below (yours win).
-  # Managed mode sets `nginx.ingress.kubernetes.io/proxy-body-size` from
-  # `switchCore.skills.uploadMaxBytes` (+ 1 MiB for multipart framing; "26m"
-  # by default) so skill uploads aren't rejected by ingress-nginx's 1 MB default.
+  # Managed mode sets `nginx.ingress.kubernetes.io/proxy-body-size` from the
+  # larger of `switchCore.skills.uploadMaxBytes` and `plugins.relayMaxBytes`
+  # (+ 1 MiB; "51m" by default) so skill uploads and agents' uploads to a
+  # plug-in's store aren't rejected by ingress-nginx's 1 MB default.
   # For cert-manager TLS, add e.g.:
   #   cert-manager.io/cluster-issuer: letsencrypt-prod
   annotations: {}
@@ -77,8 +78,9 @@ ingress:
     - /oauth
     - /.well-known
     - /messaging
-    # Plugins telling Switch one of their items changed, signed with the
-    # secret each shares with Switch.
+    # Plug-ins telling Switch one of their items changed, signed with the
+    # secret each shares with Switch, and agents reaching plug-ins' stores
+    # through Switch's relay, with a pass.
     - /plugins
     - /health
   # Path prefixes served by the Teams bridge listener rather than the FastAPI
@@ -154,6 +156,13 @@ plugins:
   # Takes effect where switch-core's NetworkPolicy renders
   # (networkPolicy.ingressFrom set).
   ingressFrom: []
+  # The largest body an agent may send a plug-in's store through Switch's
+  # relay, and the largest answer passed back (PLUGIN_RELAY_MAX_BYTES; 50
+  # MiB). The managed Ingress's proxy-body-size is raised to fit it. A store
+  # the relay reaches at a private address must be listed in
+  # switchCore.outbound.allowedPrivateHosts, and its own NetworkPolicy must
+  # admit switch-core.
+  relayMaxBytes: 52428800
 
 # ── Secrets ───────────────────────────────────────────────────────────────────
 # Two ways to supply secrets:

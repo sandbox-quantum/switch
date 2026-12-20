@@ -68,6 +68,14 @@ def client_txn_id() -> str | None:
     return bound.client_txn_id if bound is not None else None
 
 
+def caller_switch_url() -> str:
+    """The address this call reached Switch at (`CallContext.switch_url`)."""
+    bound = current_call_context()
+    if bound is None or bound.switch_url is None:
+        raise ValueError("Switch could not tell which address this call reached it at.")
+    return bound.switch_url
+
+
 def caller_session() -> CallerSession | None:
     """The SDK session this call was made by, when the caller named one.
 

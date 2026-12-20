@@ -34,10 +34,18 @@ export const pluginItemTypeSchema = z.object({
 });
 export type PluginItemType = z.infer<typeof pluginItemTypeSchema>;
 
-/** The plug-in's store: where it is and the types of item it keeps. */
+/**
+ * The plug-in's store: where it is and the types of item it keeps. Agents
+ * reach it through Switch's relay, which forwards to `relayUrl` (or
+ * `baseUrl`) and lets through with no pass the GETs of `openPaths` and those
+ * under `selfCheckedPaths`.
+ */
 export const pluginStoreSchema = z.object({
   baseUrl: z.string(),
   itemTypes: z.array(pluginItemTypeSchema),
+  relayUrl: z.string().nullable(),
+  openPaths: z.array(z.string()),
+  selfCheckedPaths: z.array(z.string()),
 });
 export type PluginStore = z.infer<typeof pluginStoreSchema>;
 
@@ -88,7 +96,13 @@ export type PluginManifest = {
   slug: string;
   name: string;
   description?: string;
-  items?: { baseUrl: string; types: unknown[] };
+  items?: {
+    baseUrl: string;
+    types: unknown[];
+    relayUrl?: string;
+    openPaths?: string[];
+    selfCheckedPaths?: string[];
+  };
   screens?: { urls: string[] };
   rooms?: { kinds: string[]; actions: unknown[] };
   agents?: { key: string; description: string; instructions: string }[];
