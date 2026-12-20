@@ -903,10 +903,42 @@ class AgentSessionActivityPublisher:
                 )
             self._retries.clear(key)
             return
+        removal_owed = False
         if getattr(self._adapter, "removes_answered_cards", False) and decided(
             approval_request(row, decided_by)
         ):
-            if await self._remove_card(key, post):
+            try:
+                await self._remove_card(post)
+            except RemovalFailed as refusal:
+                reason = self._give_up_on(key, refusal)
+                if reason is not None:
+                    logger.warning(
+                        "Card %s for request %s was answered but could not be "
+                        "taken back, and %s: %s. Replying under it in channel %s "
+                        "with the outcome instead, and leaving the card there.",
+                        post.handle,
+                        post.request_id,
+                        reason,
+                        refusal,
+                        post.external_channel_id,
+                    )
+                    await self._post_outcome(
+                        row, post, target, decided_by=decided_by, responder=responder
+                    )
+                    return
+                logger.warning(
+                    "Card %s for request %s was answered but %s would not take it "
+                    "back: %s. It stays in channel %s showing the decision; trying "
+                    "again after a wait.",
+                    post.handle,
+                    post.request_id,
+                    self._adapter.platform_name,
+                    refusal,
+                    post.external_channel_id,
+                )
+                removal_owed = True
+            else:
+                self._retries.clear(key)
                 return
         await self._refresh_card(
             row,
@@ -916,7 +948,12 @@ class AgentSessionActivityPublisher:
             responder=responder,
             unavailable_reason=unavailable,
         )
-        self._retries.clear(key)
+        if removal_owed:
+            # One wait for the round, however many of its calls were refused:
+            # a wait of its own for each doubles the attempts every round.
+            self._retry_later(key)
+        else:
+            self._retries.clear(key)
 
     async def _post_card(
         self,
@@ -1067,36 +1104,18 @@ class AgentSessionActivityPublisher:
             raise
         self._card_edit_failures.pop(post.token, None)
 
-    async def _remove_card(self, key: _Key, post: ApprovalRequestPost) -> bool:
-        """Take an answered card off the platform. True once it is gone.
+    async def _remove_card(self, post: ApprovalRequestPost) -> None:
+        """Take an answered card off the platform, and record that it is gone.
 
         Nothing is written until the platform says the card is gone; a
         deletion whose acknowledgement was lost is settled by asking again,
-        which the platform answers as already gone. A refusal leaves the card
-        settled and readable, and is tried again later.
+        which the platform answers as already gone. A refusal raises
+        `RemovalFailed` and leaves the card settled and readable.
         """
         assert post.external_post_id is not None
-        try:
-            await self._adapter.remove_publication(
-                post.external_channel_id, post.external_post_id
-            )
-        except RichContentThrottled:
-            raise
-        except RemovalFailed as refusal:
-            delay = self._retries.next(key)
-            logger.warning(
-                "Card %s for request %s was answered but %s would not take it "
-                "back: %s. It stays in channel %s showing the decision; trying "
-                "again in %.0fs.",
-                post.handle,
-                post.request_id,
-                self._adapter.platform_name,
-                refusal,
-                post.external_channel_id,
-                delay,
-            )
-            self._enqueue_later(key, delay, _SOON)
-            return False
+        await self._adapter.remove_publication(
+            post.external_channel_id, post.external_post_id
+        )
         async with tenant_session(self._sessions, self._tenant_id) as db, db.begin():
             stored = await self._card_posts.get(
                 db,
@@ -1108,8 +1127,6 @@ class AgentSessionActivityPublisher:
             )
             if stored is not None and stored.removed_at is None:
                 stored.removed_at = datetime.now(UTC)
-        self._retries.clear(key)
-        return True
 
     async def _reserve(
         self, row: ApprovalRequest, target: _Target
@@ -1273,8 +1290,9 @@ class AgentSessionActivityPublisher:
         decided_by: DecidedBy | None,
         responder: str | None,
     ) -> None:
-        """Reply under a settled card with what became of it, once, on a
-        platform that cannot redraw the card.
+        """Reply under a settled card with what became of it, once, where the
+        card cannot be redrawn: on a platform that edits nothing, or a card
+        the platform will not let this bridge take back.
 
         The row is claimed before the reply is sent, so neither a restart nor
         a second process sends it again. A refusal lets the claim go and
