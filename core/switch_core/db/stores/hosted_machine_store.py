@@ -1506,11 +1506,13 @@ class CloudMachineStore:
     def start(self, machine: CloudMachine, now: datetime) -> None:
         # An operator's pause holds: nothing starts the box until a resume
         # clears it, whichever path asks. So does a suspension, until it's
-        # lifted.
+        # lifted, and a turn-off, until the admin turns the person back on.
         if machine.stop_reason == "suspended":
             raise CloudMachineConflict(MACHINE_SUSPENDED)
         if machine.stop_reason == "paused":
             raise CloudMachineConflict(MACHINE_PAUSED)
+        if machine.stop_reason == "turned_off":
+            raise CloudMachineConflict(MACHINE_TURNED_OFF)
         if admin_stopped(machine):
             raise CloudMachineConflict(MACHINE_STOPPED_BY_ADMIN)
         # Nor does anything start a machine frozen for the move to a box: only

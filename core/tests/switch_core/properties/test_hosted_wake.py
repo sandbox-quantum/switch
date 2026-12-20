@@ -62,7 +62,7 @@ STOP_RANK: dict[StopReason, int] = {
 }
 
 START_BLOCKED: frozenset[StopReason] = frozenset(
-    {"admin", "suspended", "paused", "migration"}
+    {"admin", "suspended", "paused", "migration", "turned_off"}
 )
 
 
@@ -139,6 +139,7 @@ def test_start_refuses_every_non_owner_hold(reason: StopReason) -> None:
         ("stopped", "owner", False),
         ("stopped", "admin", False),
         ("stopped", "paused", False),
+        ("stopped", "turned_off", False),
         ("stopped", "suspended", False),
         ("stopped", "migration", False),
         ("retained", "idle", False),

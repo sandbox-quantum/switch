@@ -529,6 +529,14 @@ async def test_a_turned_off_machine_or_member_refuses_claim(factory):
         revision=3,
     )
     assert claim_conflict(seeded, datetime.now(UTC)) == MACHINE_TURNED_OFF
+    with pytest.raises(CloudMachineConflict) as refused_start:
+        CloudMachineStore().start(seeded, datetime.now(UTC))
+    assert str(refused_start.value) == MACHINE_TURNED_OFF
+    assert (seeded.desired_state, seeded.stop_reason, seeded.revision) == (
+        "stopped",
+        "turned_off",
+        3,
+    )
     with pytest.raises(CloudMachineConflict) as refused:
         await claim(factory, "owner-a")
     assert str(refused.value) == MACHINE_TURNED_OFF
