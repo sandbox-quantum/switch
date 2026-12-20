@@ -1,3 +1,4 @@
+import { Card } from '@switch-console/chat-ui/components/detail-card';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -10,7 +11,6 @@ import type {
   DeviceConsentChoice,
 } from '@shared/core/embedded-controller/embedded-controller';
 import type { ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
-import { Card } from './detail-card';
 import { askLines } from './device-consent-modal';
 import { DEVICE_CONSENT_KEY } from './device-consent-prompts';
 

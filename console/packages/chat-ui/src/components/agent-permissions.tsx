@@ -12,7 +12,7 @@ export const PERMISSION_COPY = {
     description: 'Safe actions run on their own; risky ones ask you first.',
     overridden: 'Bypass permissions is on and overrides it.',
     infoLabel: 'More info about auto mode',
-    info: "The agent's provider reviews each action before it runs: Claude, Codex and Junie use their own automatic review, Antigravity and Pi approve edits and ask before commands, and DeepSeek Harness, which has no reviewer of its own, asks before every tool except those that only read or search files. OpenCode has no review: in auto mode every action runs without asking, so a new OpenCode agent starts with it off. Applies to every session, including ones started automatically.",
+    info: "The agent's provider reviews each action before it runs: Claude Code, Codex, Goose, Junie, Qwen Code and Mistral Vibe use their own automatic review, and Antigravity approves edits and asks before commands. OpenCode and Factory Droid have no review, and GitHub Copilot's can let a risky command through: in auto mode they can run commands without asking, so a new agent on any of them starts with it off. Cursor, Pi, Kiro, Cline, DeepSeek Harness and Hermes have no review of their own for auto mode to turn on, so they offer none. Applies to every session, including ones started automatically.",
   },
   autoApprove: {
     title: 'Bypass permissions',
@@ -24,8 +24,8 @@ export const PERMISSION_COPY = {
 
 /**
  * What the auto mode row says for agents whose providers include `unreviewed`,
- * the names of those whose auto mode nothing reviews (OpenCode): it warns that
- * every action, commands included, then runs without asking, in place of the
+ * the names of those whose auto mode can run a risky command unasked
+ * (OpenCode, Factory Droid, GitHub Copilot): it warns of that, in place of the
  * usual line.
  */
 export function autoModeDescription(unreviewed: readonly string[], overridden: boolean): string {
@@ -34,7 +34,7 @@ export function autoModeDescription(unreviewed: readonly string[], overridden: b
   const line =
     names.length === 0
       ? copy.description
-      : `${names.join(' and ')} ${names.length === 1 ? 'has' : 'have'} no automatic review: with this on, every action runs without asking, commands included.`;
+      : `With this on, ${names.join(' and ')} can run risky commands without asking you.`;
   return overridden ? `${line} ${copy.overridden}` : line;
 }
 
@@ -189,11 +189,13 @@ export function AutoApproveRow({
 /**
  * Whether an existing agent may create agents on its owner's machines, as a
  * row of its settings. The server holds the value; the app saves a change as
- * it is made.
+ * it is made. Someone who does not own the agent reads it in words about its
+ * owner ("its owner's devices") rather than "your devices".
  */
 export function CanManageAgentsSetting({
   agentName,
   machineWord,
+  ownedByViewer,
   checked,
   disabled,
   onChange,
@@ -203,6 +205,8 @@ export function CanManageAgentsSetting({
   agentName: string | null;
   /** What the app calls a computer that runs agents. */
   machineWord: 'machine' | 'device';
+  /** The signed-in person owns the agent. */
+  ownedByViewer: boolean;
   checked: boolean;
   disabled: boolean;
   onChange: (checked: boolean) => void;
@@ -213,9 +217,15 @@ export function CanManageAgentsSetting({
       title={agentName ? `${agentName}: can manage agents` : 'Can manage agents'}
       info={{
         label: 'More info about managing agents',
-        content: `The agent can see your ${machineWord}s and managed agents, and create new agents that run on your ${machineWord}s and belong to you. Agents it creates do not get this permission.`,
+        content: ownedByViewer
+          ? `The agent can see your ${machineWord}s and managed agents, and create new agents that run on your ${machineWord}s and belong to you. Agents it creates do not get this permission.`
+          : `The agent can see its owner's ${machineWord}s and managed agents, and create new agents that run on its owner's ${machineWord}s and belong to its owner. Agents it creates do not get this permission.`,
       }}
-      description={`Let this agent create agents on your ${machineWord}s.`}
+      description={
+        ownedByViewer
+          ? `Let this agent create agents on your ${machineWord}s.`
+          : `Let this agent create agents on its owner's ${machineWord}s.`
+      }
       control={
         <Switch
           aria-label="Can manage agents"
@@ -234,28 +244,37 @@ export const MID_TURN_TITLE = 'Steer messages sent while it works';
 export const MID_TURN_DESCRIPTION =
   'A message sent while the agent is working reaches the running turn instead of waiting for it to end, whoever sent it and from wherever. The agent reads it at its next step: Claude Code after the tool call or answer in progress. Agents that cannot steer always queue. Off: messages from rooms wait for the turn to end.';
 
-/** What a message sent while the agent works does, as a row of its settings: steer into the turn, or queue. */
+export const MID_TURN_CANNOT_STEER =
+  "This agent's CLI can't take a message into a running turn, so messages sent while it works always wait for the turn to end.";
+
+/**
+ * What a message sent while the agent works does, as a row of its settings:
+ * steer into the turn, or queue. With `cannotSteer` (its CLI can't steer) the
+ * switch is off and can't be changed, and the row says why.
+ */
 export function MidTurnDeliverySetting({
   steer,
   disabled,
   onChange,
   error,
+  cannotSteer = false,
 }: {
   steer: boolean;
   disabled: boolean;
   onChange: (mode: 'steer' | 'queue') => void;
   error: string | null;
+  cannotSteer?: boolean;
 }) {
   return (
     <SettingRow
       title={MID_TURN_TITLE}
       info={null}
-      description={MID_TURN_DESCRIPTION}
+      description={cannotSteer ? MID_TURN_CANNOT_STEER : MID_TURN_DESCRIPTION}
       control={
         <Switch
           aria-label={MID_TURN_TITLE}
-          checked={steer}
-          disabled={disabled}
+          checked={!cannotSteer && steer}
+          disabled={cannotSteer || disabled}
           onCheckedChange={(checked) => onChange(checked ? 'steer' : 'queue')}
         />
       }

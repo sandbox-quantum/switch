@@ -3,7 +3,7 @@
  * chats, rooms for everything else. Pure logic with injected API calls.
  */
 
-import type { ChatSummary } from '../contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 
 export type AddAgentToRoomApi = {
   chat: (roomId: string) => ChatSummary | undefined;

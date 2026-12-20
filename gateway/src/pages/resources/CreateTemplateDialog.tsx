@@ -1,4 +1,4 @@
-import UploadFileIcon from "@mui/icons-material/UploadFile";
+import { FileUp } from "lucide-react";
 import {
   Alert,
   Button,
@@ -12,7 +12,8 @@ import {
 } from "@mui/material";
 import { useRef, useState } from "react";
 import { AccessSelect } from "../../components/AccessControls";
-import { type TemplateUseCase, createTemplate } from "../../data/api";
+import type { TemplateUseCase } from "@switch-console/switch-client/contracts/templates";
+import { templateLibrary } from "../../data/clients";
 import { type AccessLevel, fromAccessLevel } from "../../data/visibility";
 import UseCaseSelect from "../templates/UseCaseSelect";
 import TemplateFindings from "./TemplateFindings";
@@ -35,8 +36,8 @@ const EMPTY: TemplateDraft = {
   description: "",
   kind: "room",
   use_case: null,
-  // Read-only, the registry's own default: the workspace can use it, the
-  // owner or an admin changes it.
+  // Read-only, the registry's own default: the workspace can use it, only
+  // its owner changes it.
   access: "read_only",
   content: "",
 };
@@ -116,7 +117,7 @@ export default function CreateTemplateDialog({
     setSubmitting(true);
     setError(null);
     try {
-      const created = await createTemplate({
+      const created = await templateLibrary.create({
         name: name.trim(),
         description,
         kind: kind.trim(),
@@ -179,9 +180,9 @@ export default function CreateTemplateDialog({
             disabled={submitting}
             helpers={TEMPLATE_ACCESS_HELPERS}
           />
-          <Stack direction="row" spacing={1} alignItems="center">
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
             <Button
-              startIcon={<UploadFileIcon />}
+              startIcon={<FileUp size="1em" />}
               onClick={() => fileInput.current?.click()}
               disabled={submitting}
             >

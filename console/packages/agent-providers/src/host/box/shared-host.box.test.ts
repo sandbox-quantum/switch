@@ -352,6 +352,7 @@ async function start(
       root,
       redactions: new Redactions(),
       serviceNotices: new ServiceNotices(),
+      secretsDir: null,
       agentApiUrl: 'http://127.0.0.1/agent',
       token: randomUUID(),
       session,
@@ -2066,7 +2067,7 @@ it('posts for a room turn that ended without the agent posting, and not for one 
       type: 'turn.completed',
       turnId: silent,
       outcome: 'error',
-      message: 'Not signed in.',
+      message: 'Invalid API key · Please run /login',
       usage: [],
     });
     await until(() => expect(asks()).toHaveLength(1));
@@ -2074,7 +2075,7 @@ it('posts for a room turn that ended without the agent posting, and not for one 
       type: 'room-reply',
       roomId: 'room',
       threadId: null,
-      body: 'I finished without replying. The turn failed: Not signed in.',
+      body: "I finished without replying. The turn failed: Claude rejected the agent's sign-in. The agent's owner needs to sign in again on its machine.\n\nClaude said:\n> Invalid API key · Please run /login",
     });
     answer(asks()[0]!.id, null);
 

@@ -3,29 +3,17 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RegisterMessagingAppDialog from "./RegisterMessagingAppDialog";
 
-const api = vi.hoisted(() => {
-  class ApiError extends Error {
-    constructor(
-      readonly status: number,
-      readonly detail: unknown,
-      message: string,
-    ) {
-      super(message);
-    }
-  }
-  return {
-    ApiError,
-    createBridge: vi.fn(),
-    fetchBridgeTypes: vi.fn(),
-    fetchInstallablePlatforms: vi.fn(),
-    beginChatClaim: vi.fn(),
-    beginAppInstall: vi.fn(),
-    fetchBridges: vi.fn(),
-    fetchSlackOwnAppSetup: vi.fn(),
-    checkSlackTokens: vi.fn(),
-  };
-});
-vi.mock("../../data/api", () => api);
+const messaging = vi.hoisted(() => ({
+  createBridge: vi.fn(),
+  bridgeTypes: vi.fn(),
+  installablePlatforms: vi.fn(),
+  beginChatClaim: vi.fn(),
+  beginAppInstall: vi.fn(),
+  bridges: vi.fn(),
+  slackOwnAppSetup: vi.fn(),
+  checkSlackTokens: vi.fn(),
+}));
+vi.mock("../../data/clients", () => ({ messagingClient: messaging }));
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({ session: { tenant: { id: "t-1", name: "Acme" } }, canAdminTenant: true }),
 }));
@@ -88,10 +76,10 @@ function type(label: string, value: string) {
 }
 
 beforeEach(() => {
-  api.fetchBridgeTypes.mockResolvedValue(TYPES);
-  api.fetchInstallablePlatforms.mockResolvedValue(offered(["slack"]));
-  api.fetchSlackOwnAppSetup.mockResolvedValue(SETUP);
-  api.fetchBridges.mockResolvedValue([]);
+  messaging.bridgeTypes.mockResolvedValue(TYPES);
+  messaging.installablePlatforms.mockResolvedValue(offered(["slack"]));
+  messaging.slackOwnAppSetup.mockResolvedValue(SETUP);
+  messaging.bridges.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -103,8 +91,8 @@ afterEach(() => {
 describe("RegisterMessagingAppDialog", () => {
   it("offers Switch's own app in one click first, and your own app behind a link", async () => {
     renderDialog("slack");
-    expect(await screen.findByRole("button", { name: "Add to Slack" })).toBeTruthy();
-    expect(screen.getByText(/Adds Switch’s own Slack app to your Slack workspace/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Connect Slack" })).toBeTruthy();
+    expect(screen.getByText("Connect with official Switch app")).toBeTruthy();
     expect(screen.queryByText("Slack app setup")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Use your own app instead" }));
     expect(await screen.findByText("Slack app setup")).toBeTruthy();
@@ -113,15 +101,15 @@ describe("RegisterMessagingAppDialog", () => {
   it("opens the consent page in a tab opened at the click, and hands over the connection once it appears", async () => {
     const tab = { location: { href: "" }, close: vi.fn() };
     vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
-    api.fetchBridges
+    messaging.bridges
       .mockResolvedValueOnce([{ bridge_id: "old", bridge_type: "slack", display_name: "Old" }])
       .mockResolvedValue([
         { bridge_id: "old", bridge_type: "slack", display_name: "Old" },
         { bridge_id: "new", bridge_type: "slack", display_name: "Slack" },
       ]);
-    api.beginAppInstall.mockResolvedValue("https://slack.example/authorize");
+    messaging.beginAppInstall.mockResolvedValue("https://slack.example/authorize");
     const { onSuccess } = renderDialog("slack");
-    fireEvent.click(await screen.findByRole("button", { name: "Add to Slack" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Slack" }));
     expect(await screen.findByText("Waiting for Slack…")).toBeTruthy();
     expect(window.open).toHaveBeenCalledWith("", "_blank");
     expect(tab.location.href).toBe("https://slack.example/authorize");
@@ -136,10 +124,31 @@ describe("RegisterMessagingAppDialog", () => {
     );
   });
 
+  it("starts again with a new install link, since the first one is spent once Slack has answered it", async () => {
+    const tabs = [
+      { location: { href: "" }, close: vi.fn() },
+      { location: { href: "" }, close: vi.fn() },
+    ];
+    vi.spyOn(window, "open")
+      .mockReturnValueOnce(tabs[0] as unknown as Window)
+      .mockReturnValueOnce(tabs[1] as unknown as Window);
+    messaging.beginAppInstall
+      .mockResolvedValueOnce("https://slack.example/authorize?state=first")
+      .mockResolvedValueOnce("https://slack.example/authorize?state=second");
+    renderDialog("slack");
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Slack" }));
+    expect(await screen.findByText("Waiting for Slack…")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start again" }));
+    await waitFor(() => expect(messaging.beginAppInstall).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(tabs[1].location.href).toBe("https://slack.example/authorize?state=second"));
+    expect(await screen.findByText("Waiting for Slack…")).toBeTruthy();
+  });
+
   it("walks Slack's own-app setup: the app comes filled in, and the workspace is read from the pasted tokens", async () => {
-    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
-    api.checkSlackTokens.mockResolvedValue({ workspace_id: "T123", workspace_name: "Acme", bot_name: "switch" });
-    api.createBridge.mockResolvedValue({
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
+    messaging.checkSlackTokens.mockResolvedValue({ workspace_id: "T123", workspace_name: "Acme", bot_name: "switch" });
+    messaging.createBridge.mockResolvedValue({
       bridge_id: "b-1",
       display_name: "Slack",
       receives_webhooks: false,
@@ -165,12 +174,12 @@ describe("RegisterMessagingAppDialog", () => {
     type("Bot Token", "xoxb-not-real");
     type("App Token", "xapp-not-real");
     expect(await screen.findByText(/Both tokens work, for the/, {}, { timeout: 3000 })).toBeTruthy();
-    expect(api.checkSlackTokens).toHaveBeenCalledWith("xoxb-not-real", "xapp-not-real");
+    expect(messaging.checkSlackTokens).toHaveBeenCalledWith("xoxb-not-real", "xapp-not-real");
 
     const connect = screen.getByRole("button", { name: "Connect" });
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));
     await act(async () => fireEvent.click(connect));
-    expect(api.createBridge).toHaveBeenCalledWith(
+    expect(messaging.createBridge).toHaveBeenCalledWith(
       "slack",
       "Slack",
       { bot_token: "xoxb-not-real", app_token: "xapp-not-real", workspace_id: "T123" },
@@ -181,7 +190,7 @@ describe("RegisterMessagingAppDialog", () => {
   });
 
   it("names Discord's fields in plain words, asks for its bot token, and links its setup guide", async () => {
-    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     renderDialog("discord");
 
@@ -198,9 +207,60 @@ describe("RegisterMessagingAppDialog", () => {
     );
   });
 
+  it("says a platform that receives webhooks needs a public address, where Switch is at a private one", async () => {
+    // jsdom serves the page from localhost, a private address.
+    messaging.bridgeTypes.mockResolvedValue([
+      ...TYPES,
+      {
+        key: "whatsapp",
+        config_schema: { type: "object", properties: { access_token: { ...TOKEN, title: "Access Token" } } },
+        channel_creation_supported: false,
+        docs_slug: null,
+        directory_search_supported: false,
+        receives_webhooks: true,
+      },
+    ]);
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
+    renderDialog("whatsapp");
+
+    const note = await screen.findByRole("note");
+    expect(note.textContent).toContain("WhatsApp sends every message to Switch’s own address");
+    expect(note.textContent).toContain("needs a public HTTPS address that WhatsApp can reach");
+    expect(screen.getByRole("button", { name: "WhatsApp setup guide" })).toBeTruthy();
+  });
+
+  it.each([
+    [true, null],
+    [false, "Set MESSAGING_PUBLIC_URL in Switch’s configuration first"],
+  ])("goes by the server when it says whether it has a public address (%s)", async (publicAddress, said) => {
+    messaging.bridgeTypes.mockResolvedValue([
+      ...TYPES,
+      {
+        key: "whatsapp",
+        config_schema: { type: "object", properties: { access_token: { ...TOKEN, title: "Access Token" } } },
+        channel_creation_supported: false,
+        docs_slug: null,
+        directory_search_supported: false,
+        receives_webhooks: true,
+        public_address: publicAddress,
+      },
+    ]);
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
+    renderDialog("whatsapp");
+
+    // The dialog's query cache outlives a test, so wait for this test's answer.
+    if (said === null) {
+      await screen.findByLabelText("Name");
+      await waitFor(() => expect(screen.queryByRole("note")).toBeNull());
+    } else {
+      const note = await screen.findByText(/Switch has none configured/);
+      expect(note.textContent).toContain(said);
+    }
+  });
+
   it("hands over the address a webhook platform delivers to, with a copy button", async () => {
-    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
-    api.createBridge.mockResolvedValue({
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
+    messaging.createBridge.mockResolvedValue({
       bridge_id: "b-2",
       display_name: "Discord",
       receives_webhooks: true,

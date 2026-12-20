@@ -1,8 +1,7 @@
-import KeyOutlined from "@mui/icons-material/KeyOutlined";
-import VerifiedUserOutlined from "@mui/icons-material/VerifiedUserOutlined";
+import { KeyRound, ShieldCheck } from "lucide-react";
 import { Box, Button, Card, CardContent, Chip, CircularProgress, Stack, Typography } from "@mui/material";
 import type { ReactNode } from "react";
-import type { ServiceConnection } from "../../data/api";
+import type { ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
 import { CONNECT_CHOICES, type ConnectChoice } from "./connectorProfile";
 
 function Choice({
@@ -41,10 +40,10 @@ function Choice({
         >
           {choice.points.map((point) => (
             <Stack component="li" key={point} direction="row" spacing={1} sx={{ alignItems: "flex-start" }}>
-              <Typography variant="body2" color="text.secondary" aria-hidden>
+              <Typography variant="body2" aria-hidden sx={{ color: "text.secondary" }}>
                 •
               </Typography>
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 {point}
               </Typography>
             </Stack>
@@ -93,13 +92,13 @@ export default function ConnectChoices({
       <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" } }}>
         {signInBlocked ? (
           <Choice
-            icon={<VerifiedUserOutlined fontSize="small" aria-hidden />}
+            icon={<ShieldCheck aria-hidden size={18} />}
             choice={choices.signIn}
             badge={connection.server_setup_needed ? "Not set up here" : "Not available here"}
             muted
             action={
               setUp ?? (
-                <Typography variant="body2" color="text.secondary">
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
                   {signInBlocked}
                 </Typography>
               )
@@ -107,7 +106,7 @@ export default function ConnectChoices({
           />
         ) : (
           <Choice
-            icon={<VerifiedUserOutlined fontSize="small" aria-hidden />}
+            icon={<ShieldCheck aria-hidden size={18} />}
             choice={choices.signIn}
             badge="Recommended"
             action={
@@ -123,15 +122,8 @@ export default function ConnectChoices({
           />
         )}
         <Choice
-          icon={<KeyOutlined fontSize="small" aria-hidden />}
-          choice={
-            signInBlocked
-              ? {
-                  ...choices.token,
-                  points: ["Works now, with nothing else to set up", ...choices.token.points.slice(1)],
-                }
-              : choices.token
-          }
+          icon={<KeyRound aria-hidden size={18} />}
+          choice={choices.token}
           badge={signInBlocked ? "Available now" : undefined}
           action={
             <Button variant={signInBlocked ? "contained" : "outlined"} onClick={onToken} disabled={leaving}>

@@ -7,23 +7,49 @@ import { sessionSchema } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
 import type { CodexKeyringLogin, HttpMcpServerSpec, ProviderSessionStartInput } from '../adapter';
 import { codexSourceHome, managedCodexSandbox, prepareCodexSessionHome } from '../codex/home';
+import { providerBinary, providerRuntime, withSelfUpdateOff } from '../providers/registry';
+import { secretNameProblem } from '../sealed-secret';
 import { codexKeyringReaderEnvironment } from './agent-env';
 import { agentHasOwnUser } from './host-permissions';
+import {
+  managedSkillSchema,
+  prepareClaudeSkillsPlugin,
+  buildFallbackSkillsContext,
+  prepareSessionSkillsDir,
+  realDirectoryUnder,
+  sessionSkills,
+} from './managed-skills';
 import { type HostedCredential, hostedCredentialSchema } from './provider-login';
+import { sweepRemovals } from './replace-file';
 import { roomConnectionSchema } from './room-inbox';
 import { startSchema } from './server';
-import {
-  grantedSkills,
-  readServiceGrants,
-  type ServiceGrant,
-  skillContext,
-} from './service-access';
+import { grantedSkills, readServiceGrants, type ServiceGrant } from './service-access';
 import type { ServiceEndpointServer } from './service-endpoint';
 import {
   githubSessionEnvironment,
   machineGitHubHelpers,
   writeGitHubWrapper,
 } from './service-github';
+import { applySkillPrecedence, skillFolders, skillPrecedenceContext } from './skill-precedence';
+
+/**
+ * What an agent's definition makes of a session in one room where the agent
+ * has settings of its own (another model, advanced configuration, extra
+ * instructions): the same pieces a watcher's template carries for the agent
+ * everywhere, worked out by whoever writes the template. A session placed in
+ * that room is started with these in place of the template's
+ * (`forRoom`).
+ */
+export const roomDefinitionSchema = z.strictObject({
+  model: startSchema.shape.input.shape.model,
+  agentName: z.string().optional(),
+  agentDefinition: startSchema.shape.input.shape.agentDefinition,
+  codexConfig: z.string(),
+  skill: z.string(),
+  context: z.string(),
+  instructions: z.string().optional(),
+});
+export type RoomDefinition = z.infer<typeof roomDefinitionSchema>;
 
 export const sharedConfigSchema = z.strictObject({
   session: sessionSchema,
@@ -48,6 +74,13 @@ export const sharedConfigSchema = z.strictObject({
    */
   importHistory: z.boolean().optional(),
   /**
+   * A watcher template's definitions for the rooms where its agent has
+   * settings of its own, by room id. Written only when there are some, so a
+   * host from before them never reads one. Never part of a session's own
+   * config: a session takes its room's when it starts.
+   */
+  rooms: z.record(z.string().min(1), roomDefinitionSchema).optional(),
+  /**
    * Written only by a controller in box mode. The host takes box mode from the box image's marker alone; this can
    * only make a host refuse to start where the marker is missing (`hostBoxMode`), never turn box mode off.
    */
@@ -70,6 +103,8 @@ export const sharedConfigSchema = z.strictObject({
        */
       defaultCodexSandbox: z.boolean().optional(),
       skill: z.string(),
+      /** Switch-managed skills (system & attached Library skills) installed only for this session. */
+      skills: z.array(managedSkillSchema).optional(),
       context: z.string(),
       /**
        * The agent's own instructions, alone (they are also part of
@@ -158,18 +193,27 @@ export async function prepareSharedConfig(
   helpers: ServiceHelpers | null,
   vendors: Record<string, HttpMcpServerSpec>,
   redact: (secret: string) => void,
+  /** The agent's secrets delivered as environment variables. */
+  secretEnv: Record<string, string>,
   box?: SharedConfigBox
 ) {
   if (config.session.provider !== config.start.provider)
     throw new Error('Shared SDK host provider mismatch.');
+  if (!config.execution && Object.keys(secretEnv).length > 0)
+    throw new Error('A session with no execution settings is given no secrets.');
   // What the session's owner should see about its services, beyond the log.
   const notices: string[] = [];
   let agentApiUrl = process.env.SWITCH_API_ENDPOINT;
   let token = process.env.SWITCH_API_TOKEN;
   const input = structuredClone(config.start.input);
   let codexKeyringLogin: CodexKeyringLogin | undefined;
+  let pluginDirs: string[] | undefined;
+  let skillsDir: string | undefined;
+  let nativeSkillsDir = false;
   if (config.execution) {
     const execution = config.execution;
+    const agentSkills = execution.skills ?? [];
+    const provider = config.start.provider;
     if (execution.agentDefinition) {
       try {
         if (!(await stat(join(input.cwd, execution.agentDefinition.path))).isFile())
@@ -188,17 +232,46 @@ export async function prepareSharedConfig(
       execution.shellSetup,
       execution.inheritEnv
     );
-    input.env = { ...inherited, ...input.env };
+    const inheritedNames = new Set(execution.inheritEnv.map((name) => name.toUpperCase()));
+    for (const name of Object.keys(secretEnv)) {
+      const problem =
+        secretNameProblem(name) ??
+        (inheritedNames.has(name.toUpperCase()) ? 'is inherited from the host' : null);
+      if (problem)
+        throw new Error(`The secret ${name} cannot be an environment variable: it ${problem}.`);
+    }
+    input.env = { ...inherited, ...input.env, ...secretEnv };
+    // Every provider gets the skills of the agent's grants as files, beside
+    // its own (`sessionSkills`), read from the grants rather than saved with
+    // the session, so a resume takes the grants as they are then. A skill the
+    // repository has its own of is left out (`applySkillPrecedence`). OpenCode
+    // takes its skills through its adapter (`adapterFor`), which applies the
+    // same rule as it writes them.
+    const precedence =
+      provider === 'opencode'
+        ? { skills: [], repo: [], home: [] }
+        : await applySkillPrecedence(
+            sessionSkills(agentSkills, grantedSkills(services.grants)),
+            skillFolders(provider, input.cwd, input.env)
+          );
+    const skills = precedence.skills;
+    // Every provider's files go under `provider-home`. Only the session root
+    // is trusted: a link planted there is replaced before anything is written.
+    const providerHome = await realDirectoryUnder(root, ['provider-home']);
+    await sweepRemovals(providerHome);
+    await sweepRemovals(join(providerHome, 'claude-skills-plugin'));
     if (config.start.provider === 'codex') {
       const sourceHome = codexSourceHome(input.env);
       const prepared = await prepareCodexSessionHome({
-        root: join(root, 'provider-home'),
+        root: providerHome,
         sessionId: config.session.sessionId,
         sourceHome,
         config: execution.codexConfig,
         defaultSandbox: execution.defaultCodexSandbox
           ? managedCodexSandbox(input.runtimeMode)
           : null,
+        sandboxNetwork: box !== undefined,
+        skills,
       });
       if (prepared.keyringLogin)
         codexKeyringLogin = {
@@ -208,15 +281,54 @@ export async function prepareSharedConfig(
         };
       input.env.CODEX_HOME = prepared.home;
     }
-    // The skills of the agent's grants join the context for every provider
-    // but OpenCode, which loads them as files (`adapterFor`), as it does the
-    // Switch skill. Added here rather than saved with the session, so a
-    // resume takes the grants as they are then.
+    let fallbackSkillsContext: string | null = null;
+    // Where Switch's copy of a skill is, for the clash notes.
+    let switchSkills: string | null = null;
+    if (provider === 'codex') switchSkills = join(input.env.CODEX_HOME!, 'skills');
+    if (provider === 'claude') {
+      const pluginDir = await prepareClaudeSkillsPlugin(root, config.session.sessionId, skills);
+      if (pluginDir) {
+        pluginDirs = [pluginDir];
+        switchSkills = join(pluginDir, 'skills');
+      }
+    } else if (provider !== 'codex' && provider !== 'opencode') {
+      // No skills folder of their own: the files go in one of the session's.
+      const runtime = providerRuntime(provider);
+      const prepared = await prepareSessionSkillsDir(root, skills, runtime.skillsDirLayout);
+      if (prepared) {
+        skillsDir = prepared.dir;
+        switchSkills = prepared.dir;
+        // One that loads the folder as its own skills needs no index of them.
+        const native =
+          runtime.nativeSkillsDir === true &&
+          ((await runtime.nativeSkillsDirUsable?.(
+            // As the launch runs it, self-update off included.
+            withSelfUpdateOff(provider, input.env),
+            providerBinary(provider, execution.binaryPath),
+            prepared.dir
+          )) ??
+            true);
+        if (native) nativeSkillsDir = true;
+        // Until native delivery is seen working live for the CLI, the list
+        // comes too.
+        if (!native || !runtime.nativeSkillsLiveChecked)
+          fallbackSkillsContext = buildFallbackSkillsContext(prepared.written);
+      }
+    }
+    // OpenCode's notes come with its home (`prepareOpencodeHome`), which
+    // knows where it writes Switch's copies.
+    // A home clash always has a copy written, so `switchSkills` is set then.
+    // Claude keeps Switch's skills apart under their plugin's name.
+    const clashes = skillPrecedenceContext(precedence, (name) => {
+      if (provider === 'claude') return { name: `switch-skills:${name}` };
+      if (switchSkills === null)
+        throw new Error(`No Switch copy of the skill ${name} was written.`);
+      return { path: join(switchSkills, name, 'SKILL.md') };
+    });
     input.systemContext = [
       execution.context,
-      ...(config.start.provider === 'opencode'
-        ? []
-        : grantedSkills(services.grants).map(skillContext)),
+      ...(fallbackSkillsContext ? [fallbackSkillsContext] : []),
+      ...(clashes ? [clashes] : []),
       ...(services.unavailable ? [servicesUnavailableNotice(services.unavailable)] : []),
     ]
       .filter(Boolean)
@@ -247,12 +359,17 @@ export async function prepareSharedConfig(
       };
     }
   }
+  input.env = withSelfUpdateOff(config.start.provider, input.env);
   for (const [name, spec] of Object.entries(vendors)) {
     if (name === 'switch' || name in input.mcpServers)
       throw new Error(`A granted service's MCP server is named ${name}, which is taken.`);
     input.mcpServers[name] = spec;
   }
   input.mcpServers.switch = runtime;
+  // A login shell (Codex runs every command as `bash -lc`) starts from the
+  // PATH its profile sets, which on Debian drops the GitHub wrapper and the
+  // image's own folders; a cloud image's profile puts this one back.
+  if (input.env.PATH) input.env = { ...input.env, SWITCH_SESSION_PATH: input.env.PATH };
   if (box) {
     input.env = box.withOwnerMarker(input.env, process.env);
     input.mcpServers = box.withoutPlantedMarkers(input.mcpServers);
@@ -263,7 +380,11 @@ export async function prepareSharedConfig(
   // configuration, so a resume follows the grants as they are then.
   const started: ProviderSessionStartInput = {
     ...input,
+    attachmentRoot: join(root, 'attachments'),
     connectorMcpServers: Object.keys(vendors),
+    ...(pluginDirs ? { pluginDirs } : {}),
+    ...(skillsDir ? { skillsDir } : {}),
+    ...(nativeSkillsDir ? { nativeSkillsDir } : {}),
     ...(codexKeyringLogin ? { codexKeyringLogin } : {}),
   };
   return { agentApiUrl, token, input: started, notices };
@@ -324,6 +445,9 @@ export async function readSharedCredentials(config: SharedHostConfig) {
         // Set when an agent controller runs the agent host in a process of
         // its own: the hub it hears its events on instead of Switch.
         SWITCH_AGENT_HUB: z.string().min(1).optional(),
+        // Set beside the hub by a controller that opens the agent's secrets
+        // over it: the controller's own id, which its secret files are kept under.
+        SWITCH_CONTROLLER_ID: z.string().min(1).optional(),
       }),
     })
     .parse(JSON.parse(await readFile(config.execution.credentialsPath, 'utf8'))).env;
@@ -341,18 +465,20 @@ function inheritable(
   inheritEnv: string[]
 ): Record<string, string> {
   const env: Record<string, string> = {};
-  const inherited =
-    process.platform === 'win32'
-      ? new Set(inheritEnv.map((key) => key.toUpperCase()))
-      : new Set(inheritEnv);
-  for (const [key, value] of Object.entries(source))
+  const isWindows = process.platform === 'win32';
+  const inherited = isWindows
+    ? new Set(inheritEnv.map((key) => key.toUpperCase()))
+    : new Set(inheritEnv);
+  for (const [key, value] of Object.entries(source)) {
+    const matchKey = isWindows ? key.toUpperCase() : key;
     if (
       value !== undefined &&
-      inherited.has(process.platform === 'win32' ? key.toUpperCase() : key) &&
-      !key.startsWith('SWITCH_') &&
-      !key.startsWith('ELECTRON_')
+      inherited.has(matchKey) &&
+      !matchKey.startsWith('SWITCH_') &&
+      !matchKey.startsWith('ELECTRON_')
     )
       env[key] = value;
+  }
   return env;
 }
 

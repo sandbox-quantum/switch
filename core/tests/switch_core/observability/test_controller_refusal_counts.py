@@ -77,7 +77,7 @@ async def test_the_hosted_controller_services_wrong_token_is_counted(
 
     settings = SimpleNamespace(token=SimpleNamespace(get_secret_value=lambda: "t" * 32))
     for header in ({}, {"authorization": f"Bearer {CANARY}"}):
-        # With hosted agents v2 on, the refusal also passes the address
+        # With a box cluster, the refusal also passes the address
         # lockout, which reads the request's scope.
         request = SimpleNamespace(
             headers=header, scope={"type": "http", "method": "GET"}

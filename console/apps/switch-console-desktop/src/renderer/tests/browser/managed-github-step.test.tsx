@@ -12,6 +12,7 @@ const switchServers = vi.hoisted(() => ({
   startGitHubConnection: vi.fn(),
   getGitHubFlow: vi.fn(),
   cancelGitHubConnection: vi.fn(),
+  openGitHubInstallation: vi.fn(),
 }));
 
 vi.mock('@renderer/lib/ipc', () => ({
@@ -40,6 +41,7 @@ beforeEach(() => {
   switchServers.startGitHubConnection.mockReset();
   switchServers.getGitHubFlow.mockReset();
   switchServers.cancelGitHubConnection.mockReset();
+  switchServers.openGitHubInstallation.mockReset();
 });
 
 afterEach(async () => {
@@ -111,8 +113,11 @@ it("on a connector's page, a connected step offers Done and nothing else", async
   await render(() => {}, onDone);
 
   await vi.waitFor(() => expect(button(/^done$/i, dialog())).toBeDefined());
-  expect(dialog().textContent).toContain('Connected as example-user');
-  expect(dialog().textContent).toContain('a/b');
+  const steps = dialog().querySelector('[aria-label="Set up GitHub"]')!;
+  expect(steps.textContent).toContain('example-user');
+  expect(steps.textContent).toContain('1 repository');
+  expect(button(/change repositories/i, dialog())).toBeDefined();
+  expect(steps.textContent).toContain('Click Done, then add agents.');
   expect(button(/^back$/i, dialog())).toBeUndefined();
   expect(button(/^disconnect$/i, dialog())).toBeUndefined();
   expect(dialog().textContent).not.toContain('Disconnecting removes credentials');
@@ -150,6 +155,26 @@ it("says when an organization's single sign-on hides its installation", async ()
       /single sign-on hides its installation/
     )
   );
+});
+
+it('signed in with nothing installed, asks for the install and waits for GitHub', async () => {
+  switchServers.getGitHubConnection.mockResolvedValue({
+    status: 'connected',
+    login: 'example-user',
+    install_url: 'https://github.com/apps/example/installations/new',
+    installations: [],
+    sso_hidden_organizations: [],
+  });
+  await render(() => {});
+
+  await vi.waitFor(() => expect(button(/^install on github/i, dialog())).toBeDefined());
+  const steps = dialog().querySelector('[aria-label="Set up GitHub"]')!;
+  expect(steps.textContent).toContain('Available once repositories appear.');
+  expect(steps.querySelector('[aria-current="step"]')?.textContent).toContain('Install on GitHub');
+
+  await act(async () => button(/^install on github/i, dialog())!.click());
+  expect(switchServers.openGitHubInstallation).toHaveBeenCalledWith('server');
+  await vi.waitFor(() => expect(dialog().textContent).toContain('Waiting for GitHub'));
 });
 
 const HINT =
@@ -266,9 +291,9 @@ it('where the server takes a token, sets the App and a token out as a choice, th
 
   await vi.waitFor(() => expect(way('Switch GitHub App')).toBeDefined());
   expect(way('Switch GitHub App')!.getAttribute('aria-checked')).toBe('true');
-  expect(way('Switch GitHub App')!.textContent).toContain('Best for most people, and for teams');
+  expect(way('Switch GitHub App')!.textContent).toContain('Agents act as the Switch app');
   expect(way('Switch GitHub App')!.textContent).toContain('Recommended');
-  expect(way('Personal access token')!.textContent).toContain('only GitHub can revoke it');
+  expect(way('Personal access token')!.textContent).toContain('Only GitHub can revoke it');
   expect(way('Personal access token')!.textContent).not.toContain('Recommended');
   expect(button(/^connect github\s*$/i, dialog())).toBeDefined();
 
@@ -302,7 +327,7 @@ it('with no App on the server, shows the App as not set up and starts on the tok
   expect(app.textContent).toContain(reason);
   expect(app.textContent).not.toContain('Recommended');
   expect(way('Personal access token')!.getAttribute('aria-checked')).toBe('true');
-  expect(way('Personal access token')!.textContent).toContain('Works now');
+  expect(way('Personal access token')!.textContent).toContain('Nothing to install');
   expect(button(/^connect github\s*$/i, dialog())).toBeUndefined();
   await act(async () => button(/^continue$/i, dialog())!.click());
   expect(onUseToken).toHaveBeenCalledOnce();
@@ -365,6 +390,7 @@ it("the token step opens GitHub's form filled in for Switch, saying what it asks
     help_url: 'https://docs.github.example.test/tokens',
     create_url:
       'https://github.com/settings/personal-access-tokens/new?name=Switch%20agents&expires_in=30&contents=write&pull_requests=write',
+    tip: 'Org repositories? Set Resource owner to the org.',
     expires: 'vendor',
     access_note: 'Reaches what your token allows.',
   };
@@ -400,5 +426,6 @@ it("the token step opens GitHub's form filled in for Switch, saying what it asks
   ]);
   expect(button(/how tokens work/i, dialog())).toBeDefined();
   expect(dialog().textContent).toContain('2. Paste it here');
+  expect(dialog().textContent).toContain('Org repositories? Set Resource owner to the org.');
   expect(dialog().textContent).not.toContain('How to make a token in GitHub');
 });

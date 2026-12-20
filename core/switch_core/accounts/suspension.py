@@ -70,7 +70,7 @@ from switch_core.db.stores.agent_connection_store import AgentConnectionStore
 from switch_core.db.stores.agent_controller_store import AgentControllerStore
 from switch_core.db.stores.hosted_machine_store import (
     lift_box_suspension,
-    suspend_box,
+    suspend_boxes,
 )
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.tenant_lookup import all_tenant_ids, tenants_of_user
@@ -483,7 +483,7 @@ async def suspend_user(
                 _mark(user, by, reason, user.suspended_at)
             # Their hosted box stops now, not at its next wake, and nothing
             # starts it while the suspension lasts (re-run safely).
-            stopped_box = await suspend_box(session, user_id, datetime.now(UTC))
+            stopped_boxes = await suspend_boxes(session, user_id, datetime.now(UTC))
             if changed:
                 await record_server_audit_event(
                     session,
@@ -495,7 +495,12 @@ async def suspend_user(
                         "reason": reason,
                         "by_role": by.role,
                         **_by_command(by),
-                        **({"box_stopped": True} if stopped_box else {}),
+                        **({"box_stopped": True} if stopped_boxes else {}),
+                        **(
+                            {"boxes_stopped": len(stopped_boxes)}
+                            if stopped_boxes
+                            else {}
+                        ),
                     },
                 )
             # Its agents are suspended as the account now is, by whoever made

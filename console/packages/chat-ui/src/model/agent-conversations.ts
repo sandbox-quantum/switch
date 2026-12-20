@@ -1,4 +1,4 @@
-import type { ChatSummary } from '../contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { byActivity } from './room-order';
 
 /** A room an agent is in, as the server lists the agent's rooms. */
@@ -13,6 +13,19 @@ export function isConsoleDirectChatSummary(
   chat: Pick<ChatSummary, 'channelType' | 'bridgeType' | 'agents'>
 ): boolean {
   return chat.channelType === 'direct' && chat.bridgeType === null && chat.agents.length === 1;
+}
+
+/** A group chat: one made in Switch, on no messaging app, that is not a 1-1 chat with an agent. It opens as a room. */
+export function isConsoleGroupChatSummary(
+  chat: Pick<ChatSummary, 'channelType' | 'bridgeType' | 'agents'>
+): boolean {
+  return chat.bridgeType === null && !isConsoleDirectChatSummary(chat);
+}
+
+/** Whether the viewer may add agents and people to the chat: anyone in it may; a server
+ * older than that lets only its manager. */
+export function canAddToChat(chat: Pick<ChatSummary, 'canManage' | 'canAddMembers'>): boolean {
+  return chat.canAddMembers ?? chat.canManage;
 }
 
 /**

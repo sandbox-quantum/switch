@@ -1,8 +1,11 @@
+import type { ChatAgent } from '@switch-console/switch-client/contracts/chats';
 import type { ReactNode } from 'react';
-import type { ChatAgent } from '../contracts/chats';
 import { useChatHost } from '../host';
 import { cn } from '../model/cn';
-import { MENTION_BADGE } from '../model/mentions';
+
+/** A mention's badge; a ring rather than padding, so it never moves the text it sits behind. */
+export const MENTION_BADGE =
+  'rounded-sm bg-background-tertiary-1 ring-2 ring-background-tertiary-1';
 
 /**
  * A mention badge tinted with its agent's avatar colour, neutral until that is

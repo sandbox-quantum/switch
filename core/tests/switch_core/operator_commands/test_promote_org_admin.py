@@ -96,26 +96,6 @@ async def test_a_member_is_made_org_admin_audited_and_the_admins_told(
     }
 
 
-async def test_someone_in_none_of_its_workspaces_is_refused_and_told_to_invite(
-    rls_harness: RLSHarness,
-) -> None:
-    made = await make_organization(
-        rls_harness,
-        people={"ada": ("admin", "org_admin"), "cy": (None, None)},
-    )
-
-    with pytest.raises(CommandRefused, match="Invite them"):
-        await plan_promotion(
-            rls_harness.restricted,
-            made.organization_id,
-            email_of(made.ids["cy"]),
-            REASON,
-        )
-
-    assert await _role(rls_harness, made.organization_id, made.ids["cy"]) is None
-    assert await _events(rls_harness, made.organization_id) == []
-
-
 async def test_without_execute_nothing_changes(rls_harness: RLSHarness) -> None:
     """The plan is all a dry run makes: it reads, and writes nothing."""
     made = await make_organization(

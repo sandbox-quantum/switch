@@ -1,128 +1,115 @@
-import { expect } from 'vitest';
-import { SwitchHttpError } from '../clients/switch-client.ts';
-import type { FastScenario } from './scenario.ts';
-
-const FLAG = 'decision_routing';
+import { expect } from "vitest";
+import { SwitchHttpError } from "../clients/switch-client.ts";
+import type { FastScenario } from "./scenario.ts";
 
 /**
  * A workspace's decision routing settings and a room's auto-route switch,
  * through the gateway as the workspace's admin:
  *
- * 1. the settings read back with where they come from (the server default
- *    until the workspace chooses);
- * 2. Test runs without saving anything and says why it can't decide when
- *    nothing is configured;
- * 3. choosing "none" turns auto-route off for the workspace, so a room can't
- *    turn it on and says why;
- * 4. resetting goes back to the server default.
- *
- * On a server with the `decision_routing` flag off none of these routes is
- * mounted, so instead it checks that each one answers 404: a server without
- * auto-route offers nothing of it.
+ * 1. the settings read back as the server's decision service until the
+ *    workspace chooses, with whether auto-route can act and why not;
+ * 2. Test runs without saving anything, and fails when the server has no
+ *    decision service to ask;
+ * 3. a backend the workspace may not choose is refused;
+ * 4. where auto-route cannot act, a room can't turn it on and says why;
+ * 5. resetting goes back to the server default.
  *
  * It changes the workspace's setting while it runs, so it stays off shared
  * environments.
  */
 export const decisionSettings: FastScenario = {
   header: {
-    id: 'decision-settings',
+    id: "decision-settings",
     covers: [
-      'GET /gateway/decision-settings',
-      'PUT /gateway/decision-settings',
-      'DELETE /gateway/decision-settings',
-      'POST /gateway/decision-settings/test',
-      'PUT /gateway/rooms/{room_id}/auto-route',
+      "GET /gateway/decision-settings",
+      "PUT /gateway/decision-settings",
+      "DELETE /gateway/decision-settings",
+      "POST /gateway/decision-settings/test",
+      "PUT /gateway/rooms/{room_id}/auto-route",
     ],
-    lane: 'fast',
-    environments: ['ephemeral', 'local'],
-    owner: 'platform',
+    lane: "fast",
+    environments: ["ephemeral", "local"],
+    owner: "platform",
     requires: [],
   },
   async run({ fixtures, switchClient, log }) {
-    if (!(await switchClient.enabledFeatureFlags()).has(FLAG)) {
-      const agent = await fixtures.agent('dragent');
-      const room = await fixtures.internalRoom('drroom', [agent]);
-      const calls: [string, () => Promise<unknown>][] = [
-        ['GET /gateway/decision-settings', () => switchClient.decisionSettings()],
-        [
-          'PUT /gateway/decision-settings',
-          () => switchClient.saveDecisionSettings({ backend: 'none' }),
-        ],
-        ['DELETE /gateway/decision-settings', () => switchClient.resetDecisionSettings()],
-        [
-          'POST /gateway/decision-settings/test',
-          () => switchClient.testDecisionSettings({ backend: 'default' }),
-        ],
-        [
-          'PUT /gateway/rooms/{room_id}/auto-route',
-          () => switchClient.setRoomAutoRoute(room.id, { on: false }),
-        ],
-      ];
-      for (const [route, call] of calls) {
-        const error = await call().then(
-          () => null,
-          (thrown: unknown) => thrown
-        );
-        expect(error, route).toBeInstanceOf(SwitchHttpError);
-        expect((error as SwitchHttpError).status, route).toBe(404);
-      }
-      log(`'${FLAG}' is off here: every auto-route route answers 404`);
-      return;
-    }
-
     const before = await switchClient.decisionSettings();
-    if (before.source === 'workspace') {
+    if (before.backend !== "server_default") {
       throw new Error(
-        'The workspace already has its own decision setting; this scenario ' +
-          'would overwrite it. Run it against a server whose workspace uses ' +
-          'the server default.'
+        "The workspace already has its own decision endpoint; this scenario " +
+          "would overwrite it. Run it against a server whose workspace uses " +
+          "the server default.",
       );
     }
-    expect(before.workspace).toBeNull();
-    // What a workspace may choose comes from the decision service's /health
-    // (or the server's configuration, for a service that lists nothing).
-    const options = before.options as Record<string, unknown>;
-    for (const choice of ['haiku_anthropic', 'haiku_bedrock', 'self_hosted', 'gemini']) {
-      expect(typeof options[choice], choice).toBe('boolean');
+    expect(before.endpoint).toBeNull();
+    expect(before.has_key).toBe(false);
+    expect(typeof before.endpoint_allowed).toBe("boolean");
+    expect(typeof before.available).toBe("boolean");
+    if (before.available) {
+      expect(before.reason).toBeNull();
+    } else {
+      expect(typeof before.reason).toBe("string");
     }
-    expect(['service', 'configuration', 'unavailable', 'none']).toContain(options.source);
-    log(`decision settings start on the server default: ${JSON.stringify(before.server_default)}`);
-    log(`offered: ${JSON.stringify(options)}`);
+    log(
+      `decision settings start on the server default: ${JSON.stringify(before.server_default)}, ` +
+        `available: ${String(before.available)}`,
+    );
 
     try {
       // ── Test with nothing saved ───────────────────────────────────────────
-      const tested = await switchClient.testDecisionSettings({ backend: 'default' });
-      if (!(before.server_default as { configured: boolean }).configured) {
+      const tested = await switchClient.testDecisionSettings({
+        backend: "default",
+      });
+      expect(typeof tested.ok).toBe("boolean");
+      if (!before.available) {
         expect(tested.ok).toBe(false);
-        expect((tested.error as { code: string }).code).toBe('not_configured');
+        expect(typeof (tested.error as { code: string }).code).toBe("string");
       }
-      expect((await switchClient.decisionSettings()).source).toBe('server_default');
+      expect((await switchClient.decisionSettings()).backend).toBe(
+        "server_default",
+      );
 
-      // ── "none" turns auto-route off for the workspace ──────────────────────
-      const saved = await switchClient.saveDecisionSettings({ backend: 'none' });
-      expect(saved.source).toBe('workspace');
-      const effective = saved.effective as { backend: string; available: boolean };
-      expect(effective.backend).toBe('none');
-      expect(effective.available).toBe(false);
+      // ── A backend the workspace may not choose ────────────────────────────
+      const unoffered = await switchClient
+        .saveDecisionSettings({ backend: "none" })
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+      expect(unoffered).toBeInstanceOf(SwitchHttpError);
+      expect((unoffered as SwitchHttpError).status).toBe(422);
 
-      const agent = await fixtures.agent('dragent');
-      const room = await fixtures.internalRoom('drroom', [agent]);
+      // ── Saving the server default with a threshold of its own ─────────────
+      const saved = await switchClient.saveDecisionSettings({
+        backend: "server_default",
+        threshold: 0.5,
+      });
+      expect(saved.backend).toBe("server_default");
+      expect(saved.threshold).toBe(0.5);
+
+      // ── A room's switch ───────────────────────────────────────────────────
+      const agent = await fixtures.agent("dragent");
+      const room = await fixtures.internalRoom("drroom", [agent]);
       const off = await switchClient.setRoomAutoRoute(room.id, { on: false });
       expect(off.on).toBe(false);
-      expect(off.available).toBe(false);
-      const refused = await switchClient.setRoomAutoRoute(room.id, { on: true }).then(
-        () => null,
-        (error: unknown) => error
-      );
-      expect(refused).toBeInstanceOf(SwitchHttpError);
-      expect((refused as SwitchHttpError).status).toBe(409);
-      log("auto-route can't be turned on in a workspace that chose none");
+      expect(off.available).toBe(before.available);
+      if (!before.available) {
+        const refused = await switchClient
+          .setRoomAutoRoute(room.id, { on: true })
+          .then(
+            () => null,
+            (error: unknown) => error,
+          );
+        expect(refused).toBeInstanceOf(SwitchHttpError);
+        expect((refused as SwitchHttpError).status).toBe(409);
+        log("auto-route can't be turned on where there is no decision service");
+      }
     } finally {
       // ── back to the server default ────────────────────────────────────────
       await switchClient.resetDecisionSettings();
     }
     const after = await switchClient.decisionSettings();
-    expect(after.source).toBe('server_default');
-    expect(after.workspace).toBeNull();
+    expect(after.backend).toBe("server_default");
+    expect(after.endpoint).toBeNull();
   },
 };

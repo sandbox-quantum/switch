@@ -121,6 +121,22 @@ PLATFORMS: tuple[PlatformRegistration, ...] = (
 )
 
 
+_ADAPTERS: dict[str, type[PlatformAdapter]] = {
+    platform.key: platform.adapter for platform in PLATFORMS
+}
+
+
+def is_shared_account(bridge_type: str, external_user_id: str) -> bool:
+    """Whether an account on a platform is one several people post as (a
+    Telegram group's anonymous admins, a Slack app, a Mattermost webhook),
+    which its adapter therefore refuses to link: no single person."""
+    adapter = _ADAPTERS.get(bridge_type)
+    return (
+        adapter is not None
+        and adapter.unlinkable_account_reason(external_user_id) is not None
+    )
+
+
 def register_platforms(
     lifecycle: CollaborationBridgeLifecycleService, flags: Mapping[str, bool]
 ) -> None:

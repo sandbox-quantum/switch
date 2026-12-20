@@ -97,6 +97,7 @@ describe('createBridgeOnServer', () => {
         // capability behaves as if every bridge could create a channel.
         channelCreationSupported: true,
         canCreateChannels: true,
+        channelCreationBlocker: null,
         directorySearchSupported: true,
         directorySearchHint: 'Your name or handle',
         attention: null,
@@ -370,6 +371,7 @@ describe('fetchBridgeTypes', () => {
         docsSlug: null,
         iconSvg: null,
         receivesWebhooks: false,
+        publicAddress: null,
         fields: [],
         channelCreationSupported: true,
         directorySearchSupported: true,
@@ -386,6 +388,7 @@ describe('fetchBridgeTypes', () => {
           docs_slug: 'dummy-chat',
           icon_svg: '<svg/>',
           receives_webhooks: true,
+          public_address: false,
           config_schema: {},
         },
       ])
@@ -397,6 +400,7 @@ describe('fetchBridgeTypes', () => {
       docsSlug: 'dummy-chat',
       iconSvg: '<svg/>',
       receivesWebhooks: true,
+      publicAddress: false,
     });
   });
 

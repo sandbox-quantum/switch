@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.config import SwitchConfig
-from switch_core.db.models import User
+from switch_core.db.models import User, require_tenant_id
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.user_store import UserStore
@@ -64,7 +64,7 @@ async def get_ecosystem_graph(
     # each agent hanging off its type.
     agents = [
         agent
-        for agent in await agent_store.get_all(session)
+        for agent in await agent_store.get_in_tenant(session, require_tenant_id())
         if is_admin or agent.owner_id == user.id
     ]
 

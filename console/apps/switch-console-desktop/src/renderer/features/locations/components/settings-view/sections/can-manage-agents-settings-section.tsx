@@ -72,6 +72,8 @@ export function CanManageAgentsRow({
     <CanManageAgentsSetting
       agentName={agentName}
       machineWord="machine"
+      // Console's agents are the signed-in person's own.
+      ownedByViewer
       checked={access.canManageAgents}
       disabled={mutation.isPending}
       onChange={(checked) => mutation.mutate(checked)}

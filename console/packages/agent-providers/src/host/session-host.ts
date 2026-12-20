@@ -38,6 +38,15 @@ import { fitModelCatalog } from './model-catalog';
 import { ReasoningBuffer, type HostReasoningList } from './reasoning-buffer';
 import type { Redactions } from './redaction';
 import { ToolDetailBuffer } from './tool-detail-buffer';
+import { TURN_ERROR_KINDS, type TurnErrorKind, turnErrorKind } from './turn-error-kind';
+import {
+  cap,
+  explainTurnFailure,
+  unexplainedFailure,
+  failureDetails,
+  rawError,
+  type TurnFailure,
+} from './turn-failure';
 
 export const hostInboxRecordSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('accepted'), command: commandSchema }),
@@ -51,6 +60,9 @@ export const hostInboxRecordSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('finished'),
     commandId: z.string(),
+    // Why the turn failed, for Switch's telemetry; absent when it did not, and
+    // from a host that predates it.
+    errorKind: z.enum(TURN_ERROR_KINDS).optional(),
     // What the turn spent; absent from a host that predates it, or when the provider said nothing.
     usage: z
       .array(
@@ -210,10 +222,13 @@ export class HostedSession {
   /** Turns whose posts to the room were refused, with the last refusal. */
   private readonly failedPosts = new Map<string, string>();
   private readonly usage = new Map<string, TokenUsage[]>();
+  /** Why each failed turn failed, as `turnErrorKind` reads it. */
+  private readonly errorKinds = new Map<string, TurnErrorKind>();
   private readonly resumeOperations = new Set<string>();
   private readonly queue: Command[] = [];
   private readonly questions = new Map<string, PendingQuestion>();
   private readonly listeners = new Set<(event: ServerEvent) => void>();
+  private readonly refusedListeners = new Set<() => void>();
   /** Recent reasoning, in memory only: never published, journaled or replayed. */
   private readonly reasoningBuffer = new ReasoningBuffer();
   /** Recent tool input and output, in memory only, under the same rules as reasoning. */
@@ -284,6 +299,7 @@ export class HostedSession {
       if (record.type === 'finished') {
         this.finished.add(record.commandId);
         if (record.usage) this.usage.set(record.commandId, record.usage);
+        if (record.errorKind) this.errorKinds.set(record.commandId, record.errorKind);
       }
       if (record.type === 'native') this.nativeId = record.nativeSessionId;
       if (record.type === 'stopped') this.stopped = true;
@@ -876,15 +892,40 @@ export class HostedSession {
     };
   }
 
+  /** Resolves once every event published before it is on disk and in `snapshot()`. */
+  published(): Promise<void> {
+    return this.publishing.then(() => {});
+  }
+
   /** Hear every event as it is recorded, after it is on disk. Returns the unsubscribe. */
   onPublished(listener: (event: ServerEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * Hear each turn that failed because the provider refused its sign-in
+   * (`auth`): what the machine's check said may no longer hold. Returns the
+   * unsubscribe.
+   */
+  onSignInRefused(listener: () => void): () => void {
+    this.refusedListeners.add(listener);
+    return () => this.refusedListeners.delete(listener);
+  }
+
+  private noteErrorKind(turnId: string, kind: TurnErrorKind): void {
+    this.errorKinds.set(turnId, kind);
+    if (kind === 'auth') for (const listener of this.refusedListeners) listener();
+  }
+
   /** What `turnId` spent, as its provider reported when it ended. */
   usageOf(turnId: string): TokenUsage[] {
     return this.usage.get(turnId) ?? [];
+  }
+
+  /** Why `turnId` failed, or null for a turn that did not. */
+  errorKindOf(turnId: string): TurnErrorKind | null {
+    return this.errorKinds.get(turnId) ?? null;
   }
 
   /**
@@ -1527,6 +1568,8 @@ export class HostedSession {
         attachments,
       });
     } catch (error) {
+      // Before the error is published, so its report to Switch can say why.
+      this.noteErrorKind(command.commandId, turnErrorKind(String(error), null));
       await this.publish({
         type: 'turn.upsert',
         turnId: command.commandId,
@@ -1539,7 +1582,9 @@ export class HostedSession {
         code: 'TURN_FAILED',
         message: String(error),
       });
-      await this.replyIfUnposted(command.commandId, 'error', String(error), null);
+      // The host's own failure (staging attachments, starting the turn), not
+      // an answer from the provider: shown as it came, never explained as one.
+      await this.replyIfUnposted(command.commandId, 'error', String(error), null, null, 'host');
       this.activeTurn = null;
       void this.runNext().catch((error: unknown) => this.fail(error));
     }
@@ -1688,7 +1733,9 @@ export class HostedSession {
     turnId: string,
     outcome: TurnOutcome,
     detail: string | null,
-    usageLimit: UsageLimit | null
+    usageLimit: UsageLimit | null,
+    errorKind: TurnErrorKind | null,
+    source: 'provider' | 'host'
   ): Promise<void> {
     const posted = this.postedTurns.delete(turnId);
     const acted = this.actedTurns.delete(turnId);
@@ -1704,14 +1751,19 @@ export class HostedSession {
     const roomId = origin.roomId;
     // A turn whose every post was refused ended in silence as far as the room
     // could tell: it is told that, once, unless the turn failed and says so already.
+    const provider = this.config.session.provider;
+    const failure =
+      source === 'provider'
+        ? explainTurnFailure({ provider, message: detail, errorKind, usageLimit })
+        : unexplainedFailure(detail);
     const body =
       usageLimit !== null
-        ? usageLimitReply(usageLimit, detail)
+        ? usageLimitReply(failure, provider)
         : failedPost !== null && outcome !== 'error'
           ? postFailedReply(failedPost)
           : (acted || unasked) && outcome === 'completed'
             ? null
-            : unpostedReply(outcome, detail);
+            : unpostedReply(outcome, detail, failure, provider);
     if (body === null) return;
     await this.inbox.append({ type: 'room-reply', commandId: turnId });
     this.roomReplies.add(turnId);
@@ -1845,15 +1897,28 @@ export class HostedSession {
     // A turn is finished, with what it spent, before anyone can read that it
     // ended: its report to Switch is the one chance to count the spend.
     if (event.type === 'turn.completed') {
+      const errorKind =
+        event.outcome === 'error'
+          ? (event.errorKind ?? turnErrorKind(event.message ?? null, event.usageLimit ?? null))
+          : null;
       await this.inbox.append({
         type: 'finished',
         commandId: event.turnId,
+        ...(errorKind !== null ? { errorKind } : {}),
         ...(event.usage.length > 0 ? { usage: event.usage } : {}),
       });
       this.finished.add(event.turnId);
       if (event.usage.length > 0) this.usage.set(event.turnId, event.usage);
+      if (errorKind !== null) this.noteErrorKind(event.turnId, errorKind);
     }
     await this.publishAll(this.projector.ingest(event, Date.now()));
+    if (event.type === 'turn.completed' && event.unreadSteered)
+      await this.publish({
+        type: 'notice',
+        level: 'warning',
+        code: 'STEERED_UNREAD',
+        message: unreadSteeredNotice(event.unreadSteered),
+      });
     if (event.type === 'turn.completed') {
       // Box mode: interrupted without anyone asking, so the provider was killed
       // under it, as when the whole box gets SIGTERM on a clean stop. Owe the
@@ -1870,7 +1935,9 @@ export class HostedSession {
         event.turnId,
         event.outcome,
         event.message ?? null,
-        event.usageLimit ?? null
+        event.usageLimit ?? null,
+        event.errorKind ?? null,
+        'provider'
       );
       this.activeTurn = null;
       void this.runNext().catch((error: unknown) => this.fail(error));
@@ -2076,13 +2143,6 @@ export function recentTurns(
 }
 
 /**
- * What the host posts for a room turn that ended without the agent doing
- * anything in Switch. A failed turn says why, so a crash is not silent. A
- * finished one says only that: its final text was never screened for the
- * room, so none of it is posted. A turn someone stopped posts nothing: they
- * know why it ended.
- */
-/**
  * The waits between tries of the "I was restarted" line within one start (box
  * mode): about 2 minutes in all, so a room Switch can't reach for a minute or
  * so still gets its line this start.
@@ -2093,18 +2153,32 @@ export const RESTART_REPLY_RETRY_MS = [5_000, 10_000, 15_000, 30_000, 60_000];
 export const RESTARTED_REPLY =
   'I was restarted while working on this and lost my reply. Please send it again.';
 
-export function unpostedReply(outcome: TurnOutcome, detail: string | null): string | null {
+/**
+ * What the host posts for a room turn that ended without the agent doing
+ * anything in Switch. A failed turn says why, so a crash is not silent. A
+ * finished one says only that: its final text was never screened for the
+ * room, so none of it is posted. A turn someone stopped posts nothing: they
+ * know why it ended. A failure that matched a known pattern leads with what
+ * it means (`explainTurnFailure`), the provider's words and anything not
+ * understood under it.
+ */
+export function unpostedReply(
+  outcome: TurnOutcome,
+  detail: string | null,
+  failure: TurnFailure,
+  provider: string
+): string | null {
   if (outcome === 'interrupted') return null;
   if (outcome === 'completed') return 'I finished without replying.';
-  const hint = REQUEST_TOO_LARGE.test(detail ?? '')
-    ? 'Use !reset to start a fresh session, then send your message again. '
-    : '';
-  const reason = detail?.trim() ? `: ${hint}${cap(detail.trim(), 1000)}` : '.';
-  return `I finished without replying. The turn failed${reason}`;
+  if (failure.headline !== null)
+    return withDetails(
+      `I finished without replying. The turn failed: ${failure.headline}`,
+      failure,
+      provider
+    );
+  if (!detail?.trim()) return 'I finished without replying. The turn failed.';
+  return `I finished without replying. The turn failed:\n${rawError(detail.trim(), 1000)}`;
 }
-
-const REQUEST_TOO_LARGE =
-  /exceeds [\d.]+ ?MB limit|request_too_large|request too large|prompt is too long/i;
 
 /**
  * What the host posts for a turn the provider stopped at the account's usage
@@ -2112,30 +2186,25 @@ const REQUEST_TOO_LARGE =
  * a form the adapter reads, and the provider's own notice, which often names
  * the reset time in the account's local time.
  */
-export function usageLimitReply(limit: UsageLimit, detail: string | null): string {
-  const resets = limit.resetsAt === null ? '' : ` It resets at ${formatResetTime(limit.resetsAt)}.`;
-  const notice = detail?.trim() ? `\n\nThe provider said: ${cap(detail.trim(), 1000)}` : '';
-  return `I stopped before finishing: my provider's usage limit was reached.${resets} Address me again after it resets to continue.${notice}`;
+export function usageLimitReply(failure: TurnFailure, provider: string): string {
+  return withDetails(`I stopped before finishing: ${failure.headline}`, failure, provider);
 }
 
-function formatResetTime(epochMs: number): string {
-  const iso = new Date(epochMs).toISOString();
-  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+function withDetails(headline: string, failure: TurnFailure, provider: string): string {
+  const details = failureDetails(failure, provider, 1000);
+  return details ? `${headline}\n\n${details}` : headline;
 }
 
 /** What the host posts for a turn whose every post to the room was refused. */
-export function postFailedReply(reason: string): string {
-  return `I couldn't post my reply here: ${cap(reason.trim(), 1000)}`;
+/** The notice for messages steered into a turn that stopped or failed before reading them. */
+export function unreadSteeredNotice(count: number): string {
+  const what = count === 1 ? '1 message sent' : `${String(count)} messages sent`;
+  const verb = count === 1 ? "wasn't" : "weren't";
+  return `${what} while I was working ${verb} read before the turn stopped; send ${count === 1 ? 'it' : 'them'} again if ${count === 1 ? 'it still matters' : 'they still matter'}.`;
 }
 
-function cap(text: string, limit: number): string {
-  const characters = Array.from(text);
-  return characters.length <= limit
-    ? text
-    : `${characters
-        .slice(0, limit - 1)
-        .join('')
-        .trimEnd()}…`;
+export function postFailedReply(reason: string): string {
+  return `I couldn't post my reply here: ${cap(reason.trim(), 1000)}`;
 }
 
 type QuestionsContent = Extract<Request['content'], { kind: 'questions' }>;

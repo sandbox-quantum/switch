@@ -1,17 +1,15 @@
 import { resolve } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
+import { defineConfig } from 'electron-vite';
 
 export default defineConfig({
   main: {
     root: 'src/main',
     envDir: resolve('.'),
-    // Externalize node deps (the electron-vite default) EXCEPT glob: the packaged
-    // app otherwise resolves an externalized `glob` against a stale transitive
-    // copy in the asar (v7, missing fs.realpath) instead of the declared v13.
-    // Bundling glob inlines the correct version, matching `dev`.
-    plugins: [externalizeDepsPlugin({ exclude: ['glob', '@switch-console/chat-ui'] })],
+    build: {
+      externalizeDeps: { exclude: ['@switch-console/chat-ui', '@switch-console/switch-client'] },
+    },
     resolve: {
       alias: {
         '@': resolve('src'),
@@ -30,7 +28,7 @@ export default defineConfig({
       },
     },
     build: {
-      rollupOptions: {
+      rolldownOptions: {
         input: {
           // The app's own preload, attached to the main window.
           index: resolve('src/preload/index.ts'),

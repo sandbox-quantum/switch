@@ -187,6 +187,11 @@ def test_only_the_default_team_is_editable_on_a_shared_bridge() -> None:
     assert TeamsAdapter.editable_config_keys({"event_delivery": "own_listener"}) is None
 
 
+def test_the_no_default_team_reason_names_where_to_fix_it() -> None:
+    # The dashboard puts a button of this name beside the reason.
+    assert "Manage Microsoft Teams…" in adapter_module._NO_DEFAULT_TEAM
+
+
 def test_a_connection_with_no_default_team_cannot_create_a_channel_yet() -> None:
     assert (
         TeamsAdapter.channel_creation_blocker(
@@ -594,6 +599,17 @@ async def test_a_deeplink_for_a_channel_with_no_known_team_is_none() -> None:
     adapter = _shared_adapter()
 
     assert await adapter.channel_deeplink(CHANNEL) is None
+
+
+async def test_a_group_chat_opens_with_no_default_team() -> None:
+    """A chat's link names no team, so a connection Switch has not put in one
+    yet still links its chat rooms."""
+    adapter = _shared_adapter()
+
+    link = await adapter.channel_deeplink("19:grp@thread.v2")
+
+    assert link is not None
+    assert link.startswith("https://teams.microsoft.com/l/chat/")
 
 
 async def test_adding_people_to_a_channel_with_no_known_team_fails_them_all() -> None:

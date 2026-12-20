@@ -14,14 +14,12 @@ from switch_core.db.stores.organization_trust_settings_store import (
     OrganizationTrustSettingsStore,
 )
 
-# Where Switch checks messages: every policy connected from the dashboard is
-# checked here. A policy copied from the server's own setting keeps the
-# endpoint that setting named.
+# Where Switch checks messages by default: every policy connected from the
+# dashboard is checked at `SwitchConfig.trust_api_url`, which defaults here.
 DEFAULT_TRUST_ENDPOINT = "https://api.switchagents.ai"
 
-# Where a policy checked through the default endpoint is shown. A policy on
-# any other endpoint is on a Switch Trust this cannot link into.
-_POLICY_URL = "https://app.switchagents.ai/settings/guardrail-policies/{}"
+# Where a policy checked through the default endpoint is shown.
+_DEFAULT_TRUST_APP_URL = "https://app.switchagents.ai"
 
 
 async def trust_settings_for_workspace(
@@ -44,9 +42,18 @@ def checks_messages(settings: OrganizationTrustSettings | None) -> bool:
     return settings is not None
 
 
-def policy_url(endpoint: str, policy_id: str) -> str | None:
+def policy_url(
+    endpoint: str,
+    policy_id: str,
+    *,
+    trust_api_url: str = DEFAULT_TRUST_ENDPOINT,
+    trust_app_url: str = _DEFAULT_TRUST_APP_URL,
+) -> str | None:
     """Where `policy_id` is shown on Switch Trust, None when `endpoint` is not
     the one Switch knows the app of."""
-    if endpoint.rstrip("/") != DEFAULT_TRUST_ENDPOINT:
+    if endpoint.rstrip("/") != trust_api_url.rstrip("/"):
         return None
-    return _POLICY_URL.format(quote(policy_id, safe=""))
+    return (
+        f"{trust_app_url.rstrip('/')}/settings/guardrail-policies/"
+        f"{quote(policy_id, safe='')}"
+    )

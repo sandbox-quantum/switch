@@ -15,11 +15,9 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.protocol.message_events import message_event
 from switch_core.delivery.recipient import AgentRecipient
 from switch_core.gateway.agents import update_mid_turn_delivery
 from switch_core.gateway.schemas import UpdateAgentMidTurnDeliveryRequest
-from switch_core.transport.types import InboundMessage
 from tests.switch_core.bridges.agent.protocol.registration_harness import (
     make_owner,
     make_service,
@@ -32,29 +30,6 @@ def test_the_setting_is_read_from_the_agent() -> None:
     assert AgentRecipient._mid_turn_delivery(recipient) == "steer"  # type: ignore[arg-type]
     recipient.agent.mid_turn_delivery = "queue"
     assert AgentRecipient._mid_turn_delivery(recipient) == "queue"  # type: ignore[arg-type]
-
-
-def test_the_setting_rides_on_the_message() -> None:
-    event = message_event(
-        room_id="room-1",
-        bridge_id=None,
-        channel_type="direct",
-        event=InboundMessage(
-            room_id="room-1",
-            event_id="$1",
-            sender="@mo:test",
-            timestamp=1,
-            body="no, use the other file",
-            sender_name="mo",
-        ),
-        addressed=True,
-        sender_name="mo",
-        body="no, use the other file",
-        thread_id=None,
-        mid_turn_delivery="queue",
-    )
-    assert event.payload.mid_turn_delivery == "queue"  # type: ignore[union-attr]
-    assert event.channel_type == "direct"
 
 
 async def test_a_new_agent_steers_and_re_registering_keeps_the_owners_choice(
@@ -80,7 +55,7 @@ async def test_a_new_agent_steers_and_re_registering_keeps_the_owners_choice(
         assert agent is not None and agent.mid_turn_delivery == "queue"
 
 
-async def test_only_the_owner_or_an_admin_may_change_the_setting() -> None:
+async def test_only_the_owner_may_change_the_setting() -> None:
     agent = SimpleNamespace(owner_id="owner")
     store = SimpleNamespace(get=AsyncMock(return_value=agent), update=AsyncMock())
     with pytest.raises(HTTPException) as refused:
@@ -89,11 +64,11 @@ async def test_only_the_owner_or_an_admin_may_change_the_setting() -> None:
             UpdateAgentMidTurnDeliveryRequest(mid_turn_delivery="queue"),
             None,  # type: ignore[arg-type]
             store,  # type: ignore[arg-type]
-            SimpleNamespace(id="other"),  # type: ignore[arg-type]
-            False,
+            SimpleNamespace(id="other", role="user"),  # type: ignore[arg-type]
+            True,
         )
     assert refused.value.status_code == 403
-    assert "owner or an admin" in str(refused.value.detail)
+    assert "Only the agent's owner can" in str(refused.value.detail)
     store.update.assert_not_awaited()
 
 
@@ -111,7 +86,7 @@ async def test_the_owner_sets_the_column(monkeypatch: pytest.MonkeyPatch) -> Non
         UpdateAgentMidTurnDeliveryRequest(mid_turn_delivery="queue"),
         session,  # type: ignore[arg-type]
         store,  # type: ignore[arg-type]
-        SimpleNamespace(id="owner", name="Owner"),  # type: ignore[arg-type]
+        SimpleNamespace(id="owner", name="Owner", role="user"),  # type: ignore[arg-type]
         False,
     )
     assert result is summary
@@ -122,7 +97,7 @@ async def test_the_owner_sets_the_column(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_steered_item_triggers_activity_card_redraw() -> None:
     from switch_core.session_activity.bridge_turns import status_state
 
-    turn = SimpleNamespace(status="running")
+    turn = SimpleNamespace(status="running", background=None)
     item = SimpleNamespace(
         kind="user-message",
         delivery="steered",
@@ -135,7 +110,10 @@ def test_steered_item_triggers_activity_card_redraw() -> None:
         elapsed_seconds=None,
         interrupt_turn_id=None,
         clock_redraws=False,
+        clock_seconds=60.0,
+        clock_until=None,
         closed_by_platform=False,
+        awaiting=None,
     )
     before = status_state(view, **kwargs)  # type: ignore[arg-type]
     view.items = [item]

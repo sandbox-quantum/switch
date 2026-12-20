@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { AgentSummary, CurrentTenant, RoomSummary, Session } from "./api";
+import type { CurrentTenant, Session } from "@switch-console/switch-client/contracts/workspace";
+import type { AgentSummary } from "@switch-console/switch-client/contracts/agents";
+import type { RoomSummary } from "@switch-console/switch-client/contracts/rooms";
 import { capabilitiesOf } from "./capabilities";
 import { ALL_OFF } from "./featureFlags";
 import { agentsInScope, listScopeOf, roomsInScope } from "./listScope";
@@ -32,6 +34,7 @@ function capabilities(administers: boolean, isOperator = false) {
     administers,
     can_delete: false,
     can_manage_data_protection: false,
+    members_from_directory: false,
   };
   return capabilitiesOf(session, current, ALL_OFF);
 }

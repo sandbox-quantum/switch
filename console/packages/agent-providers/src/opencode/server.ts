@@ -1,11 +1,10 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { ProviderUnavailableError } from '../adapter';
 import { spawnProvider, stopProvider } from '../provider-process';
 import type { OpencodeConfigFile } from './config';
-import { prepareOpencodeHome } from './home';
+import { prepareOpencodeHome, removeOpencodeHome } from './home';
 import { opencodeV1DatabaseEnv } from './v1-database';
 
 const READY_PREFIX = 'opencode server listening';
@@ -27,6 +26,7 @@ export interface OpencodeServerHandle {
 export interface OpencodeSkill {
   name: string;
   content: string;
+  files?: Record<string, string>;
 }
 
 export interface StartServerInput {
@@ -61,7 +61,7 @@ export async function startOpencodeServer(input: StartServerInput): Promise<Open
   const password = randomBytes(24).toString('base64url');
   const port = await findFreePort();
   const databaseEnv = opencodeV1DatabaseEnv(input.env);
-  const configHome = await prepareOpencodeHome(input.config, input.skills, input.env);
+  const configHome = await prepareOpencodeHome(input.config, input.skills, input.env, input.cwd);
 
   const child = spawnProvider(
     input.binaryPath,
@@ -142,8 +142,11 @@ export async function startOpencodeServer(input: StartServerInput): Promise<Open
 export async function stopOpencodeServer(
   server: Pick<OpencodeServerHandle, 'process' | 'configHome'>
 ): Promise<void> {
-  await stopOpencodeProcess(server.process);
-  await rm(server.configHome, { recursive: true, force: true });
+  try {
+    await stopOpencodeProcess(server.process);
+  } finally {
+    await removeOpencodeHome(server.configHome);
+  }
 }
 
 /** Stops an OpenCode process, forcing it after two seconds, and releases its pipes. */

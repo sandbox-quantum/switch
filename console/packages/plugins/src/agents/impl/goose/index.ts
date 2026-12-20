@@ -1,9 +1,17 @@
 import { definePlugin, registerPluginBehavior } from '@switch-console/core/agents/plugins';
 import { icon } from './icon';
 
+/**
+ * The Goose release Install puts on a device, fetched with that release's own
+ * script and named to it in `GOOSE_VERSION`. Update runs the script of the
+ * moving `stable` release, which installs the latest.
+ */
+export const GOOSE_VERSION = '1.62.0';
+
 // CONFIGURE=false keeps the script from starting `goose configure`, which asks
 // questions on the terminal; the person runs it as the sign-in command instead.
-const GOOSE_INSTALL_COMMAND =
+export const GOOSE_INSTALL_COMMAND = `curl -fsSL https://github.com/aaif-goose/goose/releases/download/v${GOOSE_VERSION}/download_cli.sh | GOOSE_VERSION=v${GOOSE_VERSION} CONFIGURE=false bash`;
+export const GOOSE_UPDATE_COMMAND =
   'curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash';
 
 /**
@@ -14,10 +22,15 @@ const GOOSE_INSTALL_COMMAND =
  * `[Environment]::SetEnvironmentVariable` rather than `$env:CONFIGURE`, so the command has no
  * `$` or `%` and runs from cmd.exe as well as PowerShell.
  */
-export const GOOSE_INSTALL_WINDOWS =
+const gooseWindows = (version: string) =>
   'powershell -ExecutionPolicy ByPass -c "' +
   "[Environment]::SetEnvironmentVariable('CONFIGURE', 'false', 'Process'); " +
+  (version
+    ? `[Environment]::SetEnvironmentVariable('GOOSE_VERSION', '${version}', 'Process'); `
+    : '') +
   'irm https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | iex"';
+export const GOOSE_INSTALL_WINDOWS = gooseWindows(`v${GOOSE_VERSION}`);
+export const GOOSE_UPDATE_WINDOWS = gooseWindows('');
 
 export const plugin = definePlugin(
   {
@@ -42,25 +55,32 @@ export const plugin = definePlugin(
           {
             method: 'curl',
             command: GOOSE_INSTALL_COMMAND,
+            updateCommand: GOOSE_UPDATE_COMMAND,
+            installedAt: ['.local/bin/goose'],
           },
         ],
         linux: [
           {
             method: 'curl',
             command: GOOSE_INSTALL_COMMAND,
+            updateCommand: GOOSE_UPDATE_COMMAND,
+            installedAt: ['.local/bin/goose'],
           },
         ],
         windows: [
           {
             method: 'powershell',
             command: GOOSE_INSTALL_WINDOWS,
+            updateCommand: GOOSE_UPDATE_WINDOWS,
+            installedAt: ['.local\\bin\\goose.exe'],
           },
         ],
       },
       updates: {
         kind: 'supported',
         releaseSource: {
-          kind: 'none',
+          kind: 'github',
+          repo: 'aaif-goose/goose',
         },
         update: {
           kind: 'package-manager',

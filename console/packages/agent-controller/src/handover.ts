@@ -170,3 +170,44 @@ export function defaultSharedHostBundle(): string {
 export function workspaceSharedHostBundle(): string {
   return fileURLToPath(import.meta.resolve('@switch-console/agent-providers/shared-host-daemon'));
 }
+
+/**
+ * What `--credential-stdin` read: the credential alone, or with
+ * `--sealing-key-stdin` the credential and the sealing keypair as JSON
+ * (`{"credential", "sealingKey": {"publicKey", "privateKey"}}`), each as the
+ * secret store keeps it. The parent keeps the keypair across starts, so a
+ * login sealed to it can be opened after a restart; nothing of it touches
+ * this controller's disk.
+ */
+export function handover(
+  text: string,
+  withSealingKey: boolean
+): { credential: string; sealingKey: string | null } {
+  if (!withSealingKey) return { credential: text, sealingKey: null };
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new ConfigurationError('--sealing-key-stdin expects JSON on stdin.');
+  }
+  const { credential, sealingKey } = (value ?? {}) as {
+    credential?: unknown;
+    sealingKey?: { publicKey?: unknown; privateKey?: unknown };
+  };
+  if (
+    typeof credential !== 'string' ||
+    !credential ||
+    typeof sealingKey?.publicKey !== 'string' ||
+    typeof sealingKey.privateKey !== 'string'
+  )
+    throw new ConfigurationError(
+      '--sealing-key-stdin expects a credential and a sealing keypair on stdin.'
+    );
+  return {
+    credential,
+    sealingKey: JSON.stringify({
+      publicKey: sealingKey.publicKey,
+      privateKey: sealingKey.privateKey,
+    }),
+  };
+}

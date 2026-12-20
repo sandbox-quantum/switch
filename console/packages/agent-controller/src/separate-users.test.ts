@@ -74,6 +74,15 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(separateUserNames(4_294_967_294).agentUser(99).length).toBeLessThanOrEqual(31);
   });
 
+  it('hides every workspace’s controller from agents, not only their own controller’s folder', () => {
+    const inWorkspace = {
+      ...config,
+      dataDir: `${config.dataDir}/workspace-controllers/switch.example.com/workspace-ws-a`,
+    };
+    const unit = lines(agentUnitTemplate(inWorkspace, TOOLS, 'standard'));
+    expect(unit).toContain('InaccessiblePaths=-/home/builder/.local/state/switch/agent-controller');
+  });
+
   it('writes an agent unit that runs as the agent’s user and sees only its own directory', () => {
     const unit = lines(agentUnitTemplate(config, TOOLS, 'standard'));
     expect(unit).toContain('User=sa1001-%i');
@@ -83,6 +92,9 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     );
     expect(unit).toContain(
       'LoadCredential=relay:/home/builder/.local/state/switch/agent-controller/units/%i/relay.json'
+    );
+    expect(unit).toContain(
+      'LoadCredential=environment.json:/home/builder/.local/state/switch/agent-controller/units/%i/environment.json'
     );
     expect(unit).toContain('TemporaryFileSystem=/var/lib/switch-agents/1001:ro');
     // Every agent sees its own directory at the same path, whichever user it runs as.
@@ -99,6 +111,9 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(unit).toContain(
       `ExecStartPre=+/bin/sh -c 'dir=/var/lib/switch-agents/1001/agent; [ -d "$$dir" ] || dir=/var/lib/switch-agents/1001/%i; exec /usr/bin/find "$$dir" -xdev -mindepth 1 -group switch-agents-1001 ! -user sa1001-%i ! -user 1001 -exec /usr/bin/chown --no-dereference sa1001-%i {} +'`
     );
+    // A unit with a root ExecStartPre=+ must never load an EnvironmentFile
+    // the controller's unprivileged user can write.
+    expect(unit.some((line) => line.startsWith('EnvironmentFile='))).toBe(false);
   });
 
   it('limits what one agent may take of the machine, and which system calls it may make', () => {
@@ -151,6 +166,27 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(exec).toContain('"--env-file" "/etc/switch/agents.env"');
   });
 
+  it('escapes systemd specifiers and variables in the controller unit and refuses a newline', () => {
+    const unit = lines(
+      controllerSystemUnit(config, {
+        cli: '/opt/100%i/$X/cli.mjs',
+        envFile: null,
+        path: '/opt/50%u/bin:/usr/bin',
+      })
+    );
+    expect(unit.find((line) => line.startsWith('ExecStart='))).toContain(
+      '"/opt/100%%i/$$X/cli.mjs"'
+    );
+    expect(unit).toContain('Environment="PATH=/opt/50%%u/bin:/usr/bin"');
+    expect(() =>
+      controllerSystemUnit(config, {
+        cli: '/usr/lib/cli.mjs',
+        envFile: '/etc/agents.env\nExecStartPre=/bin/sh',
+        path: '/usr/bin',
+      })
+    ).toThrow(/control characters/);
+  });
+
   it('keeps the controller from the cloud instance metadata and new privileges, as its agents are', () => {
     const unit = lines(
       controllerSystemUnit(config, {
@@ -193,7 +229,12 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
         '/srv/builder',
       ])
     ).toBe('/usr/local/bin:/usr/bin');
+    expect(agentPath('/root/:/home/.:/srv/builder/:/usr/bin', ['/srv/builder'])).toBe('/usr/bin');
     expect(homeRootOf('/srv/builder/bin/claude', ['/srv/builder'])).toBe('/srv/builder');
+    expect(homeRootOf('/srv/builder/', ['/srv/builder'])).toBe('/srv/builder');
+    expect(homeRootOf('/home/', [])).toBe('/home');
+    expect(homeRootOf('/root/.', [])).toBe('/root');
+    expect(homeRootOf('/run/user/', [])).toBe('/run/user');
     expect(homeRootOf('/home/builder/.local/bin/claude', [])).toBe('/home');
     expect(homeRootOf('/usr/local/bin/claude', [])).toBeNull();
     expect(homeRootOf('/homestead/bin', [])).toBeNull();

@@ -158,6 +158,21 @@ async def test_reaction_force_reconciles_after_restart():
     assert client.reactions == [("remove", "1.0", "eyes")]
 
 
+def test_only_a_routine_finished_status_comes_down_on_slack():
+    """A completed turn's "Worked for…" message is deleted; a stopped or failed
+    one stays, because it says what did not happen."""
+    assert SlackAdapter.removes_finished_status is True
+    assert SlackAdapter.keeps_stopped_status is True
+
+
+async def test_a_turn_that_ended_well_leaves_a_checkmark_on_the_asking_message():
+    slack, client = adapter()
+    await slack.mark_activity(
+        "C1", "C1:1.0", agent_name="worker", mark="done", on=True, force=True
+    )
+    assert client.reactions == [("add", "1.0", "white_check_mark")]
+
+
 def test_native_progress_setting_is_absent_from_registration():
     assert (
         "agent_sessions" not in SlackConnectionConfig.model_json_schema()["properties"]

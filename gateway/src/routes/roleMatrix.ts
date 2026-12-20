@@ -13,9 +13,8 @@
  * test fails until the two agree.
  *
  * Plain data with no imports, because the harness reads it too. Every page
- * assumes the server has `agent_management`, `service_connections`,
- * `organization_connector_apps`, `gateway_chats` and `gateway_onboarding` on,
- * as the harness's stack does, and more than one organization: the server's
+ * assumes the server has `agent_management` and `hosted_agents` on, as the
+ * harness's stack does, and more than one organization: the server's
  * default one and the harness's own. A page that needs a flag beyond those
  * names it (`MatrixPage.flag`, `MENU_FLAGS`), and is held to the dashboard
  * with the flag on and off. */
@@ -53,6 +52,9 @@ export interface MatrixPage {
   /** A flag the page needs beyond the ones every page assumes. Where it is
    * off, whoever `open` admits is told the page is not turned on. */
   flag?: string;
+  /** A page it moves on to by itself once its data loads, when there is one
+   * to show: Chats opens the first agent. */
+  opens?: string;
 }
 
 /** A settings area's own URL, which opens a page of the area. */
@@ -73,20 +75,25 @@ function page(path: string, open: readonly Persona[], flag?: string): MatrixPage
   return flag === undefined ? { path, open } : { path, open, flag };
 }
 
+function pageOpening(path: string, open: readonly Persona[], opens: string): MatrixPage {
+  return { path, open, opens };
+}
+
 export const PAGES: readonly MatrixPage[] = [
   page("/overview", EVERYONE),
   page("/ecosystem", EVERYONE),
   page("/get-started", EVERYONE),
-  page("/chats", EVERYONE),
+  pageOpening("/chats", EVERYONE, "/chats/agents/:agentId"),
   page("/chats/agents/:agentId", EVERYONE),
   page("/chats/rooms/:roomId", EVERYONE),
   page("/chats/:roomId", EVERYONE),
-  page("/rooms/:roomId/manage", EVERYONE),
+  page("/rooms", EVERYONE),
   page("/rooms/:roomId/documents/:documentId", EVERYONE),
   page("/resources", EVERYONE),
   page("/resources/references/:id", EVERYONE),
   page("/resources/documents/:id", EVERYONE),
   page("/resources/packages/:id", EVERYONE),
+  page("/resources/skills/:id", EVERYONE, "skills"),
   page("/templates", EVERYONE),
   page("/templates/:id", EVERYONE),
   page("/agents", EVERYONE),
@@ -98,14 +105,14 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/general/private-channel-rooms", ADMINS),
   page("/settings/users", EVERYONE),
   page("/settings/room-groups", EVERYONE),
-  page("/settings/room-graph", EVERYONE),
   page("/settings/messaging-apps", EVERYONE),
   page("/settings/connectors", EVERYONE),
-  page("/settings/api-keys", EVERYONE),
   page("/settings/guardrails", EVERYONE),
-  page("/settings/message-routing", ADMINS, "decision_routing"),
+  page("/settings/message-routing", ADMINS),
+  page("/settings/plugins", EVERYONE, "plugins"),
   page("/settings/ai-providers", EVERYONE),
   page("/settings/devices", EVERYONE),
+  page("/settings/devices/:deviceId", EVERYONE),
   page("/settings/account", EVERYONE),
 
   page("/settings/org/general", ORGANIZATION_ADMIN_OR_OPERATOR),
@@ -118,6 +125,7 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/org/guardrails", ORGANIZATION_ADMIN),
   page("/settings/org/devices", ORGANIZATION_ADMIN),
   page("/settings/org/audit-log", ORGANIZATION_ADMIN),
+  page("/settings/org/billing", ORGANIZATION_ADMIN),
 ];
 
 export const AREAS: readonly MatrixArea[] = [
@@ -132,16 +140,18 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
   { from: "/resources/templates/:id", to: "/templates/:id" },
   { from: "/machines", to: "/settings/devices" },
   { from: "/collaborations", to: "/settings/messaging-apps" },
-  { from: "/registration-keys", to: "/settings/api-keys" },
+  { from: "/registration-keys", to: "/settings" },
+  { from: "/settings/api-keys", to: "/settings" },
+  { from: "/settings/room-graph", to: "/settings" },
   { from: "/workspace", to: "/settings/users" },
   { from: "/workspace/private-channel-rooms", to: "/settings/general/private-channel-rooms" },
   { from: "/organization", to: "/settings/org" },
-  { from: "/rooms", to: "/chats?tab=rooms" },
-  { from: "/rooms/new", to: "/chats?tab=rooms&new=room" },
+  { from: "/rooms/new", to: "/rooms?new=room" },
   { from: "/rooms/:roomId", to: "/chats/rooms/:roomId" },
+  { from: "/rooms/:roomId/manage", to: "/chats/rooms/:roomId?tab=configuration" },
   { from: "/agents/:agentId", to: "/chats/agents/:agentId" },
   { from: "/rooms/groups", to: "/settings/room-groups" },
-  { from: "/rooms/graph", to: "/settings/room-graph" },
+  { from: "/rooms/graph", to: "/settings" },
   { from: "/usage", to: "/settings" },
   { from: "/users", to: "/settings/org/users" },
   { from: "/operator/workspaces", to: "/settings/org/workspaces" },
@@ -151,13 +161,13 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
   { from: "/platform/connectors", to: "/settings/org/connector-apps" },
 ];
 
-// The ecosystem graph has no rail item of its own: Home links to it. Nor do
-// rooms where there are Chats: they are opened from there. Nor does Get
+// The ecosystem graph has no rail item of its own: Home links to it. Nor does Get
 // started: a first visit opens it, and Home leads back while setup is unfinished.
 const RAIL_EVERYONE = [
   "Home",
   "Chats",
   "Agents",
+  "Rooms",
   "Templates",
   "Connectors",
   "Resources",
@@ -174,29 +184,36 @@ export const RAIL: Record<Persona, readonly string[]> = {
 
 export type MatrixSettingsArea = "workspace" | "organization";
 
-const WORKSPACE_MENU_EVERYONE = [
+const WORKSPACE_MENU_MEMBER = [
   "General",
+  "Messaging apps",
+  "AI providers",
+  "Connectors",
+  "Devices",
   "Users",
   "Room groups",
-  "Rooms graph",
-  "Messaging apps",
-  "Connectors",
-  "API keys",
   "Guardrails",
+  "Plug-ins",
+  "Your account",
 ];
-const WORKSPACE_MENU_MEMBER = [...WORKSPACE_MENU_EVERYONE, "AI providers", "Devices", "Your account"];
 const WORKSPACE_MENU_ADMIN = [
-  ...WORKSPACE_MENU_EVERYONE,
-  "Message routing",
+  "General",
+  "Messaging apps",
   "AI providers",
+  "Connectors",
   "Devices",
+  "Users",
+  "Room groups",
+  "Guardrails",
+  "Message routing",
+  "Plug-ins",
   "Your account",
 ];
 
 /** The menu rows that need a flag beyond the ones every page assumes, by
  * label, and the flag: where it is off, the menu leaves the row out. */
 export const MENU_FLAGS: Record<MatrixSettingsArea, Readonly<Record<string, string>>> = {
-  workspace: { "Message routing": "decision_routing" },
+  workspace: { "Plug-ins": "plugins" },
   organization: {},
 };
 
@@ -220,6 +237,7 @@ export const SETTINGS_MENUS: Record<MatrixSettingsArea, Record<Persona, readonly
         "Guardrails",
         "Devices",
         "Audit log",
+        "Plans & billing",
       ],
       workspaceAdmin: null,
       member: null,

@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, readdir, readFile, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, open, readdir, readFile, rm, rmdir } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { grokBuildEnabled } from '@switch-console/shared';
 import { AGY_LOGIN, isLegacyAntigravityRuntime } from '../antigravity/runtime';
 import { refreshCodexAuthentication } from '../codex/home';
+import { providerRuntime } from '../providers/registry';
+import { claudeBedrockEnvironment, grokBuildKeyVariable } from '../providers/support';
 import {
   parseVertexLogin,
   signsInThroughVertex,
@@ -34,12 +37,22 @@ export function applyHostedProvider(
     'CLAUDE_CODE_OAUTH_TOKEN',
     'OPENAI_API_KEY',
     'CURSOR_API_KEY',
+    'META_API_KEY',
+    // Grok Build's, where the `cursor` provider is Grok Build.
+    ...(grokBuildEnabled() ? ['XAI_API_KEY'] : []),
   ])
     delete env[key];
   if (credential.status === 'revoked')
     throw new Error(
       'The provider was disconnected. Reconnect it in Console before resuming this session.'
     );
+  // Claude Code's Bedrock mode, inherited from the host or a Bedrock login
+  // before this one, would win over any other login (a `bedrock` login sets it
+  // again below).
+  if (credential.provider === 'claude') {
+    delete env.CLAUDE_CODE_USE_BEDROCK;
+    delete env.AWS_BEARER_TOKEN_BEDROCK;
+  }
   if (signsInThroughVertex(credential.provider))
     for (const key of VERTEX_VARIABLES[credential.provider]) delete env[key];
   if (credential.kind === 'vertex') {
@@ -56,8 +69,25 @@ export function applyHostedProvider(
     return;
   }
   if (credential.kind === 'auth-json') return;
+  // Claude Code on Amazon Bedrock: its Bedrock mode, with the API key and region.
+  if (credential.kind === 'bedrock') {
+    if (credential.provider !== 'claude')
+      throw new Error('Only Claude Code signs in with an Amazon Bedrock login.');
+    Object.assign(env, claudeBedrockEnvironment(credential.credential));
+    return;
+  }
+  // A model provider's key, and maybe its model and endpoint: the variables
+  // the provider's CLI reads them from (its runtime's `loginEnvironment`).
+  if (credential.kind === 'model-key') {
+    const environment = providerRuntime(credential.provider).loginEnvironment;
+    if (!environment) throw new Error(`Switch gives ${credential.provider} no model provider key.`);
+    Object.assign(env, environment(root, credential));
+    return;
+  }
   if (!/^[\x21-\x7e]+$/.test(credential.credential))
     throw new Error('Provider credential format is invalid.');
+  // An OpenCode Go key goes in OpenCode's own login file (`materializeHostedProvider`).
+  if (credential.provider === 'opencode' && credential.kind === 'api-key') return;
   const variable =
     credential.provider === 'claude'
       ? credential.kind === 'api-key'
@@ -66,10 +96,18 @@ export function applyHostedProvider(
       : credential.provider === 'codex'
         ? 'OPENAI_API_KEY'
         : credential.provider === 'cursor'
-          ? 'CURSOR_API_KEY'
+          ? grokBuildKeyVariable(credential.credential)
           : null;
-  if (!variable) throw new Error('This provider requires its native authentication file.');
-  env[variable] = credential.credential;
+  if (variable) {
+    env[variable] = credential.credential;
+    return;
+  }
+  // Any other provider's key goes where its runtime's `loginEnvironment` says.
+  const runtime = providerRuntime(credential.provider);
+  const environment = runtime.loginEnvironment;
+  if (!environment || credential.kind !== 'api-key' || !runtime.loginKinds.includes('api-key'))
+    throw new Error('This provider requires its native authentication file.');
+  Object.assign(env, environment(root, credential));
 }
 
 async function writeAuthentication(root: string, relative: string, content: string): Promise<void> {
@@ -112,6 +150,20 @@ async function writeAuthentication(root: string, relative: string, content: stri
   }
 }
 
+const CODEX_HOME = 'provider-home';
+const CODEX_LOGIN = 'auth.json';
+const CODEX_LOGIN_FILE = `${CODEX_HOME}/${CODEX_LOGIN}`;
+const OPENCODE_DATA_HOME = 'provider-data';
+const OPENCODE_LOGIN = 'opencode/auth.json';
+const ANTIGRAVITY_HOME = 'provider-home';
+const ANTIGRAVITY_LOGIN = 'antigravity-acp/acp_token.json';
+const MUSE_CONFIG_HOME = 'provider-config';
+const MUSE_LOGIN_FILE = 'muse/auth.json';
+
+/**
+ * Writes the login files of `credential` under `root`, each one of
+ * `HOSTED_LOGIN_FILES`, which `clearHostedProvider` removes.
+ */
 export async function materializeHostedProvider(
   root: string,
   env: Record<string, string>,
@@ -124,7 +176,7 @@ export async function materializeHostedProvider(
     // The retired Antigravity ACP runtime signs in only through its own profile.
     if (credential.provider === 'antigravity' && isLegacyAntigravityRuntime(binaryPath))
       throw new Error(
-        "Antigravity signs in through Vertex AI only with Google's agy CLI. Install it on the execution machine and select it in provider setup."
+        "Antigravity signs in through Vertex AI only with Google's agy CLI. Install it on this device and select it in provider setup."
       );
     await writeAuthentication(
       root,
@@ -142,20 +194,26 @@ export async function materializeHostedProvider(
     }
   }
   if (credential.provider === 'codex') {
-    const sourceHome = join(root, 'provider-home');
+    const sourceHome = join(root, CODEX_HOME);
     env.CODEX_HOME ||= sourceHome;
     const content =
       credential.kind === 'api-key'
         ? JSON.stringify({ OPENAI_API_KEY: credential.credential })
         : credential.credential;
-    await writeAuthentication(sourceHome, 'auth.json', content);
+    await writeAuthentication(sourceHome, CODEX_LOGIN, content);
     if (env.CODEX_HOME !== sourceHome) await refreshCodexAuthentication(env.CODEX_HOME, sourceHome);
   } else if (credential.provider === 'opencode') {
-    env.XDG_DATA_HOME = join(root, 'provider-data');
-    if (JSON.parse(credential.credential).format === 'switch-opencode-console-v1') {
+    env.XDG_DATA_HOME = join(root, OPENCODE_DATA_HOME);
+    if (credential.kind === 'api-key') {
+      await writeAuthentication(
+        env.XDG_DATA_HOME,
+        OPENCODE_LOGIN,
+        JSON.stringify({ 'opencode-go': { type: 'api', key: credential.credential } })
+      );
+    } else if (JSON.parse(credential.credential).format === 'switch-opencode-console-v1') {
       await importOpenCodeConsole(env.XDG_DATA_HOME, env, binaryPath, credential.credential);
     } else {
-      await writeAuthentication(env.XDG_DATA_HOME, 'opencode/auth.json', credential.credential);
+      await writeAuthentication(env.XDG_DATA_HOME, OPENCODE_LOGIN, credential.credential);
     }
   } else if (credential.provider === 'antigravity') {
     // The login Switch holds is the token file of the runtime Switch Console
@@ -164,25 +222,30 @@ export async function materializeHostedProvider(
     // session signed out, or signed in as whoever the machine already has.
     if (!isLegacyAntigravityRuntime(binaryPath))
       throw new Error(
-        `This agent's Antigravity sign-in was made for Antigravity ACP (antigravity-acp), which Google's agy CLI cannot use. Sign in on the execution machine with ${AGY_LOGIN}, or set GEMINI_API_KEY there, and disconnect the Antigravity login Switch holds for the agent.`
+        `This agent's Antigravity sign-in was made for Antigravity ACP (antigravity-acp), which Google's agy CLI cannot use. Run ${AGY_LOGIN} on this device, or set GEMINI_API_KEY there, and disconnect the Antigravity login Switch holds for the agent.`
       );
-    env.GEMINI_HOME = join(root, 'provider-home');
-    await writeAuthentication(
-      env.GEMINI_HOME,
-      'antigravity-acp/acp_token.json',
-      credential.credential
-    );
+    env.GEMINI_HOME = join(root, ANTIGRAVITY_HOME);
+    await writeAuthentication(env.GEMINI_HOME, ANTIGRAVITY_LOGIN, credential.credential);
+  } else if (credential.provider === 'muse' && credential.kind === 'auth-json') {
+    env.XDG_CONFIG_HOME = join(root, MUSE_CONFIG_HOME);
+    env.META_API_KEY = '';
+    await writeAuthentication(env.XDG_CONFIG_HOME, MUSE_LOGIN_FILE, credential.credential);
   }
 }
-
-const CODEX_LOGIN_FILE = 'provider-home/auth.json';
 
 /** The login files `materializeHostedProvider` writes under its root, whichever provider. */
 const HOSTED_LOGIN_FILES = [
   CODEX_LOGIN_FILE,
   VERTEX_CREDENTIALS_FILE,
-  'provider-data/opencode/auth.json',
-  'provider-home/antigravity-acp/acp_token.json',
+  `${OPENCODE_DATA_HOME}/${OPENCODE_LOGIN}`,
+  `${ANTIGRAVITY_HOME}/${ANTIGRAVITY_LOGIN}`,
+  `${MUSE_CONFIG_HOME}/${MUSE_LOGIN_FILE}`,
+];
+
+/** Directories under the root that hold nothing but a login: removed with it once empty. */
+const HOSTED_LOGIN_DIRECTORIES = [
+  `${ANTIGRAVITY_HOME}/${dirname(ANTIGRAVITY_LOGIN)}`,
+  `${MUSE_CONFIG_HOME}/${dirname(MUSE_LOGIN_FILE)}`,
 ];
 
 /**
@@ -234,6 +297,18 @@ export async function clearHostedProvider(
   };
   for (const path of candidates) if (!markers.includes(path)) await remove(path);
   if (!failures.length) for (const marker of markers) await remove(marker);
+  if (!failures.length)
+    for (const directory of HOSTED_LOGIN_DIRECTORIES) {
+      const path = join(root, directory);
+      try {
+        await rmdir(path);
+        removed.push(path);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTEMPTY' && code !== 'EEXIST')
+          failures.push(`${path}: ${(error as Error).message}`);
+      }
+    }
   if (failures.length)
     throw new Error(`Could not remove the provider login files ${failures.join('; ')}`);
   return removed;

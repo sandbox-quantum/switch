@@ -28,17 +28,28 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi import Path as PathParam
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
+from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.box_cluster import box_cluster_on
 from switch_core.config import SwitchConfig
 from switch_core.db.models import CloudMachine
 from switch_core.db.stores import hosted_pool_store
 from switch_core.gateway.dependencies import get_config, get_session_factory
 from switch_core.gateway.hosted_controller import _refuse, revoke_owned_box_controllers
 from switch_core.gateway.hosted_machines import controller_settings
+from switch_core.gateway.hosted_refusals import refusal
 from switch_core.observability.hosted import record_box_removal
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import no_tenant
@@ -46,20 +57,27 @@ from switch_core.visibility.box_provision import (
     ProvisionRefused,
     action_is_open,
     box_allowed,
-    box_provisioning_on,
     claim_provision,
     record_pool_box_gone,
     record_provision_result,
     record_provision_step,
+    refill_pool,
 )
 from switch_core.visibility.box_removal import (
     RemovalRefused,
     claim_removal,
     confirmed_gone_among,
+    named_box_ids,
     record_removal_gone,
     removal_verdict,
     unjustified_entries,
 )
+from switch_core.visibility.box_update_now import (
+    claim_update,
+    is_update_action,
+    record_update_result,
+)
+from switch_core.visibility.dependencies import process_keyed_id_key
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +119,81 @@ class ProvisionClaim(BaseModel):
     # name: the operator never derives either.
     box_keyed_id: str
     namespace: str
+    # For an `update` action only (`box_update_now`): `forward` to the
+    # operator's own rollout target, or `back` to `image_digest`, the box's
+    # previous image, which the operator must still allow. Absent on every
+    # other kind, so their answer is as it was.
+    direction: Literal["forward", "back"] | None = None
+    image_digest: str | None = None
+    # `forward` only: the version the owner pressed for (`sha256:` and 12 hex
+    # characters). The operator moves the box to it only while it is its
+    # target, or an image it still allows.
+    target_image: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_update_fields(self, handler: SerializerFunctionWrapHandler) -> dict:
+        dumped: dict = handler(self)
+        if self.kind != "update":
+            for name in ("direction", "image_digest", "target_image"):
+                dumped.pop(name, None)
+        return dumped
+
+
+# The rollout summary's fixed words: `observability.hosted.ROLLOUT_*`.
+# `ten_percent` is an older operator's batch between the canaries and the
+# rest: still taken from one, and counted as `rest`.
+RolloutStage = Literal[
+    "dropped", "canary", "ten_percent", "rest", "critical", "done", "idle"
+]
+RolloutMovingStage = Literal["dropped", "canary", "ten_percent", "rest", "critical"]
+RolloutBlocked = Literal[
+    "paused", "stopped_box_not_ready", "no_boxes_asleep", "waiting_on_canaries"
+]
+# The most boxes a rollout count may say: well above any ceiling.
+MAX_ROLLOUT_BOXES = 100_000
+
+
+def _rollout_count() -> int:
+    return Field(default=0, ge=0, le=MAX_ROLLOUT_BOXES, strict=True)
+
+
+class RolloutCounts(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    moved: int = _rollout_count()
+    waiting_to_wake: int = _rollout_count()
+    ready: int = _rollout_count()
+
+
+class RolloutSummary(BaseModel):
+    """The operator's image update, for the `switch.hosted.rollout_*` gauges:
+    only fixed words, a short digest and small counts, so nothing about a
+    person or a box can reach a tag."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # The target's digest, first 12 hex characters; None if it has none.
+    image: str | None = Field(default=None, pattern=r"^[0-9a-f]{12}$")
+    stage: RolloutStage
+    boxes: dict[RolloutMovingStage, RolloutCounts] = Field(default_factory=dict)
+    blocked: list[RolloutBlocked] = Field(default_factory=list, max_length=4)
+
+    @model_validator(mode="after")
+    def _fold_old_stage(self) -> RolloutSummary:
+        """An older operator's `ten_percent` batch, counted as `rest`."""
+        if self.stage == "ten_percent":
+            self.stage = "rest"
+        old = self.boxes.pop("ten_percent", None)
+        if old is not None:
+            rest = self.boxes.get("rest", RolloutCounts())
+            self.boxes["rest"] = RolloutCounts(
+                moved=min(MAX_ROLLOUT_BOXES, rest.moved + old.moved),
+                waiting_to_wake=min(
+                    MAX_ROLLOUT_BOXES, rest.waiting_to_wake + old.waiting_to_wake
+                ),
+                ready=min(MAX_ROLLOUT_BOXES, rest.ready + old.ready),
+            )
+        return self
 
 
 class ClaimRequest(BaseModel):
@@ -127,6 +220,57 @@ class ClaimRequest(BaseModel):
     boxes: list[Annotated[str, Field(max_length=63)]] | None = Field(
         default=None, max_length=20_000
     )
+    # Its image update rollout, for the metrics. Optional: an operator from
+    # before sends none, and then nothing is recorded for it.
+    rollout: RolloutSummary | None = None
+    # The box namespaces its rollout would move now if they were asleep, so
+    # Core only puts those to sleep for the update (`box_updates`). Kept with
+    # the rollout, never in a metric. Optional: an operator from before
+    # doesn't say, and then every box behind is put to sleep.
+    rollout_movable: list[Annotated[str, Field(max_length=63)]] | None = Field(
+        default=None, max_length=20_000
+    )
+    # Whether its rollout's canaries have run the target (or it has none):
+    # an owner's Update is offered only then (`box_update_now`). Optional:
+    # an operator from before doesn't say, and then Update is never offered.
+    rollout_canaries_passed: bool | None = None
+    # Whether its rollout has canary boxes configured at all. Update is never
+    # offered without them, even when the rollout itself goes ahead without
+    # canaries. Optional: an operator from before doesn't say, and then
+    # Update is never offered.
+    rollout_canaries_configured: bool | None = None
+    # How many boxes a press moved back the operator holds off its target
+    # (they didn't start on it), for the dashboards. Optional, as the others.
+    rollout_press_held: int | None = Field(default=None, ge=0, le=20_000)
+    # The release name of each image it may run, by its full digest
+    # (`sha256:` and 64 hex characters), as its configuration names them, for
+    # the device list. Optional: unnamed images show a short digest.
+    image_names: (
+        dict[
+            Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")],
+            Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$")],
+        ]
+        | None
+    ) = Field(default=None, max_length=32)
+
+
+def _stored_rollout(report: ClaimRequest) -> dict | None:
+    """The rollout summary as kept with the operator's report, with the boxes
+    it would move now (`movable`) when it says."""
+    if report.rollout is None:
+        return None
+    stored = report.rollout.model_dump()
+    if report.rollout_movable is not None:
+        stored["movable"] = sorted(set(report.rollout_movable))
+    if report.rollout_canaries_passed is not None:
+        stored["canaries_passed"] = report.rollout_canaries_passed
+    if report.rollout_canaries_configured is not None:
+        stored["canaries_configured"] = report.rollout_canaries_configured
+    if report.rollout_press_held is not None:
+        stored["press_held"] = report.rollout_press_held
+    if report.image_names is not None:
+        stored["image_names"] = dict(sorted(report.image_names.items()))
+    return stored
 
 
 class StepReport(BaseModel):
@@ -157,6 +301,12 @@ class ProvisionResult(BaseModel):
 MAX_WAIT_S = 25
 # How often a waiting claim looks again.
 _POLL_S = 0.5
+_DEADLOCK_DETECTED = "40P01"
+
+
+def _refusal_reason(status: int) -> str:
+    """A provisioner refusal's word: a stale or closed claim is Core's 409."""
+    return {404: "not_found", 409: "stale_claim"}.get(status, "other")
 
 
 @router.post("/claim", response_model=None)
@@ -180,6 +330,7 @@ async def claim(
         now=datetime.now(UTC),
         boxes_live=report.boxes_live,
         box_ceiling=report.ceiling,
+        rollout=_stored_rollout(report),
     )
     await session.commit()
     if report.boxes_live is not None and report.ceiling is not None:
@@ -228,7 +379,7 @@ async def _claim_once(
     async def is_blocked(machine_id: str) -> bool:
         # The gates again, at claim: provisioning turned off, or
         # the owner paused, turned off or off the lists since Core asked.
-        if not box_provisioning_on(config):
+        if not box_cluster_on():
             return True
         machine = await session.get(CloudMachine, machine_id)
         return machine is None or not await box_allowed(
@@ -238,23 +389,34 @@ async def _claim_once(
     async def pool_blocked(pool_box_id: str) -> bool:
         # A pool box has no person: only the server's switches gate it, and
         # it must still be the `requested` row this action is for.
-        if (
-            not box_provisioning_on(config)
-            or getattr(config, "hosted_pool_size", 0) <= 0
-        ):
+        if not box_cluster_on() or getattr(config, "hosted_pool_size", 0) <= 0:
             return True
         row = await hosted_pool_store.get(session, pool_box_id)
         return row is None or row.state != "requested"
 
-    claimed = await claim_provision(
-        session,
-        datetime.now(UTC),
-        is_blocked,
-        capabilities=capabilities,
-        pool_blocked=pool_blocked,
-        template_revision=template_revision,
-    )
-    await session.commit()
+    # An owner's update first: its box is asleep with a message perhaps held
+    # (at most 2 minutes) and a 10-minute limit on the move, so a burst of new
+    # boxes must never starve it. It is one quick write, and rare.
+    update_action = await _claim_update(session, capabilities)
+    if update_action is not None:
+        return update_action
+    for attempt in range(2):
+        try:
+            claimed = await claim_provision(
+                session,
+                datetime.now(UTC),
+                is_blocked,
+                capabilities=capabilities,
+                pool_blocked=pool_blocked,
+                template_revision=template_revision,
+            )
+            await session.commit()
+            break
+        except DBAPIError as error:
+            # A deadlock rolled the whole claim back, so it is safe to run once more.
+            if attempt or getattr(error.orig, "sqlstate", None) != _DEADLOCK_DETECTED:
+                raise
+            await session.rollback()
     if claimed is None:
         return None
     return ProvisionClaim(
@@ -270,13 +432,65 @@ async def _claim_once(
     )
 
 
+async def _claim_update(
+    session: AsyncSession, capabilities: frozenset[str]
+) -> ProvisionClaim | None:
+    """An owner's `update` action (`box_update_now`), for an operator that
+    can carry one out, once no provision is waiting."""
+    key = process_keyed_id_key()
+    if "update" not in capabilities or key is None or not box_cluster_on():
+        return None
+    claimed = await claim_update(session, key, datetime.now(UTC))
+    await session.commit()
+    if claimed is None:
+        return None
+    return ProvisionClaim(
+        action_id=claimed.action_id,
+        machine_id=claimed.machine_id,
+        user_keyed_id=None,
+        size=None,
+        lease_seconds=claimed.lease_seconds,
+        claim_token=claimed.claim_token,
+        kind="update",
+        box_keyed_id=claimed.box_keyed_id,
+        namespace=claimed.namespace,
+        direction=claimed.direction,
+        image_digest=claimed.image_digest,
+        target_image=claimed.target_image,
+    )
+
+
 @router.post("/actions/{action_id}/result", status_code=204)
 async def result(
     action_id: Annotated[str, PathParam(pattern=r"^[A-Za-z0-9-]{1,64}$")],
     body: ProvisionResult,
     session: Annotated[AsyncSession, Depends(provisioner_session)],
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> Response:
+    key = process_keyed_id_key()
+    if key is not None and await is_update_action(session, action_id):
+        try:
+            await record_update_result(
+                session,
+                key,
+                action_id=action_id,
+                result=body.result,
+                namespace=body.namespace,
+                failed_at=body.failed_at,
+                claim_token=body.claim_token,
+                now=datetime.now(UTC),
+            )
+        except ProvisionRefused as refused:
+            await session.rollback()
+            raise refusal(
+                "provisioner_result",
+                _refusal_reason(refused.status),
+                refused.status,
+                str(refused),
+            ) from None
+        await session.commit()
+        return Response(status_code=204)
     try:
         owned = await record_provision_result(
             session,
@@ -289,12 +503,21 @@ async def result(
         )
     except ProvisionRefused as refused:
         await session.rollback()
-        raise HTTPException(refused.status, str(refused)) from None
+        raise refusal(
+            "provisioner_result",
+            _refusal_reason(refused.status),
+            refused.status,
+            str(refused),
+        ) from None
     await session.commit()
     if owned is not None:
         # A bind that failed after its owner was written: the box is the
         # person's, removed through the normal path, controllers revoked.
         await revoke_owned_box_controllers(factory, [owned])
+    if body.result == "done":
+        # A bind done frees its box's place in the pool: its replacement is
+        # asked for now, never before (`refill_pool` counts open binds).
+        await refill_pool(factory, config, datetime.now(UTC))
     return Response(status_code=204)
 
 
@@ -337,7 +560,12 @@ async def step(
         )
     except ProvisionRefused as refused:
         await session.rollback()
-        raise HTTPException(refused.status, str(refused)) from None
+        raise refusal(
+            "provisioner_step",
+            _refusal_reason(refused.status),
+            refused.status,
+            str(refused),
+        ) from None
     await session.commit()
     return Response(status_code=204)
 
@@ -417,7 +645,9 @@ async def pool_gone(
         await record_pool_box_gone(session, pool_box_id, datetime.now(UTC))
     except ProvisionRefused as refused:
         await session.rollback()
-        raise HTTPException(refused.status, str(refused)) from None
+        raise refusal(
+            "pool_gone", _refusal_reason(refused.status), refused.status, str(refused)
+        ) from None
     await session.commit()
     return Response(status_code=204)
 
@@ -472,31 +702,64 @@ class ListedAnswer(BaseModel):
     confirmed_gone: list[str]
 
 
-async def _alert_unjustified(
+async def _box_generations(
     factory: async_sessionmaker[AsyncSession], machine_ids: list[str]
+) -> dict[str, int]:
+    """Each machine's current box generation, for those Core has a row for."""
+    if not machine_ids:
+        return {}
+    with no_tenant():
+        async with factory() as session:
+            rows = await session.execute(
+                select(CloudMachine.id, CloudMachine.box_generation).where(
+                    CloudMachine.id.in_(machine_ids)
+                )
+            )
+            return {machine_id: generation for machine_id, generation in rows.all()}
+
+
+async def _alert_unjustified(
+    factory: async_sessionmaker[AsyncSession],
+    entries: list[tuple[str | None, str]],
 ) -> None:
-    """A12 for each box Core doesn't back, after the caller's commit. An alert
-    that fails is logged; the answer stands."""
+    """A12 for each box Core doesn't back, after the caller's commit, named
+    by the box its namespace was recorded for where there is one, else the
+    machine's current box. `entries` are (namespace or None, machine id). An
+    alert that fails is logged; the answer stands."""
     from switch_core.visibility.alerts import Condition, Verdict, apply_alert
+    from switch_core.visibility.box_identity import box_keyed_id_at
     from switch_core.visibility.dependencies import process_keyed_id_key
-    from switch_core.visibility.keyed_id import KeyedIdKind
 
     key = process_keyed_id_key()
     if key is None:
         return
-    for machine_id in machine_ids:
+    machine_ids = [machine_id for _, machine_id in entries]
+    generations = await _box_generations(factory, machine_ids)
+    named = await _named_boxes(factory, entries)
+    for namespace, machine_id in entries:
+        box = named.get((namespace, machine_id)) if namespace is not None else None
+        if box is None:
+            # A machine Core has no row for is named as a first box.
+            box = box_keyed_id_at(key, machine_id, generations.get(machine_id, 0))
         try:
             await apply_alert(
                 factory,
-                Verdict(
-                    Condition.BOX_REMOVAL_UNJUSTIFIED,
-                    key.keyed_id(KeyedIdKind.BOX, machine_id),
-                    True,
-                    None,
-                ),
+                Verdict(Condition.BOX_REMOVAL_UNJUSTIFIED, box, True, None),
             )
         except Exception:  # noqa: BLE001 -- the refusal stands without it
             logger.exception("Could not raise a box removal alert")
+
+
+async def _named_boxes(
+    factory: async_sessionmaker[AsyncSession],
+    entries: list[tuple[str | None, str]],
+) -> dict[tuple[str, str], str]:
+    pairs = [(ns, mid) for ns, mid in entries if ns is not None]
+    if not pairs:
+        return {}
+    with no_tenant():
+        async with factory() as session:
+            return await named_box_ids(session, pairs)
 
 
 @router.post("/removals/claim", response_model=None)
@@ -536,8 +799,13 @@ async def removal_gone(
         await session.rollback()
         logger.error("A box removal confirmation was refused: %s", refused)
         record_box_removal("refused")
-        await _alert_unjustified(factory, [machine_id])
-        raise HTTPException(refused.status, str(refused)) from None
+        await _alert_unjustified(factory, [(None, machine_id)])
+        raise refusal(
+            "removal_gone",
+            _refusal_reason(refused.status),
+            refused.status,
+            str(refused),
+        ) from None
     await session.commit()
     if wrote:
         record_box_removal("removed")
@@ -563,7 +831,7 @@ async def removal_check(
             verdict.state,
         )
         record_box_removal("refused")
-        await _alert_unjustified(factory, [machine_id])
+        await _alert_unjustified(factory, [(namespace, machine_id)])
     return RemovalCheck(removable=verdict.removable, state=verdict.state)
 
 
@@ -583,5 +851,5 @@ async def removals_listed(
     if unbacked:
         logger.error("%d box-removals entries have no claim from Core.", len(unbacked))
         record_box_removal("unjustified", len(unbacked))
-        await _alert_unjustified(factory, [machine_id for _, machine_id in unbacked])
+        await _alert_unjustified(factory, list(unbacked))
     return ListedAnswer(unjustified=len(unbacked), confirmed_gone=gone)

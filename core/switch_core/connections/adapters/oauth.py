@@ -37,6 +37,7 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -70,6 +71,7 @@ from switch_core.connections.adapters import (
     ReauthorizationRequiredError,
     ServiceAdapterError,
     ServiceUnavailableError,
+    ToolAnnotation,
 )
 from switch_core.connections.adapters.api_key import (
     checked_fields,
@@ -162,6 +164,10 @@ class OAuthClientCredentials:
     # How the secret goes, where the client's registration says; None to send
     # it as the vendor's endpoints take it.
     authentication: ClientAuthentication | None
+    # The choices the app holding a static client pins (the account it was
+    # made in: `OAuthClient.pinned_names`), each already checked against the
+    # entry; none for any other client.
+    pinned_choices: Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -176,9 +182,13 @@ class AuthorizationEndpoints:
     introspection: str | None
     # The resource the MCP server's metadata names (its URL where it names
     # none), sent as the `resource` of every authorization and token request
-    # (RFC 8707). None where the catalog names the endpoints.
+    # (RFC 8707). None where the catalog names the endpoints, or where it
+    # says to omit it.
     resource: str | None
     client_authentication: ClientAuthentication
+    # Whether the authorization server advertises Client ID Metadata Document
+    # support (`client_id_metadata_document_supported: true`).
+    cimd_supported: bool = False
 
 
 def client_fields(
@@ -233,6 +243,9 @@ class SignIn:
     secret: ConnectionSecret
     granted_scopes: list[str]
     client_id: str
+    # Only what names the user in the token response, for an entry that reads
+    # it there (`identity.token_response`); empty for any other.
+    answer: dict[str, Any] = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -463,13 +476,133 @@ def _identity_body(result: CallToolResult) -> dict[str, Any] | None:
     return body if isinstance(body, dict) else None
 
 
+class _NotOneEntry(Exception):
+    """A list an identity path indexes that does not hold exactly one entry."""
+
+    def __init__(self, count: int) -> None:
+        super().__init__(count)
+        self.count = count
+
+
 def _path_value(document: Any, path: str) -> Any:
+    """The value at a dotted path. A `0` indexes a list, which must hold
+    exactly one entry: an answer naming several accounts names none."""
     value = document
     for part in path.split("."):
-        if not isinstance(value, dict):
+        if isinstance(value, list) and part.isdigit():
+            if len(value) != 1:
+                raise _NotOneEntry(len(value))
+            value = value[0]
+        elif isinstance(value, dict):
+            value = value.get(part)
+        else:
             return None
-        value = value.get(part)
     return value
+
+
+async def _all_tools(client: Client, name: str) -> list[Tool]:
+    """Every tool the server lists. Paged here, not by the SDK, which
+    stops quietly on a repeated cursor and reads any number of pages."""
+    tools: list[Tool] = []
+    cursor: str | None = None
+    seen: set[str] = set()
+    for _ in range(MCP_TOOL_PAGES):
+        page = await client.list_tools_mcp(cursor=cursor)
+        tools.extend(page.tools)
+        cursor = page.nextCursor
+        if not cursor:
+            return tools
+        if cursor in seen:
+            raise McpIdentityError(name, "bad_result")
+        seen.add(cursor)
+    raise McpIdentityError(name, "bad_result")
+
+
+def read_only(tool: Tool) -> bool:
+    """Whether the server annotates `tool` read-only (`readOnlyHint: true`)."""
+    return tool.annotations is not None and tool.annotations.readOnlyHint is True
+
+
+async def list_mcp_tools(
+    http: httpx.AsyncClient, name: str, mcp_url: str, headers: dict[str, str]
+) -> list[Tool]:
+    """Every tool the MCP server at `mcp_url` lists, asked with `headers`,
+    under the identity call's limits and `http`'s outbound policy. Nothing is
+    called. A failure is raised with fixed text, as a refusal of the
+    credentials (`ReauthorizationRequiredError`), an unreachable server
+    (`ServiceUnavailableError`) or anything else: the SDK's exceptions hold
+    the server's text and the request's headers, so only the error's type
+    is logged."""
+    if not isinstance(http, GuardedAsyncClient):
+        raise ServiceAdapterError(
+            f"Switch did not read {name}'s tools: Core's HTTP client is not "
+            "held to its outbound policy."
+        )
+    deadline = asyncio.timeout(MCP_IDENTITY_SECONDS)
+    budget = _McpBudget(MCP_RESPONSE_BYTES, MCP_IDENTITY_BYTES, deadline)
+    tools: list[Tool] | None = None
+    failure: BaseException | None = None
+    try:
+        async with deadline:
+            transport = StreamableHttpTransport(
+                mcp_url,
+                headers=headers,
+                httpx_client_factory=functools.partial(
+                    _mcp_http_client,
+                    budget=budget,
+                    policy=http.policy,
+                    verify=http.verify,
+                ),
+            )
+            async with Client(
+                transport,
+                timeout=MCP_IDENTITY_SECONDS,
+                init_timeout=MCP_IDENTITY_SECONDS,
+                log_handler=_drop_vendor_log,
+            ) as client:
+                tools = await _all_tools(client, name)
+    except Exception as error:
+        failure = error
+    except BaseExceptionGroup as group:
+        if not (budget.tripped or deadline.expired()):
+            raise
+        failure = group
+    if tools is not None:
+        return tools
+    logging.getLogger(__name__).warning(
+        "Reading %s's MCP tools failed: %s", name, type(failure).__name__
+    )
+    raise _tools_failure(name, failure, budget)
+
+
+def _tools_failure(
+    name: str, failure: BaseException | None, budget: _McpBudget
+) -> ServiceAdapterError:
+    """A new error, of fixed text, for what failed in listing tools."""
+    leaves = [] if failure is None else list(_leaves(failure))
+    for leaf in leaves:
+        if isinstance(leaf, httpx.HTTPStatusError) and leaf.response.status_code in (
+            401,
+            403,
+        ):
+            return ReauthorizationRequiredError(
+                f"{name} refused the request (HTTP {leaf.response.status_code})."
+            )
+    for leaf in leaves:
+        if isinstance(leaf, OutboundURLRefused) and not isinstance(
+            leaf, OutboundHostUnresolved
+        ):
+            return ServiceAdapterError(
+                f"{name}'s address is not allowed by this server's outbound policy."
+            )
+    if budget.deadline.expired() or any(
+        isinstance(leaf, (TimeoutError, httpx.TransportError, OutboundHostUnresolved))
+        for leaf in leaves
+    ):
+        return ServiceUnavailableError(
+            f"{name} could not be reached. Please try again."
+        )
+    return ServiceAdapterError(f"Switch could not read {name}'s tools.")
 
 
 class OAuthAdapter:
@@ -499,6 +632,11 @@ class OAuthAdapter:
         )
         self._client = client
         self._http = http
+        self._pinned = (
+            dict(client.client.pinned_choices)
+            if isinstance(client, StaticClient)
+            else {}
+        )
         # By choice key: each choice may be another authorization server.
         self._endpoints: dict[str, AuthorizationEndpoints] = {}
 
@@ -522,13 +660,16 @@ class OAuthAdapter:
             )
         return response
 
-    def _json(self, response: httpx.Response, what: str, limit: int) -> dict[str, Any]:
+    def _parsed(self, response: httpx.Response, what: str, limit: int) -> Any:
         if len(response.content) > limit:
             raise ServiceAdapterError(f"{self._name}'s {what} is too large.")
         try:
-            body = response.json()
+            return response.json()
         except ValueError:
-            body = None
+            return None
+
+    def _json(self, response: httpx.Response, what: str, limit: int) -> dict[str, Any]:
+        body = self._parsed(response, what, limit)
         if not isinstance(body, dict):
             raise ServiceAdapterError(f"{self._name}'s {what} is not a JSON object.")
         return body
@@ -549,21 +690,32 @@ class OAuthAdapter:
                 )
         raise ServiceAdapterError(f"{self._name} publishes no {what}.")
 
+    @property
+    def pinned_choices(self) -> dict[str, str]:
+        """The choices this adapter's app pins; none for most entries."""
+        return dict(self._pinned)
+
+    def checked_choices(self, submitted: Mapping[str, str]) -> dict[str, str]:
+        """`submitted` as the entry's choices, with the app's pinned ones,
+        each checked again against the entry before it is rendered into a
+        URL. `ChoicesError` says what does not fit."""
+        pins = self._definition.checked_pins(self._pinned)
+        return self._oauth.checked_choices(submitted, pins)
+
     def _checked(self, choices: Mapping[str, str]) -> dict[str, str]:
         """A sign-in's choices, as the entry offers them."""
         try:
-            return self._oauth.checked_choices(choices)
+            return self.checked_choices(choices)
         except ChoicesError as error:
             raise ServiceAdapterError(str(error)) from None
 
     def _choices_of(self, secret: ConnectionSecret) -> dict[str, str]:
         """The choices a connection was made with, which its secret keeps;
-        none for one made before an entry offered any."""
+        none for one made before an entry offered any. One made in another
+        account than the app now pins must be made again."""
         stored = secret.values.get("choices", {})
         try:
-            return self._oauth.checked_choices(
-                stored if isinstance(stored, dict) else {}
-            )
+            return self.checked_choices(stored if isinstance(stored, dict) else {})
         except ChoicesError as error:
             raise ReauthorizationRequiredError(
                 f"The {self._name} connector was made for a choice Switch no "
@@ -686,10 +838,12 @@ class OAuthAdapter:
                 if introspection is None
                 else _https(introspection, "introspection endpoint")
             ),
-            resource=advertised,
+            resource=None if self._oauth.omit_resource else advertised,
             client_authentication=(
                 "client_secret_basic" if basic_only else "client_secret_post"
             ),
+            cimd_supported=metadata.get("client_id_metadata_document_supported")
+            is True,
         )
 
     def _initialize(self, mcp_url: str, headers: Mapping[str, str]) -> httpx.Request:
@@ -724,6 +878,34 @@ class OAuthAdapter:
     def current_client_id(self, choices: Mapping[str, str]) -> str | None:
         return self._client.known_client_id(choice_key(choices))
 
+    async def through_registered(
+        self, client_id: str, choices: Mapping[str, str]
+    ) -> OAuthAdapter | None:
+        """An adapter that acts as `client_id`, a client Core registered for
+        itself, this one's current or an earlier one (the entry's redirects or
+        scopes changed since): the vendor refuses to revoke a sign-in for any
+        other client. Core registers its clients public, so the id alone
+        identifies an earlier one. None for a client the operator registered."""
+        if isinstance(self._client, StaticClient):
+            return None
+        current = await self._client.credentials(
+            await self.endpoints(choices), choice_key(choices)
+        )
+        if current.client_id == client_id:
+            return self
+        return OAuthAdapter(
+            self._definition,
+            StaticClient(
+                OAuthClientCredentials(
+                    client_id=client_id,
+                    client_secret=None,
+                    authentication=None,
+                    pinned_choices={},
+                )
+            ),
+            self._http,
+        )
+
     async def client_id(self, choices: Mapping[str, str]) -> str:
         """The client a sign-in starting now with `choices` goes through."""
         checked = self._checked(choices)
@@ -751,10 +933,10 @@ class OAuthAdapter:
             )
         )
         if response.status_code == 200:
-            return TokenAnswer(
-                self._json(response, "token response", MAX_METADATA_BYTES),
-                client.client_id,
-            )
+            body = self._json(response, "token response", MAX_METADATA_BYTES)
+            if self._oauth.token_expiry == "introspection":
+                body = await self._dated(body, endpoints, client)
+            return TokenAnswer(body, client.client_id)
         try:
             error = response.json().get("error")
         except (ValueError, AttributeError):
@@ -767,6 +949,54 @@ class OAuthAdapter:
             f"{self._name} refused Switch's token request "
             f"(HTTP {response.status_code}{f', {error}' if isinstance(error, str) else ''})."
         )
+
+    async def _dated(
+        self,
+        body: dict[str, Any],
+        endpoints: AuthorizationEndpoints,
+        client: OAuthClientCredentials,
+    ) -> dict[str, Any]:
+        """A token answer that names no expiry, with the one the vendor's
+        introspection endpoint gives for its access token (RFC 7662 `exp`)."""
+        if "expires_in" in body:
+            raise ServiceAdapterError(
+                f"{self._name}'s token answer says when its access token expires, "
+                f"which is not the kind of token Switch takes from {self._name}. "
+                "Whoever set up its app must check the app's token settings."
+            )
+        access_token = body.get("access_token")
+        url = self._oauth.introspection_url
+        if not isinstance(access_token, str) or not access_token or url is None:
+            raise ServiceAdapterError(f"{self._name} returned no access token.")
+        identifying, headers = client_fields(endpoints, client)
+        response = await self._send(
+            self._http.build_request(
+                "POST",
+                url,
+                data={
+                    "token": access_token,
+                    "token_type_hint": "access_token",
+                    **identifying,
+                },
+                headers={"Accept": "application/json", **headers},
+            )
+        )
+        if response.status_code != 200:
+            raise ServiceAdapterError(
+                f"{self._name} would not say when its access token expires "
+                f"(HTTP {response.status_code})."
+            )
+        answer = self._json(response, "token introspection", MAX_METADATA_BYTES)
+        if answer.get("active") is not True:
+            raise ReauthorizationRequiredError(
+                f"{self._name} says the token it just issued is not active."
+            )
+        expires = answer.get("exp")
+        if type(expires) is not int:
+            raise ServiceAdapterError(
+                f"{self._name} did not say when its access token expires."
+            )
+        return {**body, "expires_in": expires - int(time.time())}
 
     def _credentials(
         self, body: dict[str, Any], previous: dict[str, Any]
@@ -801,7 +1031,24 @@ class OAuthAdapter:
         scope = body.get("scope")
         if isinstance(scope, str):
             values["scope"] = scope
+        if self._oauth.revocation_domain is not None:
+            values["instance_url"] = self._instance_origin(
+                body.get("instance_url", previous.get("instance_url"))
+            )
         return values
+
+    def _instance_origin(self, url: object) -> str:
+        """The customer's own origin, held to the catalog's revocation domain:
+        Switch sends the refresh token there, so a token response cannot name
+        just any host."""
+        domain = self._oauth.revocation_domain
+        assert domain is not None
+        host = urlsplit(_https(url, "instance URL")).hostname or ""
+        if not re.fullmatch(rf"[a-z0-9-]+(\.[a-z0-9-]+)*\.{re.escape(domain)}", host):
+            raise ServiceAdapterError(
+                f"{self._name} named an instance outside {domain}."
+            )
+        return f"https://{host}"
 
     # ── Signing in ───────────────────────────────────────────────────────────
 
@@ -867,11 +1114,63 @@ class OAuthAdapter:
             ConnectionSecret(values),
             granted.split() if isinstance(granted, str) else list(scopes),
             answer.client_id,
+            self._naming_fields(answer.body) if self._identity.token_response else {},
         )
+
+    def _naming_fields(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Only the values in `body` that the entry's identity reads, at the
+        same paths: nothing else a token response holds is kept."""
+        ids = self._identity.account_id
+        kept: dict[str, Any] = {}
+        for path in [*(ids if isinstance(ids, list) else [ids]), self._identity.label]:
+            try:
+                value = _path_value(body, path)
+            except _NotOneEntry:
+                continue
+            if type(value) not in (str, int):
+                continue
+            *parents, leaf = path.split(".")
+            place: Any = kept
+            for part in parents:
+                place = place.setdefault(part, {})
+                if not isinstance(place, dict):
+                    break
+            else:
+                place[leaf] = value
+        return kept
+
+    async def identify_sign_in(
+        self, signed_in: SignIn, choices: Mapping[str, str]
+    ) -> Identity:
+        """The account a sign-in just made acts as: named in its token
+        response, for an entry that reads it there, verified via MCP for an
+        opaque-identity server, or asked of the vendor."""
+        checked = self._checked(choices)
+        if self._identity.opaque:
+            assert self._mcp_url is not None
+            await self._verify_mcp_token(
+                signed_in.secret.access_token or "", render(self._mcp_url, checked)
+            )
+            return self._in_tenant(
+                Identity(
+                    f"{self._definition.slug}:{secrets.token_urlsafe(16)}",
+                    self._identity.label,
+                ),
+                checked,
+            )
+        if not self._identity.token_response:
+            return await self.identify(signed_in.secret.access_token or "", choices)
+        return self._in_tenant(self._identity_of(signed_in.answer), checked)
 
     async def identify(self, access_token: str, choices: Mapping[str, str]) -> Identity:
         """The account the token acts as, as the catalog says to read it."""
         checked = self._checked(choices)
+        if self._identity.token_response or self._identity.opaque:
+            raise ServiceAdapterError(
+                f"{self._name} names its user only when a sign-in is made, so "
+                "Switch cannot ask whose this token is."
+            )
+        body: dict[str, Any] | list[Any]
         if self._identity.mcp_tool is not None:
             assert self._mcp_url is not None
             body = await self._mcp_identity(
@@ -900,21 +1199,53 @@ class OAuthAdapter:
                     f"{self._name} would not say whose sign-in this is "
                     f"(HTTP {response.status_code})."
                 )
-            body = self._json(response, "account", MAX_IDENTITY_BYTES)
-        return self._identity_of(body)
+            body = self._account(response)
+        return self._in_tenant(self._identity_of(body), checked)
+
+    def _in_tenant(self, identity: Identity, choices: Mapping[str, str]) -> Identity:
+        """`identity` within the account the app pins, for an entry whose
+        app pins one: a vendor's user ids are its own only inside one
+        account, and people see which account an agent acts in."""
+        tenant = self._definition.tenant_of(choices)
+        if tenant is None:
+            return identity
+        return Identity(
+            f"{tenant}:{identity.account_id}", f"{identity.label} ({tenant})"
+        )
 
     def _identity_from(self, response: httpx.Response) -> Identity:
         """The account the identity call's answer names."""
-        return self._identity_of(self._json(response, "account", MAX_IDENTITY_BYTES))
+        return self._identity_of(self._account(response))
 
-    def _identity_of(self, body: dict[str, Any]) -> Identity:
+    def _account(self, response: httpx.Response) -> dict[str, Any] | list[Any]:
+        """The identity call's answer: an object, or a list an identity path
+        indexes."""
+        body = self._parsed(response, "account", MAX_IDENTITY_BYTES)
+        if not isinstance(body, dict | list):
+            raise ServiceAdapterError(
+                f"{self._name}'s account is not a JSON object or list."
+            )
+        return body
+
+    def _identity_of(self, body: dict[str, Any] | list[Any]) -> Identity:
         """The account an identity answer's body names."""
         paths = self._identity.account_id
-        parts = (
-            [_path_value(body, path) for path in paths]
-            if isinstance(paths, list)
-            else [_path_value(body, paths)]
-        )
+        if paths is None:
+            raise ServiceAdapterError(
+                f"{self._name} has no account_id path for its identity."
+            )
+        try:
+            parts = (
+                [_path_value(body, path) for path in paths]
+                if isinstance(paths, list)
+                else [_path_value(body, paths)]
+            )
+            label = _path_value(body, self._identity.label)
+        except _NotOneEntry as listed:
+            raise ServiceAdapterError(
+                f"{self._name} answered with {listed.count} accounts for this "
+                "sign-in, and Switch needs exactly one."
+            ) from None
         if any(type(part) not in (str, int) or not str(part).strip() for part in parts):
             raise ServiceAdapterError(f"{self._name} did not name the account's id.")
         # Escape each component so a separator in an id cannot alias another account.
@@ -923,7 +1254,6 @@ class OAuthAdapter:
             if isinstance(paths, list)
             else str(parts[0])
         )
-        label = _path_value(body, self._identity.label)
         return Identity(
             account_id, label if isinstance(label, str) and label else account_id
         )
@@ -968,6 +1298,49 @@ class OAuthAdapter:
             f"{self._name}'s authorization server offers no token "
             "introspection, so Switch cannot tell whose sign-in this is."
         )
+
+    async def _verify_mcp_token(self, access_token: str, mcp_url: str) -> None:
+        """Confirm a freshly issued token completes an MCP initialize handshake
+        for a vendor that offers no caller-identity endpoint."""
+        http = self._http
+        if not isinstance(http, GuardedAsyncClient):
+            raise ServiceAdapterError(
+                f"{self._name} was not checked: Core's HTTP client is not held "
+                "to its outbound policy."
+            )
+        deadline = asyncio.timeout(MCP_IDENTITY_SECONDS)
+        budget = _McpBudget(MCP_RESPONSE_BYTES, MCP_IDENTITY_BYTES, deadline)
+        failure: ServiceAdapterError | None = None
+        diagnostics = MCP_IDENTITY_DIAGNOSTICS.set(True)
+        try:
+            async with deadline:
+                transport = StreamableHttpTransport(
+                    mcp_url,
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    httpx_client_factory=functools.partial(
+                        _mcp_http_client,
+                        budget=budget,
+                        policy=http.policy,
+                        verify=http.verify,
+                    ),
+                )
+                async with Client(
+                    transport,
+                    timeout=MCP_IDENTITY_SECONDS,
+                    init_timeout=MCP_IDENTITY_SECONDS,
+                    log_handler=_drop_vendor_log,
+                ):
+                    pass
+        except Exception as error:
+            failure = self._mcp_failure(error, budget)
+        except BaseExceptionGroup as group:
+            if not (budget.tripped or deadline.expired()):
+                raise
+            failure = self._mcp_failure(group, budget)
+        finally:
+            MCP_IDENTITY_DIAGNOSTICS.reset(diagnostics)
+        if failure is not None:
+            raise failure
 
     async def _mcp_identity(self, access_token: str, mcp_url: str) -> dict[str, Any]:
         if self._identity.mcp_tool is None:
@@ -1036,22 +1409,7 @@ class OAuthAdapter:
             init_timeout=MCP_IDENTITY_SECONDS,
             log_handler=_drop_vendor_log,
         ) as client:
-            # Paged here, not by the SDK, which stops quietly on a repeated
-            # cursor and reads any number of pages.
-            tools: list[Tool] = []
-            cursor: str | None = None
-            seen: set[str] = set()
-            for _ in range(MCP_TOOL_PAGES):
-                page = await client.list_tools_mcp(cursor=cursor)
-                tools.extend(page.tools)
-                cursor = page.nextCursor
-                if not cursor:
-                    break
-                if cursor in seen:
-                    raise McpIdentityError(self._name, "bad_result")
-                seen.add(cursor)
-            else:
-                raise McpIdentityError(self._name, "bad_result")
+            tools = await self._all_tools(client)
             matches = [tool for tool in tools if tool.name == self._identity.mcp_tool]
             if len(matches) != 1:
                 raise McpIdentityError(self._name, "tool_not_found")
@@ -1081,6 +1439,52 @@ class OAuthAdapter:
                     raise McpIdentityError(self._name, "tool_error") from None
                 raise
             return result
+
+    async def _all_tools(self, client: Client) -> list[Tool]:
+        return await _all_tools(client, self._name)
+
+    async def tool_annotations(
+        self, access_token: str, mcp_url: str
+    ) -> dict[str, ToolAnnotation]:
+        """Each tool the vendor's MCP server at `mcp_url` lists, with its
+        read-only (`readOnlyHint`) and destructive (`destructiveHint`) hints,
+        read with the owner's own token. Under the identity call's limits."""
+        try:
+            tools = await list_mcp_tools(
+                self._http,
+                self._name,
+                mcp_url,
+                {"Authorization": f"Bearer {access_token}"},
+            )
+        except ReauthorizationRequiredError:
+            reauth = True
+            failed = False
+        except ServiceAdapterError:
+            reauth = False
+            failed = True
+        else:
+            reauth = False
+            failed = False
+        if reauth:
+            raise ReauthorizationRequiredError(f"{self._name} rejected your sign-in.")
+        if failed:
+            raise ServiceAdapterError(f"Switch could not read {self._name}'s tools.")
+        return {
+            tool.name: ToolAnnotation(
+                read_only=read_only(tool),
+                destructive=tool.annotations is not None
+                and tool.annotations.destructiveHint is True,
+            )
+            for tool in tools
+        }
+
+    async def tool_labels(self, access_token: str, mcp_url: str) -> dict[str, bool]:
+        """Each tool the vendor's MCP server at `mcp_url` lists, and whether
+        the vendor annotates it read-only (`readOnlyHint: true`), read with
+        the owner's own token. For showing what each level offers; nothing
+        is called. Under the identity call's limits."""
+        annotations = await self.tool_annotations(access_token, mcp_url)
+        return {name: hint.read_only for name, hint in annotations.items()}
 
     def _mcp_failure(
         self, error: BaseException, budget: _McpBudget
@@ -1148,7 +1552,7 @@ class OAuthAdapter:
         self, method: PasteMethod, submitted: Mapping[str, str]
     ) -> dict[str, str]:
         """The pasted fields, each one printable line, and nothing else."""
-        return checked_fields(self._name, method.fields, submitted)
+        return checked_fields(self._name, method.fields, submitted, {})
 
     def pasted_secret(
         self, method: PasteMethod, values: Mapping[str, str], choices: Mapping[str, str]
@@ -1270,12 +1674,15 @@ class OAuthAdapter:
             )
         )
         if response.status_code == 200:
-            return self._identity_from(response)
+            return self._in_tenant(self._identity_from(response), choices)
         words, _ = credential_words(method.name)
-        return Identity(
-            secret_digest([values[field.name] for field in method.fields]),
-            method.alias_of(values)
-            or " · ".join([f"{self._name} {words}", *choices.values()]),
+        return self._in_tenant(
+            Identity(
+                secret_digest([values[field.name] for field in method.fields]),
+                method.alias_of(values)
+                or " · ".join([f"{self._name} {words}", *choices.values()]),
+            ),
+            choices,
         )
 
     # ── ServiceAdapter ───────────────────────────────────────────────────────
@@ -1330,10 +1737,12 @@ class OAuthAdapter:
                 f"{pronoun} working."
             )
         if self._oauth.revocation_url is None and not self._oauth.revocation_discovered:
-            raise ConnectionNotRevocable(
-                f"Switch has stopped using the {self._name} sign-in but cannot "
-                f"revoke it, so it still works. {self._oauth.remove_access}"
-            )
+            if self._oauth.remove_access is None:
+                raise ServiceAdapterError(
+                    f"The {self._name} entry says neither how to revoke a "
+                    "sign-in nor where people remove it."
+                )
+            raise ConnectionNotRevocable(self._oauth.remove_access)
         choices = self._choices_of(secret)
         endpoints = await self.endpoints(choices)
         url = (
@@ -1346,6 +1755,11 @@ class OAuthAdapter:
         if url is None:
             raise ServiceAdapterError(
                 f"{self._name} gives Switch no way to revoke a sign-in."
+            )
+        if self._oauth.revocation_domain is not None:
+            url = (
+                self._instance_origin(secret.values.get("instance_url"))
+                + urlsplit(url).path
             )
         refresh_token = secret.values.get("refresh_token")
         token, hint = (

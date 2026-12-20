@@ -2,6 +2,7 @@ import { appendFile, mkdir, readFile, rename, stat, unlink } from 'node:fs/promi
 import { join } from 'node:path';
 import { app } from 'electron';
 import { APP_SCHEME } from '@main/app/protocol';
+import { rendererLogChannel } from '@shared/events/rendererLogEvents';
 import {
   serializeLogValue,
   stringifyLogValue,
@@ -58,19 +59,25 @@ type RedactionReplacement = string | ((substring: string, ...args: string[]) => 
 const SECRET_PATTERNS: Array<[RegExp, RedactionReplacement]> = [
   // JSON-quoted key/value: handles both "key":"value" and escaped \"key\":\"value\"
   [
-    new RegExp(`(\\\\?")(${SECRET_KEY_NAMES})(\\\\?")(\\s*:\\s*)\\\\?"[^"\\\\]*\\\\?"`, 'gi'),
+    new RegExp(
+      `(\\\\"|(?<!\\\\)["'])(${SECRET_KEY_NAMES})(\\1)(\\s*:\\s*)(?=\\1)(?:\\\\"(?:\\\\\\\\\\\\"|\\\\\\\\\\\\\\\\|\\\\\\\\?\\\\[^"\\\\]|[^"\\\\])*\\\\"|"(?:\\\\[\\s\\S]|[^"\\\\])*"|'(?:\\\\\\\\'|\\\\[\\s\\S]|[^'\\\\])*')`,
+      'gi'
+    ),
     (_match, openQuote: string, keyName: string, closeQuote: string, separator: string) =>
       `${openQuote}${keyName}${closeQuote}${separator}${openQuote}[REDACTED]${openQuote}`,
   ],
   // A cookie header's whole value: several `name=value` pairs, any of which
   // can be a session. Ahead of the rule below, which would stop at the first.
-  [/\b((?:set-)?cookie)(\s*:\s*)[^\r\n"\\]+/gi, '$1$2[REDACTED]'],
-  // Unquoted: key=value, or key: <scheme> value. The scheme alternation must
-  // stay in step with the auth schemes we might log: without `bot`, Discord's
+  [
+    /(?:(?<!\\)\b|(?<=\\[nrt]))((?:set-)?cookie)(\s*:\s*)(?:\\"(?![},\r\n]|$)|"[^"\r\n]*"|[^\r\n"\\])+/gi,
+    '$1$2[REDACTED]',
+  ],
+  // Unquoted or quoted: key=value, or key: <scheme> value. The scheme alternation
+  // must stay in step with the auth schemes we might log: without `bot`, Discord's
   // `Authorization: Bot <token>` redacts the word "Bot" and leaves the token.
   [
     new RegExp(
-      `\\b(${SECRET_KEY_NAMES})(\\s*[:=]\\s*)(?:(?:bearer|basic|bot|token)\\s+)?[^\\s,"'}]+`,
+      `(?:(?<!\\\\)\\b|(?<=\\\\[nrt]))(${SECRET_KEY_NAMES})(\\s*[:=]\\s*)(?:(?:bearer|basic|bot|token)\\s+)?(?:\\\\"(?:\\\\\\\\\\\\"|\\\\\\\\\\\\\\\\|\\\\\\\\?\\\\[^"\\\\]|[^"\\\\])*\\\\"|"(?:\\\\[\\s\\S]|[^"\\\\])*"|'(?:\\\\\\\\'|\\\\[\\s\\S]|[^'\\\\])*'|(?:\\\\"(?![},\\s]|$)|\\\\'|\\\\\\\\|\\\\(?![\\\\"'])|[^\\s,"'\\\\}])+)`,
       'gi'
     ),
     '$1$2[REDACTED]',
@@ -108,9 +115,9 @@ const PII_PATTERNS: Array<[RegExp, RedactionReplacement]> = [
   [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]'],
   [/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[REDACTED_IP]'],
   [/\b(?:[A-F0-9]{1,4}:){2,7}[A-F0-9]{1,4}\b/gi, '[REDACTED_IP]'],
-  [/\/Users\/[^\s/]+/gi, '/Users/[REDACTED_USER]'],
-  [/\/home\/[^\s/]+/g, '/home/[REDACTED_USER]'],
-  [/[A-Z]:\\Users\\[^\s\\]+/gi, (match) => `${match.slice(0, 9)}[REDACTED_USER]`],
+  [/\/Users\/[^\s\\/"']+/gi, '/Users/[REDACTED_USER]'],
+  [/\/home\/[^\s\\/"']+/g, '/home/[REDACTED_USER]'],
+  [/([A-Z]:\\+Users\\+)[^\s\\/"']+/gi, '$1[REDACTED_USER]'],
 ];
 
 let logFilePath: string | undefined;
@@ -356,7 +363,7 @@ function flushAndExit() {
 }
 
 export function registerRendererLogHandler(ipcMain: Electron.IpcMain) {
-  ipcMain.on('switch-console:renderer-log', (event, payload: unknown) => {
+  ipcMain.on(rendererLogChannel.name, (event, payload: unknown) => {
     if (!isTrustedRendererSender(event.senderFrame)) return;
     const parsed = parseRendererLog(payload);
     if (!parsed) return;

@@ -123,6 +123,7 @@ def _boot_env(tmp_path: Path, db: BootDatabase, port: int) -> dict[str, str]:
         "DB_OWNER_PASSWORD": db.owner_password,
         "SERVER_HOST": "127.0.0.1",
         "SERVER_PORT": str(port),
+        "GATEWAY_PUBLIC_URL": f"http://127.0.0.1:{port}",
         "SECRET_KEYS": f"boot:{secrets.token_hex(32)}",
         "AGENT_REGISTRATION_TOKEN": secrets.token_hex(24),
         "CONTROLLER_TOKEN_SECRET": secrets.token_hex(32),

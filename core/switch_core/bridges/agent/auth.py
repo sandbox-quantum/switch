@@ -25,6 +25,12 @@ from switch_core.accounts.suspension import (
     agent_suspended_message,
 )
 from switch_core.archived_workspace import WORKSPACE_ARCHIVED, is_archived
+from switch_core.box_cluster import box_cluster_on
+from switch_core.bridges.agent.admission import (
+    RETRY_AFTER_S,
+    TokenLookups,
+    TokenLookupsBusy,
+)
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.controller_presence import (
@@ -50,11 +56,13 @@ from switch_core.db.tenant_lookup import (
     tenant_of_agent_oauth_client,
     tenant_of_api_key,
 )
-from switch_core.hosted_v2 import process_hosted_v2
 from switch_core.logging_context import log_context
 from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.hosted import record_credential_refusal
 from switch_core.observability.metrics import metrics
+from switch_core.open_gate import refuse_busy
+from switch_core.plugins.notices import PUBLIC_PATH_PREFIX as PLUGIN_PATH_PREFIX
+from switch_core.telemetry.attribution import attributed
 from switch_core.tenant_context import tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -102,6 +110,11 @@ PUBLIC_PATH_PREFIXES: tuple[str, ...] = (
     # Slack event carries no credential of ours — so each route proves its own
     # origin from the platform's signature before it does anything else.
     MESSAGING_INSTALL_PREFIX,
+    # A plugin's change notices: proved by the signature made with the secret
+    # the plugin shares with Switch (`plugins/notices.py`). And agents'
+    # requests to a plug-in's store through the relay, each carrying a pass
+    # Switch signed (`plugins/relay.py`).
+    PLUGIN_PATH_PREFIX,
 )
 
 
@@ -299,9 +312,12 @@ class BearerAuthMiddleware:
         oidc_validator: OIDCTokenValidator | None = None,
         controller_auth: ControllerAuthenticator | None = None,
         refusals: RefusalGuard | None = None,
+        token_lookups: TokenLookups | None = None,
     ) -> None:
         self.app = app
         self._refusals = refusals if refusals is not None else refusal_guard()
+        # None: lookups of unknown tokens are not bounded.
+        self._token_lookups = token_lookups
         self._agent_store = agent_store
         self._api_key_store = api_key_store
         self._api_key_cache = api_key_cache
@@ -357,6 +373,17 @@ class BearerAuthMiddleware:
             api_key, agent = await self._resolve_api_key(token)
             if agent is None and api_key is None and self._oidc_validator is not None:
                 agent = await self._try_oidc(token)
+        except TokenLookupsBusy:
+            await refuse_busy(
+                scope,
+                receive,
+                send,
+                status=503,
+                message="Switch is checking as many unknown credentials as it can "
+                "take right now.",
+                retry_after_s=RETRY_AFTER_S,
+            )
+            return
         except ApiKeyExpired as exc:
             logger.warning(
                 "Refused API key %s (%s): it expired at %s",
@@ -409,6 +436,7 @@ class BearerAuthMiddleware:
             with (
                 tenant_scope(tenant_id),
                 log_context(agent_id=agent.id, tenant_id=tenant_id),
+                attributed("agent", person=None),
             ):
                 await self.app(scope, receive, send)
             return
@@ -469,6 +497,7 @@ class BearerAuthMiddleware:
         with (
             tenant_scope(principal.tenant_id),
             log_context(tenant_id=principal.tenant_id, user_id=principal.owner_id),
+            attributed("agent", person=None),
         ):
             await self.app(scope, receive, send)
 
@@ -575,6 +604,7 @@ class BearerAuthMiddleware:
         with (
             tenant_scope(principal.tenant_id),
             log_context(agent_id=agent.id, tenant_id=principal.tenant_id),
+            attributed("agent", person=None),
         ):
             await self.app(scope, receive, send)
 
@@ -586,7 +616,7 @@ class BearerAuthMiddleware:
         They are never locked out: their secrets are long and random, so a
         lockout would add nothing against guessing, and behind a shared proxy
         it would let one client's bad secret block everyone's enrollment.
-        With hosted agents v2 off, served as before (no WARN); a 401 is still
+        Without a box cluster, served as before (no WARN); a 401 is still
         counted, by the management routes' error envelope."""
         status: list[int] = []
 
@@ -607,11 +637,11 @@ class BearerAuthMiddleware:
     def _record_refusal(self, reason: str, path: str, scope: Scope) -> None:
         """One WARN for a refused controller credential: the reason
         code, the kind of route, the method and the address the server saw.
-        Never the token, and never text the client chose. With hosted agents
-        v2 off, no log line and no lockout, as before. Not counted here: the
+        Never the token, and never text the client chose. Without a box
+        cluster, no log line and no lockout, as before. Not counted here: the
         401 that follows is counted where it is sent (`_controller_refusal`,
         or the management routes' error envelope)."""
-        if not process_hosted_v2():
+        if not box_cluster_on():
             return
         self._refusals.refused(
             client_address(scope),
@@ -634,9 +664,9 @@ class BearerAuthMiddleware:
         it carries a token whose signature and expiry check out: that one is
         served as usual, so controllers sharing an address behind a proxy are
         never locked out by another client's bad credential. True when the
-        request has been answered here. With hosted agents v2 off, never: as
+        request has been answered here. Without a box cluster, never: as
         before, no lockout."""
-        if not process_hosted_v2():
+        if not box_cluster_on():
             return False
         address = client_address(scope)
         if not self._refusals.locked(address):
@@ -716,16 +746,40 @@ class BearerAuthMiddleware:
         # An unknown token resolves to no tenant and stops here, without a
         # second round trip — which is also the shape that matters for load,
         # since an unauthenticated flood never reaches the second query.
+        lookups = self._token_lookups
+        if lookups is None or lookups.vouched(token_hash):
+            found = await self._look_up(token_hash)
+        else:
+            async with lookups.unknown():
+                found = await self._look_up(token_hash)
+        if found is None:
+            if lookups is not None:
+                lookups.forget(token_hash)
+            return None, None
+        api_key, agent = found
+        if lookups is not None:
+            lookups.vouch(token_hash)
+        # A suspended agent is refused on every request, and not remembered,
+        # so it is let in again as soon as the suspension is lifted.
+        if agent is not None and agent.suspended_at is None:
+            self._api_key_cache.put(token_hash, api_key, agent)
+        return api_key, agent
+
+    async def _look_up(self, token_hash: str) -> tuple[ApiKey, Agent | None] | None:
+        """The key row the hash names, and its agent if it is an agent key,
+        or None when no workspace holds it. Raises as `_resolve_api_key`
+        documents for an expired key, an archived workspace or a suspended
+        account."""
         tenant_id = await tenant_of_api_key(self._session_factory, token_hash)
         if tenant_id is None:
-            return None, None
+            return None
 
         async with tenant_session(self._session_factory, tenant_id) as session:
             found = await self._api_key_store.get_with_agent_by_hash(
                 session, token_hash
             )
             if found is None:
-                return None, None
+                return None
             api_key, agent = found
             if api_key.expired(datetime.now(UTC)):
                 raise ApiKeyExpired(api_key)
@@ -740,11 +794,6 @@ class BearerAuthMiddleware:
                 ):
                     raise AccountSuspendedError(api_key)
             session.expunge_all()
-
-        # A suspended agent is refused on every request, and not remembered,
-        # so it is let in again as soon as the suspension is lifted.
-        if agent is not None and agent.suspended_at is None:
-            self._api_key_cache.put(token_hash, api_key, agent)
         return api_key, agent
 
     async def _try_oidc(self, token: str) -> Agent | None:

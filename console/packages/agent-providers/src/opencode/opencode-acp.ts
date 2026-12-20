@@ -1,6 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { rm } from 'node:fs/promises';
 import { z } from 'zod';
 import { answerFormElicitations, FORM_ELICITATION_CAPABILITIES } from '../acp/elicitation';
 import type { AcpCompactionProgress, AcpProviderHooks } from '../acp/hooks';
@@ -9,7 +8,7 @@ import { ProviderUnavailableError, type ProviderCapabilities } from '../adapter'
 import { spawnProvider } from '../provider-process';
 import { readiness, type ProviderReadiness, type SignInCheckInput } from '../readiness';
 import { mcpConfigFor, permissionConfigFor, type OpencodeConfigFile } from './config';
-import { prepareOpencodeHome } from './home';
+import { prepareOpencodeHome, removeOpencodeHome } from './home';
 import { findFreePort, stopOpencodeProcess, type OpencodeSkill } from './server';
 import { OPENCODE_LOGIN } from './sign-in';
 
@@ -226,7 +225,7 @@ export function opencodeAcpHooks(skills: OpencodeSkill[]): AcpProviderHooks {
     thoughtTokensSeparate: true,
     // OpenCode 1 saved a model's reasoning level as its `variant`.
     modelOptionAliases: { variant: 'effort' },
-    launch: async ({ binaryPath, env, runtimeMode, mcpServers }) => {
+    launch: async ({ binaryPath, cwd, env, runtimeMode, mcpServers }) => {
       const mcp = Object.fromEntries(
         Object.entries(mcpConfigFor(mcpServers ?? {})).map(([name, entry]) => [
           name,
@@ -241,12 +240,12 @@ export function opencodeAcpHooks(skills: OpencodeSkill[]): AcpProviderHooks {
         permission: permissionConfigFor(runtimeMode ?? 'approval-required', []),
         mcp,
       };
-      const configHome = await prepareOpencodeHome(config, skills, env);
+      const configHome = await prepareOpencodeHome(config, skills, env, cwd);
       return {
         command: binaryPath,
         args: ['acp'],
         env: { ...env, XDG_CONFIG_HOME: configHome },
-        cleanup: () => rm(configHome, { recursive: true, force: true }),
+        cleanup: () => removeOpencodeHome(configHome),
       };
     },
     checkSignIn: checkOpencode2SignIn,

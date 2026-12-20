@@ -17,25 +17,18 @@ import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
-import {
-  ApiError,
-  beginAppInstall,
-  beginChatClaim,
-  checkSlackTokens,
-  createBridge,
-  fetchBridges,
-  fetchBridgeTypes,
-  fetchInstallablePlatforms,
-  fetchSlackOwnAppSetup,
-} from "../../data/api";
+import { openInstallTab } from "../../data/installTab";
+import { messagingClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { platformLabel } from "../../theme/format";
 import { useWebBridgeIcons } from "../chats/WebChatHost";
+
+const beginAppInstall = (...args: Parameters<typeof messagingClient.beginAppInstall>) => messagingClient.beginAppInstall(...args);
 
 const DOCS_URL = "https://docs.switchagents.ai/switch-rooms/deploy/messaging-apps";
 
 const WORDS: MessagingAppWords = {
   thisServer: "Switch",
-  thisSwitchServers: "Switch’s",
   yourServers: "Switch’s",
   currentDefault: "the current default",
   onTheServer: "in Switch’s configuration",
@@ -70,22 +63,21 @@ function openExternal(url: string): Promise<boolean> {
   return Promise.resolve(true);
 }
 
-/** A tab opened at the click, before anything is awaited: a browser blocks one opened later. Without one, the page takes this tab. */
+/** The platform's page opens in a tab of its own (`installTab.ts`); this one keeps watching for the new connection. */
 function openWhenReady() {
-  const tab = window.open("", "_blank");
+  const tab = openInstallTab();
   return {
     open: (url: string) => {
-      if (tab === null) window.location.href = url;
-      else tab.location.href = url;
+      tab.open(url);
       return Promise.resolve(true);
     },
-    cancel: () => tab?.close(),
+    cancel: tab.cancel,
   };
 }
 
 async function createApp(app: NewMessagingApp): Promise<MessagingAppCreated> {
   try {
-    const bridge = await createBridge(
+    const bridge = await messagingClient.createBridge(
       app.bridgeType,
       app.displayName,
       app.connectionConfig,
@@ -115,11 +107,13 @@ async function createApp(app: NewMessagingApp): Promise<MessagingAppCreated> {
 }
 
 async function messagingAppTypes() {
-  return ((await fetchBridgeTypes()) ?? []).map((type) => ({
+  return ((await messagingClient.bridgeTypes()) ?? []).map((type) => ({
     key: type.key,
     fields: bridgeConfigFields(type.config_schema),
     channelCreationSupported: type.channel_creation_supported,
     directorySearchSupported: type.directory_search_supported ?? true,
+    receivesWebhooks: type.receives_webhooks,
+    publicAddress: type.public_address ?? null,
     docsSlug: type.docs_slug ?? null,
   }));
 }
@@ -163,6 +157,20 @@ export default function RegisterMessagingAppDialog({ open, initialType, onClose,
   );
 }
 
+/** The dialog's content alone, for a dialog that goes on to further steps once the app is connected. */
+export function ConnectMessagingAppContent(props: {
+  platform: string;
+  onConnected: (app: ConnectedMessagingApp) => void;
+  onClose: () => void;
+  setGuarded: (guarded: boolean) => void;
+}) {
+  return (
+    <QueryClientProvider client={messagingAppsQueryClient}>
+      <ConnectApp {...props} />
+    </QueryClientProvider>
+  );
+}
+
 function ConnectApp({
   platform,
   onConnected,
@@ -180,7 +188,7 @@ function ConnectApp({
   const offers = useQuery({
     queryKey: ["messaging-app-offers", tenantId],
     queryFn: async () => {
-      const found = await fetchInstallablePlatforms();
+      const found = await messagingClient.installablePlatforms();
       return {
         installable: [...found],
         claimable: (found.claimable ?? []).map((each) => ({
@@ -210,7 +218,7 @@ function ConnectApp({
     types,
     offers,
     // Reached at a private address, Switch is most likely not reachable from the internet either.
-    teamsUnreachable: privateAddress(window.location.origin),
+    serverUnreachable: privateAddress(window.location.origin),
     platformLabel,
     docsUrl,
     icons: bridgeIcons,
@@ -218,7 +226,7 @@ function ConnectApp({
     openWhenReady,
     describeError,
     listBridges: async () =>
-      ((await fetchBridges()) ?? []).map((bridge) => ({
+      ((await messagingClient.bridges()) ?? []).map((bridge) => ({
         id: bridge.bridge_id,
         type: bridge.bridge_type,
         displayName: bridge.display_name,
@@ -227,7 +235,7 @@ function ConnectApp({
     // Install reports are Switch Console's usage data; the dashboard sends none.
     appInstalled: () => {},
     beginChatClaim: async (key) => {
-      const claim = await beginChatClaim(key);
+      const claim = await messagingClient.beginChatClaim(key);
       return { url: claim.url, code: claim.code, botHandle: claim.bot_handle };
     },
     createBridge: createApp,
@@ -239,14 +247,14 @@ function ConnectApp({
           scope: tenantId,
           thisServer: WORDS.thisServer,
           setup: async () => {
-            const setup = await fetchSlackOwnAppSetup();
+            const setup = await messagingClient.slackOwnAppSetup();
             return {
               createUrl: setup.create_url,
               manifestJson: setup.manifest ? JSON.stringify(setup.manifest, null, 2) : null,
             };
           },
           checkTokens: async ({ botToken, appToken }) => {
-            const checked = await checkSlackTokens(botToken, appToken);
+            const checked = await messagingClient.checkSlackTokens(botToken, appToken);
             return {
               workspaceId: checked.workspace_id,
               workspaceName: checked.workspace_name,
@@ -271,5 +279,12 @@ function ConnectApp({
     ConfirmButton: WebConfirmButton,
   };
 
-  return <ConnectMessagingAppDialog host={host} platform={platform} onConnected={onConnected} onClose={onClose} />;
+  return (
+    <ConnectMessagingAppDialog
+      host={host}
+      platform={platform}
+      onConnected={onConnected}
+      onClose={onClose}
+    />
+  );
 }

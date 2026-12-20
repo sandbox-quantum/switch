@@ -21,6 +21,7 @@ from switch_core.bridges.collaboration.models import (
     ChannelCreationUnsupported,
     ChannelInUse,
     ChannelNotUsable,
+    PrivateChannelBindRefused,
     PrivateChannelOwnerMissing,
 )
 from switch_core.gateway.rooms import create_room
@@ -79,7 +80,7 @@ async def _call(exc: Exception) -> HTTPException:
             external_user_store=None,  # type: ignore[arg-type]
             protocol=None,  # type: ignore[arg-type]
             decisions=None,  # type: ignore[arg-type]
-            user=type("U", (), {"id": "u1"})(),  # type: ignore[arg-type]
+            user=type("U", (), {"id": "u1", "role": "user"})(),  # type: ignore[arg-type]
             is_admin=False,
             agent_store=_NoAgents(),  # type: ignore[arg-type]
         )
@@ -112,6 +113,17 @@ async def test_a_channel_another_room_uses_is_a_409() -> None:
     assert "C0123ABCD is already used by a room" in exc.detail
 
 
+async def test_a_private_channel_the_caller_may_not_bind_is_a_403() -> None:
+    error = PrivateChannelBindRefused(
+        "Only a member of the channel can connect a private Teams channel to a room."
+    )
+
+    exc = await _call(error)
+
+    assert exc.status_code == 403
+    assert exc.detail == str(error)
+
+
 @pytest.mark.parametrize(
     "error",
     [
@@ -142,7 +154,7 @@ async def test_an_ordinary_bug_is_not_dressed_up_as_a_platform_refusal() -> None
             external_user_store=None,  # type: ignore[arg-type]
             protocol=None,  # type: ignore[arg-type]
             decisions=None,  # type: ignore[arg-type]
-            user=type("U", (), {"id": "u1"})(),  # type: ignore[arg-type]
+            user=type("U", (), {"id": "u1", "role": "user"})(),  # type: ignore[arg-type]
             is_admin=False,
             agent_store=_NoAgents(),  # type: ignore[arg-type]
         )

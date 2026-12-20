@@ -273,10 +273,11 @@ export function howToAllow(
     home: homedir(),
   });
   const dataDirFlag = dataDir === defaultDir ? '' : ` --data-dir ${shellQuoted(dataDir)}`;
-  return `Allow it on this device: Switch Console asks, or run \`${controllerCommand()} allow ${agentId} ${flag}${dataDirFlag}\`.`;
+  return `Allow it on this device: Switch Console asks, or run \`${controllerCommand()} allow ${shellQuoted(agentId)} ${flag}${dataDirFlag}\`.`;
 }
 
-function shellQuoted(value: string): string {
+/** `value` as one word of a POSIX shell command. */
+export function shellQuoted(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 

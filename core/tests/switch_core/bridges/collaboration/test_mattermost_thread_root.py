@@ -136,17 +136,6 @@ async def _post(adapter: MattermostAdapter, thread_root_id: str) -> str:
     )
 
 
-async def test_a_message_under_a_reply_goes_into_the_replys_thread(
-    adapter: MattermostAdapter, posts: _FakePosts
-) -> None:
-    ref = await adapter.send_message("chan", "worker", "hello", REPLY)
-
-    assert ref == "post-1"
-    assert posts.refused == [REPLY]
-    assert [post["root_id"] for post in posts.created] == [ROOT]
-    assert posts.lookups == [REPLY]
-
-
 async def test_a_message_under_a_root_is_posted_without_a_lookup(
     adapter: MattermostAdapter, posts: _FakePosts
 ) -> None:
@@ -228,9 +217,10 @@ async def test_an_overflowing_edit_continues_in_the_root_thread(
 async def test_a_resolved_root_is_remembered(
     adapter: MattermostAdapter, posts: _FakePosts
 ) -> None:
-    await adapter.send_message("chan", "worker", "one", REPLY)
+    ref = await adapter.send_message("chan", "worker", "one", REPLY)
     await adapter.send_message("chan", "worker", "two", REPLY)
 
+    assert ref == "post-1"
     assert posts.lookups == [REPLY]
     assert posts.refused == [REPLY]
     assert [post["root_id"] for post in posts.created] == [ROOT, ROOT]

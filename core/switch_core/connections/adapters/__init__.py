@@ -63,10 +63,16 @@ class ConnectionSecret:
 class AccessToken:
     """The owner's access token for a connection, fresh, and when it expires:
     None for a credential the owner pasted, which its vendor ends on a date
-    Switch is not told."""
+    Switch is not told.
+
+    `fields` are the connection's own values an oauth entry's tool names
+    beside the token (`ConnectionDefinition.oauth_tool_fields`), none for any
+    other entry: the session host is then handed the token with them, as
+    fields."""
 
     token: str = field(repr=False)
     expires_at: datetime | None
+    fields: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -152,6 +158,86 @@ class PastingAdapter(Protocol):
         self, method: PasteMethod, values: Mapping[str, str], choices: Mapping[str, str]
     ) -> Identity:
         """The account the credential acts as."""
+        ...
+
+
+@dataclass(frozen=True)
+class GrantResourceItem:
+    """One selectable resource a grant can name (a repository, a project…)."""
+
+    id: str
+    label: str
+    writable: bool | None = None
+
+
+@dataclass(frozen=True)
+class GrantResourceGroup:
+    """A container of selectable resources (a GitHub account/org installation)."""
+
+    id: str
+    label: str
+    items: tuple[GrantResourceItem, ...]
+
+
+@dataclass(frozen=True)
+class GrantResources:
+    """Selectable resources a connected service can scope a grant to."""
+
+    resource_kind: str
+    resource_key: str
+    groups: tuple[GrantResourceGroup, ...]
+    hint: str | None = None
+    truncated: bool = False
+
+
+@dataclass(frozen=True)
+class ToolAnnotation:
+    """MCP annotations a vendor reports for one tool."""
+
+    read_only: bool
+    destructive: bool
+
+
+@runtime_checkable
+class ToolLabelAdapter(Protocol):
+    """An adapter that can read which of a vendor's MCP tools the vendor
+    itself annotates read-only."""
+
+    async def tool_labels(self, access_token: str, mcp_url: str) -> dict[str, bool]:
+        """Each tool the MCP server at `mcp_url` lists, and whether it is
+        annotated `readOnlyHint: true`."""
+        ...
+
+
+@runtime_checkable
+class ToolAnnotationAdapter(Protocol):
+    """An adapter that can read both read-only and destructive MCP hints."""
+
+    async def tool_annotations(
+        self, access_token: str, mcp_url: str
+    ) -> dict[str, ToolAnnotation]:
+        """Each tool the MCP server at `mcp_url` lists with its MCP hints."""
+        ...
+
+
+@runtime_checkable
+class GrantResourceAdapter(Protocol):
+    """An adapter whose grants can be scoped to specific vendor resources
+    (such as GitHub repositories) rather than the whole connected account."""
+
+    async def list_grant_resources(
+        self, access_token: str, *, pasted: bool
+    ) -> GrantResources | None:
+        """What the owner can choose from when granting this service, or None
+        when the connection grants account-wide access (e.g. a pasted token)."""
+        ...
+
+    async def resolve_grant_resources(
+        self, access_token: str, resources: dict[str, Any], *, pasted: bool
+    ) -> dict[str, Any]:
+        """Translate human-readable selectors (matching `list_grant_resources`)
+        into the internal grant resources dict, or pass normalized dicts
+        through unchanged."""
         ...
 
 

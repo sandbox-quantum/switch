@@ -183,6 +183,35 @@ describe('the tool catalog', () => {
     expect(result.content[0]!.text).toContain(`Switch Trust: ${JSON.stringify(trust)}`);
   });
 
+  it('tells the agent which platform did not get its files', async () => {
+    const reason = 'Switch can’t send files to Microsoft Teams yet.';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          event_id: 'event',
+          not_delivered: [{ platform: 'Microsoft Teams', reason }],
+        })
+      )
+    );
+    const ctx = context();
+    writeFileSync(join(ctx.cwd, 'notes.md'), 'hello');
+    const result = await catalog.call(ctx, 'send_attachment', { path: 'notes.md' });
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0]!.text).toContain(`\nNot delivered to Microsoft Teams: ${reason}`);
+  });
+
+  it('says nothing about delivery when every platform got the files', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ event_id: 'event' }))
+    );
+    const ctx = context();
+    writeFileSync(join(ctx.cwd, 'notes.md'), 'hello');
+    const result = await catalog.call(ctx, 'send_attachment', { path: 'notes.md' });
+    expect(result.content[0]!.text).not.toContain('Not delivered');
+  });
+
   describe('send_attachment', () => {
     /** A file outside the session's directories, and the session whose cwd is `work`. */
     function outsideFile(): { ctx: CallerContext; secret: string } {

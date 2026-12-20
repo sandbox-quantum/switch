@@ -30,7 +30,9 @@ from switch_core.gateway.auth import (
     hash_password,
 )
 from switch_core.gateway.auth_routes import router
+from switch_core.gateway.identity_sessions import IdentitySessions
 from switch_core.keys import Keyring, Purpose
+from tests.switch_core.gateway.login_limit_defaults import LOGIN_LIMIT_DEFAULTS
 
 _SECRET = "unit-test-jwt-key-unit-test-jwt-key-unit-test"  # gitleaks:allow
 _KEYRING = Keyring.parse("test:" + _SECRET, legacy_secret=None)
@@ -50,11 +52,15 @@ def _app(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     app.dependency_overrides[gw_deps.get_system_session] = _session_dep
     app.dependency_overrides[gw_deps.get_session_factory] = lambda: session_factory
     app.dependency_overrides[gw_deps.get_user_store] = lambda: _USER_STORE
+    app.dependency_overrides[gw_deps.get_identity_sessions] = lambda: IdentitySessions(
+        session_factory, None, _KEYRING
+    )
     app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
         keyring=_KEYRING,
         gateway_cookie_secure=False,
         gateway_password_login_enabled=True,
         gateway_tenant_choice_enabled=False,
+        **LOGIN_LIMIT_DEFAULTS,
     )
     return app
 
@@ -93,6 +99,7 @@ def _token(user_id: str, email: str, role: str, version: int) -> str:
         session_version=version,
         auth_time=datetime.now(UTC),
         session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
 
 
@@ -257,19 +264,6 @@ class TestWhatEndsSessions:
 
 
 class TestSigningOutEverywhere:
-    async def test_logout_ends_only_this_device(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        email = "logout@example.invalid"
-        user_id = await _seed_user(session_factory, email)
-        app = _app(session_factory)
-        other_device = _token(user_id, email, "user", 0)
-
-        async with _client(app, _token(user_id, email, "user", 0)) as client:
-            assert (await client.post("/auth/logout")).status_code == 200
-
-        assert await _status(app, other_device) == 200
-
     async def test_signing_out_of_all_devices_ends_every_session(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

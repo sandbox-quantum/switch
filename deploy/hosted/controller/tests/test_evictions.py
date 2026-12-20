@@ -1,7 +1,8 @@
 import json
 import logging
+from urllib.error import HTTPError
 
-from switch_hosted_controller.box_scaler import reconcile_once, write_status
+from switch_hosted_controller.box_scaler import KUBE_CALL_TIMEOUT_S, reconcile_once, write_status
 from switch_hosted_controller.evictions import (
     EVICTION_API,
     NODE_LOST,
@@ -229,14 +230,44 @@ def test_unreadable_events_still_leave_the_pods_own_reason(caplog):
 
     class NoEventRight(FakeKube):
         def events(self, ns):
-            raise RuntimeError("forbidden")
+            raise HTTPError("https://kube.example/events", 403, "Forbidden", None, None)
 
     kube = NoEventRight(pods=[pod(conditions=[disruption("EvictionByEvictionAPI")])])
     watch = EvictionWatch(kube)
     with caplog.at_level("WARNING"):
         assert [e.reason for e in watch.check(M, NS)] == [EVICTION_API]
         watch.check(M, NS)
-    assert sum("could not read box events" in r.getMessage() for r in caplog.records) == 1
+    said = [r.getMessage() for r in caplog.records if "could not read box events" in r.getMessage()]
+    assert len(said) == 1 and "HTTP 403" in said[0]
+
+
+def test_events_that_hang_cost_a_pass_one_timeout_not_one_a_box(caplog):
+    """An events read that times out (the API unreachable or hung) stops the
+    rest of the pass asking, so a pass over many boxes costs one timeout;
+    each box's pod is still read. The next pass asks again."""
+    clock = [0.0]
+
+    class Hung(FakeKube):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.asked = 0
+
+        def events(self, ns):
+            self.asked += 1
+            clock[0] += KUBE_CALL_TIMEOUT_S
+            raise TimeoutError("timed out")
+
+    kube = Hung(pods=[pod(conditions=[disruption("EvictionByEvictionAPI")])])
+    watch = EvictionWatch(kube, now=lambda: clock[0])
+    with caplog.at_level("WARNING"):
+        for box in range(8):
+            watch.check(f"m-{box}", NS)
+        assert kube.asked == 1
+        assert clock[0] <= 15
+        watch.new_pass()
+        watch.check(M, NS)
+    assert kube.asked == 2
+    assert sum("Box events unreadable" in r.getMessage() for r in caplog.records) == 2
 
 
 def test_the_kube_api_reads_box_0_by_name_and_never_lists_pods():

@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, waitFor } from "@testing-library/react";
+import { cleanup, render, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import WebChatHost from "./WebChatHost";
+import { WebSecretRequest } from "./WebSecretRequest";
 import { useChatHost } from "@switch-console/chat-ui/host";
 import { useAuth } from "../../data/AuthContext";
 import { useState } from "react";
@@ -12,15 +13,18 @@ vi.mock("./webChatClient", () => ({
   webFailures: {},
   warn: vi.fn(),
   callGateway: vi.fn(),
-  ChatRequestError: class extends Error {},
 }));
-vi.mock("@switch-console/chat-ui/model/failures", () => ({
+vi.mock("@switch-console/switch-client/model/failures", () => ({
   configureFailures: vi.fn(),
 }));
-vi.mock("../../data/api", () => ({
-  fetchAvatarSettings: vi.fn().mockResolvedValue({ third_party_avatars_enabled: true }),
-  fetchBridgeTypes: vi.fn().mockResolvedValue([]),
-}));
+vi.mock("../../data/clients", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../data/clients")>();
+  Object.assign(actual.agentDirectory, {
+    avatarSettings: vi.fn().mockResolvedValue({ third_party_avatars_enabled: true }),
+  });
+  Object.assign(actual.messagingClient, { bridgeTypes: vi.fn().mockResolvedValue([]) });
+  return actual;
+});
 
 function TestComponent({ onHost, onLocation }: { onHost: (host: any) => void; onLocation: (location: string) => void }) {
   const host = useChatHost();
@@ -151,5 +155,31 @@ describe("WebChatHost chat removal", () => {
     await waitFor(() => {
       expect(currentLocation).toBe("/chats");
     });
+  });
+});
+
+describe("WebChatHost secret requests", () => {
+  async function hostWith(features: Record<string, boolean>) {
+    vi.mocked(useAuth).mockReturnValue({
+      user: { id: "test-user", name: "Test User" },
+      session: { tenant: { id: "test-tenant" } },
+      capabilities: { features },
+    } as any);
+    let capturedHost: any;
+    render(
+      <MemoryRouter initialEntries={["/chats"]}>
+        <WebChatHost>
+          <TestComponent onHost={(h) => (capturedHost = h)} onLocation={() => {}} />
+        </WebChatHost>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(capturedHost).toBeDefined());
+    return capturedHost;
+  }
+
+  it("answers a secret request in the chat only with agent secrets on", async () => {
+    expect((await hostWith({ agent_secrets: true })).AnswerSecretRequest).toBe(WebSecretRequest);
+    cleanup();
+    expect((await hostWith({})).AnswerSecretRequest).toBeUndefined();
   });
 });

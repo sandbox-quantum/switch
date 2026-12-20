@@ -98,8 +98,9 @@ class InterruptPress:
 
 @dataclass(frozen=True)
 class CardPress:
-    """A press on a button an agent's card (`ui_spec`) drew. Whether that
-    button is on the card in that post is checked against the room message."""
+    """A press on a button a card (`ui_spec`) drew: an agent's card, or the
+    buttons under a Switch notice (`admin_card`). Whether that button is on
+    the card in that post is checked against the room message."""
 
     user_id: str
     post_id: str

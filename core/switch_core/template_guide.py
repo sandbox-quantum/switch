@@ -51,7 +51,14 @@ A condition reads one param: "{param}" (true when it has a value) or
 ## An agent (type: agent)
 
   instructions: text             # REQUIRED. The agent's brief.
-  provider: claude | codex | opencode | antigravity | cursor | deepseek-harness | pi | copilot | mistral-vibe | junie | "{param}"   # REQUIRED
+  provider: claude | codex | opencode | antigravity | cursor | "{param}"   # REQUIRED
+                                 # Also, on a server that turns on its
+                                 # experimental providers (the flag
+                                 # additional_agent_providers): deepseek-harness
+                                 # | pi | copilot | kiro | mistral-vibe | goose
+                                 # | qwen | droid | cline | junie | hermes | muse.
+                                 # A server
+                                 # without the flag refuses them, naming it
   machine: machine name or id | "{param}"           # REQUIRED: where it runs
   directory: path | "{param}"                       # REQUIRED
   name: identifier               # optional; else derived from display_name.
@@ -63,10 +70,14 @@ A condition reads one param: "{param}" (true when it has a value) or
   advanced_config: {key: value}  # optional; see get_advanced_config(provider)
   isolation: shared | isolated   # optional; default shared
   auto_mode: true | false        # optional; default true (false for opencode,
-                                 # whose auto mode has no review, and for
-                                 # cursor, which has none). The provider's
-                                 # own review: safe actions run, risky ones ask
-  auto_approve: true | false     # optional; default false (true for cursor). Bypass: no
+                                 # droid and copilot, whose auto modes can run
+                                 # risky commands unasked, and for cursor, pi,
+                                 # kiro, cline, deepseek-harness and hermes,
+                                 # which have none). The
+                                 # provider's own review: safe actions run,
+                                 # risky ones ask
+  auto_approve: true | false     # optional; default false (true for cursor,
+                                 # and for pi on a Switch Cloud machine). Bypass: no
                                  # permission checks at all; overrides auto_mode
   can_manage_agents: true | false  # optional; default false. It may create
                                  # agents on the deployer's machines
@@ -85,7 +96,10 @@ A condition reads one param: "{param}" (true when it has a value) or
 Each agent is created as a managed agent of the deployer (your owner, when
 you run it) on the machine it names, before the rooms. That needs agent
 management on the server and, for you, the "can manage agents" capability;
-the machine must be online with the provider installed and signed in. The
+the machine must be online with the provider installed and signed in. On a
+Switch Cloud machine, a model login its owner gave the machine once (with
+additional_agent_providers on) signs in every provider there that can use
+that model provider, unless the provider has a login of its own. The
 whole run is checked before anything is created; every problem comes back
 with its reason code, and agents made before a later failure are deleted.
 
@@ -125,6 +139,15 @@ existing agent may stand in for it.
                                  # exist, attached as they are
   kickoff: text                  # posted once the room exists
   group: <group key>             # when the template has a group
+  people: [user ids]             # Switch Console rooms: members put in it
+  let_people_in: true | false    # each of people may address, in this room,
+                                 # the room's agents the deployer owns
+  brief: text                    # Switch Console rooms: the first message,
+                                 # as the deployer (empty for none)
+  routing: {mode: one_agent | mentions_only | follow_ups | auto,
+            agent: <agent key or name>}   # agent only for one_agent
+  kind: <room kind>              # app actions only
+  items: [{plugin, type, title}] # app actions only
 
 roles are hats for the room's agents: one assumes a role with assume_role,
 works under its instructions and releases it; exclusive: true (default
@@ -155,6 +178,22 @@ references by id:
         instructions: Work through it for each change.
         content: "Tests pass. Errors are handled. The docs say what changed."
 
+routing is what a message that names nobody does, set once the room's
+agents are in it, as !routing would; a room of a kind starts in Mentions
+only without it. Choose it from a param with if: in its value:
+    routing:
+      - {if: "{route_to_designer}", value: {mode: one_agent, agent: "{designer}"}}
+      - {value: {mode: mentions_only}}
+people, let_people_in and brief go in a Switch Console room. brief is
+posted as the person running the template once the room is set up (when you
+run it, as your kickoff); a room has a kickoff or a brief, not both. A room
+whose people, routing, items or brief cannot be set up is deleted again.
+
+kind and items are for a plug-in's action (list_plugins, run_plugin_action):
+kind is one of the room kinds the plug-in owns, which no other template,
+create_room or chat may make, and each item, placed once the room exists, is
+of one of the plug-in's item types. A plug-in's rooms are Switch Console rooms.
+
 Without bridge the room goes on the server's default messaging app; users
 needs one (make them depend on it: [{if: "{bridge}", value: [...]},
 {value: []}]). bridge "Switch Console" makes a room on no messaging app
@@ -173,7 +212,7 @@ deployer can attach by hand; a missing or ambiguous one stops the run.
 
   <name>:
     type: string | number | boolean | enum | agent | bridge | room | user
-          | provider | machine | directory
+          | person | provider | machine | directory
     description: text
     label: text                  # the input's name on the form
     default: a value, or for agent/bridge/room/provider/machine a list of
@@ -185,7 +224,14 @@ deployer can attach by hand; a missing or ambiguous one stops the run.
     pattern: regex               # string only, whole value must match
     min: number, max: number     # number only
     multiline: true | false      # string only, a text area
+    multiple: true | false       # agent or person only: a list of them,
+                                 # spliced into the list it is written in
+                                 # (agents: [lead, "{helpers}"]); its default,
+                                 # if any, is that list
     if: condition                # asked only while it holds
+
+An agent param takes an agent's name, a user param a username on the room's
+messaging app, a person param a workspace member's user id (for people:).
 
 Give values in run_template's inputs argument; a required param with no value
 is refused with its name.

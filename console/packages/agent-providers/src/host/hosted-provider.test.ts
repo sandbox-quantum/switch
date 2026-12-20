@@ -11,7 +11,8 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setGrokBuildEnabled } from '@switch-console/shared';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { prepareCodexSessionHome } from '../codex/home';
 import {
   AUTHORIZED_USER_FIXTURE,
@@ -105,6 +106,91 @@ it('keeps the different providers in their native authentication locations', asy
   }
 });
 
+it("writes an OpenCode Go key as OpenCode's own login, in no variable", async () => {
+  const env: Record<string, string> = { OPENAI_API_KEY: 'inherited' };
+  await materializeHostedProvider(
+    root,
+    env,
+    { ...credential('oc_sk_fixture-key'), provider: 'opencode', kind: 'api-key' },
+    'fixture-cli'
+  );
+  expect(env.XDG_DATA_HOME).toBe(join(root, 'provider-data'));
+  expect(env.OPENAI_API_KEY).toBeUndefined();
+  expect(JSON.stringify(env)).not.toContain('oc_sk_fixture-key');
+  const path = join(env.XDG_DATA_HOME!, 'opencode', 'auth.json');
+  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({
+    'opencode-go': { type: 'api', key: 'oc_sk_fixture-key' },
+  });
+  if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
+  // Withdrawn with the rest of the login files.
+  expect(await clearHostedProvider(root, null)).toContain(path);
+});
+
+it("gives every key to Cursor's variable while grok_build is off, as before", async () => {
+  const cursor = { ...credential(''), provider: 'cursor' as const, kind: 'api-key' as const };
+  const env: Record<string, string> = { CURSOR_API_KEY: 'inherited', XAI_API_KEY: 'inherited' };
+  await materializeHostedProvider(root, env, { ...cursor, credential: 'xai-fixture' }, 'agent');
+  expect(env).toEqual({ CURSOR_API_KEY: 'xai-fixture', XAI_API_KEY: 'inherited' });
+});
+
+it("gives Grok Build an xAI key in XAI_API_KEY and a Cursor key in Cursor's, never both", async () => {
+  setGrokBuildEnabled(true);
+  onTestFinished(() => {
+    setGrokBuildEnabled(false);
+  });
+  const cursor = { ...credential(''), provider: 'cursor' as const, kind: 'api-key' as const };
+  const xai: Record<string, string> = { CURSOR_API_KEY: 'inherited', XAI_API_KEY: 'inherited' };
+  await materializeHostedProvider(root, xai, { ...cursor, credential: 'xai-fixture' }, 'grok');
+  expect(xai).toEqual({ XAI_API_KEY: 'xai-fixture' });
+  const old: Record<string, string> = { XAI_API_KEY: 'inherited' };
+  await materializeHostedProvider(root, old, { ...cursor, credential: 'key_fixture' }, 'agent');
+  expect(old).toEqual({ CURSOR_API_KEY: 'key_fixture' });
+});
+
+it("puts another provider's given key in the variable its runtime names, and writes no file", async () => {
+  for (const [provider, expected] of [
+    ['copilot', { COPILOT_GITHUB_TOKEN: 'fixture-key' }],
+    ['droid', { FACTORY_API_KEY: 'fixture-key' }],
+    // On Cline's own provider, whatever provider the machine names for Cline.
+    ['cline', { CLINE_API_KEY: 'fixture-key', CLINE_PROVIDER: 'cline', CLINE_MODEL: '' }],
+    ['junie', { JUNIE_API_KEY: 'fixture-key' }],
+  ] as const) {
+    const env: Record<string, string> = {};
+    await materializeHostedProvider(
+      root,
+      env,
+      { ...credential('fixture-key'), provider, kind: 'api-key' },
+      'fixture-cli'
+    );
+    expect(env, provider).toEqual(expected);
+  }
+  expect(await readdir(root)).toEqual([]);
+});
+
+it('refuses a given key for a provider Switch gives none to', async () => {
+  await expect(
+    materializeHostedProvider(
+      root,
+      {},
+      { ...credential('fixture-key'), provider: 'hermes', kind: 'api-key' },
+      'fixture-cli'
+    )
+  ).rejects.toThrow(/native authentication file/);
+});
+
+it('refuses a key for Antigravity, which takes none, as before', async () => {
+  // Antigravity has a login environment (for its sign-in file and Vertex AI),
+  // but no API key it can be given.
+  await expect(
+    materializeHostedProvider(
+      root,
+      {},
+      { ...credential('fixture-key'), provider: 'antigravity', kind: 'api-key' },
+      'fixture-cli'
+    )
+  ).rejects.toThrow(/native authentication file/);
+});
+
 it('refuses an Antigravity ACP token for agy, which would never read it', async () => {
   const env: Record<string, string> = {};
   for (const binaryPath of ['agy', 'C:\\Users\\u\\AppData\\Local\\agy\\bin\\agy.exe'])
@@ -131,6 +217,7 @@ it('keeps the prepared Codex home and refreshes its auth before provider startup
     sourceHome,
     config: 'model = "fixture-model"',
     defaultSandbox: null,
+    sandboxNetwork: false,
   });
   expect(keyringLogin).toBe(false);
   env.CODEX_HOME = home;
@@ -257,6 +344,19 @@ it('removes every login file it wrote, and leaves the rest of the provider’s s
   );
   expect(await readdir(join(root, 'provider-home'))).toEqual(['config.toml']);
   expect(await clearHostedProvider(root, null)).toEqual([]);
+});
+
+it('removes the directory Antigravity’s login is written in, only once it is empty', async () => {
+  const login = join(root, 'provider-home', 'antigravity-acp');
+  await mkdir(login, { recursive: true });
+  await writeFile(join(login, 'acp_token.json'), 'login');
+  await writeFile(join(login, 'other'), 'not a login');
+  await clearHostedProvider(root, null);
+  expect(await readdir(login)).toEqual(['other']);
+  await writeFile(join(login, 'acp_token.json'), 'login');
+  await rm(join(login, 'other'));
+  expect(await clearHostedProvider(root, null)).toContain(login);
+  expect(await readdir(join(root, 'provider-home'))).toEqual([]);
 });
 
 it('removes OpenCode’s database only when a console login was imported into it', async () => {

@@ -14,6 +14,7 @@ reason code and a sentence the agent can relay to a person as it is.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -55,17 +56,23 @@ class NewManagedAgent:
     auto_approve: bool
     isolation: str
     start: bool
+    skills: tuple[dict[str, str], ...] = ()
+    # Made by a template run rather than asked for one by one (telemetry).
+    from_template: bool = False
 
 
 @dataclass(frozen=True)
 class CheckedPlacement:
     """Where a new managed agent would go, once management has checked that
     the machine can take it. `workspaces_dir` is where the machine keeps
-    agents' workspaces, None when it has not reported one."""
+    agents' workspaces, None when it has not reported one. `cloud` is whether
+    it is a Switch Cloud machine, where some providers start new agents with
+    bypass on (`providers.registry.new_agent_auto_approve`)."""
 
     machine_id: str
     machine_name: str
     workspaces_dir: str | None
+    cloud: bool = False
 
 
 @dataclass(frozen=True)
@@ -125,6 +132,11 @@ class AgentManagementPort(Protocol):
         them. Refused for a provider Switch does not run."""
         ...
 
+    def room_settings_fields(self, provider: str) -> list[dict[str, Any]]:
+        """`advanced_config_fields`, less the settings a single room cannot
+        change: what a form offers for an agent's settings in one room."""
+        ...
+
     async def create_agent(
         self,
         tenant_id: str,
@@ -181,4 +193,41 @@ class AgentManagementPort(Protocol):
     ) -> dict[str, Any]:
         """Change a managed agent's definition, machine or desired state, as
         the owner's gateway PATCH would; returns it as `managed_agent` does."""
+        ...
+
+    async def room_settings(
+        self, tenant_id: str, agent_id: str, room_id: str
+    ) -> dict[str, Any] | None:
+        """The managed agent's own settings in the room (`model`,
+        `advanced_config`, `instructions`, each only when set), or None when
+        it runs there as it does everywhere."""
+        ...
+
+    async def changed_room_settings(
+        self,
+        tenant_id: str,
+        agent_id: str,
+        room_id: str,
+        change: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """The agent's settings in the room with `change` applied over them,
+        once checked, without changing anything. Refused for an agent that is
+        not managed or not in the room, a setting a room cannot have, a value
+        the agent's provider does not take, and a change that leaves nothing
+        set."""
+        ...
+
+    async def set_room_settings(
+        self,
+        tenant_id: str,
+        agent_id: str,
+        room_id: str,
+        settings: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """Replace the agent's own settings in the room with `settings`; None
+        has it run there as it does everywhere. Returns what is stored, and is
+        refused as `changed_room_settings` would be.
+
+        Unlike the rest of the port these three act for no owner: whoever
+        calls has made sure the change may be made."""
         ...

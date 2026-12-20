@@ -12,20 +12,27 @@ from pydantic import SecretStr
 from sqlalchemy import select
 
 from switch_core.db.audit import ServerAuditAction
-from switch_core.db.models import CloudMachine, ServerAuditEvent
+from switch_core.db.models import CloudMachine, HostedMigration, ServerAuditEvent
 from switch_core.db.stores.hosted_machine_store import (
     CloudMachineStore,
+    _box_removal_entry,
     box_deleted,
     lock_claims,
 )
 from switch_core.visibility.alerts import Condition, open_alerts
+from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.box_provision import (
     box_namespace_for,
     claim_provision,
     namespace_for,
     removal_pending,
 )
-from switch_core.visibility.box_removal import stuck_removals
+from switch_core.visibility.box_removal import (
+    named_box_ids,
+    removal_namespace,
+    removal_state,
+    stuck_removals,
+)
 from switch_core.visibility.keyed_id import KeyedIdKind
 from tests.switch_core.gateway.test_hosted_controller import TOKEN
 from tests.switch_core.gateway.test_hosted_provisioner import (  # noqa: F401
@@ -33,10 +40,9 @@ from tests.switch_core.gateway.test_hosted_provisioner import (  # noqa: F401
     PROVISIONER,
     _ask,
     _bearer,
+    _owner_and_machine,
     provisioner_app,
 )
-
-pytestmark = pytest.mark.usefixtures("hosted_v2_on")
 
 REAPER = "SYNTHETIC-REMOVAL-REAPER-CREDENTIAL-0123456789"
 REMOVER = "SYNTHETIC-REMOVAL-REMOVER-CREDENTIAL-012345678"
@@ -104,9 +110,9 @@ async def _gone(app, token: str, machine_id: str | None = None):
 async def _removed(app) -> list[ServerAuditEvent]:
     async with app.factory() as session:
         rows = await session.scalars(
-            select(ServerAuditEvent).where(
-                ServerAuditEvent.action == ServerAuditAction.HOSTED_BOX_REMOVED
-            )
+            select(ServerAuditEvent)
+            .where(ServerAuditEvent.action == ServerAuditAction.HOSTED_BOX_REMOVED)
+            .order_by(ServerAuditEvent.occurred_at, ServerAuditEvent.id)
         )
         return list(rows)
 
@@ -131,7 +137,9 @@ async def _revive(app):
             capacity=5,
             now=datetime.now(UTC),
             revoke=revoke,  # type: ignore[arg-type]
-            backend="box",
+            per_workspace=0,
+            per_person=0,
+            pool_pick=None,
         )
         await session.commit()
         return claimed.machine
@@ -241,6 +249,47 @@ async def test_a_slow_removal_confirms_with_its_token_after_the_lease(app) -> No
     assert (await _gone(app, claimed["claim_token"])).status_code == 204
     assert len(await _removed(app)) == 1
     assert await _alerted(app) == set()
+
+
+async def _lapse_leases(app) -> None:
+    """Every claim's lease run out, as when the provisioner let a stuck
+    removal go and its lease lapsed."""
+    async with app.factory() as session:
+        rows = await session.scalars(
+            select(ServerAuditEvent).where(
+                ServerAuditEvent.action == ServerAuditAction.HOSTED_BOX_REMOVAL_CLAIMED
+            )
+        )
+        for row in rows:
+            row.details = {
+                **(row.details or {}),
+                "lease_until": (datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
+            }
+        await session.commit()
+
+
+async def test_a_removal_claimed_before_waits_behind_those_never_claimed(app) -> None:
+    """The provisioner lets go of a removal stuck on the cluster. Once its
+    lease lapses, Core offers the removals nobody has claimed first, then the
+    least recently claimed: the stuck one never holds up the others."""
+    _, second = await _owner_and_machine(app.factory, email="second@example.com")
+    _, third = await _owner_and_machine(app.factory, email="third@example.com")
+    await _delete(app)
+    await _delete(app, second)
+    await _delete(app, third)
+    stuck = await _claim(app)
+    assert stuck["machine_id"] == app.machine_id  # the oldest named first
+    await _lapse_leases(app)
+    assert (await _claim(app))["machine_id"] == second
+    await _lapse_leases(app)
+    assert (await _claim(app))["machine_id"] == third
+    await _lapse_leases(app)
+    # All claimed once: the least recently claimed comes back first.
+    again = await _claim(app)
+    assert again["machine_id"] == app.machine_id
+    assert again["namespace"] == stuck["namespace"]
+    await _lapse_leases(app)
+    assert (await _claim(app))["machine_id"] == second
 
 
 # ── the remover's check: never a live box ──
@@ -372,11 +421,14 @@ async def test_a_retired_person_keyed_name_is_never_issued_again(app) -> None:
 # ── stuck removals ──
 
 
-async def test_a_removal_pending_over_a_day_is_stuck_until_confirmed(app) -> None:
+async def test_a_removal_pending_over_an_hour_is_stuck_until_confirmed(app) -> None:
     await _delete(app)
     async with app.factory() as session:
         assert await stuck_removals(session, datetime.now(UTC)) == []
-        later = datetime.now(UTC) + timedelta(days=1, minutes=1)
+        # Nobody waits on it: not yet stuck at the shorter bound.
+        soon = datetime.now(UTC) + timedelta(minutes=30)
+        assert await stuck_removals(session, soon) == []
+        later = datetime.now(UTC) + timedelta(hours=1, minutes=1)
         assert await stuck_removals(session, later) == [app.machine_id]
     claimed = await _claim(app)
     await _gone(app, claimed["claim_token"])
@@ -443,7 +495,7 @@ async def test_the_sweep_raises_and_clears_the_stuck_removal_alert(app) -> None:
         return {alert.target_id for alert in alerts}
 
     await _delete(app)
-    later = datetime.now(UTC) + timedelta(days=1, minutes=1)
+    later = datetime.now(UTC) + timedelta(hours=1, minutes=1)
     async with app.factory() as session:
         await sweep_hosted_machines(
             session, app.factory, app.config, app.settings, later
@@ -517,6 +569,113 @@ async def test_the_operators_report_is_kept_and_alerts_near_its_ceiling(app) -> 
     assert row is not None and row.boxes_live is None
 
 
+# ── the operator's image update rollout, for its metrics ──
+
+ROLLOUT = {
+    "image": "a" * 12,
+    "stage": "ten_percent",
+    "boxes": {
+        "canary": {"moved": 1, "waiting_to_wake": 0, "ready": 1},
+        "ten_percent": {"moved": 2, "waiting_to_wake": 2, "ready": 0},
+    },
+    "blocked": ["no_boxes_asleep"],
+}
+
+
+# ROLLOUT as Core keeps it: an older operator's `ten_percent` batch counted as `rest`.
+STORED_ROLLOUT = {
+    "image": "a" * 12,
+    "stage": "rest",
+    "boxes": {
+        "canary": {"moved": 1, "waiting_to_wake": 0, "ready": 1},
+        "rest": {"moved": 2, "waiting_to_wake": 2, "ready": 0},
+    },
+    "blocked": ["no_boxes_asleep"],
+}
+
+
+def _rollout_points(rollout) -> dict[str, list[tuple[dict, float]]]:
+    from switch_core.observability.hosted import rollout_readings
+
+    points: dict[str, list[tuple[dict, float]]] = {}
+    for reading in rollout_readings(rollout):
+        points.setdefault(reading.spec.name, []).append(
+            (dict(reading.attributes), reading.value)
+        )
+    return points
+
+
+async def test_the_operators_rollout_summary_is_kept_for_its_metrics(app) -> None:
+    from switch_core.db.stores import hosted_pool_store
+
+    async def claim(body: dict | None) -> int:
+        answer = await app.client.post(
+            "/hosted-provisioner/claim", headers=_bearer(PROVISIONER), json=body
+        )
+        return answer.status_code
+
+    async def stored():  # type: ignore[no-untyped-def]
+        async with app.factory() as session:
+            row = await hosted_pool_store.operator(session)
+        assert row is not None
+        return row.rollout
+
+    # An older operator's `ten_percent` batch is kept as `rest`.
+    assert await claim({"rollout": ROLLOUT}) in (200, 204)
+    points = _rollout_points(await stored())
+    assert points["switch.hosted.rollout_target"] == [({"image": "a" * 12}, 1.0)]
+    assert sorted(points["switch.hosted.rollout_stage"], key=str) == sorted(
+        [
+            ({"stage": s}, 1.0 if s == "rest" else 0.0)
+            for s in ("dropped", "canary", "rest", "critical", "done", "idle")
+        ],
+        key=str,
+    )
+    boxes = {
+        (a["stage"], a["state"]): v for a, v in points["switch.hosted.rollout_boxes"]
+    }
+    assert len(boxes) == 4 * 3
+    assert boxes[("canary", "ready")] == 1.0
+    assert boxes[("rest", "waiting_to_wake")] == 2.0
+    assert boxes[("rest", "moved")] == 2.0
+    assert "ten_percent" not in (await stored())["boxes"]
+    assert dict(
+        (a["reason"], v) for a, v in points["switch.hosted.rollout_blocked"]
+    ) == {
+        "paused": 0.0,
+        "stopped_box_not_ready": 0.0,
+        "no_boxes_asleep": 1.0,
+        "waiting_on_canaries": 0.0,
+    }
+    # Every tag is one of the fixed words or the short digest, nothing else.
+    for readings in points.values():
+        for attributes, _ in readings:
+            assert set(attributes) <= {"image", "stage", "state", "reason"}
+
+    # Bad values are refused whole, and the summary kept is left alone.
+    for bad in (
+        {**ROLLOUT, "image": "registry.example/box@sha256:" + "a" * 64},
+        {**ROLLOUT, "image": "A" * 12},
+        {**ROLLOUT, "stage": "agents-box-k1-0123456789abcdef"},
+        {**ROLLOUT, "blocked": ["someone@example.com"]},
+        {**ROLLOUT, "boxes": {"agents-box-k1-0123456789abcdef": {"moved": 1}}},
+        {**ROLLOUT, "boxes": {"canary": {"moved": -1}}},
+        {**ROLLOUT, "boxes": {"canary": {"moved": 1_000_000}}},
+        {**ROLLOUT, "boxes": {"canary": {"moved": "1"}}},
+        {**ROLLOUT, "boxes": {"canary": {"moved": True}}},
+        {**ROLLOUT, "boxes": {"canary": {"asleep": 1}}},
+        {**ROLLOUT, "namespace": "agents-box-k1-0123456789abcdef"},
+        {k: v for k, v in ROLLOUT.items() if k != "stage"},
+    ):
+        assert await claim({"rollout": bad}) == 422, bad
+    assert await stored() == STORED_ROLLOUT
+
+    # An operator from before sends none: nothing is recorded for the rollout.
+    assert await claim(None) in (200, 204)
+    assert await stored() is None
+    assert _rollout_points(None) == {}
+
+
 async def test_the_reaper_and_the_remover_hold_separate_powers(app) -> None:
     """A leaked reaper token can't check or report removals, and a leaked
     remover token can't list or report pool boxes."""
@@ -539,3 +698,170 @@ async def test_the_reaper_and_the_remover_hold_separate_powers(app) -> None:
             remover_token=REAPER,
             agent_api_endpoint="https://switch.example.com/api/agent",
         )
+
+
+# ── a second box on the same machine: one removal round each ──
+
+
+async def _rolled_back_naming(app, namespace: str) -> None:
+    """The machine is the person's `vm` again after a move rolled back past
+    its flip, and the box it had is named for removal under `namespace`, as
+    `flip_back` names it."""
+    now = datetime.now(UTC)
+    async with app.factory() as session:
+        machine = await CloudMachineStore().locked(session, app.machine_id)
+        assert machine is not None
+        machine.backend = "vm"
+        record = await session.get(HostedMigration, app.owner.id)
+        if record is None:
+            record = HostedMigration(
+                owner_id=app.owner.id,
+                machine_id=app.machine_id,
+                started_at=now,
+                updated_at=now,
+                step="rolled_back",
+            )
+            session.add(record)
+        record.step = "rolled_back"
+        await _box_removal_entry(
+            session,
+            machine,
+            ServerAuditAction.HOSTED_BOX_TO_REMOVE,
+            namespace=namespace,
+        )
+        await session.commit()
+
+
+async def test_a_retried_moves_second_box_is_claimed_and_removed_too(app) -> None:
+    """A move rolled back past its flip, retried under a fresh namespace and
+    rolled back again names a second box on the same machine. The first
+    removal's confirmation doesn't stand for it: the second is claimed under
+    its own namespace, checked and confirmed gone, and both entries in
+    `box-removals` stay backed."""
+    first_namespace = box_namespace_for(KEY.keyed_id(KeyedIdKind.BOX, app.machine_id))
+    second_namespace = box_namespace_for(
+        KEY.keyed_id(KeyedIdKind.BOX, f"{app.machine_id}:migration-attempt:1")
+    )
+    await _rolled_back_naming(app, first_namespace)
+    first = await _claim(app)
+    assert first["namespace"] == first_namespace
+    assert (await _gone(app, first["claim_token"])).status_code == 204
+    async with app.factory() as session:
+        assert await removal_state(session, app.machine_id) == "gone"
+
+    await _rolled_back_naming(app, second_namespace)
+    async with app.factory() as session:
+        assert await removal_state(session, app.machine_id) == "pending"
+    second = await _claim(app)
+    assert second["machine_id"] == app.machine_id
+    assert second["namespace"] == second_namespace
+    assert (await _check(app, second_namespace)).json() == {
+        "removable": True,
+        "state": "claimed",
+    }
+    # The first box's name is never removable again under the second round.
+    assert (await _check(app, first_namespace)).json()["removable"] is False
+    assert (await _gone(app, second["claim_token"])).status_code == 204
+    assert [r.details["namespace"] for r in await _removed(app)] == [
+        first_namespace,
+        second_namespace,
+    ]
+    async with app.factory() as session:
+        assert await removal_state(session, app.machine_id) == "gone"
+        assert (
+            await stuck_removals(session, datetime.now(UTC) + timedelta(days=2)) == []
+        )
+    report = await app.client.post(
+        "/hosted-provisioner/removals/listed",
+        headers=_bearer(REMOVER),
+        json={
+            "entries": [
+                {"namespace": first_namespace, "machine_id": app.machine_id},
+                {"namespace": second_namespace, "machine_id": app.machine_id},
+            ]
+        },
+    )
+    assert report.json()["unjustified"] == 0
+    # Nothing left to claim.
+    again = await app.client.post(
+        "/hosted-provisioner/removals/claim", headers=_bearer(PROVISIONER)
+    )
+    assert again.status_code == 204
+
+
+async def test_an_earlier_boxs_name_is_alerted_as_that_box(app) -> None:
+    """The remover asks about the first box's namespace while the machine's
+    second box (generation 1) is named: the alert names the box that
+    namespace was recorded for, not the machine's current one."""
+    first_box = KEY.keyed_id(KeyedIdKind.BOX, app.machine_id)
+    first_namespace = box_namespace_for(first_box)
+    await _rolled_back_naming(app, first_namespace)
+    first = await _claim(app)
+    assert (await _gone(app, first["claim_token"])).status_code == 204
+    async with app.factory() as session:
+        machine = await session.get(CloudMachine, app.machine_id)
+        assert machine is not None
+        machine.box_generation = 1
+        await session.commit()
+    second_box = box_keyed_id_at(KEY, app.machine_id, 1)
+    await _rolled_back_naming(app, box_namespace_for(second_box))
+
+    # The first box's own name, asked about again in the second round.
+    check = await _check(app, first_namespace)
+    assert check.json()["removable"] is False
+    assert await _alerted(app) == {first_box}
+    async with app.factory() as session:
+        entry = (first_namespace, app.machine_id)
+        assert await named_box_ids(session, [entry]) == {entry: first_box}
+    # A namespace never named for the machine: its current box.
+    stale = box_namespace_for(KEY.keyed_id(KeyedIdKind.BOX, "never-named"))
+    assert (await _check(app, stale)).json()["removable"] is False
+    assert await _alerted(app) == {first_box, second_box}
+    second = await _claim(app)
+    assert second["box_keyed_id"] == second_box
+
+
+async def test_a_retried_boxs_namespace_with_nothing_recorded_is_its_own(app) -> None:
+    """With no provision recorded for the machine's current box, a first box
+    is the person-keyed name made before names were recorded, and a retried
+    move's box (generation 1) its own box-keyed one, never the person's."""
+    async with app.factory() as session:
+        machine = await session.get(CloudMachine, app.machine_id)
+        assert machine is not None
+        assert await removal_namespace(session, machine) == _person_keyed(app)
+        machine.box_generation = 1
+        assert await removal_namespace(session, machine) == box_namespace_for(
+            box_keyed_id_at(KEY, app.machine_id, 1)
+        )
+        await session.rollback()
+
+
+async def test_a_critical_rollout_and_the_boxes_it_would_move_are_kept(app) -> None:
+    """The new `critical` stage is taken, and `rollout_movable` is kept with the
+    rollout (for the update sweep), never in a metric."""
+    from switch_core.db.stores import hosted_pool_store
+
+    movable = ["agents-user-k1-fedcba9876543210", "agents-user-k1-0123456789abcdef"]
+    answer = await app.client.post(
+        "/hosted-provisioner/claim",
+        headers=_bearer(PROVISIONER),
+        json={
+            "rollout": {
+                "image": "a" * 12,
+                "stage": "critical",
+                "boxes": {"critical": {"moved": 3, "waiting_to_wake": 3, "ready": 0}},
+                "blocked": [],
+            },
+            "rollout_movable": movable,
+        },
+    )
+    assert answer.status_code in (200, 204)
+    async with app.factory() as session:
+        row = await hosted_pool_store.operator(session)
+    assert row is not None and row.rollout is not None
+    assert row.rollout["movable"] == sorted(movable)
+    points = _rollout_points(row.rollout)
+    assert ({"stage": "critical"}, 1.0) in points["switch.hosted.rollout_stage"]
+    assert not any(ns in repr(points) for ns in movable), (
+        "no box namespace reaches a metric"
+    )

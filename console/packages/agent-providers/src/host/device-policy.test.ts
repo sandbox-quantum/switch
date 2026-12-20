@@ -116,5 +116,62 @@ describe('the device policy', () => {
       })
     ).toBe(true);
     expect(isDeviceConsentNeededMessage({ kind: 'switch-device-consent-needed' })).toBe(false);
+    expect(
+      isDeviceConsentNeededMessage({
+        kind: 'switch-device-consent-needed',
+        needs: [
+          { agentId: '__proto__', name: 'scout', displayName: null, bypass: true, directory: null },
+        ],
+      })
+    ).toBe(false);
+    expect(
+      isDeviceConsentNeededMessage({
+        kind: 'switch-device-consent-needed',
+        needs: [
+          {
+            agentId: 'constructor',
+            name: 'scout',
+            displayName: null,
+            bypass: true,
+            directory: null,
+          },
+        ],
+      })
+    ).toBe(false);
+  });
+
+  it('prevents prototype pollution and rejects special property keys', async () => {
+    const policy = emptyDevicePolicy();
+    for (const bad of ['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', '../etc']) {
+      expect(() => allowInPolicy(policy, bad, { bypass: true, directory: '/srv' })).toThrow(
+        /not an agent id/
+      );
+    }
+    expect(({} as Record<string, unknown>).bypass).toBeUndefined();
+    expect(({} as Record<string, unknown>).directories).toBeUndefined();
+
+    // Verify policyAllowsBypass and policyAllowsDirectory with prototype keys
+    const testPolicy = { version: 1 as const, agents: { 'victim-agent': {} } };
+    expect(policyAllowsBypass(testPolicy, 'victim-agent')).toBe(false);
+    expect(policyAllowsDirectory(testPolicy, 'victim-agent', '/srv')).toBe(false);
+
+    // Verify disallowInPolicy safely ignores bad keys
+    expect(disallowInPolicy(policy, '__proto__', 'all')).toEqual(policy);
+    expect(disallowInPolicy(policy, 'constructor', { bypass: true, directory: null })).toEqual(
+      policy
+    );
+
+    // Verify readDevicePolicy refuses files with prototype keys
+    await writeFile(
+      join(dir, DEVICE_POLICY_FILE),
+      '{"version": 1, "agents": {"__proto__": {"bypass": true}}}'
+    );
+    await expect(readDevicePolicy(dir)).rejects.toThrow(/not a device policy/);
+
+    await writeFile(
+      join(dir, DEVICE_POLICY_FILE),
+      '{"version": 1, "agents": {"constructor": {"bypass": true}}}'
+    );
+    await expect(readDevicePolicy(dir)).rejects.toThrow(/not a device policy/);
   });
 });

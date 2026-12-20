@@ -87,19 +87,12 @@ describe('buildEnvFile', () => {
     expect(vars.FEATURE_FLAGS_ENABLED).toBe(buildManagedServerFeatureFlags(false).join(','));
   });
 
-  it('sends no chat or management flag to a stack built from a checkout, where they are always on', () => {
+  it('sends no flag to a stack built from a checkout, where every one it would send is always on', () => {
     const checkout = buildEnvFile({ ...envParams, version: CHECKOUT_IMAGE_TAG });
-    expect(checkout).not.toMatch(
-      /^FEATURE_FLAGS_ENABLED=.*\b((agent|group)_chats|agent_management)\b/m
-    );
+    expect(checkout).toMatch(/^FEATURE_FLAGS_ENABLED=$/m);
     expect(managedServerFeatureFlags(false, false, true)).toEqual([]);
-    expect(managedServerFeatureFlags(true, true, true)).toEqual([
-      'switch_buddy',
-      'follow_the_conversation',
-      'service_connections',
-      'buddy_slack_handoff',
-      'gateway_v2',
-    ]);
+    expect(managedServerFeatureFlags(true, true, true)).toEqual([]);
+    expect(managedServerFeatureFlags(true, false, true)).toEqual([]);
   });
 
   it('turns on the full stable set in a build with the new first run', () => {
@@ -111,7 +104,6 @@ describe('buildEnvFile', () => {
       'service_connections',
       'group_chats',
       'buddy_slack_handoff',
-      'gateway_v2',
     ]);
     expect(managedServerFeatureFlags(false, false, false)).toEqual([
       'agent_management',
@@ -129,7 +121,6 @@ describe('buildEnvFile', () => {
       managedServerFeatureFlags(true, false, false)
     );
     expect(managedServerFeatureFlags(true, false, false)).toContain('group_chats');
-    expect(managedServerFeatureFlags(true, false, false)).toContain('gateway_v2');
   });
 
   it('runs switch-core as the restricted runtime role, not the schema owner', () => {

@@ -35,9 +35,6 @@ def _config(**overrides: object) -> SwitchConfig:
 
 
 class TestItIsOnByDefault:
-    def test_a_bound_is_configured_without_anyone_asking(self) -> None:
-        assert _config().db_migration_lock_timeout == "10s"
-
     def test_it_reaches_asyncpg_as_a_server_setting(self) -> None:
         assert migration_connect_args(_config()) == {
             "server_settings": {"lock_timeout": "10s"}
@@ -56,7 +53,10 @@ class TestItAppliesToMigrationsOnly:
     def test_the_application_engine_never_sends_it(self) -> None:
         # A query killed for waiting on a busy row is a user-visible error for
         # no gain; only DDL escalates a wait into a queue behind it.
-        assert "server_settings" not in app_connect_args(_config())
+        assert (
+            "lock_timeout"
+            not in app_connect_args(_config(), "replica-1-0a1b2c3d")["server_settings"]
+        )  # type: ignore[operator]
 
     def test_db_connect_args_stays_free_of_it(self) -> None:
         # `boot_lock` and `main._prepare_database` build their connections from

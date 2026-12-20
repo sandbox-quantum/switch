@@ -105,7 +105,11 @@ export const LinkAccountsStep = observer(function LinkAccountsStep({
             bridgeDisplayName={bridge.displayName}
             target={waiting.target}
             initialCode={waiting.code}
-            onConfirmed={goBack}
+            doneLabel="Continue"
+            // The first run ends in switch-buddy's chat, which offers it.
+            offerBuddyOn={null}
+            onConfirmed={() => {}}
+            onDone={goBack}
             onCancelled={() => setLinking({ bridge, waiting: null })}
             onStartAgain={() => setLinking({ bridge, waiting: null })}
           />

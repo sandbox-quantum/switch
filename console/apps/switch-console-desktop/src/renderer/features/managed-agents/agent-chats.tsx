@@ -10,13 +10,13 @@ import {
 } from '@switch-console/chat-ui/components/chat-actions';
 import { ChatPanel } from '@switch-console/chat-ui/components/chat-panel';
 import { ChatRow, RoomRow, UnsavedChatRow } from '@switch-console/chat-ui/components/chat-row';
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import { useChatHost } from '@switch-console/chat-ui/host';
 import { agentConversations } from '@switch-console/chat-ui/model/agent-conversations';
 import { isConsoleDirectChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
 import { buddySetupCardsEnabled } from '@switch-console/chat-ui/model/buddy-setup-step';
 import { roomActivityAt } from '@switch-console/chat-ui/model/room-order';
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useRef } from 'react';
 import { useOpenGroupAsRoom } from '@renderer/features/chats/console-chat-redirect';
@@ -26,23 +26,32 @@ import { isBuddy } from '@renderer/features/switch-buddy/buddy-identity';
 import { BuddySetupCards } from '@renderer/features/switch-buddy/buddy-setup-cards';
 import { EmbeddedRoom } from '@renderer/features/switch-rooms/view';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
+import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
+import { isYourRoom } from '@renderer/features/switch-servers/use-listed-rooms';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { showModal } from '@renderer/lib/modal/modal-provider';
 import { EmptyState } from '@renderer/lib/ui/empty-state';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
+import {
+  serverSupportsSkills,
+  serverSupportsSkillsSharing,
+} from '@shared/core/switch-servers/gateway-compatibility';
 import { AgentConnectionsTab, useAgentServiceGrants } from './agent-connections-tab';
 import { AgentProfile, managedAgentMachineLine } from './agent-profile';
 import { AgentProfileActions } from './agent-profile-actions';
+import { AgentSecretsTab, useAgentSecrets } from './agent-secrets-tab';
 import {
   type AgentSection,
   agentSections,
   shownAgentRoom,
   shownAgentSection,
 } from './agent-sections';
+import { AgentSkillsTab } from './agent-skills-tab';
 import { shouldAutoStartChat } from './auto-start-chat';
 import { ManagedAgentPage } from './managed-agent-page';
 import { managedAgentLabel } from './managed-agent-state';
+import { useMachineRest } from './use-machine-rest';
 import { useRunsOnThisComputer } from './use-managed-agents';
 
 /**
@@ -60,7 +69,18 @@ export function useAgentSection(
     agent?.workspaceId ?? null,
     agent?.agentId ?? ''
   );
-  const sections = agentSections(flags.service_connections, grants.data);
+  const secrets = useAgentSecrets(serverId);
+  const skillsSupported =
+    flags.skills === true &&
+    serverSupportsSkills(switchServersStore.statusFor(serverId)?.user?.server);
+  const isOwner = agent !== null && agent.canEdit !== false;
+  const sections = agentSections(
+    flags.service_connections,
+    grants.data,
+    flags.agent_secrets === true ? secrets.data : null,
+    skillsSupported,
+    isOwner
+  );
   return { sections, section: shownAgentSection(chosen, sections) };
 }
 
@@ -88,11 +108,16 @@ function conversationsOf({ serverId, workspaceId, agentId }: ManagedAgentView) {
   return {
     agentRooms,
     archived,
-    ...agentConversations(agentChats, agentRooms ?? [], chatsStore.removed, (roomId) =>
-      roomActivityAt(
-        ownServer ? chatsStore.chat(roomId) : undefined,
-        switchRoomsStore.roomSummaryById(roomId)
-      )
+    // Only the rooms the person is in themselves, not every room the agent is in.
+    ...agentConversations(
+      agentChats,
+      (agentRooms ?? []).filter((room) => isYourRoom(room.roomId)),
+      chatsStore.removed,
+      (roomId) =>
+        roomActivityAt(
+          ownServer ? chatsStore.chat(roomId) : undefined,
+          switchRoomsStore.roomSummaryById(roomId)
+        )
     ),
   };
 }
@@ -147,6 +172,7 @@ export const AgentChats = observer(function AgentChats({ agent }: { agent: Manag
   const roomsError = switchRoomsStore.errorFor(workspaceId, agentId);
   const { sections, section } = useAgentSection(serverId, agent, params.section);
   const thisComputer = useRunsOnThisComputer(agent);
+  const machineRest = useMachineRest(agent);
   const setupCards = buddySetupCardsEnabled(useFeatureFlags(serverId));
   const shownRoom = openAgentRoom(agent, params.room, section);
   // The unsaved chat open before a reload is kept, but not in memory yet: it opens again.
@@ -199,13 +225,18 @@ export const AgentChats = observer(function AgentChats({ agent }: { agent: Manag
           name={managedAgentLabel(agent)}
           iconUrl={agent.iconUrl}
           serverId={serverId}
-          machine={managedAgentMachineLine(agent, thisComputer)}
+          machine={managedAgentMachineLine(agent, thisComputer, machineRest)}
           sections={sections}
           selected={section}
           onSelect={(chosen) => setParams({ section: chosen })}
           onOpenMachine={
             machine
-              ? () => navigate('machine', { serverId, machineId: machine.id, name: machine.name })
+              ? () =>
+                  navigate('machine', {
+                    serverId,
+                    machineId: machine.id,
+                    name: machine.name,
+                  })
               : null
           }
           actions={<AgentProfileActions agent={agent} />}
@@ -293,6 +324,21 @@ export const AgentChats = observer(function AgentChats({ agent }: { agent: Manag
       <div className="relative flex min-w-0 flex-1 flex-col">
         {section === 'settings' ? (
           <ManagedAgentPage agent={agent} serviceGrants={!sections.includes('connections')} />
+        ) : section === 'secrets' ? (
+          <AgentSecretsTab agent={agent} />
+        ) : section === 'skills' ? (
+          <AgentSkillsTab
+            key={agentId}
+            serverId={serverId}
+            workspaceId={workspaceId}
+            agentId={agentId}
+            agentName={managedAgentLabel(agent)}
+            machine={agent.machine}
+            controllerSupportsSkills={agent.controllerSupportsSkills}
+            sharing={serverSupportsSkillsSharing(
+              switchServersStore.statusFor(serverId)?.user?.server
+            )}
+          />
         ) : section === 'connections' ? (
           <AgentConnectionsTab
             serverId={serverId}

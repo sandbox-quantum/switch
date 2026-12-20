@@ -1,23 +1,31 @@
-import LinkOffOutlined from "@mui/icons-material/LinkOffOutlined";
-import SwapHoriz from "@mui/icons-material/SwapHoriz";
-import { Alert, Box, Button, CircularProgress, Stack, TextField, Typography } from "@mui/material";
+import { ArrowRightLeft, Unlink } from "lucide-react";
+import {
+  Alert,
+  Box,
+  Button,
+  CircularProgress,
+  FormControlLabel,
+  Stack,
+  Switch,
+  TextField,
+  Typography,
+} from "@mui/material";
 import { useCallback, useState } from "react";
 import ConfirmDialog from "../../../components/ConfirmDialog";
 import InfoTip from "../../../components/InfoTip";
 import RowActionsMenu from "../../../components/RowActionsMenu";
 import SuccessSnackbar from "../../../components/SuccessSnackbar";
-import {
-  type OrganizationGuardrails as Guardrails,
-  connectOrganizationGuardrails,
-  disconnectOrganizationGuardrails,
-  fetchOrganizationGuardrails,
-} from "../../../data/api";
+import type { OrganizationGuardrails as Guardrails } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../../data/clients";
 import { MONO_SX, formatDate } from "../../../theme/format";
 import GuardrailPolicyCard from "../../guardrails/GuardrailPolicyCard";
 import { useLoad } from "../../workspace/useLoad";
 
 const EVERYWHERE =
   "Every workspace, every room, every agent, both directions. There is no per-workspace version.";
+
+const INVENTORY =
+  "Switch Trust also lists the agents of every workspace in its AI inventory: their runtime, model, tools, granted services and permission settings. Listing them is free; only checked messages count.";
 
 /** How short an API key Switch Trust could have issued, at the least: the
  * form waits for one at least this long rather than send a fragment. */
@@ -28,11 +36,13 @@ const MIN_KEY_LENGTH = 8;
  * checked with Switch Trust before it is kept; the policy once connected;
  * and disconnecting it. Its admins only, as the route table admits. */
 export default function OrganizationGuardrails({ organizationName }: { organizationName: string }) {
-  const load = useCallback(() => fetchOrganizationGuardrails(), []);
+  const load = useCallback(() => workspaceClient.organizationGuardrails(), []);
   const { data, error, loading, refetch } = useLoad(load);
   const [setting, setSetting] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const [sharingError, setSharingError] = useState<string | null>(null);
 
   const connected = async (policy: Guardrails) => {
     setSetting(false);
@@ -41,9 +51,27 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
   };
 
   const disconnect = async () => {
-    await disconnectOrganizationGuardrails();
+    await workspaceClient.disconnectOrganizationGuardrails();
     setNotice("Switch Trust is disconnected. Nothing is checked until a policy is connected.");
     await refetch();
+  };
+
+  const share = async (on: boolean) => {
+    setSharing(true);
+    setSharingError(null);
+    try {
+      await workspaceClient.setOrganizationGuardrailsSharing(on);
+      setNotice(
+        on
+          ? "Agent instructions are shared with Switch Trust's inventory."
+          : "Agent instructions are no longer shared with Switch Trust's inventory.",
+      );
+      await refetch();
+    } catch (err) {
+      setSharingError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSharing(false);
+    }
   };
 
   const subtitle =
@@ -59,7 +87,7 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
         <Typography variant="h5">Guardrails</Typography>
         {subtitle !== null && (
           <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               {subtitle}
             </Typography>
             <InfoTip>{EVERYWHERE}</InfoTip>
@@ -88,12 +116,12 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
                 actions={[
                   {
                     label: "Connect another policy",
-                    icon: <SwapHoriz fontSize="small" />,
+                    icon: <ArrowRightLeft size={18} />,
                     onClick: () => setSetting(true),
                   },
                   {
                     label: "Disconnect",
-                    icon: <LinkOffOutlined fontSize="small" />,
+                    icon: <Unlink size={18} />,
                     onClick: () => setDisconnecting(true),
                     destructive: true,
                   },
@@ -101,7 +129,7 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
               />
             }
           />
-          <Typography variant="caption" color="text.secondary">
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>
             {data.api_key_last4 !== null ? (
               <>
                 API key ending{" "}
@@ -115,6 +143,27 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
             {data.connected_at !== null &&
               ` · Connected${data.connected_by_name ? ` by ${data.connected_by_name}` : ""} on ${formatDate(data.connected_at)}`}
           </Typography>
+          <Stack spacing={0.5} sx={{ pt: 2 }}>
+            <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
+              <Typography variant="subtitle2">Agent inventory</Typography>
+              <InfoTip>{INVENTORY}</InfoTip>
+            </Stack>
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={data.share_agent_instructions}
+                  disabled={sharing}
+                  onChange={(_, on) => void share(on)}
+                />
+              }
+              label="Share agent instructions"
+            />
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
+              Include each managed agent's instructions in the inventory, so Switch Trust can assess
+              them. Off: the inventory lists agents without their instructions.
+            </Typography>
+            {sharingError && <Alert severity="error">{sharingError}</Alert>}
+          </Stack>
         </Stack>
       ) : (
         <Button variant="contained" onClick={() => setSetting(true)}>
@@ -156,7 +205,7 @@ function ConnectForm({
     setBusy(true);
     setError(null);
     try {
-      await onConnected(await connectOrganizationGuardrails(policyId.trim(), apiKey.trim()));
+      await onConnected(await workspaceClient.connectOrganizationGuardrails(policyId.trim(), apiKey.trim()));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);

@@ -12,6 +12,7 @@ from sqlalchemy import select
 from switch_core.db.audit import AuditAction, ServerAuditAction
 from switch_core.db.models import AuditEvent, CloudMachine
 from switch_core.tenant_context import tenant_scope
+from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.keyed_id import KeyedIdKind
 from switch_core.visibility.operator_actions import ActionRefused, OperatorActions
 from tests.conftest import RLSHarness
@@ -493,3 +494,29 @@ async def test_a_restart_failing_partway_still_counts_towards_a11(
         raised = await open_alerts(session, (Condition.OPERATOR_BULK_ACTIONS,))
     operator_keyed = KEY.keyed_id(KeyedIdKind.USER, operator_id)
     assert [(a.target_id, a.figure) for a in raised] == [(operator_keyed, 3)]
+
+
+async def test_only_the_boxs_current_generation_resolves(
+    rls_harness: RLSHarness,
+) -> None:
+    """After a retried move's flip the machine's box is generation 1: its
+    keyed id resolves to the machine, and the retired box's id to nothing,
+    so an action on the old name never reaches the live box."""
+    user_id, operator_id, [x] = await _world(rls_harness, workspaces=1)
+    machine_id, _ = await _box(rls_harness, user_id, [x])
+    async with rls_harness.owner() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        assert machine is not None
+        machine.box_generation = 1
+        await session.commit()
+    actions = _actions(rls_harness)
+    retired = _box_keyed(machine_id)
+    current = box_keyed_id_at(KEY, machine_id, 1)
+    assert await actions.resolve_box(retired) is None
+    found = await actions.resolve_box(current)
+    assert found is not None and found.id == machine_id
+    with pytest.raises(ActionRefused) as refused:
+        await actions.request_restart(
+            actor_id=operator_id, box_keyed_id=retired, reason="old name"
+        )
+    assert refused.value.status == 404

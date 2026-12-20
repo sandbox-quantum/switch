@@ -9,7 +9,9 @@ Switch Console is a cross-platform, local-first Electron app for orchestrating m
 coding agents in parallel. Each agent runs in its own session in its location's directory
 (there are no Git worktrees). An agent runs either locally or — when configured remote — on an
 SSH host — through a persistent SDK host. The supported providers are Claude Code,
-Codex, OpenCode, Antigravity, Cursor, DeepSeek Harness, Pi, Kiro CLI and Junie. Local and SSH sessions use the same
+Codex, OpenCode, Antigravity and Cursor, and, as experimental providers behind the server's
+`additional_agent_providers` flag, DeepSeek Harness, Pi, GitHub Copilot, Kiro CLI, Mistral Vibe,
+Goose, Qwen Code, Factory Droid, Cline and Junie. Local and SSH sessions use the same
 adapters, durable commands and transcript recovery. See [SDK sessions](docs/sdk-sessions.md).
 
 ## The name: display vs identity (CHOO-2008)
@@ -253,7 +255,7 @@ pnpm run reset
 
 ## Code Style & Conventions
 
-- Use Node `24.14.0` from `.nvmrc` and `pnpm@10.28.2`.
+- Use Node `24.24.0` from `.nvmrc` and `pnpm@10.28.2`.
 - Use `pnpm` for root project work; do not introduce npm or yarn lockfile churn.
 - Format with `oxfmt`; config is `.oxfmtrc.json`.
 - Keep formatted lines near the configured `printWidth` of 100 characters.
@@ -440,17 +442,20 @@ pnpm run lint
   copy it was started with is what is read back. The server reads the gate once at
   boot, so a running stack can be out of step; that is surfaced on the server's page with
   a restart offered, never applied by restarting the user's server for them (the one
-  deliberate exception anywhere is a Switch Cloud machine, which reboots itself within
-  seven days of a security update that needs it, ending its sessions; see
-  `deploy/hosted/machine/README.md`, "Security updates and reboots"). Whether it
+  deliberate exception anywhere is a frozen v1 Switch Cloud machine, which reboots itself
+  within seven days of a security update that needs it, ending its sessions; see
+  `deploy/hosted/machine/README.md`, "Security updates and reboots". A box is never
+  rebooted by the agent; a new box image is rolled out by the platform). Whether it
   is out of step is read off the running container, not inferred from what we last wrote —
   and a host that cannot be read is reported as unknown, never as agreeing.
 - **The toggle defaults to on.** Usage data is opt-out: a first-run notice says what is
   shared and carries the off switch, and the same toggle lives in Settings. That default is
   a product decision, and so is what identifies an install (today, only a random id that
   is replaced every `TELEMETRY_ID_LIFETIME_DAYS` days and deleted on opt-out —
-  `src/main/core/telemetry/install-id.ts`). Changing either is a product and privacy
-  call, not a code change. Because that id makes the data pseudonymous, the copy never
+  `src/main/core/telemetry/install-id.ts` — and, on events about one server, that
+  server's pseudonym for the person, a stable keyed hash the server makes —
+  `docs/TELEMETRY.md` §5.1). Changing either is a
+  product and privacy call, not a code change. Because that id makes the data pseudonymous, the copy never
   calls it anonymous.
 - **What a telemetry payload may contain.** Add an event only by adding it to the closed
   catalogue in `src/main/core/telemetry/events.ts`: its property types are literal unions,
@@ -468,8 +473,13 @@ pnpm run lint
   when the run of things someone did began, in epoch milliseconds, or `-1` for an event
   that is not someone using the app — `BACKGROUND_EVENTS` in `events.ts`), which kind
   of launch it was (first, after an update, or neither) and the version an update came
-  from, and whether a signed-in account is on a company email domain — the yes/no only, read
-  from the domain, never the address. A duration is a number rather than a value from a fixed set,
+  from, whether a signed-in account is on a company email domain — the yes/no only, read
+  from the domain, never the address — and, on an event about one Switch server only, the
+  id that server reports the signed-in person under (`user_id`, `server-user-ids.ts`): the
+  server's own keyed-hash pseudonym, taken from its session responses, kept per server and
+  forgotten with the session and on opt-out, never the account, email or sign-in, and never
+  on an event that is not about one server. Which kind of server an event is about comes
+  from the server's own answer (`server-deployment-kind.ts`), never its name or address. A duration is a number rather than a value from a fixed set,
   so it is held to `TelemetryDurationMs`: measured on a monotonic clock, whole
   milliseconds, and never a span that could encode something else. That is a branded
   type, not an alias for `number`, and `startTimer()` is the only thing that mints one —
@@ -477,7 +487,8 @@ pnpm run lint
   across a clock step yields a negative number nothing at the far end can tell from data.
   Never: prompts, code, file paths, working directories, error messages or stack traces
   (use an enumerated code), machine or user names, IP or MAC addresses, email or sign-in,
-  and no agent, room, project, location or server names or ids. Widening this is a consent
+  and no agent, room, project, location or server names or ids (a server id may only be
+  passed as `TrackOptions.serverId`, to look its person up; it is never sent). Widening this is a consent
   decision — the summary the user consents to lives in
   `src/renderer/features/telemetry/telemetry-copy.ts`, the field-by-field disclosure it
   links to is `docs/TELEMETRY.md`, and both must be kept in step with it.
@@ -760,6 +771,12 @@ pnpm run test
   installed app. To test deeplinks against the dev build, run with
   `SWITCHDASH_REGISTER_DEEPLINK=1 pnpm run dev`; afterwards run
   `pnpm run deeplink:reset` (macOS) to hand the scheme back to the installed app.
+  The links a build makes for itself (the "Open Switch Console" link after a
+  browser sign-in) use its own scheme — `switchdash-canary://` for canary,
+  `switchdash-dev://` for dev, `switchdash://` for stable — so with stable and
+  canary both installed each gets its own back. Every build still accepts
+  `switchdash://`; canary claims it only while no other app does
+  (`OWN_DEEPLINK_SCHEME`, `src/main/app/deeplinks.ts`).
 - Path aliases are defined in `tsconfig.json` and mirrored in `electron.vite.config.ts`:
   `@/*`, `@renderer/*`, `@main/*`, `@shared/*`, and `@root/*`.
 - Versioned JSON column schemas are defined in `src/shared/` using

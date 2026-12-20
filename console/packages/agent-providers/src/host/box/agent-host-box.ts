@@ -22,14 +22,14 @@ export {
   SLOW_START_RETRY_MS,
   STOPPED_WAITING_MESSAGE,
   WAITING_FOR_ROOM_MESSAGE,
-} from './room-wait';
+} from '../room-wait';
 export {
   keptLine,
   readStartFailureKind,
   SESSION_CLOSED_MESSAGE,
   START_LET_GO_MESSAGE,
 } from './start-failure';
-export { sessionStarts, untilReady } from './start-limiter';
+export { sessionStarts, untilReady } from '../start-limiter';
 export {
   announceBoxFull,
   announceKept,

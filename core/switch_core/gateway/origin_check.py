@@ -11,12 +11,22 @@ carries the cookie passes only if:
 2. or there's no `Origin`, and `Referer`'s origin is one of them;
 3. or there's neither, and no `Sec-Fetch-Site` either. Every current browser
    sends `Sec-Fetch-Site` on every request and `Origin` on every change, so a
-   request with none of the three isn't a browser's, and a forged request
-   needs the browser to carry the cookie. That's how Switch Console's main
-   process keeps working: Node's fetch sends the cookie with only
-   `sec-fetch-mode: cors`. Temporary, until Console sends `Origin` itself.
-   A WebSocket handshake follows the same three rules, as Console's change
-   socket (`/changes/ws`) is opened the same way.
+   request with none of the three isn't a current browser's. That's how
+   Switch Console's main process keeps working: Node's fetch sends the cookie
+   with no Origin, Referer or Sec-Fetch-Site. Temporary: a browser without
+   Fetch Metadata, sent to a cross-origin form with `no-referrer`, passes
+   too.
+
+   It is to become: or there's neither, and the request carries
+   `X-Switch-Client`. A page on another origin can't add a custom header
+   without a CORS preflight, which fails with no CORS, and a browser can't
+   add one to a WebSocket handshake at all. Console sends
+   `X-Switch-Client: console`, but no released Console did when this was
+   written, so the switch waits for one that does (see `refusal_rule`).
+   Console often reaches the server through an SSH forward, so it couldn't
+   name the server's public origin instead.
+
+A WebSocket handshake that carries the cookie follows the same three rules.
 
 A cookie request is checked whatever else it carries, an `Authorization`
 header included, so a bad or empty bearer can never carry it past the check.
@@ -28,17 +38,19 @@ cross-origin request without a preflight, which fails with no CORS.
 (`SIGN_IN_PATHS`: password sign-in, sign-up, the OIDC exchange, and the
 browser sign-in Switch Console hands over, its peek included), under the
 same three rules, so a foreign page can't sign a browser into another
-account. Rule 3 still lets Console's main process sign in. Sign-out and
+account. Rule 3 lets Console's main process sign in. Sign-out and
 refresh carry the cookie, so they were already checked.
 
 Anything else is a 403 with one fixed message and one WARN that names the
 method and the rule, never the origin, the cookie or the body.
 
-The server's own origins come only from config, built once at start:
-`gateway_public_url`, `frontend_base_url`, the host browser sign-in returns
-to, and `gateway_extra_origins` (for local development). With none, the
-request's own `Host` is the one allowed host, and a WARN says production must
-set `GATEWAY_PUBLIC_URL`.
+The server's own origins are those config names, built once at start
+(`gateway_public_url`, `frontend_base_url`, the host browser sign-in returns
+to, the screens of the plug-ins the configuration installs, `SWITCH_PLUGINS`, and
+`gateway_extra_origins` for local development; with none, the server doesn't
+start), and the origin of each URL a plug-in installed in any workspace is
+served at (`plugins/urls.py`), asked only when a request names an origin config
+does not, and as fresh as that cache keeps it.
 """
 
 from __future__ import annotations
@@ -46,19 +58,23 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from switch_core.config import SwitchConfig
+if TYPE_CHECKING:
+    from switch_core.config import SwitchConfig
 
 logger = logging.getLogger(__name__)
 
 COOKIE = "switch_auth"
 CHECKED_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 REFUSAL = "This request didn't come from Switch."
+# Sent by Switch Console on every gateway request (`client-header.ts`).
+CLIENT_HEADER = "x-switch-client"
 # Checked with or without the cookie: a browser has none yet when it signs in.
 SIGN_IN_PATHS = frozenset(
     {
@@ -95,7 +111,7 @@ def normalise_origin(value: str | None) -> str | None:
     return f"{scheme}://{host}:{port}"
 
 
-def _is_loopback(host: str) -> bool:
+def is_loopback(host: str) -> bool:
     if host in _LOOPBACK_NAMES:
         return True
     try:
@@ -114,7 +130,7 @@ def check_extra_origin(entry: str) -> str:
         raise ValueError(
             "GATEWAY_EXTRA_ORIGINS entries must be scheme://host[:port], with no path"
         )
-    if parts.scheme.lower() == "http" and not _is_loopback(
+    if parts.scheme.lower() == "http" and not is_loopback(
         (parts.hostname or "").lower()
     ):
         raise ValueError(
@@ -125,23 +141,32 @@ def check_extra_origin(entry: str) -> str:
 
 
 def allowed_origins(config: SwitchConfig) -> frozenset[str]:
-    """The server's own origins, from config only."""
+    """The server's own origins that config names."""
     found: list[str | None] = [
         normalise_origin(config.gateway_public_url),
         normalise_origin(config.frontend_base_url),
     ]
-    if config.gateway_oidc_enabled:
+    if config.gateway_sso_enabled:
         found.append(normalise_origin(config.gateway_oidc_redirect_url))
+    found.extend(
+        normalise_origin(url)
+        for plugin in config.switch_plugins
+        if plugin.screens is not None
+        for url in plugin.screens.urls
+    )
     found.extend(check_extra_origin(e) for e in config.gateway_extra_origins)
     return frozenset(o for o in found if o is not None)
 
 
-def log_origin_setup(config: SwitchConfig, allowed: frozenset[str]) -> None:
-    """Once at start: say how the check is running."""
+def check_origin_setup(config: SwitchConfig, allowed: frozenset[str]) -> None:
+    """Once at start: refuse to run with no server origins, and say how the
+    check is running."""
     if not allowed:
-        logger.warning(
-            "No server origins are configured, so the Origin check allows only "
-            "the request's own host. Production must set GATEWAY_PUBLIC_URL."
+        raise ValueError(
+            "No server origins are configured, so the Origin check would refuse "
+            "every browser request. Set GATEWAY_PUBLIC_URL (or FRONTEND_BASE_URL, "
+            "a plug-in's screens in SWITCH_PLUGINS, or GATEWAY_EXTRA_ORIGINS for local "
+            "development)."
         )
     if config.gateway_extra_origins:
         logger.warning(
@@ -152,12 +177,17 @@ def log_origin_setup(config: SwitchConfig, allowed: frozenset[str]) -> None:
 
 
 def _headers(scope: Scope) -> dict[str, str]:
-    """The request's headers by lower-case name; a repeated header keeps its
-    first value."""
+    """The request's headers by lower-case name; repeated `cookie` headers are
+    joined with `; ` so every cookie header is checked, while other repeated
+    headers keep their first value."""
     out: dict[str, str] = {}
     for raw_name, raw_value in scope.get("headers") or []:
         name = raw_name.decode("latin-1").lower()
-        out.setdefault(name, raw_value.decode("latin-1"))
+        value = raw_value.decode("latin-1")
+        if name == "cookie" and name in out:
+            out[name] = f"{out[name]}; {value}"
+        else:
+            out.setdefault(name, value)
     return out
 
 
@@ -181,15 +211,6 @@ def _is_sign_in(scope: Scope) -> bool:
     return path.rstrip("/") in SIGN_IN_PATHS
 
 
-def _host_origin(headers: dict[str, str], scope: Scope) -> str | None:
-    """With no configured origins: the request's own host, as an origin with
-    either scheme (a TLS proxy in front makes the scheme unreliable)."""
-    host = headers.get("host")
-    if not host:
-        return None
-    return normalise_origin(f"https://{host}")
-
-
 def refusal_rule(scope: Scope, allowed: frozenset[str]) -> str | None:
     """Which rule refuses this request, or None when it may pass."""
     if scope["type"] == "http":
@@ -202,15 +223,22 @@ def refusal_rule(scope: Scope, allowed: frozenset[str]) -> str | None:
         scope["type"] == "http" and _is_sign_in(scope)
     ):
         return None
-    ok = _matcher(allowed, headers, scope)
     origin = headers.get("origin")
     if origin is not None:
         if origin.strip().lower() == "null":
             return "origin_null"
-        return None if ok(normalise_origin(origin)) else "origin"
+        return None if normalise_origin(origin) in allowed else "origin"
     referer = headers.get("referer")
     if referer is not None:
-        return None if ok(normalise_origin(referer)) else "referer"
+        return None if normalise_origin(referer) in allowed else "referer"
+    # TODO: replace rule 3 below with this once the released Switch Console
+    # sends X-Switch-Client (it doesn't as of v0.41.1). Until then a browser
+    # without Fetch Metadata can be led into a forged cookie change.
+    # if headers.get(CLIENT_HEADER):
+    #     return None
+    # if scope["type"] == "websocket":
+    #     return "websocket_no_origin"
+    # return "browser_no_origin"
     if "sec-fetch-site" in headers:
         # A browser: it sends Origin on every change and on every WebSocket
         # handshake, so one without is refused.
@@ -223,32 +251,29 @@ def refusal_rule(scope: Scope, allowed: frozenset[str]) -> str | None:
     return None
 
 
-def _matcher(allowed: frozenset[str], headers: dict[str, str], scope: Scope):
-    if allowed:
-        return lambda origin: origin is not None and origin in allowed
-    own = _host_origin(headers, scope)
-
-    def same_host(origin: str | None) -> bool:
-        if origin is None or own is None:
-            return False
-        return origin.split("://", 1)[1] == own.split("://", 1)[1]
-
-    return same_host
-
-
 class OriginCheckMiddleware:
     """The Origin check, on the gateway app, plus `X-Frame-Options: DENY` on
-    every answer it sends."""
+    every answer it sends. `allowed` are the origins config names;
+    `installed` answers the origins of the apps installed in any workspace,
+    asked only for a request whose origin `allowed` refuses."""
 
-    def __init__(self, app: ASGIApp, allowed: Iterable[str]) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        allowed: Iterable[str],
+        installed: Callable[[], Awaitable[frozenset[str]]],
+    ) -> None:
         self.app = app
         self.allowed = frozenset(allowed)
+        self.installed = installed
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
         rule = refusal_rule(scope, self.allowed)
+        if rule in ("origin", "referer"):
+            rule = refusal_rule(scope, self.allowed | await self.installed())
         if rule is not None:
             logger.warning(
                 "Refused a cookie request that didn't come from Switch",

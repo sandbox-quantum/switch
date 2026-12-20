@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import os
 import threading
 import uuid
@@ -10,6 +11,7 @@ from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass
 
 import asyncpg
+import bcrypt
 import pytest
 import pytest_asyncio
 import requests
@@ -32,6 +34,7 @@ from testcontainers.postgres import PostgresContainer
 # create_all provisions the full schema (rooms, room_groups, FKs, …).
 import switch_core.db.models  # noqa: F401
 from switch_core import messaging_platforms
+from switch_core.bridges.agent import refusals
 from switch_core.bridges.agent.operations.agent_management import (
     disable_agent_management,
 )
@@ -42,11 +45,13 @@ from switch_core.db.base import Base
 from switch_core.db.engine import create_session_factory
 from switch_core.db.models import TENANT_ZERO_ID, Organization, Tenant
 from switch_core.db.runtime_role import grant_runtime_role
+from switch_core.gateway import auth
 from switch_core.gateway.cloud_controllers import set_cloud_enrollment
 from switch_core.keys import Keyring
 from switch_core.messages.notify import MessageListener
 from switch_core.tenant_context import tenant_scope
 from tests.db_buffer import db_buffer_on
+from tests.migration_templates import drop_templates
 from tests.switch_core.pool_checkouts import PoolCheckouts
 from tests.switch_core.statement_counts import StatementCounts
 
@@ -64,27 +69,48 @@ for _platform in PLATFORMS:
     messaging_platforms.register(_platform.adapter.describe(_platform.key))
 
 
-@pytest.fixture(autouse=True)
-def _hosted_v2_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The v1/v2 switch's process-wide copy, for code with no config to hand.
-    On by default, so the v2 tests read as they were written; a run with
-    SWITCH_TEST_HOSTED_V2=0 takes the whole suite with v2 off, as v1 servers
-    run it (the switch's flag-off parity run). A test that needs one state
-    sets it itself."""
-    from switch_core import hosted_v2
+_REAL_GENSALT = bcrypt.gensalt
 
-    monkeypatch.setattr(
-        hosted_v2, "_process_on", os.environ.get("SWITCH_TEST_HOSTED_V2", "1") != "0"
-    )
+
+@functools.wraps(_REAL_GENSALT)
+def _cheap_gensalt(rounds: int = 4, prefix: bytes = b"2b") -> bytes:
+    return _REAL_GENSALT(rounds, prefix)
+
+
+@pytest.fixture(autouse=True)
+def _cheap_bcrypt(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """bcrypt at its lowest cost unless a test names one: production's takes a
+    few hundred milliseconds a hash. The stand-in hash a sign-in with no
+    account compares against is made once a process at whatever cost is in
+    force, so it is made again for each test. `test_password_cost.py` pins
+    production's cost, through `bcrypt.gensalt.__wrapped__`."""
+    monkeypatch.setattr(bcrypt, "gensalt", _cheap_gensalt)
+    auth._stand_in_hash.cache_clear()
+    yield
+    auth._stand_in_hash.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _box_cluster_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process's box cluster answer (`box_cluster.set_box_cluster`), on for
+    every test, as on a server that runs hosted agents. A test of a server
+    without one sets it off itself (`box_cluster_off`)."""
+    from switch_core import box_cluster
+    from switch_core.visibility import dependencies
+    from switch_core.visibility.keyed_id import KeyedIdKey
+
+    monkeypatch.setattr(box_cluster, "_process_on", True)
+    # A box cluster needs the keyed-id key to name its boxes, so a server with
+    # one always has it (`box_cluster_configured`).
+    monkeypatch.setitem(dependencies._process_key, "key", KeyedIdKey(b"t" * 32, "k1"))
 
 
 @pytest.fixture
-def hosted_v2_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pins hosted agents v2 on for a test written for it, so it reads the same
-    in the whole-suite off run (SWITCH_TEST_HOSTED_V2=0) as by default."""
-    from switch_core import hosted_v2
+def box_cluster_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server with no box cluster configured: hosted agents are off."""
+    from switch_core import box_cluster
 
-    monkeypatch.setattr(hosted_v2, "_process_on", True)
+    monkeypatch.setattr(box_cluster, "_process_on", False)
 
 
 @pytest.fixture(autouse=True)
@@ -107,6 +133,15 @@ def _agent_management_off_afterwards() -> Iterator[None]:
     yield
     disable_agent_management()
     set_cloud_enrollment(None)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_refusal_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process's controller-credential lockout (`refusals.refusal_guard`)
+    counts refusals per address, and every test client is 127.0.0.1: without
+    a fresh one, refusals from earlier tests in the worker lock out a later
+    test's requests with a 429."""
+    monkeypatch.setattr(refusals, "_DEFAULT", None)
 
 
 @pytest.fixture(autouse=True)
@@ -373,11 +408,16 @@ def postgres_url() -> Iterator[str]:
                 # raised error would be reported per test, with the URL's
                 # password among the arguments pytest prints.
                 pytest.exit(str(refused), returncode=3)
-            yield external
+            try:
+                yield external
+            finally:
+                asyncio.run(drop_templates(external))
         return
     container = PostgresContainer("postgres:16-alpine").with_command(
         "postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
     )
+    if parity_run := os.environ.get("SWITCH_TESTCONTAINER_RUN_ID"):
+        container = container.with_kwargs(labels={"switch.parity_run": parity_run})
     # start() inside the try: a readiness wait that times out on a busy runner
     # leaves a created container behind, and Ryuk may be off (Podman).
     try:
@@ -552,8 +592,8 @@ class RLSHarness:
     restricted_engine: AsyncEngine
 
 
-@pytest_asyncio.fixture
-async def rls_harness(postgres_schema: str) -> AsyncIterator[RLSHarness]:
+@contextlib.asynccontextmanager
+async def restricted_role(postgres_schema: str) -> AsyncIterator[RLSHarness]:
     """A session factory connected as a role row-level security applies to.
 
     `session_factory` connects as the container's superuser — the same shape
@@ -667,6 +707,14 @@ async def rls_harness(postgres_schema: str) -> AsyncIterator[RLSHarness]:
                 text("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO PUBLIC")
             )
         await owner_engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def rls_harness(postgres_schema: str) -> AsyncIterator[RLSHarness]:
+    """A session factory connected as a role row-level security applies to,
+    per test (`restricted_role`)."""
+    async with restricted_role(postgres_schema) as harness:
+        yield harness
 
 
 @pytest.fixture

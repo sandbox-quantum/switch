@@ -4,8 +4,8 @@ import {
   type ChatApproval,
   type RoomActivity,
   SERVER_TOO_OLD_FOR_ACTIVITY,
-} from '@switch-console/chat-ui/contracts/activity';
-import type { ChatMessage } from '@switch-console/chat-ui/contracts/chats';
+} from '@switch-console/switch-client/contracts/activity';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
 import {
   bindTurns,
   foldTurnEndNotices,
@@ -20,12 +20,12 @@ import {
   toolState,
   type TurnActivity,
   turnTools,
-} from '@switch-console/chat-ui/model/activity-join';
-import { configureFailures } from '@switch-console/chat-ui/model/failures';
+} from '@switch-console/switch-client/model/activity-join';
+import { configureFailures } from '@switch-console/switch-client/model/failures';
 import {
   type ActivityApi,
   AgentActivities,
-} from '@switch-console/chat-ui/stores/chat-activity-store';
+} from '@switch-console/switch-client/stores/chat-activity-store';
 import { describe, expect, it, vi } from 'vitest';
 import { consoleFailures } from '@renderer/features/chats/chat-errors';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
@@ -114,8 +114,10 @@ function turnOf(items: ChatActivityItem[], status: TurnActivity['status']): Turn
     status,
     roomId: 'room-1',
     messageId: 'm1',
+    startedAt: '2026-01-01T00:00:00Z',
     items,
     requests: [],
+    stopReason: null,
   };
 }
 
@@ -178,8 +180,10 @@ describe('placeTurns', () => {
     status,
     roomId: 'room-1',
     messageId: null,
+    startedAt: '2026-01-01T00:00:00Z',
     items: [],
     requests: [],
+    stopReason: null,
   });
   const ids = (placed: Map<string, TurnActivity[]>) =>
     Object.fromEntries([...placed].map(([at, turns]) => [at, turns.map((each) => each.turnId)]));
@@ -454,8 +458,10 @@ describe('foldTurnEndNotices', () => {
     status,
     roomId: 'room-1',
     messageId: null,
+    startedAt: '2026-01-01T00:00:00Z',
     items: [],
     requests: [],
+    stopReason: null,
   });
   const interrupted = 'I finished without replying. The turn was interrupted: Claude turn ended';
 

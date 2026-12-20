@@ -5,17 +5,16 @@ import { useAuth } from '../../data/AuthContext';
 
 vi.mock('../../data/AuthContext');
 
-/** Answers the invitations and domain-open workspaces the page asks for, and
- * a join, recording what was asked. */
-function stubOffers(invitations: unknown[], joinable: unknown[]): string[] {
+/** Answers the invitations the page asks for, and an acceptance, recording
+ * what was asked. */
+function stubOffers(invitations: unknown[]): string[] {
   const asked: string[] = [];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const key = `${init?.method ?? 'GET'} ${String(input).replace(/^\/gateway/, '')}`;
       asked.push(key);
-      const body =
-        key === 'GET /invitations/mine' ? invitations : key === 'GET /joinable-tenants' ? joinable : { id: 'joined' };
+      const body = key === 'GET /invitations/mine' ? invitations : { id: 'joined' };
       return new Response(JSON.stringify(body), { status: 200 });
     }),
   );
@@ -27,7 +26,7 @@ describe('WorkspacePickerPage', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    stubOffers([], []);
+    stubOffers([]);
     vi.mocked(useAuth).mockReturnValue({
       session: {
         user: { id: 'user-1', email: 'test@example.com' },
@@ -51,17 +50,19 @@ describe('WorkspacePickerPage', () => {
     expect(await screen.findByText('You’re a member of these.')).toBeTruthy();
   });
 
-  it('offers a workspace open to their email domain beside their own, and joins it', async () => {
-    const asked = stubOffers([], [{ tenant_id: 't3', tenant_slug: 'c', tenant_name: 'Workspace C', domain: 'example.com' }]);
+  it('offers an invitation addressed to them beside their own, accepts it, and offers nothing by email domain', async () => {
+    const asked = stubOffers([
+      { id: 'i3', tenant_id: 't3', tenant_slug: 'c', tenant_name: 'Workspace C', role: 'member', invited_by: 'Ada' },
+    ]);
     delete (window as { location?: unknown }).location;
     (window as { location: { assign: unknown } }).location = { assign: vi.fn() };
 
     render(<WorkspacePickerPage />);
     expect(await screen.findByText('You’re a member of these, or can join them.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /Workspace C.*Join/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Workspace C.*Accept/ }));
 
     await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith('/'));
-    expect(asked).toContain('POST /joinable-tenants/t3/join');
+    expect(asked).toEqual(['GET /invitations/mine', 'POST /invitations/mine/accept']);
     expect(mockSwitchTo).not.toHaveBeenCalled();
   });
 

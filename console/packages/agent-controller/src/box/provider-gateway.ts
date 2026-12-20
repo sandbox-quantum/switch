@@ -11,7 +11,10 @@ import type { AddressInfo, Socket } from 'node:net';
 import { Transform, type TransformCallback } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Logger } from '../log';
+import { ChatgptRefreshRefused } from './chatgpt-tokens';
+import { isBedrockRegion, isMantleRegion, isVertexRegion, VERTEX_GLOBAL } from './cloud-regions';
 import { proxiedUpstreamSend } from './proxy-transport';
+import { TokenRefused } from './vertex-tokens';
 
 /**
  * The provider gateway: what each managed agent's AI CLI uses as its provider
@@ -41,8 +44,34 @@ export function baseUrlWithToken(endpoint: string, token: string): string {
   return `${endpoint}/t/${token}`;
 }
 
-/** The provider APIs the gateway fronts. */
-export type GatewayProvider = 'anthropic' | 'openai' | 'vertex';
+/**
+ * The provider APIs the gateway fronts. `chatgpt` is Codex's ChatGPT backend;
+ * `opencode-go` is OpenCode's subscription (OpenCode Go) on opencode.ai;
+ * `gemini` is the Gemini API; `bedrock` is Amazon Bedrock's runtime, on a
+ * Bedrock API key, and `bedrock-mantle` its Anthropic-shaped Mantle API on the
+ * same key.
+ *
+ * `xai`, `openrouter`, `groq`, `gemini`, `bedrock` and `bedrock-mantle` take
+ * the login's bare key as their credential's value: each of their routes says
+ * which header it goes in (`keyIn`), since Gemini's native and OpenAI-shaped
+ * routes differ.
+ */
+export type GatewayProvider =
+  | 'anthropic'
+  | 'openai'
+  | 'vertex'
+  | 'chatgpt'
+  | 'opencode-go'
+  | 'xai'
+  | 'openrouter'
+  | 'groq'
+  | 'gemini'
+  | 'bedrock'
+  | 'bedrock-mantle'
+  | 'muse';
+
+/** The headers a route adds upstream: the credential, and any headers bound to it. Never logged. */
+export type GatewayCredential = { header: string; value: string; extra?: Record<string, string> };
 
 /**
  * How one agent's calls reach its provider: where to, and the credential to
@@ -58,9 +87,17 @@ export type GatewayRoute = {
    */
   upstream: string;
   /** The header to send and its value: never logged. */
-  credential: () => Promise<{ header: string; value: string }>;
+  credential: () => Promise<GatewayCredential>;
+  /**
+   * For a credential that can be renewed: the provider refused `value` (401).
+   * The call is sent once more with the credential asked again, so its body
+   * is held in memory for that.
+   */
+  rejected?: (value: string) => Promise<void>;
   /** Vertex only: the one project and region this login may call. */
   vertex?: { project: string; region: string };
+  /** Bedrock and Bedrock Mantle only: the one region this login may call. */
+  bedrock?: { region: string };
 };
 
 export type GatewayLimits = {
@@ -72,6 +109,13 @@ export type GatewayLimits = {
   maxPerMinutePerAgent: number;
   /** An upstream call idle this long, either way, is ended. */
   idleTimeoutMs: number;
+  /**
+   * A kept-alive call (`AllowedRoute.keepsAlive`) the provider hasn't
+   * answered within this long is answered `200` as an event stream at once,
+   * with a comment every `sseKeepaliveEveryMs` until the provider answers.
+   */
+  sseKeepaliveAfterMs: number;
+  sseKeepaliveEveryMs: number;
 };
 
 export const DEFAULT_GATEWAY_LIMITS: GatewayLimits = {
@@ -79,6 +123,9 @@ export const DEFAULT_GATEWAY_LIMITS: GatewayLimits = {
   maxConcurrentPerAgent: 8,
   maxPerMinutePerAgent: 240,
   idleTimeoutMs: 5 * 60 * 1000,
+  // agy gives up on a streamed call whose answer's headers haven't come in 60 s.
+  sseKeepaliveAfterMs: 45 * 1000,
+  sseKeepaliveEveryMs: 15 * 1000,
 };
 
 /** Sends one request upstream; replaced in tests. */
@@ -97,11 +144,48 @@ export type GatewayDeps = {
   now?: () => number;
 };
 
+/**
+ * One route a provider's CLI may call. `to` is the upstream path, when it
+ * isn't the path called, from the match and the agent's route; null refuses
+ * the call. `keyIn` is where the route sends the login's key, when the
+ * provider takes it in a header of the route's own (the route's credential is
+ * then the bare key): `authorization` as a bearer token. `projectInPath`: the
+ * path's first two groups are a Vertex project and region, held to the
+ * login's. `keepsAlive`: whether a call's streamed answer is kept alive while
+ * the provider is slow to start it (`GatewayLimits.sseKeepaliveAfterMs`), for
+ * a CLI that gives up on an answer whose headers are slow to come; the call
+ * then asks the provider for an answer that isn't compressed, as the headers
+ * sent first say none is.
+ */
+type AllowedRoute = {
+  method: string;
+  path: RegExp;
+  name: string;
+  to?: (match: RegExpExecArray, route: GatewayRoute) => string | null;
+  keyIn?: 'authorization' | 'x-api-key' | 'x-goog-api-key';
+  projectInPath?: true;
+  keepsAlive?: (match: RegExpExecArray, query: URLSearchParams) => boolean;
+};
+
+/** OpenCode Go's API on opencode.ai, under which each model's SDK has its own path. */
+const OPENCODE_GO = '/inference/go';
+
+/** A Gemini model's name in a path, as in `models/gemini-2.5-pro:generateContent`. */
+const MODEL_ID = '[A-Za-z0-9][A-Za-z0-9._-]{0,127}';
+
+/** A Gemini model's method (`match[1]`, `match[2]`) at the Vertex login's own project and region. */
+function geminiAtLoginsVertex(match: RegExpExecArray, route: GatewayRoute): string | null {
+  return route.vertex
+    ? `/v1/projects/${encodeURIComponent(route.vertex.project)}/locations/${route.vertex.region}/publishers/google/models/${match[1]}:${match[2]}`
+    : null;
+}
+
 /** The routes each provider's CLI needs, and nothing else. */
-const ROUTES: Record<GatewayProvider, { method: string; path: RegExp; name: string }[]> = {
+const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
   anthropic: [
     { method: 'POST', path: /^\/v1\/messages$/, name: 'messages' },
     { method: 'POST', path: /^\/v1\/messages\/count_tokens$/, name: 'count_tokens' },
+    { method: 'GET', path: /^\/v1\/models$/, name: 'models' },
   ],
   openai: [
     { method: 'POST', path: /^\/v1\/responses$/, name: 'responses' },
@@ -113,37 +197,261 @@ const ROUTES: Record<GatewayProvider, { method: string; path: RegExp; name: stri
       method: 'POST',
       path: /^\/v1\/projects\/([^/]+)\/locations\/([^/]+)\/publishers\/anthropic\/models\/[^/]+:(streamRawPredict|rawPredict|countTokens)$/,
       name: 'vertex_predict',
+      projectInPath: true,
     },
+    // Gemini on Vertex: Google's SDKs call `v1beta1` by default, others `v1`.
+    {
+      method: 'POST',
+      path: new RegExp(
+        `^/v1(?:beta1)?/projects/([^/]+)/locations/([^/]+)/publishers/google/models/${MODEL_ID}:(generateContent|streamGenerateContent|countTokens)$`
+      ),
+      name: 'vertex_generate_content',
+      projectInPath: true,
+    },
+    // Gemini on Vertex as Pi calls it (express mode): no project or region in
+    // the path, so it goes to the login's own.
+    {
+      method: 'POST',
+      path: new RegExp(
+        `^/v1/publishers/google/models/(${MODEL_ID}):(generateContent|streamGenerateContent)$`
+      ),
+      name: 'vertex_express_generate_content',
+      to: geminiAtLoginsVertex,
+    },
+    // Gemini on Vertex as Antigravity calls it in agy's enterprise gateway
+    // mode: the Gemini API's paths, sent to the login's own project and
+    // region. agy gives up on a streamed answer whose headers take 60 s,
+    // which a long context can, so a slow one is kept alive.
+    {
+      method: 'POST',
+      path: new RegExp(`^/v1beta/models/(${MODEL_ID}):(generateContent|streamGenerateContent)$`),
+      name: 'vertex_gemini_api',
+      to: geminiAtLoginsVertex,
+      keepsAlive: (match, query) =>
+        match[2] === 'streamGenerateContent' && query.get('alt') === 'sse',
+    },
+  ],
+  chatgpt: [
+    { method: 'POST', path: /^\/backend-api\/codex\/responses$/, name: 'responses' },
+    { method: 'POST', path: /^\/backend-api\/codex\/responses\/compact$/, name: 'compact' },
+  ],
+  // OpenCode sends every model's calls to the one base URL it is given, each
+  // with its SDK's own suffix and key header; OpenCode Go serves each SDK
+  // under a path of its own.
+  'opencode-go': [
+    {
+      method: 'POST',
+      path: /^\/chat\/completions$/,
+      name: 'chat_completions',
+      to: () => `${OPENCODE_GO}/openai/v1/chat/completions`,
+      keyIn: 'authorization',
+    },
+    {
+      method: 'POST',
+      path: /^\/responses$/,
+      name: 'responses',
+      to: () => `${OPENCODE_GO}/openai/v1/responses`,
+      keyIn: 'authorization',
+    },
+    {
+      method: 'POST',
+      path: /^\/messages$/,
+      name: 'messages',
+      to: () => `${OPENCODE_GO}/anthropic/v1/messages`,
+      keyIn: 'x-api-key',
+    },
+    {
+      method: 'POST',
+      path: /^\/models\/([A-Za-z0-9._-]+):(streamGenerateContent|generateContent)$/,
+      name: 'generate_content',
+      to: (match) => `${OPENCODE_GO}/google/v1beta/models/${match[1]}:${match[2]}`,
+      keyIn: 'x-goog-api-key',
+    },
+    {
+      method: 'GET',
+      path: /^\/models$/,
+      name: 'models',
+      to: () => `${OPENCODE_GO}/v1/models`,
+      keyIn: 'authorization',
+    },
+  ],
+  xai: [
+    {
+      method: 'POST',
+      path: /^\/v1\/chat\/completions$/,
+      name: 'chat_completions',
+      keyIn: 'authorization',
+    },
+    { method: 'POST', path: /^\/v1\/responses$/, name: 'responses', keyIn: 'authorization' },
+    { method: 'GET', path: /^\/v1\/models$/, name: 'models', keyIn: 'authorization' },
+  ],
+  openrouter: [
+    {
+      method: 'POST',
+      path: /^\/api\/v1\/chat\/completions$/,
+      name: 'chat_completions',
+      keyIn: 'authorization',
+    },
+    { method: 'GET', path: /^\/api\/v1\/models$/, name: 'models', keyIn: 'authorization' },
+    // OpenRouter's Anthropic-shaped API, which takes the key as a bearer
+    // token. Pi calls it with its one OpenRouter base URL (`…/api/v1`) and
+    // the Anthropic SDK's own `/v1/messages` after it.
+    {
+      method: 'POST',
+      path: /^\/api\/v1\/messages$/,
+      name: 'messages',
+      keyIn: 'authorization',
+    },
+    {
+      method: 'POST',
+      path: /^\/api\/v1\/v1\/messages$/,
+      name: 'messages',
+      to: () => '/api/v1/messages',
+      keyIn: 'authorization',
+    },
+  ],
+  groq: [
+    {
+      method: 'POST',
+      path: /^\/openai\/v1\/chat\/completions$/,
+      name: 'chat_completions',
+      keyIn: 'authorization',
+    },
+    { method: 'GET', path: /^\/openai\/v1\/models$/, name: 'models', keyIn: 'authorization' },
+  ],
+  // The Gemini API: its native routes take the key in `x-goog-api-key`, its
+  // OpenAI-shaped ones as a bearer token.
+  gemini: [
+    {
+      method: 'POST',
+      path: new RegExp(
+        `^/v1beta/models/${MODEL_ID}:(generateContent|streamGenerateContent|countTokens)$`
+      ),
+      name: 'generate_content',
+      keyIn: 'x-goog-api-key',
+    },
+    { method: 'GET', path: /^\/v1beta\/models$/, name: 'models', keyIn: 'x-goog-api-key' },
+    {
+      method: 'POST',
+      path: /^\/v1beta\/openai\/chat\/completions$/,
+      name: 'openai_chat_completions',
+      keyIn: 'authorization',
+    },
+    {
+      method: 'GET',
+      path: /^\/v1beta\/openai\/models$/,
+      name: 'openai_models',
+      keyIn: 'authorization',
+    },
+  ],
+  // Bedrock's runtime on its region's host. A model or inference profile id
+  // (`anthropic.claude-…-v1:0`, `eu.anthropic.claude-…-v1:0`) comes as it is
+  // or percent-encoded (`…-v1%3A0`, as Goose, Pi and Cline send it), is
+  // checked decoded, and goes on encoded. An ARN, with its `/`, isn't
+  // forwarded: an encoded `/` or `\` is refused before any route is matched.
+  bedrock: [
+    {
+      method: 'POST',
+      path: /^\/model\/([^/]{1,768})\/(converse|converse-stream|invoke|invoke-with-response-stream)$/,
+      name: 'bedrock_runtime',
+      to: (match) => {
+        const id = bedrockModelId(match[1]!);
+        return id === null ? null : `/model/${encodeURIComponent(id)}/${match[2]}`;
+      },
+      keyIn: 'authorization',
+    },
+  ],
+  // Bedrock's Mantle API, Anthropic-shaped, on its region's host: for Qwen,
+  // which has no Bedrock client of its own.
+  'bedrock-mantle': [
+    {
+      method: 'POST',
+      path: /^\/anthropic\/v1\/messages$/,
+      name: 'messages',
+      keyIn: 'authorization',
+    },
+  ],
+  // Meta's Muse Code API on api.meta.ai: its model catalog at the origin root
+  // (`/muse-code/models`), Responses API under `/v1`, and built-in search.
+  muse: [
+    { method: 'POST', path: /^\/v1\/responses$/, name: 'responses', keyIn: 'authorization' },
+    {
+      method: 'POST',
+      path: /^\/v1\/responses\/input_tokens$/,
+      name: 'input_tokens',
+      keyIn: 'authorization',
+    },
+    { method: 'GET', path: /^\/muse-code\/models$/, name: 'models', keyIn: 'authorization' },
+    { method: 'GET', path: /^\/v1\/models$/, name: 'v1_models', keyIn: 'authorization' },
+    { method: 'POST', path: /^\/muse-code\/search$/, name: 'search', keyIn: 'authorization' },
   ],
 };
 
-/** The one host each provider's calls may go to. Vertex's depends on the login's region. */
-const PROVIDER_HOSTS: Record<Exclude<GatewayProvider, 'vertex'>, string> = {
+/** A Bedrock model or inference profile id, decoded: letters, digits, `.`, `_`, `-` and `:`. */
+const BEDROCK_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
+
+/** The model id in a Bedrock path, decoded once and checked; null if it isn't one. */
+function bedrockModelId(segment: string): string | null {
+  let id: string;
+  try {
+    id = decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+  return BEDROCK_MODEL_ID.test(id) ? id : null;
+}
+
+/** The one host each provider's calls may go to. Vertex's and Bedrock's depend on the login's region. */
+const PROVIDER_HOSTS: Record<
+  Exclude<GatewayProvider, 'vertex' | 'bedrock' | 'bedrock-mantle'>,
+  string
+> = {
   anthropic: 'api.anthropic.com',
   openai: 'api.openai.com',
+  chatgpt: 'chatgpt.com',
+  'opencode-go': 'opencode.ai',
+  xai: 'api.x.ai',
+  openrouter: 'openrouter.ai',
+  groq: 'api.groq.com',
+  gemini: 'generativelanguage.googleapis.com',
+  muse: 'api.meta.ai',
 };
-
-/** A Vertex region with its own host, e.g. `us-east5`, `europe-west1`, `northamerica-northeast1`. */
-const VERTEX_REGION = /^[a-z]+-[a-z]+[0-9]+$/;
 
 /**
  * The only upstream a provider's route may name: https, on that provider's
  * host, with no port, path or user. For Vertex, the host of the login's own
- * region, and the global host for `global`.
+ * region (`VERTEX_REGIONS`), and the global host for `global`; for Bedrock,
+ * the runtime host of the login's own region (`BEDROCK_REGIONS`), and for
+ * Bedrock Mantle its Mantle host (`MANTLE_REGIONS`).
  */
 export function upstreamFor(
   provider: GatewayProvider,
-  vertex?: { project: string; region: string }
+  where?: { project?: string; region: string }
 ): string {
+  if (provider === 'bedrock') {
+    if (!where) throw new Error('A Bedrock route needs its region.');
+    if (!isBedrockRegion(where.region)) throw new Error('This is not an Amazon Bedrock region.');
+    return `https://bedrock-runtime.${where.region}.amazonaws.com`;
+  }
+  if (provider === 'bedrock-mantle') {
+    if (!where) throw new Error('A Bedrock Mantle route needs its region.');
+    if (!isMantleRegion(where.region))
+      throw new Error('This is not a region where Bedrock Mantle runs.');
+    return `https://bedrock-mantle.${where.region}.api.aws`;
+  }
   if (provider !== 'vertex') return `https://${PROVIDER_HOSTS[provider]}`;
-  if (!vertex) throw new Error('A Vertex route needs its project and region.');
-  if (vertex.region === 'global') return 'https://aiplatform.googleapis.com';
-  if (!VERTEX_REGION.test(vertex.region)) throw new Error('This is not a Vertex AI region.');
-  return `https://${vertex.region}-aiplatform.googleapis.com`;
+  if (!where?.project) throw new Error('A Vertex route needs its project and region.');
+  if (!isVertexRegion(where.region)) throw new Error('This is not a Vertex AI region.');
+  if (where.region === VERTEX_GLOBAL) return 'https://aiplatform.googleapis.com';
+  return `https://${where.region}-aiplatform.googleapis.com`;
 }
 
 function checkRoute(route: GatewayRoute): void {
-  if (route.upstream !== upstreamFor(route.provider, route.vertex))
+  const bedrock = route.provider === 'bedrock' || route.provider === 'bedrock-mantle';
+  if ((route.vertex && route.provider !== 'vertex') || (route.bedrock && !bedrock))
+    throw new Error(`A ${route.provider} route is bound to no project or region.`);
+  const where = bedrock ? route.bedrock : route.vertex;
+  if (route.upstream !== upstreamFor(route.provider, where))
     throw new Error(`The provider gateway sends ${route.provider} calls only to its own API host.`);
 }
 
@@ -164,16 +472,88 @@ const COMMON_REQUEST = [
 const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
   anthropic: new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta', 'x-app']),
   openai: new Set([...COMMON_REQUEST, 'openai-beta', 'originator', 'session_id']),
-  vertex: new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta', 'x-app']),
+  // Google's SDKs (and agy) describe themselves in `x-goog-api-client`; `x-goog-user-project` stays out.
+  vertex: new Set([
+    ...COMMON_REQUEST,
+    'anthropic-version',
+    'anthropic-beta',
+    'x-app',
+    'x-goog-api-client',
+  ]),
+  // What Codex sends its backend about the session and the request's shape;
+  // the account (`chatgpt-account-id`) is the login's, added upstream.
+  chatgpt: new Set([
+    ...COMMON_REQUEST,
+    'openai-beta',
+    'originator',
+    'session_id',
+    'session-id',
+    'thread-id',
+    'version',
+    'x-client-request-id',
+    'x-openai-internal-codex-responses-lite',
+  ]),
+  // The Anthropic SDK's version and features, for OpenCode Go's Anthropic-shaped models.
+  'opencode-go': new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta']),
+  xai: new Set(COMMON_REQUEST),
+  // OpenRouter's app attribution (the app's site, name and categories), nothing
+  // about an account; and the Anthropic SDK's version and features, for its
+  // Anthropic-shaped route.
+  openrouter: new Set([
+    ...COMMON_REQUEST,
+    'http-referer',
+    'x-title',
+    'x-openrouter-categories',
+    'anthropic-version',
+    'anthropic-beta',
+  ]),
+  groq: new Set(COMMON_REQUEST),
+  // Google's SDKs describe themselves in `x-goog-api-client`; `x-goog-user-project` stays out.
+  gemini: new Set([...COMMON_REQUEST, 'x-goog-api-client']),
+  // How the answer is streamed and served, and the AWS SDKs' own request ids;
+  // never a SigV4 header, a session token or a guardrail of the agent's choosing.
+  bedrock: new Set([
+    ...COMMON_REQUEST,
+    'x-amzn-bedrock-accept',
+    'x-amzn-bedrock-trace',
+    'x-amzn-bedrock-performanceconfig-latency',
+    'x-amzn-bedrock-service-tier',
+    'amz-sdk-invocation-id',
+    'amz-sdk-request',
+    'x-amz-user-agent',
+  ]),
+  'bedrock-mantle': new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta', 'x-app']),
+  // Muse Code's client and session-correlation headers; its `x-tbh-*` headers go through MUSE_HEADER.
+  muse: new Set([...COMMON_REQUEST, 'x-client-id', 'x-meta-ai-gateway-session-id', 'traceparent']),
 };
 /** The SDKs' own descriptive headers (language, version, retry count): allowed for every provider. */
 const SDK_HEADER = /^x-stainless-[a-z0-9-]{1,40}$/;
+/** Codex's own request headers (its window, turn and beta features): its backend only. */
+const CODEX_HEADER = /^x-codex-[a-z0-9-]{1,40}$/;
+/** OpenCode's own request headers (its session, project, request and client): OpenCode Go only. */
+const OPENCODE_HEADER = /^x-opencode-[a-z0-9-]{1,40}$/;
+/** Muse Code's own request headers (its session, thread, role and invocation kind): Muse only. */
+const MUSE_HEADER = /^x-tbh-[a-z0-9-]{1,40}$/;
 
-/** The query parameters passed on, for each provider, with their allowed values. All else is dropped. */
-const QUERY: Record<GatewayProvider, Record<string, readonly string[]>> = {
+/**
+ * The query parameters passed on, for each provider, with their allowed
+ * values or the pattern a value must match. All else is dropped: never `key`,
+ * where Google's APIs would take a key of the agent's choosing.
+ */
+const QUERY: Record<GatewayProvider, Record<string, readonly string[] | RegExp>> = {
   anthropic: { beta: ['true'] },
   openai: {},
   vertex: { alt: ['sse', 'json'] },
+  chatgpt: {},
+  'opencode-go': { alt: ['sse', 'json'] },
+  xai: {},
+  openrouter: { beta: ['true'] },
+  groq: {},
+  // Streaming, and paging through the model list.
+  gemini: { alt: ['sse'], pageSize: /^[0-9]{1,4}$/, pageToken: /^[A-Za-z0-9+/=_.-]{1,1024}$/ },
+  bedrock: {},
+  'bedrock-mantle': {},
+  muse: {},
 };
 
 /** Response headers never passed back. */
@@ -397,7 +777,7 @@ export class ProviderGateway {
   private authenticate(req: IncomingMessage, fromPath: string | null): string {
     const bearer = req.headers.authorization ?? '';
     const fromBearer = bearer.startsWith('Bearer ') ? bearer.slice(7).trim() : '';
-    const apiKey = header(req.headers, 'x-api-key') ?? '';
+    const apiKey = header(req.headers, 'x-api-key') ?? header(req.headers, 'x-goog-api-key') ?? '';
     const token = fromPath ?? (fromBearer.startsWith(GATEWAY_TOKEN_PREFIX) ? fromBearer : apiKey);
     const agentId = token.startsWith(GATEWAY_TOKEN_PREFIX)
       ? this.byToken.get(hashToken(token))
@@ -414,17 +794,24 @@ export class ProviderGateway {
     throw new Refusal(401, 'unknown_token');
   }
 
-  private route(state: AgentState, method: string, path: string): string {
+  /** The route called, the upstream path it goes to, and the path's match. */
+  private route(
+    state: AgentState,
+    method: string,
+    path: string
+  ): { allowed: AllowedRoute; upstreamPath: string; match: RegExpExecArray } {
     for (const allowed of ROUTES[state.route.provider]) {
       if (allowed.method !== method) continue;
       const match = allowed.path.exec(path);
       if (!match) continue;
-      if (state.route.provider === 'vertex') {
+      if (allowed.projectInPath) {
         const bound = state.route.vertex;
         if (!bound || match[1] !== bound.project || match[2] !== bound.region)
           throw new Refusal(403, 'vertex_project');
       }
-      return allowed.name;
+      const upstreamPath = allowed.to ? allowed.to(match, state.route) : path;
+      if (upstreamPath === null) throw new Refusal(403, 'route');
+      return { allowed, upstreamPath, match };
     }
     throw new Refusal(403, 'route');
   }
@@ -463,30 +850,58 @@ export class ProviderGateway {
       agentId = this.authenticate(req, inPath ? inPath[1]! : null);
       const state = this.agents.get(agentId)!;
       provider = state.route.provider;
-      routeName = this.route(state, method, path);
+      const { allowed, upstreamPath, match } = this.route(state, method, path);
+      routeName = allowed.name;
+      const keepAlive = allowed.keepsAlive?.(match, url.searchParams) === true;
       const length = header(req.headers, 'content-length');
       if (length !== null && Number(length) > this.limits.maxBodyBytes)
         throw new Refusal(413, 'body_too_large');
       this.admit(state);
       admitted = state;
       const route = state.route;
-      let credential: { header: string; value: string };
-      try {
-        credential = await route.credential();
-      } catch {
-        // A fixed reason, never the error: a failed exchange could quote a credential.
-        this.deps.log.warn('The provider gateway could not get an agent’s credential', {
-          agentId,
-          provider,
-          reason: 'credential_unavailable',
-        });
-        throw new Refusal(502, 'credential');
-      }
-      const status = await this.forward(req, res, {
-        url: new URL(`${route.upstream}${path}${keptQuery(route.provider, url.searchParams)}`),
+      const credentialFor = async (ask: () => Promise<unknown>) => {
+        try {
+          await ask();
+          return await route.credential();
+        } catch (error) {
+          const refused = loginRefused(error);
+          // A fixed reason, never the error: a failed exchange could quote a credential.
+          this.deps.log.warn('The provider gateway could not get an agent’s credential', {
+            agentId,
+            provider,
+            reason: refused ? 'credential_refused' : 'credential_unavailable',
+          });
+          // A login its provider refused is said as a sign-in refused, so the
+          // agent's failed turn has its login checked again.
+          throw refused ? new Refusal(401, 'credential_refused') : new Refusal(502, 'credential');
+        }
+      };
+      const target = (credential: GatewayCredential) => ({
+        url: new URL(
+          `${route.upstream}${upstreamPath}${keptQuery(route.provider, url.searchParams)}`
+        ),
         method,
-        headers: requestHeaders(route.provider, req.headers, credential),
+        headers: {
+          ...requestHeaders(route.provider, req.headers, keyAsRouteSends(allowed, credential)),
+          ...(keepAlive ? { 'accept-encoding': 'identity' } : {}),
+        },
       });
+      const credential = await credentialFor(async () => {});
+      let status: number;
+      if (!route.rejected) {
+        status = await this.forward(req, res, target(credential), keepAlive ? started : null);
+      } else {
+        if (keepAlive) throw new Error('A kept-alive route is never one whose credential renews.');
+        // A renewable credential: the body is held, so a refused call can be sent again.
+        const body = await readBody(req, this.limits.maxBodyBytes);
+        let response = await this.send1(res, target(credential), body);
+        if (response.statusCode === 401) {
+          response.resume();
+          const renewed = await credentialFor(() => route.rejected!(credential.value));
+          response = await this.send1(res, target(renewed), body);
+        }
+        status = await this.relay(res, response);
+      }
       this.deps.log.debug('Provider call', {
         agentId,
         provider,
@@ -498,17 +913,24 @@ export class ProviderGateway {
       if (!(error instanceof Refusal)) throw error;
       this.refused(agentId, provider, routeName, error);
       if (!res.headersSent) answer(res, error.status, describe(error), error.retryAfterS);
-      else res.destroy();
+      // A kept-alive answer already said why, as its stream's last event.
+      else if (!res.writableEnded) res.destroy();
     } finally {
       if (admitted) admitted.inFlight -= 1;
     }
   }
 
-  /** Streams the call upstream and the answer back; resolves with the status sent. */
+  /**
+   * Streams the call upstream and the answer back, kept alive while the
+   * provider is slow to start it where the route says, counting from when
+   * the call came (`keptAliveFrom`, `relayKeptAlive`); resolves with the
+   * provider's status.
+   */
   private async forward(
     req: IncomingMessage,
     res: ServerResponse,
-    target: { url: URL; method: string; headers: OutgoingHttpHeaders }
+    target: { url: URL; method: string; headers: OutgoingHttpHeaders },
+    keptAliveFrom: number | null
   ): Promise<number> {
     let upstream: Awaited<ReturnType<UpstreamSend>>;
     try {
@@ -530,14 +952,123 @@ export class ProviderGateway {
         return error;
       }
     );
+    const failed = async () =>
+      (await body) instanceof BodyTooLarge
+        ? new Refusal(413, 'body_too_large')
+        : new Refusal(502, 'upstream_failed');
+    if (keptAliveFrom !== null)
+      return this.relayKeptAlive(res, upstream.response, failed, keptAliveFrom);
     let response: IncomingMessage;
     try {
       response = await upstream.response;
     } catch {
-      const sent = await body;
-      if (sent instanceof BodyTooLarge) throw new Refusal(413, 'body_too_large');
-      throw new Refusal(502, 'upstream_failed');
+      throw await failed();
     }
+    return this.relay(res, response);
+  }
+
+  /**
+   * The provider's streamed answer, kept alive while it is slow to start: one
+   * that hasn't come within `sseKeepaliveAfterMs` is answered `200` as an
+   * event stream there and then, with a comment every `sseKeepaliveEveryMs`,
+   * and the provider's answer follows once it comes: its events as they are,
+   * or, for an error or no answer at all, one last event carrying the error
+   * as the Gemini API words one (`{"error": {...}}`), as does a success that
+   * isn't a plain event stream, which agy could not read after the comments.
+   * An answer that comes in time is passed back as it is, its status included.
+   * The wait counts from when the call came (`since`), so the time spent
+   * getting the credential and reaching the provider is not added to it.
+   */
+  private async relayKeptAlive(
+    res: ServerResponse,
+    pending: Promise<IncomingMessage>,
+    failed: () => Promise<Refusal>,
+    since: number
+  ): Promise<number> {
+    let beat: NodeJS.Timeout | undefined;
+    const early = setTimeout(
+      () => {
+        if (res.headersSent || res.destroyed) return;
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        res.write(SSE_KEEPALIVE);
+        beat = setInterval(() => res.write(SSE_KEEPALIVE), this.limits.sseKeepaliveEveryMs);
+      },
+      Math.max(0, this.limits.sseKeepaliveAfterMs - (this.now() - since))
+    );
+    const stop = () => {
+      clearTimeout(early);
+      clearInterval(beat);
+    };
+    res.once('close', stop);
+    let response: IncomingMessage;
+    try {
+      response = await pending;
+    } catch {
+      const refusal = await failed();
+      if (res.headersSent && !res.destroyed)
+        res.end(sseError({ code: refusal.status, message: describe(refusal) }));
+      throw refusal;
+    } finally {
+      stop();
+      res.off('close', stop);
+    }
+    if (!res.headersSent) return this.relay(res, response);
+    const status = response.statusCode ?? 502;
+    const encoding = header(response.headers, 'content-encoding');
+    const plain = encoding === null || encoding === 'identity';
+    const events = /^text\/event-stream\b/i.test(header(response.headers, 'content-type') ?? '');
+    const ok = status >= 200 && status < 300;
+    if (ok && plain && events) {
+      try {
+        await pipeline(response, res);
+      } catch (error) {
+        this.deps.log.debug('A provider answer ended early', { error: errorKind(error) });
+      }
+      return status;
+    }
+    const said = await readCapped(response, MAX_ERROR_BYTES);
+    if (ok) {
+      // A success the gateway won't pass on is its own refusal, counted and said as one.
+      const refusal = new Refusal(502, plain ? 'upstream_not_event_stream' : 'upstream_encoding');
+      res.end(sseError({ code: refusal.status, message: describe(refusal) }));
+      throw refusal;
+    }
+    res.end(
+      sseError(providerError(said) ?? { code: status, message: `The provider answered ${status}.` })
+    );
+    return status;
+  }
+
+  /** Sends a held body upstream once; resolves with the provider's answer, not yet passed back. */
+  private async send1(
+    res: ServerResponse,
+    target: { url: URL; method: string; headers: OutgoingHttpHeaders },
+    body: Buffer
+  ): Promise<IncomingMessage> {
+    let upstream: Awaited<ReturnType<UpstreamSend>>;
+    try {
+      upstream = await this.send(target.url, {
+        method: target.method,
+        headers: { ...target.headers, 'content-length': body.length },
+        timeoutMs: this.limits.idleTimeoutMs,
+      });
+    } catch {
+      throw new Refusal(502, 'upstream_unreachable');
+    }
+    const abandon = () => upstream.request.destroy(new Error('the agent went away'));
+    res.once('close', abandon);
+    upstream.request.end(body);
+    try {
+      return await upstream.response;
+    } catch {
+      throw new Refusal(502, 'upstream_failed');
+    } finally {
+      res.off('close', abandon);
+    }
+  }
+
+  /** Streams the provider's answer back; resolves with the status sent. */
+  private async relay(res: ServerResponse, response: IncomingMessage): Promise<number> {
     res.writeHead(response.statusCode ?? 502, responseHeaders(response.headers));
     try {
       await pipeline(response, res);
@@ -575,6 +1106,65 @@ export class ProviderGateway {
 
 class BodyTooLarge extends Error {}
 
+/** What keeps an event stream alive: a comment, which a client reads past. */
+const SSE_KEEPALIVE = ': keepalive\n\n';
+/** The most of a provider's error answer read to pass on in a kept-alive stream. */
+const MAX_ERROR_BYTES = 64 * 1024;
+
+/** One event carrying `error` as the Gemini API words an error, ending a kept-alive stream. */
+function sseError(error: object): string {
+  return `data: ${JSON.stringify({ error })}\n\n`;
+}
+
+/**
+ * The error a Gemini API or Vertex AI error answer carries (`{"error": {...}}`,
+ * or the same as a stream's one item), or null for anything else, a body cut
+ * short included.
+ */
+function providerError(body: Buffer | null): object | null {
+  if (body === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body.toString('utf8'));
+  } catch {
+    return null;
+  }
+  const item: unknown = Array.isArray(parsed) ? parsed[0] : parsed;
+  const error = (item as { error?: unknown } | null)?.error;
+  return error !== null && typeof error === 'object' && !Array.isArray(error) ? error : null;
+}
+
+/** The whole of `stream`, or null once it is past `max` bytes (the rest is left unread). */
+async function readCapped(stream: IncomingMessage, max: number): Promise<Buffer | null> {
+  const chunks: Buffer[] = [];
+  let seen = 0;
+  try {
+    for await (const chunk of stream) {
+      seen += (chunk as Buffer).length;
+      if (seen > max) {
+        stream.destroy();
+        return null;
+      }
+      chunks.push(chunk as Buffer);
+    }
+  } catch {
+    return null;
+  }
+  return Buffer.concat(chunks);
+}
+
+/** The whole request body, refused (413) past `max` bytes. */
+async function readBody(req: IncomingMessage, max: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let seen = 0;
+  for await (const chunk of req) {
+    seen += (chunk as Buffer).length;
+    if (seen > max) throw new Refusal(413, 'body_too_large');
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
 function limitBytes(max: number): Transform {
   let seen = 0;
   return new Transform({
@@ -589,24 +1179,49 @@ function limitBytes(max: number): Transform {
 function requestHeaders(
   provider: GatewayProvider,
   incoming: IncomingHttpHeaders,
-  credential: { header: string; value: string }
+  credential: GatewayCredential
 ): OutgoingHttpHeaders {
   const allowed = REQUEST_HEADERS[provider];
   const headers: OutgoingHttpHeaders = {};
   for (const [name, value] of Object.entries(incoming)) {
-    if (value === undefined || !(allowed.has(name) || SDK_HEADER.test(name))) continue;
+    if (value === undefined) continue;
+    if (
+      !(
+        allowed.has(name) ||
+        SDK_HEADER.test(name) ||
+        (provider === 'chatgpt' && CODEX_HEADER.test(name)) ||
+        (provider === 'opencode-go' && OPENCODE_HEADER.test(name)) ||
+        (provider === 'muse' && MUSE_HEADER.test(name))
+      )
+    )
+      continue;
     headers[name] = value;
   }
+  for (const [name, value] of Object.entries(credential.extra ?? {}))
+    headers[name.toLowerCase()] = value;
   headers[credential.header.toLowerCase()] = credential.value;
   return headers;
+}
+
+/** The credential as `allowed` sends it: its key in the route's own header, where it has one. */
+function keyAsRouteSends(allowed: AllowedRoute, credential: GatewayCredential): GatewayCredential {
+  if (!allowed.keyIn) return credential;
+  return {
+    header: allowed.keyIn,
+    value: allowed.keyIn === 'authorization' ? `Bearer ${credential.value}` : credential.value,
+  };
 }
 
 /** The query string passed on: only the provider's own parameters, with allowed values. */
 function keptQuery(provider: GatewayProvider, params: URLSearchParams): string {
   const allowed = QUERY[provider];
   const kept = new URLSearchParams();
-  for (const [name, value] of params)
-    if (Object.hasOwn(allowed, name) && allowed[name]!.includes(value)) kept.append(name, value);
+  for (const [name, value] of params) {
+    if (!Object.hasOwn(allowed, name)) continue;
+    const values = allowed[name]!;
+    if (values instanceof RegExp ? values.test(value) : values.includes(value))
+      kept.append(name, value);
+  }
   const text = kept.toString();
   return text ? `?${text}` : '';
 }
@@ -633,6 +1248,17 @@ function header(headers: IncomingHttpHeaders, name: string): string | null {
   return text ? text : null;
 }
 
+/** Whether the provider itself refused the login (the sign-in must be given again), not just failed to answer. */
+function loginRefused(error: unknown): boolean {
+  if (error instanceof ChatgptRefreshRefused) return true;
+  return (
+    error instanceof TokenRefused &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 429
+  );
+}
+
 function describe(refusal: Refusal): string {
   switch (refusal.reason) {
     case 'starting':
@@ -652,9 +1278,15 @@ function describe(refusal: Refusal): string {
       return 'Too many calls from this agent at once; retry shortly.';
     case 'credential':
       return 'The agents controller could not get this agent’s provider login.';
+    case 'credential_refused':
+      return 'The provider no longer accepts this agent’s login (credential refused, 401); give it again.';
     case 'upstream_unreachable':
     case 'upstream_failed':
       return 'The agents controller could not reach the provider.';
+    case 'upstream_not_event_stream':
+      return 'The provider answered with something other than an event stream, which the gateway does not pass on here.';
+    case 'upstream_encoding':
+      return 'The provider answered in an encoding the gateway does not pass on.';
     default:
       return 'The provider gateway refused this call.';
   }

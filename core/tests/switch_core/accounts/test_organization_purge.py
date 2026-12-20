@@ -8,8 +8,10 @@ processes) is faked, recording what it was asked to do.
 
 from __future__ import annotations
 
+import argparse
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -43,9 +45,13 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.gateway.hosted_controller import machine_item
 from switch_core.keys import Keyring
-from switch_core.purge_organization import BACKUPS_NOTE, execute
+from switch_core.purge_organization import BACKUPS_NOTE, _run, execute
 from switch_core.trust.client import HttpTrustClient
-from tests.switch_core.accounts.test_account_deletion import ADMIN_EMAIL, _agent
+from tests.switch_core.accounts.test_account_deletion import (
+    ADMIN_EMAIL,
+    _agent,
+    _service_account,
+)
 from tests.switch_core.accounts.test_workos_offboarding import FakeWorkOS
 from tests.switch_core.hosted_machine_helpers import add_workspace, seed_machine
 
@@ -256,6 +262,36 @@ async def test_the_plan_names_what_goes_and_who_stays_and_changes_nothing(
     assert kept.kept_because == "a member of another workspace"
     assert installer.revoked == []
     assert await _count(session_factory, Tenant, Tenant.id == first) == 1
+
+
+async def test_the_agent_registration_service_account_is_kept(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Even when all it belongs to is the organization's: its agents there
+    go with the workspace, and the account stays."""
+    organization_id, (workspace,) = await _organization(session_factory, 1)
+    async with session_factory() as session:
+        account = _service_account(seeded=True)
+        session.add(account)
+        await session.flush()
+        session.add(
+            TenantMember(tenant_id=workspace, user_id=account.id, role="member")
+        )
+        await session.commit()
+        account_id = account.id
+    async with tenant_session(session_factory, workspace) as session:
+        await _agent(session, workspace, account, "bootstrapped")
+        await session.commit()
+    purge, _, _ = _purge(session_factory)
+
+    plan = await purge.plan(organization_id)
+    (kept,) = plan.accounts
+    assert kept.kept_because == "the agent-registration service account"
+    outcome = await purge.run(plan, "TICKET-7")
+
+    assert outcome.finished and outcome.deleted_accounts == []
+    assert await _count(session_factory, Tenant, Tenant.id == workspace) == 0
+    assert await _count(session_factory, User, User.id == account_id) == 1
 
 
 async def test_found_by_slug_or_workos_id(
@@ -522,11 +558,47 @@ async def test_a_failed_account_is_recorded_and_retried_after_the_organization_w
     assert await _count(session_factory, User, User.id == dave) == 0
 
 
+async def test_a_kept_accounts_box_in_a_purged_workspace_is_torn_down(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A box serves one workspace. When that workspace is purged the box has
+    nothing left to serve, so it goes too, though its owner is kept: taken
+    off the workspace instead, it would be left pointing at one that is gone."""
+    organization_id, (workspace,) = await _organization(session_factory, 1)
+    _, (elsewhere,) = await _organization(session_factory, 1)
+    owner = await _person(session_factory, "owner", [workspace, elsewhere], None)
+    async with tenant_session(session_factory, workspace) as session:
+        machine = await seed_machine(
+            session,
+            owner_id=owner,
+            state="ready",
+            desired_state="running",
+            stop_reason=None,
+            revision=1,
+            backend="box",
+        )
+        await session.commit()
+        machine_id = machine.id
+    purge, _, _ = _purge(session_factory)
+
+    plan = await purge.plan(organization_id)
+    assert plan.refusals == []
+    assert plan.machines == [machine_id] and plan.detached_machines == []
+    first = await purge.run(plan, "TICKET-9")
+
+    assert not first.finished
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        assert machine is not None and machine.desired_state == "deleted"
+    assert await _count(session_factory, Tenant, Tenant.id == workspace) == 1
+    assert await _count(session_factory, User, User.id == owner) == 1
+
+
 @pytest.mark.parametrize(("backend", "revoked"), [("box", True), ("vm", False)])
 async def test_tearing_down_a_box_machine_revokes_its_controller(
     session_factory: async_sessionmaker[AsyncSession], backend: str, revoked: bool
 ) -> None:
-    """A hosted agents v2 box keeps its disk, which holds its controller
+    """A box keeps its disk, which holds its controller
     credential: tearing its machine down revokes the controller at once, and
     every process is told. A v1 machine is torn down as before."""
     import dataclasses
@@ -596,8 +668,8 @@ async def test_a_box_revoke_that_fails_never_stops_a_purge(
             desired_state="running",
             stop_reason=None,
             revision=3,
+            backend="box",
         )
-        machine.backend = "box"
         await link_controller(session, machine)
         await session.commit()
         machine_id = machine.id
@@ -662,6 +734,8 @@ async def test_a_purge_with_a_box_machine_finishes_once_its_box_is_at_zero(
             # Read only for a missing box, never on a `stopped` report.
             config=None,  # type: ignore[arg-type]
             settings=None,  # type: ignore[arg-type]
+            # No box bearer is configured here, so `token` sees every machine.
+            scope=None,
         )
 
     second = await purge.run(await purge.plan(organization_id), "TICKET-4")
@@ -951,6 +1025,7 @@ async def test_a_resumed_purge_erases_at_trust_what_deleted_workspaces_left(
     assert not plan.resuming
     assert plan.trust_sessions == rooms
     assert plan.workos_users == {"user_carol": carol}
+    assert plan.purged_workspace_ids == sorted(workspaces)
 
     assert await execute(purge, elsewhere, plan, "TICKET-9") == 0
     assert trust.deleted == rooms
@@ -1050,3 +1125,61 @@ async def test_without_a_workos_key_or_trust_settings_the_purge_goes_ahead_and_s
     assert records["organization.purge_workos"]["configured"] is False
     assert records["organization.purge_workos"]["left_by_hand"] is True
     assert records["organization.purge_trust"]["configured"] is False
+
+
+async def test_skipping_workos_without_delete_workos_flag_says_so_and_exits_4(
+    session_factory: async_sessionmaker[AsyncSession],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    organization_id, (workspace,) = await _organization(session_factory, 1)
+    await _person(session_factory, "eve", [workspace], organization_id)
+    purge, _, _ = _purge(session_factory)
+    elsewhere = PurgeElsewhere(
+        session_factory=session_factory,
+        workos=None,
+        trust=None,
+        sign_in_issuer="https://id.example",
+        workos_skipped_by_operator=True,
+    )
+
+    plan = await purge.plan(organization_id)
+    assert await execute(purge, elsewhere, plan, "TICKET-11") == 4
+
+    out = capsys.readouterr().out
+    assert "--delete-workos was not passed" in out
+    assert "confirm no Switch Trust tenant or other product still signs them in" in out
+    assert "WORKOS_API_KEY" not in out
+    records = {
+        action: details
+        for action, details in (await _server_audit(session_factory)).values()
+    }
+    assert records["organization.purge_workos"]["configured"] is True
+    assert records["organization.purge_workos"]["skipped_by_operator"] is True
+    assert records["organization.purge_workos"]["left_by_hand"] is True
+
+
+async def test_purge_cli_validates_delete_workos_options(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config: Any = SimpleNamespace(workos_api_key=None)
+    export_args = argparse.Namespace(
+        organization="org_1",
+        execute=False,
+        export="/tmp/out.zip",
+        request="TICKET-1",
+        include_default_workspace=False,
+        delete_workos=True,
+    )
+    assert await _run(config, export_args) == 2
+    assert "--delete-workos does not go with --export" in capsys.readouterr().err
+
+    no_key_args = argparse.Namespace(
+        organization="org_1",
+        execute=True,
+        export=None,
+        request="TICKET-1",
+        include_default_workspace=False,
+        delete_workos=True,
+    )
+    assert await _run(config, no_key_args) == 2
+    assert "--delete-workos needs WORKOS_API_KEY" in capsys.readouterr().err

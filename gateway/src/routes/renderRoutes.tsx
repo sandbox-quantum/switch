@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Route } from "react-router";
 import type { SettingsArea } from "../data/settingsLanding";
-import { Guarded, RedirectTo, RedirectWhere } from "./Guarded";
+import { Guarded, RedirectTo } from "./Guarded";
 import { type AppRoute, ROUTES } from "./routeTable";
 import { SettingsIndex, SettingsLayout } from "./SettingsLayout";
 
@@ -33,15 +33,7 @@ function routeElement(route: AppRoute): ReactNode {
         <Route
           key={key}
           {...routePath(route.path)}
-          element={
-            route.only ? (
-              <RedirectWhere to={route.to} when={route.only.when}>
-                {route.only.otherwise}
-              </RedirectWhere>
-            ) : (
-              <RedirectTo to={route.to} />
-            )
-          }
+          element={<RedirectTo to={route.to} />}
         />
       );
   }

@@ -120,8 +120,7 @@ export function useNewAgentForm({
   // name is empty at that point, so a name-derived seed is the same constant for
   // everybody, and two agents that end up sharing a name have no reason to share
   // a face. Null still means "whatever the name generates".
-  const [initialIconUrl] = useState(randomAgentAvatarUrl);
-  const [iconUrl, setIconUrl] = useState<string | null>(initialIconUrl);
+  const [iconUrl, setIconUrl] = useState<string | null>(randomAgentAvatarUrl);
 
   // The random bot above is drawn before anything is known about where the
   // agent will land, so a server that turns out to disable third-party avatars
@@ -202,11 +201,6 @@ export function useNewAgentForm({
     setAddressingPolicy,
     iconUrl,
     setIconUrl,
-    /** Whether the icon on screen is still one this app drew, as opposed to one
-     * the user went and chose. Only the caption cares; the value sent to the
-     * server is `iconUrl` either way. */
-    iconIsGenerated: iconUrl === null || iconUrl === initialIconUrl,
-    thirdPartyAvatarsEnabled,
     isValid,
   };
 }

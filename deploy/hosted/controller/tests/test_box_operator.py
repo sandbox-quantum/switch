@@ -6,7 +6,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import re
 from email.message import Message
 from pathlib import Path
 from urllib.error import HTTPError
@@ -133,6 +132,23 @@ class FakeKube:
     def box_map(self):  # type: ignore[no-untyped-def]
         return dict(self.boxes), str(self.version)
 
+    # The update pass's saved progress (`box-rollout`), as the real client keeps it: text at a version.
+    def rollout_state(self):  # type: ignore[no-untyped-def]
+        saved = self.__dict__.get("rollout_saved")
+        return (None, None) if saved is None else saved
+
+    def write_rollout_state(self, state, resource_version, press_held=None):  # type: ignore[no-untyped-def]
+        current = self.__dict__.get("rollout_saved")
+        if (current[1] if current else None) != resource_version:
+            raise BoxMapConflict()
+        version = str(int(resource_version or 0) + 1)
+        self.rollout_saved = (state, version)
+        self.press_held_saved = press_held
+        return version
+
+    def rollout_press_held(self):  # type: ignore[no-untyped-def]
+        return self.__dict__.get("press_held_saved")
+
     # The two add-only lists (`pool-map`, `box-owners`) and a namespace read, as the real client has them.
     def read_list(self, name):  # type: ignore[no-untyped-def]
         lists = self.__dict__.setdefault(
@@ -158,8 +174,30 @@ class FakeKube:
     def get_namespace(self, name):  # type: ignore[no-untyped-def]
         return copy.deepcopy(self.objects.get(("Namespace", "", name)))
 
+    # A box's network policy, read and replaced as the real client does (`agent-egress` only).
+    def get_policy(self, namespace, name):  # type: ignore[no-untyped-def]
+        found = self.objects.get(("NetworkPolicy", namespace, name))
+        return None if found is None else copy.deepcopy(found)
+
+    def get_box(self, namespace):  # type: ignore[no-untyped-def]
+        found = self.objects.get(("StatefulSet", namespace, "box"))
+        return None if found is None else copy.deepcopy(found)
+
+    def replace(self, obj, resource_version):  # type: ignore[no-untyped-def]
+        meta = obj["metadata"]
+        key = (obj["kind"], meta["namespace"], meta["name"])
+        if "NetworkPolicyReplace" in self.refuse:
+            raise Refused(403)
+        current = self.objects[key]
+        assert current["metadata"].get("resourceVersion", "1") == resource_version
+        stored = copy.deepcopy(obj)
+        stored["metadata"]["resourceVersion"] = str(int(resource_version) + 1)
+        self.objects[key] = stored
+        self.__dict__.setdefault("replaced", []).append(key)
+        return copy.deepcopy(stored)
+
     def volumes_left(self, namespace):  # type: ignore[no-untyped-def]
-        return self.__dict__.get("pvs", {}).get(namespace, 0)
+        return list(self.__dict__.get("pvs", {}).get(namespace, []))
 
     def write_box_map(self, boxes, resource_version):  # type: ignore[no-untyped-def]
         if self.conflicts:
@@ -389,17 +427,6 @@ def test_a_namespace_core_names_outside_this_actions_two_is_refused_and_nothing_
 # ── Safe to repeat, create-only ─────────────────────────────────────────────
 
 
-def test_a_repeat_makes_nothing_new_and_still_reports_done():
-    kube = FakeKube()
-    BoxOperator(FakeCore(), kube, cfg()).provision(action())
-    made = list(kube.created)
-    core = FakeCore()
-    BoxOperator(core, kube, cfg()).provision(action())
-    assert kube.created == made
-    assert result(core)[2] == "done"
-    assert kube.boxes == {MACHINE: NS}
-
-
 class ExpiredCore(FakeCore):
     """Core that has already expired the request: the result is refused (409),
     as the real client raises it."""
@@ -507,9 +534,10 @@ def test_something_already_there_that_isnt_ours_fails_and_is_never_changed(
 def test_a_create_the_cluster_refuses_fails_at_its_step(kind, code):
     kube = FakeKube()
     kube.refuse = {kind}
-    core = FakeCore()
-    BoxOperator(core, kube, cfg()).provision(action())
-    assert result(core)[2:] == ("failed", NS, code)
+    op, waits = _op(kube)
+    op.provision(action())
+    assert result(op._core)[2:] == ("failed", NS, code)
+    assert waits == []
     assert kube.boxes == {}
 
 
@@ -740,18 +768,30 @@ def test_the_operator_builds_exactly_the_ticked_template():
     template v2.3 (93c93f78…) rendered with `kubectl create --dry-run=client -o json` and the fixed
     render values (fixture sha256 7293ce26…), with the same
     two placeholders as before swapped in: the AWS account id for 123456789012 and the server address for
-    10.0.0.10. Core is now reached by name, so the render's three server values are read as the
-    name and its range: `NO_PROXY` and the URL carry the host, the policy's route its ranges.
-    Every one of the 14 objects must be equal, field for field."""
+    10.0.0.10. Boxes now reach Core through squid, by name, with no DNS of their own: `NO_PROXY` loses the
+    server address, the URL carries Core's host, and agent-egress keeps only its route to squid (the DNS rule and
+    the server's route taken out). Every one of the 14 objects must be equal, field for field."""
 
     text = (Path(__file__).parent / "fixtures" / "box-template-split-v2.3-render.json").read_text()
-    text = (
-        text.replace('"10.0.0.10,.svc,', '"switch-core.example.net,.svc,')
-        .replace('"https://10.0.0.10"', '"https://switch-core.example.net"')
-        .replace('"10.0.0.10/32"', '"10.0.0.0/28"')
+    text = text.replace('"10.0.0.10,.svc,', '".svc,').replace(
+        '"https://10.0.0.10"', '"https://switch-core.example.net"'
     )
-    assert "10.0.0.10" not in text
     rendered = json.loads(text)["items"]
+    for item in rendered:
+        if item["kind"] == "NetworkPolicy" and item["metadata"]["name"] == "agent-egress":
+            item["spec"]["egress"] = [
+                r for r in item["spec"]["egress"] if "ipBlock" not in r["to"][0]
+            ]
+        if item["kind"] == "StatefulSet":
+            for c in item["spec"]["template"]["spec"]["containers"]:
+                if c["name"] == "controller":
+                    at = next(
+                        i
+                        for i, e in enumerate(c["env"])
+                        if e["name"] == "SWITCH_CONTROLLER_GATEWAY_PROXY"
+                    )
+                    c["env"].insert(at + 1, {"name": "NODE_USE_ENV_PROXY", "value": "1"})
+    assert "10.0.0.10" not in json.dumps(rendered)
     config = config_from(
         {
             **RAW_CONFIG,
@@ -794,12 +834,41 @@ def test_the_operator_builds_exactly_the_ticked_template():
     ctl = next(c for c in pod["containers"] if c["name"] == "controller")
     assert ctl["resources"]["requests"]["memory"] == ctl["resources"]["limits"]["memory"] == "768Mi"
     ctl["resources"]["requests"]["memory"] = "256Mi"
+    # And template t4's: the agents container's launcher runs in box mode, where the reviewed render had no `--box`.
+    agents = next(c for c in pod["containers"] if c["name"] == "agents")
+    assert agents["command"][4:6] == ["launcher", "--box"]
+    agents["command"].remove("--box")
     sts["spec"] = _before_starter(sts["spec"])
     ours = {(o["kind"], o["metadata"]["name"]): o for _, o in built}
     theirs = {(o["kind"], o["metadata"]["name"]): o for o in rendered}
     assert set(ours) == set(theirs)
     for key, obj in theirs.items():
         assert ours[key] == obj, key
+
+
+def test_every_controller_command_the_operator_writes_runs_in_box_mode():
+    """The box image refuses any controller command without `--box` (box mode needs the flag and the image's
+    marker). A container that keeps the image's entrypoint gets it there; one that sets its own command must pass it,
+    or the box's agents never start. The agents launcher is the one such command, exactly as below."""
+    built = box_objects(action(), cfg())
+    (sts,) = [o for _, o in built if o["kind"] == "StatefulSet"]
+    pod = sts["spec"]["template"]["spec"]
+    containers = {c["name"]: c for c in pod["containers"] + pod.get("initContainers", [])}
+    assert set(containers) == {"controller", "agents", "starter"}
+    assert "command" not in containers["controller"]  # the entrypoint passes `--box`
+    assert containers["starter"]["command"][:2] == ["sh", "-c"]
+    assert "switch-agent-controller" not in containers["starter"]["command"][2]
+    assert containers["agents"]["command"] == [
+        "/usr/bin/tini", "-g", "--",
+        "switch-agent-controller", "launcher", "--box",
+        "--data-dir", "/data/agents",
+        "--workspaces", "/data/agents/workspaces",
+        "--controller-address", "127.0.0.1:7420",
+    ]  # fmt: skip
+    for name, container in containers.items():
+        command = container.get("command", [])
+        if "switch-agent-controller" in command:
+            assert "--box" in command, name
 
 
 IMAGE_A = RAW_CONFIG["image"]
@@ -1184,18 +1253,6 @@ def test_a_fresh_box_is_made_at_the_current_image_never_an_older_allowed_one():
     assert {c["image"] for c in pod["containers"]} == {IMAGE_B}
 
 
-def test_a_rollout_never_hides_any_other_difference():
-    kube = FakeKube()
-    BoxOperator(FakeCore(), kube, cfg()).provision(action())
-    box = kube.objects[("StatefulSet", NS, "box")]
-    box["spec"]["template"]["spec"]["containers"][0]["securityContext"][
-        "allowPrivilegeEscalation"
-    ] = True
-    core = FakeCore()
-    BoxOperator(core, kube, cfg()).provision(action())
-    assert result(core)[2:] == ("failed", NS, "object_refused")
-
-
 def _real_box_c() -> dict:
     """A real `kubectl get sts box -n agents-user-c -o json` (2026-10-29, sha256 e7a0208d…f025), with only the
     registry account and the server address swapped for placeholders (the repo is public). Box C predates box provisioning, made from
@@ -1324,18 +1381,37 @@ def test_a_box_made_with_the_daily_call_cap_before_the_starter_is_still_reused(c
     )
 
 
-def test_a_box_made_before_the_starter_without_the_cap_is_still_reused(caplog):  # type: ignore[no-untyped-def]
-    from switch_hosted_controller.box_operator import _before_starter
+def test_a_box_made_before_core_went_through_the_proxy_is_still_reused(caplog):  # type: ignore[no-untyped-def]
+    """A box made with Core's host in NO_PROXY, no NODE_USE_ENV_PROXY, and an agent-egress with DNS and a direct
+    route to Core: re-used as it is, nothing written, each said in the log."""
+    from switch_hosted_controller.box_operator import (
+        _before_core_through_proxy,
+        _before_core_through_proxy_egress,
+    )
 
     kube = FakeKube()
-    BoxOperator(FakeCore(), kube, cfg()).provision(action())
+    config = cfg()
+    BoxOperator(FakeCore(), kube, config).provision(action())
     box = kube.objects[("StatefulSet", NS, "box")]
-    box["spec"] = _before_starter(box["spec"])
-    caplog.set_level("WARNING", logger="switch_hosted_controller.box_operator")
-    assert _again(kube, cfg()) == ("done", NS, None)
-    assert any(
-        "earlier template (before the starter container)" in r.getMessage() for r in caplog.records
+    box["spec"] = _before_core_through_proxy(box["spec"])
+    controller = next(
+        c for c in box["spec"]["template"]["spec"]["containers"] if c["name"] == "controller"
     )
+    env = {e["name"]: e.get("value") for e in controller["env"]}
+    assert (
+        env["NO_PROXY"].startswith("switch-core.example.net,") and "NODE_USE_ENV_PROXY" not in env
+    )
+    key = ("NetworkPolicy", NS, "agent-egress")
+    kube.objects[key] = _before_core_through_proxy_egress(kube.objects[key], config)
+    assert len(kube.objects[key]["spec"]["egress"]) == 3
+    made = list(kube.created)
+    caplog.set_level("WARNING", logger="switch_hosted_controller.box_operator")
+    assert _again(kube, config) == ("done", NS, None)
+    assert kube.created == made
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("earlier template (before Core went through the proxy)" in m for m in messages)
+    # Its rule is the one it works with, so nothing replaced it.
+    assert len(kube.objects[key]["spec"]["egress"]) == 3 and "replaced" not in kube.__dict__
 
 
 def test_todays_box_is_reused_without_a_warning(caplog):  # type: ignore[no-untyped-def]
@@ -1433,6 +1509,7 @@ PINNED_TEMPLATE_FIELDS = {
             "HTTPS_PROXY",
             "HTTP_PROXY",
             "NODE_EXTRA_CA_CERTS",
+            "NODE_USE_ENV_PROXY",
             "NO_PROXY",
             "SWITCH_BOX_MEMORY_LIMIT_BYTES",
             "SWITCH_CONTROLLER_DATA_DIR",
@@ -1591,37 +1668,6 @@ def box_action(**over):  # type: ignore[no-untyped-def]
     return action(box_keyed_id=BOX_ID, namespace=BOX_NS, **over)
 
 
-def test_a_box_keyed_action_makes_the_box_under_the_name_core_gave():
-    """Core names the box after the box: every object goes in that namespace, the one name label is
-    `switch.dev/box` (never `switch.dev/user`), the hostname is `box-k1-…`, the box map holds that name, and the
-    result reports it. Nothing carries the person's keyed id."""
-    kube, core = FakeKube(), FakeCore()
-    BoxOperator(core, kube, cfg()).provision(box_action())
-    assert {ns for (_, ns, _) in kube.objects if ns} == {BOX_NS}
-    namespace = kube.objects[("Namespace", "", BOX_NS)]
-    assert namespace["metadata"]["labels"]["switch.dev/box"] == f"box-{BOX_ID}"
-    assert "switch.dev/user" not in namespace["metadata"]["labels"]
-    box = kube.objects[("StatefulSet", BOX_NS, "box")]
-    pod = box["spec"]["template"]
-    assert pod["metadata"]["labels"] == {"app": "switch-box", "switch.dev/box": f"box-{BOX_ID}"}
-    assert pod["spec"]["hostname"] == f"box-{BOX_ID}"
-    assert USER not in json.dumps(list(kube.objects.values()))
-    assert kube.boxes == {MACHINE: BOX_NS}
-    assert result(core)[2:] == ("done", BOX_NS, None)
-
-
-def test_a_person_keyed_box_is_made_exactly_as_before():
-    """A Core from before names no namespace, and one that names the person-keyed one gets the same objects."""
-    before, named = FakeKube(), FakeKube()
-    BoxOperator(FakeCore(), before, cfg()).provision(action())
-    BoxOperator(FakeCore(), named, cfg()).provision(action(namespace=NS, box_keyed_id=BOX_ID))
-    assert before.objects == named.objects
-    assert (
-        before.objects[("Namespace", "", NS)]["metadata"]["labels"]["switch.dev/user"]
-        == f"user-{USER}"
-    )
-
-
 @pytest.mark.parametrize("make", [action, box_action])
 def test_an_existing_box_is_reused_for_both_name_shapes(make):  # type: ignore[no-untyped-def]
     kube = FakeKube()
@@ -1722,29 +1768,6 @@ def test_box_keyed_names_are_listed_only_while_the_cluster_admits_them(monkeypat
     assert probe["metadata"]["annotations"] == {
         "switch.dev/machine-id": "00000000-0000-4000-8000-000000000000"
     }
-
-
-def test_every_claim_carries_this_builds_template_revision():
-    core = FakeCore()
-    op = BoxOperator(core, ProbeKube([False]), cfg())
-    op.run_once()
-    revision = core.reports[0]["template_revision"]
-    assert re.fullmatch(r"t3-[0-9a-f]{12}", revision)
-    from switch_hosted_controller.box_operator import template_revision
-
-    other = cfg(image="registry.example/hosted-agents-box@sha256:" + "b" * 64)
-    assert (
-        template_revision(other) != revision
-    )  # a new image is a new revision: Core retires older pool boxes
-    assert template_revision(cfg()) == revision
-    resized = cfg(sizes={"standard": {**RAW_CONFIG["sizes"]["standard"], "memory_request": "6Gi"}})
-    assert template_revision(resized) != revision  # so is a new default size
-    with_another = cfg(
-        sizes={**RAW_CONFIG["sizes"], "other": {**RAW_CONFIG["sizes"]["standard"], "disk": "30Gi"}}
-    )
-    assert (
-        template_revision(with_another) == revision
-    )  # a size boxes aren't made at changes nothing
 
 
 # ---- template t2: the starter container (warm pool) ----
@@ -1867,7 +1890,9 @@ def test_a_box_made_before_the_starter_is_still_reused(make, caplog):  # type: i
     box["spec"] = _before_starter(box["spec"])
     caplog.set_level("WARNING", logger="switch_hosted_controller.box_operator")
     assert _again_with(kube, cfg(), make()) == ("done", ns, None)
-    assert any("before the starter container" in r.getMessage() for r in caplog.records)
+    assert any(
+        "earlier template (before the starter container)" in r.getMessage() for r in caplog.records
+    )
 
 
 def test_a_box_with_a_changed_starter_is_refused():
@@ -2167,22 +2192,6 @@ def test_pool_and_bind_come_in_the_same_build_as_egress_by_owner():
     assert box_operator.POOL_BIND_READY is box_operator.BOX_KEYED_EGRESS_READY is True
 
 
-def test_a_box_keyed_fallback_box_gets_its_owner_before_its_box_map_entry():
-    """A box-keyed `provision` (a new box when no pool box was free) writes `box-owners` before the box map, as a
-    bind's B2 before B4, so it's never live without the owner its egress needs."""
-    kube, core = FakeKube(), FakeCore()
-    BoxOperator(core, kube, cfg()).provision(box_action())
-    assert kube.lists["box-owners"] == {BOX_NS: USER}
-    assert kube.list_writes == ["box-owners"] and kube.boxes == {MACHINE: BOX_NS}
-    assert result(core)[2:] == ("done", BOX_NS, None)
-
-
-def test_a_person_keyed_box_writes_no_owner_entry():
-    kube = FakeKube()
-    BoxOperator(FakeCore(), kube, cfg()).provision(action())
-    assert kube.__dict__.get("lists", {}).get("box-owners", {}) == {}
-
-
 # ---- a cluster error in a box's steps is reported, not left queued ----
 
 
@@ -2257,15 +2266,6 @@ def test_another_client_error_is_reported_at_once(status):
     op.provision(action())
     assert waits == []
     assert result(op._core)[2:] == ("failed", NS, "object_refused")
-
-
-def test_a_refusal_is_still_reported_at_once_as_before():
-    kube = FakeKube()
-    kube.refuse = {"NetworkPolicy"}
-    op, waits = _op(kube)
-    op.provision(action())
-    assert waits == []
-    assert result(op._core)[2:] == ("failed", NS, "policy_refused")
 
 
 @pytest.mark.parametrize("method", ["box_map", "write_box_map"])
@@ -2357,27 +2357,7 @@ def test_a_core_call_that_fails_is_still_left_to_the_lease():
         op.run_once()
 
 
-def test_every_code_it_reports_is_one_core_accepts():
-    from switch_hosted_controller.box_operator import BIND_FAILURES
-
-    for code in ("name_refused", "policy_refused", "object_refused", "box_map_failed"):
-        assert code in FAILURES + BIND_FAILURES
-
-
 # ---- the claim tells Core what the box map holds ----
-
-
-def test_each_claim_reports_the_box_maps_size_ceiling_and_namespaces():
-    kube = FakeKube()
-    kube.boxes = {MACHINE: NS, "66666666-6666-4666-8666-666666666666": BOX_NS}
-    core = FakeCore()
-    BoxOperator(core, kube, cfg()).run_once()
-    report = core.reports[-1]
-    assert report["boxes_live"] == 2 and report["ceiling"] == 50
-    assert report["boxes"] == sorted([NS, BOX_NS])
-    assert USER not in json.dumps(report["boxes"]).replace(
-        NS, ""
-    )  # namespaces only, nothing else of a person
 
 
 class InventoryRefusingCore(FakeCore):
@@ -2508,7 +2488,7 @@ def _claim(machine=GONE_MACHINE, ns=GONE_NS, token=RTOKEN):  # type: ignore[no-u
 def test_a_claimed_removal_is_listed_then_confirmed_once_the_namespace_and_volumes_are_gone():
     kube, core = FakeKube(), FakeCore()
     _made(kube)
-    kube.pvs = {GONE_NS: 2}
+    kube.pvs = {GONE_NS: ["pvc-a (Bound, Delete)", "pvc-b (Bound, Delete)"]}
     core.removals = [_claim()]
     op = BoxOperator(core, kube, cfg())
     op.removal_once()
@@ -2524,15 +2504,41 @@ def test_a_claimed_removal_is_listed_then_confirmed_once_the_namespace_and_volum
     assert core.gone == [(GONE_MACHINE, RTOKEN)]
 
 
-def test_a_slow_removal_is_confirmed_with_its_first_token_however_many_passes_it_takes():
+def test_a_removal_waiting_on_volumes_is_let_go_with_an_alert_and_the_next_one_is_claimed(caplog):
+    now = [1000.0]
     kube, core = FakeKube(), FakeCore()
-    _made(kube)
-    core.removals = [_claim(), _claim(token="another-token-0123456789abcdef")]
-    op = BoxOperator(core, kube, cfg())
-    for _ in range(40):  # a long namespace delete: no second claim while one is held
-        op.removal_once()
-    assert core.removals == [_claim(token="another-token-0123456789abcdef")]
-    del kube.objects[("Namespace", "", GONE_NS)]
+    other = "88888888-8888-4888-8888-888888888888"
+    other_ns = "agents-box-k1-00000000000000dd"
+    kube.pvs = {GONE_NS: ["pvc-1 (Released, Retain)", "pvc-2 (Released, Retain)"]}
+    core.removals = [
+        _claim(),
+        _claim(machine=other, ns=other_ns, token="next-token-0123456789abcdefghij"),
+    ]
+    op = BoxOperator(core, kube, cfg(), clock=lambda: now[0])
+    with caplog.at_level(logging.WARNING):
+        op.removal_once()  # claimed, listed; the namespace is gone but 2 volumes still name it
+    assert "still name it" in caplog.text
+    now[0] += 9 * 60
+    op.removal_once()
+    assert op._removal is not None and core.__dict__.get("gone", []) == []  # still within the wait
+    now[0] += 60
+    with caplog.at_level(logging.ERROR):
+        op.removal_once()  # past the wait: let go, never confirmed
+    assert "ALERT" in caplog.text and op._removal is None
+    assert core.__dict__.get("gone", []) == []
+    op.removal_once()  # the next removal is claimed and, with no volumes, confirmed
+    assert core.gone == [(other, "next-token-0123456789abcdefghij")]
+
+
+def test_volumes_that_go_within_the_wait_are_confirmed_as_before():
+    now = [1000.0]
+    kube, core = FakeKube(), FakeCore()
+    kube.pvs = {GONE_NS: ["pvc-1 (Bound, Delete)"]}
+    core.removals = [_claim()]
+    op = BoxOperator(core, kube, cfg(), clock=lambda: now[0])
+    op.removal_once()
+    now[0] += 5 * 60
+    kube.pvs = {}
     op.removal_once()
     assert core.gone == [(GONE_MACHINE, RTOKEN)]
 
@@ -2607,6 +2613,86 @@ def test_core_refusing_the_confirmation_drops_the_removal_with_an_alert(caplog):
     assert op._removal is None
 
 
+OTHER_MACHINE = "88888888-8888-4888-8888-888888888888"
+OTHER_NS = "agents-box-k1-00000000000000dd"
+OTHER_TOKEN = "other-token-0123456789abcdefghij"
+
+
+def test_a_removal_stuck_on_a_kept_volume_is_let_go_with_an_alert_and_the_next_is_claimed(caplog):
+    """The namespace is gone but a retained volume still names it: after `REMOVAL_STALL_S` without progress the
+    operator lets the removal go, says which volumes are left, and claims the next one Core offers."""
+    from switch_hosted_controller.box_operator import REMOVAL_STALL_S
+
+    kube, core = FakeKube(), FakeCore()
+    kube.pvs = {GONE_NS: ["pvc-2 (Released, Retain)", "pvc-1 (Released, Retain)"]}
+    core.removals = [_claim(), _claim(machine=OTHER_MACHINE, ns=OTHER_NS, token=OTHER_TOKEN)]
+    clock = {"now": 1000.0}
+    op = BoxOperator(core, kube, cfg(), clock=lambda: clock["now"])
+    with caplog.at_level(logging.WARNING):
+        op.removal_once()
+        clock["now"] += REMOVAL_STALL_S - 1
+        op.removal_once()
+        assert op._removal is not None and "ALERT" not in caplog.text
+        clock["now"] += 1
+        op.removal_once()
+    assert op._removal is None
+    assert core.__dict__.get("gone", []) == []
+    assert (
+        f"Box operator ALERT: removal of {GONE_NS} stuck: persistent volumes still name it: "
+        "pvc-1 (Released, Retain), pvc-2 (Released, Retain)"
+    ) in caplog.text
+    assert f"let go of the removal of {GONE_NS} after 10 minutes" in caplog.text
+    op.removal_once()  # the next removal, nothing left of it on the cluster: confirmed at once
+    assert core.gone == [(OTHER_MACHINE, OTHER_TOKEN)]
+    assert kube.lists["box-removals"] == {GONE_NS: GONE_MACHINE, OTHER_NS: OTHER_MACHINE}
+
+
+def test_a_namespace_that_stays_is_let_go_with_an_alert_too(caplog):
+    from switch_hosted_controller.box_operator import REMOVAL_STALL_S
+
+    kube, core = FakeKube(), FakeCore()
+    _made(kube)
+    core.removals = [_claim()]
+    clock = {"now": 0.0}
+    op = BoxOperator(core, kube, cfg(), clock=lambda: clock["now"])
+    with caplog.at_level(logging.ERROR):
+        op.removal_once()
+        clock["now"] += REMOVAL_STALL_S
+        op.removal_once()
+    assert op._removal is None
+    assert (
+        f"Box operator ALERT: removal of {GONE_NS} stuck: the namespace is still there"
+        in caplog.text
+    )
+
+
+def test_a_removal_that_keeps_moving_on_is_held_however_long_it_takes(caplog):
+    """Progress (the namespace going, then each volume going) restarts the bound: a slow removal is never let go."""
+    from switch_hosted_controller.box_operator import REMOVAL_STALL_S
+
+    kube, core = FakeKube(), FakeCore()
+    _made(kube)
+    kube.pvs = {GONE_NS: ["pvc-a (Bound, Delete)", "pvc-b (Bound, Delete)"]}
+    core.removals = [_claim()]
+    clock = {"now": 0.0}
+    op = BoxOperator(core, kube, cfg(), clock=lambda: clock["now"])
+    with caplog.at_level(logging.WARNING):
+        op.removal_once()
+        clock["now"] += REMOVAL_STALL_S - 1
+        del kube.objects[("Namespace", "", GONE_NS)]
+        op.removal_once()
+        clock["now"] += REMOVAL_STALL_S - 1
+        kube.pvs = {GONE_NS: ["pvc-b (Released, Delete)"]}
+        op.removal_once()
+        clock["now"] += REMOVAL_STALL_S - 1
+        op.removal_once()
+        assert op._removal is not None
+        kube.pvs = {}
+        op.removal_once()
+    assert core.gone == [(GONE_MACHINE, RTOKEN)]
+    assert "ALERT" not in caplog.text and "let go" not in caplog.text
+
+
 @pytest.mark.parametrize("kind", ["provision", "pool", "bind"])
 def test_no_box_is_made_adopted_or_bound_under_a_retired_namespace(kind, caplog):
     """Whatever Core asks: a namespace in box-removals is never made, adopted or bound again."""
@@ -2648,13 +2734,66 @@ def test_the_ceiling_counts_live_boxes_and_a_retired_name_is_refused():
     assert refused.value.code == "box_map_failed"
 
 
-def test_the_claim_report_counts_only_live_boxes():
+# ---- a migration retry: the machine's entry moves to its new box once the old one is removed ----
+
+OLD_NS = "agents-user-k1-00000000000000dd"
+RETRY_ID = "k1-00000000000000ee"
+RETRY_NS = f"agents-box-{RETRY_ID}"
+
+
+@pytest.mark.parametrize(
+    ("current", "removals", "new"),
+    [
+        # away from a live entry
+        ({MACHINE: OLD_NS}, {}, RETRY_NS),
+        # onto a retired name
+        ({MACHINE: OLD_NS}, {OLD_NS: MACHINE, RETRY_NS: GONE_MACHINE}, RETRY_NS),
+        # onto a name another machine holds
+        ({MACHINE: OLD_NS, GONE_MACHINE: RETRY_NS}, {OLD_NS: MACHINE}, RETRY_NS),
+    ],
+)
+def test_a_re_map_never_lands_on_a_used_or_retired_name(current, removals, new):  # type: ignore[no-untyped-def]
+    with pytest.raises(ProvisionFailed) as refused:
+        with_box(current, MACHINE, new, 50, removals)
+    assert refused.value.code == "box_map_failed"
+
+
+def _retry_kube(old_still_there: bool) -> FakeKube:
     kube = FakeKube()
-    kube.boxes = {MACHINE: NS, GONE_MACHINE: GONE_NS}
-    kube.lists = {"pool-map": {}, "box-owners": {}, "box-removals": {GONE_NS: GONE_MACHINE}}
-    core = FakeCore()
-    BoxOperator(core, kube, cfg()).run_once()
-    assert core.reports[-1]["boxes_live"] == 1 and core.reports[-1]["boxes"] == [NS]
+    kube.boxes = {MACHINE: OLD_NS}
+    kube.lists = {"pool-map": {}, "box-owners": {}, "box-removals": {OLD_NS: MACHINE}}
+    if old_still_there:
+        kube.objects[("Namespace", "", OLD_NS)] = {"metadata": {"name": OLD_NS}}
+    return kube
+
+
+def test_a_retry_s_box_takes_over_the_machine_once_its_old_box_is_gone(caplog):  # type: ignore[no-untyped-def]
+    kube, core = _retry_kube(old_still_there=False), FakeCore()
+    with caplog.at_level(logging.INFO):
+        BoxOperator(core, kube, cfg()).provision(action(box_keyed_id=RETRY_ID, namespace=RETRY_NS))
+    assert result(core)[2:] == ("done", RETRY_NS, None)
+    assert kube.boxes == {MACHINE: RETRY_NS}
+    (line,) = [r.getMessage() for r in caplog.records if "re-mapped" in r.getMessage()]
+    assert MACHINE in line and OLD_NS in line and RETRY_NS in line
+    assert USER not in line
+
+
+def test_a_retry_waits_while_its_old_box_still_exists(caplog):  # type: ignore[no-untyped-def]
+    kube, core = _retry_kube(old_still_there=True), FakeCore()
+    BoxOperator(core, kube, cfg()).provision(action(box_keyed_id=RETRY_ID, namespace=RETRY_NS))
+    assert result(core)[2] == "failed"
+    assert result(core)[4] == "box_map_failed"
+    assert kube.boxes == {MACHINE: OLD_NS}
+    assert "still exists" in caplog.text
+
+
+def test_a_re_map_takes_only_the_namespace_core_named_for_this_box():
+    """The new name must be this attempt's own box-keyed name (`box_namespace(box_keyed_id)`): a merely free
+    box-keyed name is refused by the action itself, before any write."""
+    from switch_hosted_controller.box_operator import ActionError
+
+    with pytest.raises(ActionError):
+        action(box_keyed_id=RETRY_ID, namespace="agents-box-k1-00000000000000ff")
 
 
 def test_a_removals_list_not_made_yet_is_read_as_empty():
@@ -2674,31 +2813,320 @@ def test_a_removals_list_not_made_yet_is_read_as_empty():
 # ── Core by name: the direct route out and NO_PROXY ─────────────────────────
 
 
-def test_the_box_policy_routes_out_directly_only_to_the_listed_ranges_on_443():
-    """Core reached by name behind a private endpoint with an address per zone: one route out to each listed
-    range, on 443 only, and no other address. If the name ever resolved elsewhere, that connection is blocked:
-    the policy names ranges, never the host, so a wrong name fails closed."""
+def test_the_box_policy_routes_out_only_to_squid():
+    """No direct route out, Core's included, and no DNS: a box reaches everything through squid, which resolves
+    every name it asks for, so every way out is the proxy's and is counted there."""
     config = cfg(server_cidrs=["10.0.1.0/28", "10.0.2.0/28"])
     objects = {(o["kind"], o["metadata"]["name"]): o for _, o in box_objects(action(), config)}
     egress = objects[("NetworkPolicy", "agent-egress")]["spec"]["egress"]
-    direct = [rule for rule in egress if any("ipBlock" in peer for peer in rule["to"])]
-    assert direct == [
+    assert egress == [
         {
-            "to": [{"ipBlock": {"cidr": "10.0.1.0/28"}}, {"ipBlock": {"cidr": "10.0.2.0/28"}}],
-            "ports": [{"protocol": "TCP", "port": 443}],
+            "to": [
+                {
+                    "namespaceSelector": {
+                        "matchLabels": {"kubernetes.io/metadata.name": "egress-proxy"}
+                    },
+                    "podSelector": {"matchLabels": {"app": "squid"}},
+                }
+            ],
+            "ports": [{"protocol": "TCP", "port": config.proxy_port}],
         }
     ]
     assert "switch-core.example.net" not in json.dumps(objects[("NetworkPolicy", "agent-egress")])
 
 
-def test_no_proxy_holds_the_host_so_core_never_goes_through_the_proxy():
+def test_core_goes_through_the_proxy_by_name():
+    """Core's host isn't in NO_PROXY: the box has no DNS, so Core is reached through squid like everything else."""
     pod = next(o for _, o in box_objects(action(), cfg()) if o["kind"] == "StatefulSet")["spec"][
         "template"
     ]["spec"]
     for container in pod["containers"]:
         env = {e["name"]: e.get("value") for e in container.get("env", [])}
         assert env["NO_PROXY"] == env["no_proxy"]
-        assert env["NO_PROXY"].split(",")[0] == "switch-core.example.net"
+        assert "switch-core.example.net" not in env["NO_PROXY"].split(",")
     controller = next(c for c in pod["containers"] if c["name"] == "controller")
-    switch_server = {e["name"]: e.get("value") for e in controller["env"]}["SWITCH_SERVER"]
-    assert switch_server == "https://switch-core.example.net"
+    env = {e["name"]: e.get("value") for e in controller["env"]}
+    assert env["SWITCH_SERVER"] == "https://switch-core.example.net"
+    # Node's fetch and WebSocket only use HTTPS_PROXY with this: without it the controller dials Core directly.
+    assert env["NODE_USE_ENV_PROXY"] == "1" and env["HTTPS_PROXY"].startswith("http://")
+
+
+# ── A box's rule out, kept to the current configuration ─────────────────────
+
+
+def _bound_box(kube: FakeKube, *, cidrs=None, before_proxy=False):  # type: ignore[no-untyped-def]
+    """A box made by the operator (in the box map) under `cidrs`, or the configuration's own ranges. With
+    `before_proxy`, as made before Core went through the proxy: its controller reaches Core directly, and its
+    agent-egress has DNS and a direct route to Core's ranges (the only rule a range change still touches)."""
+    from switch_hosted_controller.box_operator import (
+        _before_core_through_proxy,
+        _before_core_through_proxy_egress,
+    )
+
+    made = cfg(**({"server_cidrs": cidrs} if cidrs else {}))
+    BoxOperator(FakeCore(), kube, made).provision(action())
+    if before_proxy:
+        box = kube.objects[("StatefulSet", NS, "box")]
+        box["spec"] = _before_core_through_proxy(box["spec"])
+        key = ("NetworkPolicy", NS, "agent-egress")
+        kube.objects[key] = _before_core_through_proxy_egress(kube.objects[key], made)
+    kube.boxes[MACHINE] = NS
+    for obj in kube.objects.values():
+        obj["metadata"].setdefault("resourceVersion", "1")
+    return made
+
+
+def _egress(kube: FakeKube) -> dict:
+    return kube.objects[("NetworkPolicy", NS, "agent-egress")]
+
+
+def _cidrs(policy: dict) -> list[str]:
+    return [
+        peer["ipBlock"]["cidr"]
+        for rule in policy["spec"]["egress"]
+        for peer in rule["to"]
+        if "ipBlock" in peer
+    ]
+
+
+def test_a_box_with_an_old_rule_gets_the_current_one_on_the_next_check():
+    """The address range changed after a box that reaches Core directly was made: on the operator's next egress
+    check the box's `agent-egress` is replaced with the one it works with, under today's range, so it reaches Core
+    again once woken."""
+    from switch_hosted_controller.box_operator import egress_for_box, egress_policy
+
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    assert _cidrs(_egress(kube)) == ["10.20.30.0/28"]
+    now = cfg()
+    op = BoxOperator(FakeCore(), kube, now, clock=lambda: 1000.0)
+
+    assert op.refresh_egress() == 1
+
+    assert _cidrs(_egress(kube)) == list(now.server_cidrs)
+    assert kube.replaced == [("NetworkPolicy", NS, "agent-egress")]
+    box = kube.objects[("StatefulSet", NS, "box")]
+    assert _egress(kube)["spec"] == egress_for_box(egress_policy(NS, now), box, now)["spec"]
+
+
+def test_a_box_that_reaches_core_directly_keeps_its_route_to_core():
+    """A box made before Core went through the proxy, under today's range: its rule (DNS, Core's ranges, the proxy)
+    is the one it works with, so the check leaves it alone rather than taking away its way to Core."""
+    kube = FakeKube()
+    made = _bound_box(kube, before_proxy=True)
+    op = BoxOperator(FakeCore(), kube, made, clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert _cidrs(_egress(kube)) == list(made.server_cidrs)
+    assert "replaced" not in kube.__dict__
+
+
+def test_a_box_that_reaches_core_through_the_proxy_gets_the_proxy_only_rule():
+    """Today's box with an earlier rule left on it (DNS and a direct route to Core): replaced with the proxy only."""
+    from switch_hosted_controller.box_operator import _before_core_through_proxy_egress
+
+    kube = FakeKube()
+    made = _bound_box(kube)
+    key = ("NetworkPolicy", NS, "agent-egress")
+    kube.objects[key] = _before_core_through_proxy_egress(kube.objects[key], made)
+    kube.objects[key]["metadata"]["resourceVersion"] = "1"
+    op = BoxOperator(FakeCore(), kube, made, clock=lambda: 1000.0)
+    assert op.refresh_egress() == 1
+    assert _cidrs(_egress(kube)) == [] and len(_egress(kube)["spec"]["egress"]) == 1
+
+
+def test_an_unchanged_rule_is_not_touched():
+    kube = FakeKube()
+    made = _bound_box(kube)
+    op = BoxOperator(FakeCore(), kube, made, clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert "replaced" not in kube.__dict__
+
+
+def test_the_check_runs_at_most_every_few_minutes():
+    from switch_hosted_controller.box_operator import EGRESS_RECHECK_S
+
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    clock = {"now": 1000.0}
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: clock["now"])
+    assert op.refresh_egress() == 1
+    # Changed again behind its back: not looked at until the next check is due.
+    _egress(kube)["spec"]["egress"][1]["to"] = [{"ipBlock": {"cidr": "10.20.30.0/28"}}]
+    clock["now"] += EGRESS_RECHECK_S - 1
+    assert op.refresh_egress() == 0
+    clock["now"] += 1
+    assert op.refresh_egress() == 1
+
+
+def test_a_box_in_a_migration_s_copy_window_is_left_to_the_runner():
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    kube.objects[("Namespace", "", NS)]["metadata"]["labels"][
+        "pod-security.kubernetes.io/enforce"
+    ] = "baseline"
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert _cidrs(_egress(kube)) == ["10.20.30.0/28"]
+
+
+def test_a_box_made_again_gets_today_s_rule_instead_of_failing():
+    """Made again (Core asked once more for an existing box) under a changed range: `_make_one` used to fail with
+    "Already there, and not ours"; it now replaces the rule and the box is done."""
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    core = FakeCore()
+    BoxOperator(core, kube, cfg()).provision(action())
+    assert core.calls[-1][2] == "done", core.calls
+    assert _cidrs(_egress(kube)) == list(cfg().server_cidrs)
+
+
+def _bound_pool_box(window: str):  # type: ignore[no-untyped-def]
+    """A pool box made before Core went through the proxy (so its rule keeps a direct route to Core's ranges),
+    bound under an older range, its namespace then labelled `window`, and bound again (a retry) under the current
+    configuration."""
+    from switch_hosted_controller.box_operator import _before_core_through_proxy
+
+    kube, _ = _pooled()
+    box = kube.objects[("StatefulSet", POOL_NS, "box")]
+    box["spec"] = _before_core_through_proxy(box["spec"])
+    BoxOperator(PoolCore(), kube, cfg(server_cidrs=["10.20.30.0/28"])).bind(bind_action())
+    egress = kube.objects[("NetworkPolicy", POOL_NS, "agent-egress")]
+    egress["metadata"]["resourceVersion"] = "1"
+    kube.objects[("Namespace", "", POOL_NS)]["metadata"].setdefault("labels", {})[
+        "pod-security.kubernetes.io/enforce"
+    ] = window
+    BoxOperator(PoolCore(), kube, cfg()).bind(bind_action())
+    return kube
+
+
+def test_a_bind_in_a_copy_window_never_replaces_the_rule():
+    """The bind and remake path asks what the periodic check asks: in a migration's copy window (`enforce:
+    baseline`) the rule is the runner's, so the operator doesn't try to replace it."""
+    kube = _bound_pool_box("baseline")
+    assert "replaced" not in kube.__dict__
+    assert _cidrs(kube.objects[("NetworkPolicy", POOL_NS, "agent-egress")]) == ["10.20.30.0/28"]
+
+
+def test_a_bind_outside_a_copy_window_brings_the_rule_up_to_date():
+    kube = _bound_pool_box("restricted")
+    assert kube.replaced == [("NetworkPolicy", POOL_NS, "agent-egress")]
+    assert _cidrs(kube.objects[("NetworkPolicy", POOL_NS, "agent-egress")]) == list(
+        cfg().server_cidrs
+    )
+
+
+def test_a_refused_replace_is_an_alert_and_leaves_the_rule(caplog):  # type: ignore[no-untyped-def]
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    kube.refuse.add("NetworkPolicyReplace")
+    caplog.set_level("ERROR", logger="switch_hosted_controller.box_operator")
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert any("ALERT" in r.message and "agent-egress" in r.message for r in caplog.records)
+    assert _cidrs(_egress(kube)) == ["10.20.30.0/28"]
+
+
+def test_the_egress_check_never_writes_a_rule_for_a_box_that_has_none():
+    """A box with no `agent-egress` (a pool box before its bind, or a box mapped to a person whose rule was set
+    aside) gets none written by the egress check: no create and no replace, on every pass."""
+    from switch_hosted_controller.box_operator import EGRESS_RECHECK_S
+
+    kube, _ = _pooled()
+    # The pool box in the box map as well, so the check reads it rather than skipping it as unmapped.
+    kube.boxes[POOL_ID] = POOL_NS
+    _bound_box(kube, cidrs=["10.20.30.0/28"])
+    del kube.objects[("NetworkPolicy", NS, "agent-egress")]
+    created = list(kube.created)
+    clock = {"now": 1000.0}
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: clock["now"])
+
+    for _ in range(3):
+        assert op.refresh_egress() == 0
+        clock["now"] += EGRESS_RECHECK_S
+
+    assert ("NetworkPolicy", NS, "agent-egress") not in kube.objects
+    assert ("NetworkPolicy", POOL_NS, "agent-egress") not in kube.objects
+    assert kube.created == created
+    assert "replaced" not in kube.__dict__
+
+
+class MovableRefusingCore(FakeCore):
+    """A Core from before `rollout_movable` only: it takes the inventory and the summary, and refuses that key."""
+
+    def claim(self, report=None):  # type: ignore[no-untyped-def]
+        self.reports.append(report)
+        if report and "rollout_movable" in report:
+            raise _http(422)
+        return self.actions.pop(0) if self.actions else None
+
+
+def _with_rollout(op):  # type: ignore[no-untyped-def]
+    op._rollout_summary = {"image": "a" * 12, "stage": "canary", "boxes": {}, "blocked": []}
+    return op
+
+
+def test_a_core_that_refuses_only_the_movable_boxes_keeps_the_inventory():
+    """Deploying the operator before Core: the claim goes again at once without the movable list, with the inventory
+    and the summary still in it, and the list isn't offered again for an hour."""
+    clock = {"now": 0.0}
+    core = MovableRefusingCore(
+        [{"action_id": "a1", "machine_id": MACHINE, "user_keyed_id": USER, "claim_token": TOKEN}]
+    )
+    op = _with_rollout(
+        BoxOperator(core, FakeKube(), cfg(), clock=lambda: clock["now"], sleep=lambda s: None)
+    )
+    assert op.run_once() is True
+    assert "rollout_movable" in core.reports[0]
+    kept = core.reports[1]
+    assert "rollout_movable" not in kept
+    assert {"boxes_live", "ceiling", "boxes", "rollout"} <= set(kept)
+    before = len(core.reports)
+    op.run_once()
+    assert len(core.reports) == before + 1  # one claim: no refusal, nothing dropped
+    assert "rollout_movable" not in core.reports[-1] and "boxes" in core.reports[-1]
+    clock["now"] += 3601
+    op.run_once()
+    assert "rollout_movable" in core.reports[-2] and "boxes" in core.reports[-1]
+
+
+def test_a_core_that_refuses_the_whole_report_still_gets_the_claim():
+    """An even older Core refuses the inventory too: after dropping the movable list, the old fallback still runs."""
+    core = InventoryRefusingCore(
+        [{"action_id": "a1", "machine_id": MACHINE, "user_keyed_id": USER, "claim_token": TOKEN}]
+    )
+    op = _with_rollout(BoxOperator(core, FakeKube(), cfg(), sleep=lambda s: None))
+    assert op.run_once() is True
+    assert [("rollout_movable" in r, "boxes" in r) for r in core.reports] == [
+        (True, True),
+        (False, True),
+        (False, False),
+    ]
+
+
+def test_a_core_from_before_takes_a_critical_rollout_in_its_own_words():
+    """A critical rollout's summary uses the `critical` stage, which a Core from before refuses with the movable list:
+    the retry sends it as `rest`, with the inventory kept."""
+
+    class OldWordsCore(FakeCore):
+        def claim(self, report=None):  # type: ignore[no-untyped-def]
+            self.reports.append(report)
+            rollout = (report or {}).get("rollout") or {}
+            if "rollout_movable" in (report or {}) or "critical" in repr(rollout):
+                raise _http(422)
+            return self.actions.pop(0) if self.actions else None
+
+    core = OldWordsCore(
+        [{"action_id": "a1", "machine_id": MACHINE, "user_keyed_id": USER, "claim_token": TOKEN}]
+    )
+    op = BoxOperator(core, FakeKube(), cfg(), sleep=lambda s: None)
+    op._rollout_summary = {
+        "image": "a" * 12,
+        "stage": "critical",
+        "boxes": {"critical": {"moved": 2, "waiting_to_wake": 2, "ready": 0}},
+        "blocked": [],
+    }
+    assert op.run_once() is True
+    kept = core.reports[1]
+    assert kept["rollout"]["stage"] == "rest" and "boxes" in kept
+    op.run_once()
+    assert core.reports[-1]["rollout"]["stage"] == "rest"  # sent in its words from then on

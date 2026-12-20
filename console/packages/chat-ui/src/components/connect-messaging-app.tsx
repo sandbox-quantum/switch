@@ -8,6 +8,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import type {
@@ -29,6 +30,7 @@ import {
   isGuidedPlatform,
   isMissingRequired,
   missingFieldsMessage,
+  publicAddressMissing,
 } from '../model/connect-messaging-app';
 import { Button } from '../primitives/button';
 import { Checkbox } from '../primitives/checkbox';
@@ -86,10 +88,8 @@ export type MessagingAppCreated =
  * "Switch" and "messaging app" on the web.
  */
 export type MessagingAppWords = {
-  /** "this server": who can add an app, and where Teams would send its messages. */
+  /** "this server": who can add an app, and where a platform would send its messages. */
   thisServer: string;
-  /** "this Switch server’s", in "Adds this Switch server’s own Slack app". */
-  thisSwitchServers: string;
   /** "your server’s", in "sends every message to your server’s own address". */
   yourServers: string;
   /** "the server’s current default", what a new default replaces. */
@@ -133,8 +133,10 @@ export type ConnectMessagingAppHost = {
   types: CreateRoomQuery<MessagingAppType[]>;
   /** Asked only of an admin; left idle for anyone else. */
   offers: CreateRoomQuery<MessagingAppOffers>;
-  /** Whether Microsoft could not reach this server, so Teams would receive nothing. */
-  teamsUnreachable: boolean;
+  /** Whether the internet most likely could not reach this server, judged from its
+   * own address: asked only of a server that doesn't say whether it has a public
+   * address for a platform that sends it messages (`publicAddressMissing`). */
+  serverUnreachable: boolean;
   platformLabel: (platform: string) => string;
   docsUrl: (platform: string) => string;
   icons: BridgeIcons;
@@ -164,6 +166,44 @@ export type ConnectMessagingAppHost = {
   renderWebhookStep: (props: { platform: string; webhookUrl: string | null }) => ReactNode;
   ConfirmButton: ComponentType<{ onClick: () => void; disabled: boolean; children: ReactNode }>;
 };
+
+/** Why a platform that sends this server its messages would deliver none here. */
+function PublicAddressNote({
+  label,
+  reason,
+  words,
+  openGuide,
+}: {
+  label: string;
+  reason: 'unset' | 'private';
+  words: Pick<MessagingAppWords, 'thisServer' | 'yourServers' | 'onTheServer'>;
+  openGuide: () => void;
+}) {
+  return (
+    <div
+      role="note"
+      className="rounded-md border border-border bg-background-1 px-3 py-2 text-xs text-foreground"
+    >
+      {label} sends every message to {words.yourServers} own address, so it needs a public HTTPS
+      address that {label} can reach.{' '}
+      {reason === 'unset' ? (
+        <>
+          {capitalized(words.thisServer)} has none configured, so {label} messages would not arrive.
+          Set MESSAGING_PUBLIC_URL {words.onTheServer} first; the{' '}
+        </>
+      ) : (
+        <>
+          {capitalized(words.thisServer)} runs on your computer or a private network, so {label}{' '}
+          messages would not arrive. Run Switch somewhere public first; the{' '}
+        </>
+      )}
+      <button type="button" className="underline underline-offset-2" onClick={openGuide}>
+        {label} setup guide
+      </button>{' '}
+      explains what it needs.
+    </div>
+  );
+}
 
 /**
  * Connecting a messaging app. Where the server has its own app for a platform
@@ -207,6 +247,12 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
     webhookUrl: string | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A long form scrolls, and the error sits at its end, below what is on
+  // screen when Connect is pressed: bring it into view, or nothing seems to happen.
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+  }, [error]);
 
   const typesQuery = host.types;
   const installableQuery = host.offers;
@@ -225,6 +271,7 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
 
   const types = useMemo(() => typesQuery.data ?? [], [typesQuery.data]);
   const selectedType = types.find((t) => t.key === typeKey) ?? null;
+  const addressMissing = selectedType && publicAddressMissing(selectedType, host.serverUnreachable);
   const guided = isGuidedPlatform(selectedType?.key) && hasWorkspace;
   // The guide asks for its tokens as required, whatever the schema says.
   const formFields = connectFormFields(
@@ -411,26 +458,36 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
 
               {offerInstall && hasWorkspace && (
                 <>
-                  {claimingPlatform === null &&
-                    installable.map((platform) => (
-                      <InstallAppPanel
-                        key={platform}
-                        host={host}
-                        platform={platform}
-                        onInstalled={(bridge) => handleInstalled(platform, bridge)}
-                      />
-                    ))}
-                  {claimable
-                    .filter((c) => claimingPlatform === null || c.platform === claimingPlatform)
-                    .map((c) => (
-                      <ConnectChatPanel
-                        key={c.platform}
-                        host={host}
-                        claimable={c}
-                        onShown={() => setClaimingPlatform(c.platform)}
-                        onConnected={(bridge) => handleInstalled(c.platform, bridge)}
-                      />
-                    ))}
+                  <div className="flex flex-col gap-2">
+                    {claimingPlatform === null && (
+                      <div className="mb-1">
+                        <h3 className="text-sm font-medium">Connect with official Switch app</h3>
+                        <p className="text-sm text-foreground-muted">
+                          Approve it on the platform’s own page, no tokens to copy.
+                        </p>
+                      </div>
+                    )}
+                    {claimingPlatform === null &&
+                      installable.map((platform) => (
+                        <InstallAppPanel
+                          key={platform}
+                          host={host}
+                          platform={platform}
+                          onInstalled={(bridge) => handleInstalled(platform, bridge)}
+                        />
+                      ))}
+                    {claimable
+                      .filter((c) => claimingPlatform === null || c.platform === claimingPlatform)
+                      .map((c) => (
+                        <ConnectChatPanel
+                          key={c.platform}
+                          host={host}
+                          claimable={c}
+                          onShown={() => setClaimingPlatform(c.platform)}
+                          onConnected={(bridge) => handleInstalled(c.platform, bridge)}
+                        />
+                      ))}
+                  </div>
                   {claimingPlatform === null && (
                     <button
                       type="button"
@@ -484,29 +541,18 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
 
               {showForm && selectedType && (
                 <>
-                  {selectedType.key === 'teams' && host.teamsUnreachable && (
-                    <div
-                      role="note"
-                      className="rounded-md border border-border bg-background-1 px-3 py-2 text-xs text-foreground"
-                    >
-                      Microsoft Teams sends every message to {words.yourServers} own address, so it
-                      needs a public HTTPS address that Microsoft can reach.{' '}
-                      {capitalized(words.thisServer)} runs on your computer or a private network, so
-                      Teams messages would not arrive. Run Switch somewhere public first; the{' '}
-                      <button
-                        type="button"
-                        className="underline underline-offset-2"
-                        onClick={() =>
-                          void host.openExternal(
-                            host.docsUrl('teams'),
-                            'Could not open the setup guide'
-                          )
-                        }
-                      >
-                        Teams setup guide
-                      </button>{' '}
-                      explains what it needs.
-                    </div>
+                  {addressMissing && (
+                    <PublicAddressNote
+                      label={platformLabel(selectedType.key)}
+                      reason={addressMissing}
+                      words={words}
+                      openGuide={() =>
+                        void host.openExternal(
+                          host.docsUrl(selectedType.key),
+                          'Could not open the setup guide'
+                        )
+                      }
+                    />
                   )}
 
                   {selectedType.key === 'telegram' && (
@@ -692,7 +738,11 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
                 <p className="text-xs text-foreground-muted">{missingMessage}</p>
               )}
 
-              {error && <p className="text-xs text-destructive">{error}</p>}
+              {error && (
+                <p ref={errorRef} role="alert" className="text-xs text-destructive">
+                  {error}
+                </p>
+              )}
             </div>
           </DialogContentArea>
           <DialogFooter>
@@ -716,7 +766,7 @@ type InstalledBridge = { bridgeId: string; displayName: string };
 type InstallPhase =
   | { kind: 'idle' }
   | { kind: 'starting' }
-  | { kind: 'waiting'; knownBridgeIds: ReadonlySet<string>; authorizeUrl: string };
+  | { kind: 'waiting'; knownBridgeIds: ReadonlySet<string> };
 
 /**
  * Adds the server's own app for `platform` to the workspace. The platform's
@@ -768,7 +818,7 @@ function InstallAppPanel({
         setPhase({ kind: 'idle' });
         return;
       }
-      setPhase({ kind: 'waiting', knownBridgeIds: new Set(before.map((b) => b.id)), authorizeUrl });
+      setPhase({ kind: 'waiting', knownBridgeIds: new Set(before.map((b) => b.id)) });
     } catch (cause) {
       page.cancel();
       setPhase({ kind: 'idle' });
@@ -776,49 +826,81 @@ function InstallAppPanel({
     }
   };
 
-  if (phase.kind === 'waiting') {
-    return (
-      <div className="flex flex-col gap-2">
-        <p className="flex items-center gap-2 text-sm">
-          <Loader2 className="size-4 animate-spin" />
-          Waiting for {label}…
-        </p>
-        <p className="text-xs text-foreground-muted">
-          Approve the Switch app in the browser window that opened. This {host.words.connection}{' '}
-          appears here as soon as {label} confirms it.
-        </p>
-        <button
-          type="button"
-          className="w-fit text-xs text-foreground-muted underline underline-offset-2 hover:text-foreground"
-          onClick={() => void host.openExternal(phase.authorizeUrl, `Could not open ${label}`)}
-        >
-          Open the {label} page again
-        </button>
-        {bridgesQuery.isError && (
-          <p className="text-xs text-destructive">
-            {host.describeError(
-              bridgesQuery.error,
-              `Could not check whether ${label} is connected yet; still trying`
-            )}
-          </p>
-        )}
-      </div>
-    );
-  }
-
   return (
-    <div className="flex flex-col gap-2">
-      <p className="text-xs text-foreground-muted">
-        Adds {host.words.thisSwitchServers} own {label} app to your {label} workspace. {label} asks
-        you to approve it in your browser; there are no tokens to copy.
-      </p>
-      <Button className="w-fit" onClick={() => void start()} disabled={phase.kind === 'starting'}>
-        {host.icons.hasBridgeIcon(platform) && (
-          <host.icons.BridgeIcon bridgeType={platform} size={16} />
-        )}
-        {phase.kind === 'starting' ? `Opening ${label}…` : `Add to ${label}`}
-      </Button>
+    <OfficialAppRow
+      host={host}
+      platform={platform}
+      busy={phase.kind !== 'idle'}
+      onConnect={() => void start()}
+    >
+      {phase.kind === 'waiting' && (
+        <div className="flex flex-col gap-2">
+          <p className="flex items-center gap-2 text-sm">
+            <Loader2 className="size-4 animate-spin" />
+            Waiting for {label}…
+          </p>
+          <p className="text-xs text-foreground-muted">
+            Approve the Switch app in the browser window that opened. This {host.words.connection}{' '}
+            appears here as soon as {label} confirms it.
+          </p>
+          <p className="text-xs text-foreground-muted">
+            Picked the wrong workspace, or the page said the install failed?{' '}
+            <button
+              type="button"
+              className="underline underline-offset-2 hover:text-foreground"
+              onClick={() => void start()}
+            >
+              Start again
+            </button>{' '}
+            with a new link.
+          </p>
+          {bridgesQuery.isError && (
+            <p className="text-xs text-destructive">
+              {host.describeError(
+                bridgesQuery.error,
+                `Could not check whether ${label} is connected yet; still trying`
+              )}
+            </p>
+          )}
+        </div>
+      )}
       {error && <p className="text-xs text-destructive">{error}</p>}
+    </OfficialAppRow>
+  );
+}
+
+/**
+ * One of the server's own apps as a row: its logo and name, the button that
+ * connects it, and whatever the connect has to say beneath them.
+ */
+function OfficialAppRow({
+  host,
+  platform,
+  busy,
+  onConnect,
+  children,
+}: {
+  host: ConnectMessagingAppHost;
+  platform: string;
+  busy: boolean;
+  onConnect: () => void;
+  children: ReactNode;
+}) {
+  const label = host.platformLabel(platform);
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border border-border px-4 py-3">
+      <div className="flex items-center justify-between gap-3">
+        <span className="flex items-center gap-2 text-sm font-medium">
+          {host.icons.hasBridgeIcon(platform) && (
+            <host.icons.BridgeIcon bridgeType={platform} size={20} />
+          )}
+          {label}
+        </span>
+        <Button variant="ghost" size="sm" onClick={onConnect} disabled={busy}>
+          {busy ? 'Connecting…' : 'Connect'} <span className="sr-only">{label}</span>
+        </Button>
+      </div>
+      {children}
     </div>
   );
 }
@@ -909,19 +991,14 @@ function ConnectChatPanel({
   }
 
   return (
-    <div className="flex flex-col gap-2">
-      <p className="text-xs text-foreground-muted">
-        Connects a {label} group or channel to {host.words.thisSwitchServers} own {label} app. Each
-        chat gets a room; there are no tokens to copy.
-      </p>
-      <Button className="w-fit" onClick={() => void start()} disabled={phase.kind === 'starting'}>
-        {host.icons.hasBridgeIcon(platform) && (
-          <host.icons.BridgeIcon bridgeType={platform} size={16} />
-        )}
-        {phase.kind === 'starting' ? 'Getting a link…' : `Add to ${label}`}
-      </Button>
+    <OfficialAppRow
+      host={host}
+      platform={platform}
+      busy={phase.kind === 'starting'}
+      onConnect={() => void start()}
+    >
       {error && <p className="text-xs text-destructive">{error}</p>}
-    </div>
+    </OfficialAppRow>
   );
 }
 

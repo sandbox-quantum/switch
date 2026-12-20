@@ -22,6 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+from .box_image_update import BoxImageKubeApi
 from .box_names import REMOVALS_SECRET
 from .box_operator import (
     ACTION_ID_RE,
@@ -33,6 +34,10 @@ from .box_operator import (
     MACHINE_ID_RE,
     NAMESPACE_RE,
     POOL_MAP_SECRET,
+    PRESS_HELD_DATA,
+    ROLLOUT_CONFIGMAP,
+    ROLLOUT_KEY,
+    UPDATE_FAILURES,
     BoxMapConflict,
     BoxOperator,
     Refused,
@@ -106,7 +111,10 @@ class OperatorKubeApi:
             headers={
                 "Authorization": "Bearer " + read_token(self._token_file),
                 "Accept": "application/json",
-                "Content-Type": "application/json",
+                # The API server takes a PATCH only as a named patch type: the image update is a JSON merge patch.
+                "Content-Type": (
+                    "application/merge-patch+json" if method == "PATCH" else "application/json"
+                ),
             },
         )
         with opener(self._ctx).open(req, timeout=CALL_TIMEOUT_S) as r:
@@ -129,6 +137,47 @@ class OperatorKubeApi:
                 return self._call("GET", f"{collection}/{quote(meta['name'])}")
             if error.code in (403, 422):
                 raise Refused(error.code) from None
+            raise
+
+    def replace(self, obj: dict, resource_version: str) -> dict:
+        """PUT a box's `agent-egress` at `resource_version`: the operator's one update, to bring an existing box's
+        rule out up to date. Refused on 403 or 422; a 409 (it changed meanwhile) is raised for the next pass."""
+        if obj.get("kind") != "NetworkPolicy" or obj["metadata"].get("name") != "agent-egress":
+            raise ValueError("only a box's agent-egress is ever replaced")
+        ns = obj["metadata"].get("namespace", "")
+        if (
+            not NAMESPACE_RE.fullmatch(ns)
+            or obj["metadata"].get("resourceVersion") != resource_version
+        ):
+            raise ValueError("not a box namespace")
+        path = _PATHS["NetworkPolicy"].format(ns=quote(ns)) + "/agent-egress"
+        try:
+            return self._call("PUT", path, obj)
+        except HTTPError as error:
+            if error.code in (403, 422):
+                raise Refused(error.code) from None
+            raise
+
+    def get_policy(self, namespace: str, name: str) -> dict | None:
+        if not NAMESPACE_RE.fullmatch(namespace) or name not in ("agent-egress", "default-deny"):
+            raise ValueError("not a box's network policy")
+        path = _PATHS["NetworkPolicy"].format(ns=quote(namespace)) + "/" + quote(name)
+        try:
+            return self._call("GET", path)
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
+
+    def get_box(self, namespace: str) -> dict | None:
+        if not NAMESPACE_RE.fullmatch(namespace):
+            raise ValueError("not a box namespace")
+        path = _PATHS["StatefulSet"].format(ns=quote(namespace)) + "/box"
+        try:
+            return self._call("GET", path)
+        except HTTPError as error:
+            if error.code == 404:
+                return None
             raise
 
     def admits(self, obj: dict) -> bool | None:
@@ -201,13 +250,76 @@ class OperatorKubeApi:
                 raise BoxMapConflict() from None
             raise
 
-    def volumes_left(self, namespace: str) -> int:
-        """How many persistent volumes still name a claim in `namespace` (read only: `list` on volumes)."""
+    def rollout_state(self) -> tuple[str | None, str | None]:
+        """The update pass's saved progress (`box-rollout` in the home namespace) and its resourceVersion, or
+        (None, None) when it was never saved."""
+        try:
+            cm = self._call(
+                "GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/configmaps/{ROLLOUT_CONFIGMAP}"
+            )
+        except HTTPError as error:
+            if error.code == 404:
+                return None, None
+            raise
+        state = (cm.get("data") or {}).get(ROLLOUT_KEY)
+        return (state if isinstance(state, str) else None), cm["metadata"]["resourceVersion"]
+
+    def rollout_press_held(self) -> str | None:
+        """The boxes a press moved back (`press_held` in `box-rollout`), or None when there are none saved."""
+        try:
+            cm = self._call(
+                "GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/configmaps/{ROLLOUT_CONFIGMAP}"
+            )
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
+        held = (cm.get("data") or {}).get(PRESS_HELD_DATA)
+        return held if isinstance(held, str) else None
+
+    def write_rollout_state(
+        self, state: str, resource_version: str | None, press_held: str | None = None
+    ) -> str:
+        """Saves the update pass's progress: made the first time, then replaced at the version read (a 409 means
+        another operator wrote meanwhile: BoxMapConflict, read again). Returns the new resourceVersion."""
+        path = f"/api/v1/namespaces/{HOME_NAMESPACE}/configmaps"
+        body: dict[str, Any] = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": ROLLOUT_CONFIGMAP, "namespace": HOME_NAMESPACE},
+            "data": {ROLLOUT_KEY: state, **({PRESS_HELD_DATA: press_held} if press_held else {})},
+        }
+        try:
+            if resource_version is None:
+                written = self._call("POST", path, body)
+            else:
+                body["metadata"]["resourceVersion"] = resource_version
+                written = self._call("PUT", f"{path}/{ROLLOUT_CONFIGMAP}", body)
+        except HTTPError as error:
+            if error.code == 409:
+                raise BoxMapConflict() from None
+            raise
+        version = ((written or {}).get("metadata") or {}).get("resourceVersion")
+        if isinstance(version, str):
+            return version
+        # An answer without its version (the API server always sends it): read it back.
+        _, read = self.rollout_state()
+        if read is None:
+            raise ValueError("the saved progress went missing")
+        return read
+
+    def volumes_left(self, namespace: str) -> list[str]:
+        """The persistent volumes that still name a claim in `namespace`, each as `name (phase, reclaim policy)`, so a
+        removal stuck on a kept volume says which (read only: `list` on volumes)."""
         if not NAMESPACE_RE.fullmatch(namespace):
             raise ValueError("not a box namespace")
         listed = self._call("GET", "/api/v1/persistentvolumes") or {}
-        return sum(
-            1
+        return sorted(
+            "{} ({}, {})".format(
+                (pv.get("metadata") or {}).get("name") or "unnamed",
+                (pv.get("status") or {}).get("phase") or "unknown",
+                (pv.get("spec") or {}).get("persistentVolumeReclaimPolicy") or "unknown",
+            )
             for pv in listed.get("items") or []
             if ((pv.get("spec") or {}).get("claimRef") or {}).get("namespace") == namespace
         )
@@ -325,7 +437,7 @@ class OperatorCoreApi:
         if not ACTION_ID_RE.fullmatch(action_id) or not CLAIM_TOKEN_RE.fullmatch(claim_token):
             raise ValueError("an action id or claim token out of form")
         if result not in ("done", "failed") or (
-            failed_at is not None and failed_at not in FAILURES + BIND_FAILURES
+            failed_at is not None and failed_at not in FAILURES + BIND_FAILURES + UPDATE_FAILURES
         ):
             raise ValueError("a result or failure code out of form")
         self._call(
@@ -389,7 +501,8 @@ def main() -> int:
     server = f"https://{os.environ['KUBERNETES_SERVICE_HOST']}:{os.environ.get('KUBERNETES_SERVICE_PORT', '443')}"
     kube = OperatorKubeApi(server, SA_DIR / "token", str(SA_DIR / "ca.crt"))
     core = OperatorCoreApi(core_url, core_token_file, core_ca)
-    operator = BoxOperator(core, kube, config)
+    # The update pass moves asleep boxes to the configured image, through the one write the cluster lets it make.
+    operator = BoxOperator(core, kube, config, rollout_kube=BoxImageKubeApi(kube._call))
     stopping = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stopping.__setitem__("now", True))
     logger.info("%s", start_line(config))

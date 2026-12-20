@@ -8,7 +8,7 @@
 import { MenuItem, Stack, TextField } from "@mui/material";
 import { useMemo, useState } from "react";
 import type { FilterOption } from "../../components/tableFilters";
-import type { RoomGroupDetail, RoomSummary } from "../../data/api";
+import type { RoomGroupDetail, RoomSummary } from "@switch-console/switch-client/contracts/rooms";
 import { ancestorChain, flattenTree, groupPathName } from "./groupTree";
 
 /** Filter values for a room with no group, owner or bridge. Not ids, so they
@@ -210,7 +210,13 @@ export function RoomFilters({
   );
 
   return (
-    <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mb: 2, alignItems: "flex-end" }}>
+    <Stack
+      data-testid="room-filters"
+      direction="row"
+      spacing={2}
+      useFlexGap
+      sx={{ flexWrap: "wrap", mb: 2, alignItems: "flex-end" }}
+    >
       <TextField
         label="Search rooms"
         value={state.search}

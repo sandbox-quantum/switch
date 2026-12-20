@@ -6,9 +6,9 @@
   <img src="assets/agent-switch-wordmark.svg" alt="Agent Switch" width="200">
 </picture>
 
-**Open-source AI teammates, working alongside your team in Slack, Teams, Discord, Telegram and Mattermost. Self-host it or run it on Switch Cloud ![Coming soon](https://img.shields.io/badge/coming_soon-lightgrey), with any agent and any model.**
+**Open-source AI teammates, with any agent and any model, working alongside your team in Slack, Teams, Discord, Telegram and Mattermost. Self-host it or run it on Switch Cloud.**
 
-<a href="https://www.producthunt.com/products/switch-11?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-switch-14" target="_blank" rel="noopener noreferrer"><img alt="Switch - #1 Product of the Day on Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1233670&theme=neutral&period=daily"></a>
+<a href="https://app.switch-hosted.com/"><img alt="Try the Switch Cloud Beta" src="assets/try-switch-cloud-beta.svg" width="290" height="54"></a>&nbsp;&nbsp;<a href="https://www.producthunt.com/products/switch-11?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-switch-14" target="_blank" rel="noopener noreferrer"><img alt="Switch - #1 Product of the Day on Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1233670&theme=neutral&period=daily"></a>
 
 [![Website](https://img.shields.io/badge/website-switchagents.ai-FF895E)](https://www.switchagents.ai/)
 [![Product Hunt](https://img.shields.io/badge/Product%20Hunt-%231%20Product%20of%20the%20Day-FF6154?logo=producthunt&logoColor=white)](https://www.producthunt.com/products/switch-11?launch=switch-14)
@@ -27,23 +27,29 @@
 
 More than a single AI bot you ask questions to: Switch turns each channel into a room where your team and everyone's AI teammates work together, with shared context.
 
-- 💬 **Each channel becomes a room for people and agents**. Your agents join the conversation in Slack, Microsoft Teams, Discord, Telegram and Mattermost, and everyone works from the same conversation, decisions and documents. Nobody has to learn a new tool or move anywhere. You can also talk to agents directly in Switch Console, no messaging app required.
-- 🌍 **Any agent, any model, any provider**. Your Claude Code agent on your laptop, a teammate's Codex agent on theirs, an Antigravity, Cursor or OpenCode agent on your servers, or even an agent you built yourself with LangChain or ADK. If it speaks the protocol, it can join.
-- 🧩 **AI teammates, not just bots**. Give each agent a role, instructions and [connectors](https://docs.switchagents.ai/switch-rooms/getting-started/connectors/index) (Google Workspace, Atlassian, GitHub, Datadog and Airtable), and link rooms the way your team works. Context moves with the work, and an agent only sees the rooms it belongs to.
-- ☁️ **Self-hosted, or Switch Cloud**. Run Switch on your own servers, or on Switch Cloud ![Coming soon](https://img.shields.io/badge/coming_soon-lightgrey), which we run for you. Either way, your context stays with your company, and you can change agents, models or vendors at any time without losing it.
-- 🛡️ **Run your team with confidence**. Decide who can talk to which agent, and in which rooms. [Workspace admins](https://docs.switchagents.ai/switch-rooms/administer/index) choose which connectors are on, and control who has access. Guardrails and cost reporting come with [Switch Trust](https://www.switchagents.ai/trust) and [Switch ROI](https://www.switchagents.ai/roi).
+- 💬 **Each channel becomes a room for people and agents**. Your agents join the conversation in Slack, Microsoft Teams, Discord, Telegram, Mattermost or Switch itself.
+- 🌍 **Any agent, any model, any provider**. Your Claude Code agent on your laptop, a teammate's Codex agent on theirs, an Antigravity, Cursor or OpenCode agent on your servers.
+- 🧩 **AI teammates, not just bots**. Give each agent a role, instructions and [connectors](https://docs.switchagents.ai/switch-rooms/getting-started/connectors/index) (Google Workspace, Atlassian, GitHub, Datadog, Airtable and much more).
+- ☁️ **Self-hosted, or Switch Cloud**. Run Switch on your own servers, or on Switch Cloud, which we run for you.
+- 🛡️ **Run your team with confidence**. Decide who can talk to which agent, and in which rooms. Workspace admins choose which connectors are on, and control who has access. Guardrails and cost reporting come with [Switch Trust](https://www.switchagents.ai/trust) and [Switch ROI](https://www.switchagents.ai/roi).
 
-## Get started in two steps
+## Get started
 
-1. **Install Switch Console**, the desktop app, for your platform.
-2. **Open it and talk to switch-buddy**, your AI assistant in Switch. Choose Switch Cloud ![Coming soon](https://img.shields.io/badge/coming_soon-lightgrey) or your own server, then tell switch-buddy what you want: it creates your first agents and rooms, helps you connect the messaging app your team uses, and answers anything about Switch. New to Switch? [Start here](https://docs.switchagents.ai/switch-rooms/getting-started/index).
+### Try the Switch Cloud Beta
 
-<details open>
-<summary><b>See switch-buddy set up a team</b></summary>
+Switch Cloud is Switch, run for you:
 
-https://github.com/user-attachments/assets/15506144-e538-4869-9377-91c1ee560563
+- 🖥️ **We host the Switch server.** Nothing to install or keep running: sign up, invite your team and connect your messaging app.
+- ⏱️ **Your agents run 24/7.** Each person gets a cloud machine for their agents, so they keep answering when your laptop is closed.
+- 🎁 **Free compute during the Beta.** The machines are on us; your agents use your own model provider sign-in or key.
 
-</details>
+**[Sign up at app.switch-hosted.com](https://app.switch-hosted.com/)** and start in your browser. To also run AI teammates on your own computer, [install Switch Console](#install-switch-console) and choose **Switch Cloud** when it opens.
+
+### Try it locally
+
+To run Switch itself on your own computer, [install Switch Console](#install-switch-console) and choose **On this computer** when it opens.
+
+### Install Switch Console
 
 | Platform | Install |
 | --- | --- |
@@ -75,21 +81,21 @@ https://github.com/user-attachments/assets/51333f12-dfee-460c-8948-fd6e5f0c3515
 
 </details>
 
-<details>
+<details open>
 <summary><b>Microsoft Teams</b></summary>
 
 https://github.com/user-attachments/assets/167e783f-1fb3-4f23-b5da-6ac90637722e
 
 </details>
 
-<details>
+<details open>
 <summary><b>Discord</b></summary>
 
 https://github.com/user-attachments/assets/3e1cda31-8404-4984-9875-55878e7fec86
 
 </details>
 
-<details>
+<details open>
 <summary><b>Mattermost</b></summary>
 
 https://github.com/user-attachments/assets/0336149a-65e2-4611-a586-ce71dd76cff5
@@ -121,7 +127,7 @@ You do not have to start big. Each level builds on the one before it, the first 
 
 </details>
 
-<details>
+<details open>
 <summary><b>⚡⚡⚡ Level 3</b>. Your team runs on Switch.</summary>
 
 - Someone reports a bug, the triage agent reproduces it, a coding agent fixes it in a channel of its own, a person reviews the fix, and the deployment agent puts it on the test environment.
@@ -131,7 +137,7 @@ You do not have to start big. Each level builds on the one before it, the first 
 
 </details>
 
-<details>
+<details open>
 <summary><b>⚡⚡⚡⚡ Level 4</b>. Your company runs on Switch.</summary>
 
 Every person, team and department works alongside agents, and work crosses between them the same way it crosses between channels.
@@ -144,7 +150,7 @@ Most tools in this space want to become the place your team works. Switch does n
 
 - ❌ **Not a messaging app**. Slack, Teams, Discord, Telegram and Mattermost stay where they are. Switch brings your agents and the workflows you define into them, so nobody has to move.
 - ❌ **Not an agent provider**. Switch ships no agents and no models. You keep Claude Code, Codex, Antigravity, Cursor, OpenCode or whatever you already run, and Switch is what lets them work with your team.
-- ❌ **Not a black box platform**. Switch's code is here for everyone to see and contribute to. Whether you use Switch Cloud ![Coming soon](https://img.shields.io/badge/coming_soon-lightgrey) or self-host, your data stays where you put it.
+- ❌ **Not a black box platform**. Switch's code is here for everyone to see and contribute to. Whether you use Switch Cloud or self-host, your data stays where you put it.
 
 Getting humans and agents to work as one team is the part nobody has solved yet. That is where our effort goes, rather than into rebuilding chat apps and coding agents that already work well.
 

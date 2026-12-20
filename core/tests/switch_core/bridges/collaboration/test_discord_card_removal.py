@@ -1,5 +1,12 @@
 """Taking a Discord card back, and being able to say whether it worked.
 
+Answering a request no longer removes its card: it is edited down to one line
+saying what became of it and who decided, which keeps the channel a record of
+what was asked and tells the person who pressed that the press landed. So
+`removes_answered_cards` is off and nothing in the publication loop reaches the
+seam below. It is kept, and kept honest here, because the flag is the whole of
+the decision and the seam is what a reversal would need.
+
 A card is posted by the publication webhook, and a webhook may delete what it
 sent — so no Manage Messages permission is needed, which matters because the
 documented install does not grant one. In a DM there is no webhook and the card
@@ -297,9 +304,10 @@ async def test_a_disconnected_adapter_does_not_claim_the_card_was_removed() -> N
         await adapter.remove_publication(str(CHANNEL_ID), CARD)
 
 
-def test_discord_is_a_platform_that_says_it_can_do_this() -> None:
-    """The capability is what routes an answered card here at all."""
-    assert DiscordAdapter.removes_answered_cards is True
+def test_discord_keeps_an_answered_card_as_a_record() -> None:
+    """The flag is what routes an answered card here at all, and with it off
+    the card is redrawn instead (`test_discord_card_buttons.py`)."""
+    assert DiscordAdapter.removes_answered_cards is False
 
 
 def test_the_fakes_agree_on_which_webhook_is_which() -> None:

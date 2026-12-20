@@ -55,7 +55,7 @@ async def _make_box(factory, machine_id: str) -> None:
 async def test_a_v1_machines_copy_is_kept_when_the_code_is_used(
     harness: Harness,
 ) -> None:
-    """The v1/v2 switch (sweep row 19): as upstream, a v1 machine's copy stays."""
+    """The box-cluster switch (sweep row 19): as upstream, a v1 machine's copy stays."""
     factory = harness.session_factory
     owner = await add_member(factory, "vee")
     machine = await _claim(factory, owner)
@@ -67,7 +67,6 @@ async def test_a_v1_machines_copy_is_kept_when_the_code_is_used(
     assert workspace.enrollment_code_encrypted is not None
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_copy_is_cleared_when_the_code_is_used(harness: Harness) -> None:
     factory = harness.session_factory
     owner = await add_member(factory, "ada")
@@ -86,7 +85,6 @@ async def test_the_copy_is_cleared_when_the_code_is_used(harness: Harness) -> No
     assert workspace.enrollment_code_revision is None
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_sweep_clears_an_expired_code_and_keeps_a_live_one(
     harness: Harness,
 ) -> None:

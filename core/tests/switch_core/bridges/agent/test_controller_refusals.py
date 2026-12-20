@@ -150,7 +150,6 @@ def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
     ]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_refused_token_logs_one_warning_with_no_secret_and_no_client_text(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -184,7 +183,6 @@ async def test_a_refused_token_logs_one_warning_with_no_secret_and_no_client_tex
         assert secret_or_client_text not in everything
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_missing_credential_is_logged_too(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -210,7 +208,6 @@ async def test_a_good_token_logs_nothing(caplog: pytest.LogCaptureFixture) -> No
     assert _warnings(caplog) == []
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_act_as_path_logs_its_refusal_once(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -227,7 +224,6 @@ async def test_the_act_as_path_logs_its_refusal_once(
     ]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_repeated_refusals_lock_the_address_out_with_a_429_and_no_more_lookups(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -272,7 +268,6 @@ async def test_repeated_refusals_lock_the_address_out_with_a_429_and_no_more_loo
     )
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_valid_token_is_still_served_from_a_locked_address() -> None:
     clock = _Clock()
     mw, served = _middleware(
@@ -357,7 +352,6 @@ def _public_middleware(
     return mw, served
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_refused_enrollment_code_logs_one_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -385,7 +379,6 @@ async def test_an_accepted_enrollment_logs_nothing(
     assert _warnings(caplog) == []
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_enrollment_is_never_locked_out() -> None:
     guard = RefusalGuard(lockout_after=2, clock=_Clock())
     mw, served = _public_middleware(guard, 401)
@@ -458,7 +451,6 @@ async def _hosted(
     return await gen.__anext__()
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_hosted_controller_route_logs_a_wrong_or_missing_token_once(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -480,7 +472,6 @@ async def test_the_hosted_controller_route_logs_a_wrong_or_missing_token_once(
     assert await _hosted(f"Bearer {HOSTED_TOKEN}") == "session"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_hosted_controller_route_locks_out_wrong_tokens_but_serves_the_right_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -499,84 +490,40 @@ async def test_the_hosted_controller_route_locks_out_wrong_tokens_but_serves_the
     assert await _hosted(f"Bearer {HOSTED_TOKEN}") == "session"
 
 
-class TestWithHostedAgentsV2Off:
-    """The v1/v2 switch: with v2 off, a refused controller credential is a
-    plain 401 as before, with no warning and no lockout."""
+async def test_each_refusal_is_counted_by_reason_and_route() -> None:
+    """Each refusal is counted, by reason and kind of route only."""
+    from switch_core.observability.metrics import (
+        MetricsRegistry,
+        install,
+        uninstall,
+    )
 
-    @pytest.fixture(autouse=True)
-    def _v2_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from switch_core import hosted_v2
-
-        monkeypatch.setattr(hosted_v2, "_process_on", False)
-
-    async def test_repeated_refusals_never_lock_out_or_log(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        caplog.set_level(logging.INFO, logger=LOGGER)
+    registry = MetricsRegistry()
+    install(registry)
+    try:
         auth = _FakeControllerAuth()
         mw, _served = _middleware(
-            RefusalGuard(lockout_after=2, window_s=60, lockout_s=300, clock=_Clock()),
+            RefusalGuard(lockout_after=10, window_s=60, lockout_s=300, clock=_Clock()),
             auth,
         )
-        for _ in range(4):
-            sent = await _dispatch(mw, "/v1/controllers/ctl-1/status", BAD)
-            assert _status(sent) == 401
-        assert len(auth.authenticated) == 4  # every one checked, none answered early
-        assert _warnings(caplog) == []
-
-    async def test_the_hosted_controller_route_is_a_plain_401(
-        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        caplog.set_level(logging.INFO, logger=LOGGER)
-        monkeypatch.setattr(
-            refusals_module, "_DEFAULT", RefusalGuard(lockout_after=1, clock=_Clock())
-        )
         for _ in range(3):
-            with pytest.raises(HTTPException) as refused:
-                await _hosted("Bearer nope")
-            assert refused.value.status_code == 401
-        assert _warnings(caplog) == []
-        assert await _hosted(f"Bearer {HOSTED_TOKEN}") == "session"
-
-    async def test_each_refusal_is_still_counted_by_reason_and_route(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Observability step 1: with v2 off, no log line and no lockout, but
-        each refusal is counted, by reason and kind of route only."""
-        from switch_core.observability.metrics import (
-            MetricsRegistry,
-            install,
-            uninstall,
-        )
-
-        registry = MetricsRegistry()
-        install(registry)
-        try:
-            auth = _FakeControllerAuth()
-            mw, _served = _middleware(
-                RefusalGuard(
-                    lockout_after=2, window_s=60, lockout_s=300, clock=_Clock()
-                ),
-                auth,
+            await _dispatch(mw, "/v1/controllers/ctl-1/status", BAD)
+        with pytest.raises(HTTPException):
+            await _hosted("Bearer nope")
+        counted = {
+            (dict(point.attributes)["reason"], dict(point.attributes)["route"]): (
+                point.value
             )
-            for _ in range(3):
-                await _dispatch(mw, "/v1/controllers/ctl-1/status", BAD)
-            with pytest.raises(HTTPException):
-                await _hosted("Bearer nope")
-            counted = {
-                (dict(point.attributes)["reason"], dict(point.attributes)["route"]): (
-                    point.value
-                )
-                for payload in registry.collect()
-                if payload.name == "switch.controller.credential_refusals"
-                for point in payload.numbers
-            }
-        finally:
-            uninstall()
-        assert counted == {
-            ("invalid_credential", "controller"): 3.0,
-            ("wrong", "hosted_controller"): 1.0,
+            for payload in registry.collect()
+            if payload.name == "switch.controller.credential_refusals"
+            for point in payload.numbers
         }
+    finally:
+        uninstall()
+    assert counted == {
+        ("invalid_credential", "controller"): 3.0,
+        ("wrong", "hosted_controller"): 1.0,
+    }
 
 
 class _ArchivedWorkspaceAuth(_FakeControllerAuth):
@@ -600,11 +547,10 @@ class _ArchivedWorkspaceAuth(_FakeControllerAuth):
         return True
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_an_archived_workspace_s_403_never_feeds_the_lockout_or_the_refusal_count(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """With v2 on, a box controller acting for an agent in an archived
+    """With a box cluster, a box controller acting for an agent in an archived
     workspace is refused 403 `workspace_archived` every time, as main refuses
     it. That's not a credential refusal: past the lockout threshold it is still
     answered 403, never 429, and nothing is counted or logged as one."""

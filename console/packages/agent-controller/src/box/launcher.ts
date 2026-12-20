@@ -1,15 +1,18 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, statfs } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
-import { sharedConfigSchema } from '@switch-console/agent-providers';
+import { sharedConfigSchema, sweepSessionSecrets } from '@switch-console/agent-providers';
+import type { KeptLoginProvider } from '@switch-console/plugins/browser-sign-in';
 import { relayCredentialsBody, writeAtomic } from '../runtime';
 import type { AgentObservation, AgentRunner } from '../runtime';
+import { syncDefinitionSkills } from '../skills';
 import { anonymousBytesIn } from './box-memory';
-import { FirstSight, OPERATOR, type SeenProcess } from './first-sight';
+import { FIRST_SIGHT_DEPTH, FirstSight, OPERATOR, type SeenProcess } from './first-sight';
 import {
   encodeLine,
   type LauncherOrder,
   hostFailureCode,
+  LAUNCHER_ORDER_LINE_MAX,
   launcherOrderSchema,
   type LauncherReport,
   LineReader,
@@ -94,9 +97,18 @@ export type LauncherDeps = {
     host: { pid: number; key: Buffer }
   ) => Promise<PushOutcome>;
   /** Runs a provider's sign-in check here, with the gateway's probe environment; its readiness. */
-  probe: (provider: string, binaryPath: string, env: Record<string, string>) => Promise<unknown>;
+  probe: (
+    provider: string,
+    binaryPath: string,
+    env: Record<string, string>,
+    options: { verify: boolean }
+  ) => Promise<unknown>;
   /** Asks a host to start a room's session early, over its control port (`warmOverControlPort`). */
   warm: (agentId: string, roomId: string) => Promise<void>;
+  /** Puts a kept login's files (Cursor's, Antigravity's) in the agents' home (`writeKeptLogin`). */
+  keepLogin: (provider: KeptLoginProvider, files: Record<string, string>) => Promise<void>;
+  /** Removes a kept login's files from the agents' home (`forgetKeptLogin`). */
+  forgetLogin: (provider: KeptLoginProvider) => Promise<void>;
   /** The workspaces folder: a launch's `directory` is made only inside it. */
   workspacesRoot?: string;
   /** The agents' data folder: a launch's `directory` may also be an existing one inside it. */
@@ -129,6 +141,8 @@ export class Launcher {
   private operatorSeen = new Set<string>();
   readonly bootId = randomBytes(16).toString('hex');
   private closed = false;
+  /** The first launch's sweep of earlier sessions' secret files. */
+  private swept: Promise<void> | undefined;
 
   constructor(private readonly deps: LauncherDeps) {
     this.runner = deps.runner(this.markers, (agentId, pid, key) => {
@@ -138,7 +152,8 @@ export class Launcher {
     this.lines = new LineReader(
       launcherOrderSchema,
       (order) => void this.handle(order),
-      (reason: LineRefusal) => this.deps.log('refused_order', { reason })
+      (reason: LineRefusal) => this.deps.log('refused_order', { reason }),
+      LAUNCHER_ORDER_LINE_MAX
     );
   }
 
@@ -177,16 +192,20 @@ export class Launcher {
     const operatorNow = new Set<string>();
     const strangersNow = new Set<string>();
     const toEnd: SeenProcess[] = [];
+    const self = this.deps.proc?.self ?? process.pid;
+    const byPid = new Map(scan.map((entry) => [entry.pid, entry]));
     for (const entry of scan) {
       const { agentId, disputed } = this.sight.attribute(entry);
       if (agentId === null) {
         // No first sight and no current marker: no agent's. Counted to the box,
-        // and ended once it has been seen two scans in a row.
-        if (entry.pid === 1) continue; // tini
+        // and ended once it has been seen two scans in a row, unless it is this
+        // launcher's own (a provider's sign-in check it is running).
+        if (entry.pid === 1 || entry.pid === self) continue; // tini, or this launcher
         const k = `${entry.pid}:${entry.startTicks}`;
-        strangersNow.add(k);
         strangers.processes++;
         strangers.bytes += await this.bytesOf(entry);
+        if (this.launchersOwn(entry, byPid)) continue;
+        strangersNow.add(k);
         if (this.strangersBefore.has(k)) toEnd.push(entry);
         continue;
       }
@@ -317,12 +336,16 @@ export class Launcher {
             if (!inside(this.deps.workspacesRoot) && !inside(this.deps.dataRoot))
               return this.reply(order.id, false, 'bad_directory');
             if (inside(this.deps.workspacesRoot)) await mkdir(wanted, { recursive: true });
+            // Skills now travel in `SharedHostConfig.execution.skills` and are
+            // installed only into Switch's session-isolated provider directories;
+            // prune any legacy `.switch/skills` left by earlier builds.
+            if (order.skills !== undefined) await syncDefinitionSkills(wanted, []);
           }
           this.markers.set(order.agentId, order.marker);
           this.launches.set(order.agentId, order.launchId);
           const path = this.deps.credentialsPath(order.agentId);
           await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-          // The relay fields only. Logins reach hosts through the credential
+          // The relay fields and controller only. Logins reach hosts through the credential
           // gateway, whose token comes in the start environment, never through here.
           await writeAtomic(
             path,
@@ -331,8 +354,18 @@ export class Launcher {
               token: order.credentials.token,
               hub: order.credentials.hub,
               providerLogin: null,
+              ...(order.credentials.controllerId
+                ? { controllerId: order.credentials.controllerId }
+                : {}),
             })
           );
+          // This launcher started with the container, and every session with it: none is live yet.
+          const controllerId = order.credentials.controllerId;
+          if (controllerId)
+            this.swept ??= sweepSessionSecrets(controllerId, []).catch(() =>
+              this.deps.log('secrets_sweep_failed', {})
+            );
+          await this.swept;
           await this.runner.launch(order.agentId, template.data, {
             isolation: 'isolated',
             restart: order.restart,
@@ -367,7 +400,9 @@ export class Launcher {
           });
         }
         case 'probe': {
-          const readiness = await this.deps.probe(order.provider, order.binaryPath, order.env);
+          const readiness = await this.deps.probe(order.provider, order.binaryPath, order.env, {
+            verify: order.verify === true,
+          });
           return this.report({
             kind: 'reply',
             id: order.id,
@@ -377,6 +412,12 @@ export class Launcher {
         }
         case 'ticket':
           this.handOver(order.agentId, order.ticket);
+          return this.reply(order.id, true);
+        case 'keep-login':
+          await this.deps.keepLogin(order.provider, order.files);
+          return this.reply(order.id, true);
+        case 'forget-login':
+          await this.deps.forgetLogin(order.provider);
           return this.reply(order.id, true);
         case 'disk': {
           // The agents' volume, where their workspaces live: the figure Switch
@@ -454,6 +495,27 @@ export class Launcher {
   }
 
   /** Every process, with first sight brought up to date. */
+  /**
+   * Whether an unattributed process descends from this launcher itself: the
+   * probe it runs for a sign-in check (`order.kind === 'probe'`) and the
+   * provider CLI that probe starts. Agents' hosts are its children too, but a
+   * process under one is attributed to that agent before this is asked. An
+   * orphan is reparented to tini (pid 1), not to the launcher, so a process
+   * that left an agent's tree can't pass for one of these. A parent that
+   * started after its child is a reused pid, and settles nothing.
+   */
+  private launchersOwn(entry: SeenProcess, byPid: ReadonlyMap<number, SeenProcess>): boolean {
+    const self = this.deps.proc?.self ?? process.pid;
+    if (entry.pid === self) return true;
+    let current: SeenProcess | undefined = entry;
+    for (let depth = 0; current && depth < FIRST_SIGHT_DEPTH; depth++) {
+      if (current.ppid === self) return true;
+      const parent = byPid.get(current.ppid);
+      current = parent && parent.startTicks <= current.startTicks ? parent : undefined;
+    }
+    return false;
+  }
+
   private async scan(): Promise<SeenProcess[]> {
     const agentIds = [...this.launches.keys()];
     const list = this.deps.list ?? listProcesses;

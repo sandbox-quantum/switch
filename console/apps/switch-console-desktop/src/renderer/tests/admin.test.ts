@@ -23,6 +23,7 @@ function service(overrides: Partial<WorkspaceService> = {}): WorkspaceService {
     unavailable_reason: null,
     can_change: true,
     organization_locked: false,
+    replaced_by: [],
     ...overrides,
   };
 }
@@ -33,6 +34,8 @@ function entry(slug: string, category: string): ConnectionCatalogEntry {
     name: slug,
     category,
     description: '',
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,
@@ -43,6 +46,8 @@ function entry(slug: string, category: string): ConnectionCatalogEntry {
     server_setup_needed: false,
     read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
@@ -56,8 +61,13 @@ function entry(slug: string, category: string): ConnectionCatalogEntry {
     external_identity: null,
     choices: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
+    access_limit: null,
+    app: null,
     workspace_enabled: true,
     organization_locked: false,
+    custom: null,
   };
 }
 

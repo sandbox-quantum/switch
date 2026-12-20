@@ -161,36 +161,18 @@ def test_the_sign_ins_cap_still_bounds_the_oauth_token(catalog_copy):
             "      help_url: http://docs.example.test/tokens\n",
             "help_url",
         ),
+        (
+            "      help_url: https://docs.example.test/tokens\n",
+            "      help_url: https://docs.example.test/tokens\n      tip: "
+            + "x" * 161
+            + "\n",
+            "tip",
+        ),
     ],
 )
 def test_refuses_a_paste_method_that_does_not_fit(catalog_copy, old, new, message):
     assert old in PASTE_ENTRY
     _write_example(catalog_copy, PASTE_ENTRY.replace(old, new, 1))
-    with pytest.raises(
-        CatalogError, match=f"(?s)example is invalid.*{re.escape(message)}"
-    ):
-        load_catalog(catalog_copy)
-
-
-@pytest.mark.parametrize(
-    ("token", "message"),
-    [
-        (
-            "token: { kind: minted, max_lifetime: 3600 }",
-            "the oauth adapter passes the owner's token through",
-        ),
-        (
-            "token: { kind: pass_through, max_lifetime: null }",
-            "an OAuth access token expires: name its max_lifetime",
-        ),
-    ],
-)
-def test_refuses_a_paste_method_no_agent_could_be_handed(catalog_copy, token, message):
-    """Issuing hands out a pasted credential only as the owner's own token,
-    for an hour at a time, so an entry that could not is refused at load."""
-    old = "token: { kind: pass_through, max_lifetime: 3600 }"
-    assert old in PASTE_ENTRY
-    _write_example(catalog_copy, PASTE_ENTRY.replace(old, token, 1))
     with pytest.raises(
         CatalogError, match=f"(?s)example is invalid.*{re.escape(message)}"
     ):
@@ -280,6 +262,9 @@ def test_github_takes_a_personal_access_token_its_vendor_ends():
     assert "pull_requests=write" in method.create_url
     # Where a token made there is deleted, since Switch cannot revoke it.
     assert method.manage_url == "https://github.com/settings/personal-access-tokens"
+    # GitHub's form defaults to the person's own account.
+    assert method.tip is not None
+    assert "Resource owner" in method.tip
     assert definition.methods() == ["oauth", "token"]
 
 

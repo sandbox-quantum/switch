@@ -1,7 +1,7 @@
 import { Alert, Button, Stack, Typography } from "@mui/material";
 import { useCallback } from "react";
 import { Link as RouterLink } from "react-router";
-import { countPrivateChannelRooms } from "../../data/api";
+import { workspaceClient } from "../../data/clients";
 import { useLoad } from "./useLoad";
 
 /** One line on the workspace page when Public rooms sit on private channels,
@@ -9,7 +9,7 @@ import { useLoad } from "./useLoad";
  * count can't be read it says so: a privacy warning that silently went away
  * would read as there being nothing to review. */
 export default function PrivateChannelRoomsSection({ tenantId }: { tenantId: string }) {
-  const load = useCallback(() => countPrivateChannelRooms(tenantId), [tenantId]);
+  const load = useCallback(() => workspaceClient.countPrivateChannelRooms(tenantId), [tenantId]);
   const { data: count, error } = useLoad(load);
   if (error !== null)
     return (

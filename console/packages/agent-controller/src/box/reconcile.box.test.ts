@@ -21,6 +21,7 @@ import {
   CredentialRestarts,
   planReconcile,
   reconcile,
+  restartAgentsOn,
   type ReconcileDeps,
 } from '../reconcile';
 import { type AgentObservation, emptyObservation } from '../runtime';
@@ -31,6 +32,7 @@ import { ControllerStore } from '../store';
 import { FakeRuntime } from '../testing/fake-runtime';
 import {
   deleteAgentFolders,
+  deleteSessionLoginCopies,
   deleteLoginCopies,
   LEFTOVER_MIN_MISSING_MS,
   LeftoverWatch,
@@ -366,6 +368,23 @@ describe('reconcile', () => {
   });
 });
 
+describe('signing a provider out on the box', () => {
+  it("restarts only that provider's agents whose host is running", async () => {
+    const cursorAgent = agent({}, { provider: 'cursor' });
+    const resting = agent({ agent_id: 'agent-2' }, { provider: 'cursor' });
+    const claudeAgent = agent({ agent_id: 'agent-3' });
+    const all = assignment(cursorAgent, resting, claudeAgent);
+    await reconcile(all, deps());
+    runtime.kill('agent-2', 'stopped until its next message');
+    const before = runtime.launches().length;
+    const restarted = await restartAgentsOn('cursor', all, deps());
+    expect(restarted).toEqual(['agent-1']);
+    const launched = runtime.launches().slice(before);
+    expect(launched.map((launch) => launch.agentId)).toEqual(['agent-1']);
+    expect(launched[0]!.options).toMatchObject({ restart: true });
+  });
+});
+
 describe('planReconcile', () => {
   it('holds an agent whose desired state it does not know', () => {
     const actions = planReconcile({
@@ -549,14 +568,16 @@ describe('removing an agent deletes its files', () => {
     expect(existsSync(keptSession)).toBe(true);
   });
 
-  it('keeps the folders of a host still running after the stop, and clears them once it is gone', async () => {
+  it('stops a host still running after the stop again at each sweep, keeping its folders until it is gone', async () => {
     await reconcile(assignment(agent()), removalDeps(), { fetched: true });
     plant('agent-1');
     plant('agent-2');
     const l = layout();
     const stop = runtime.stop.bind(runtime);
     let stubborn = true;
+    const stopped: string[] = [];
     runtime.stop = async (agentId, options) => {
+      stopped.push(agentId);
       await stop(agentId, options);
       if (stubborn) runtime.observation(agentId).alive = true;
     };
@@ -566,12 +587,52 @@ describe('removing an agent deletes its files', () => {
     expect(existsSync(join(l.watcherRoot('agent-1'), 'provider-home'))).toBe(false);
     expect(existsSync(join(l.watcherRoot('agent-1'), 'placements.json'))).toBe(true);
     expect(store.agent('agent-1')).toBeNull();
+    // Removed and stopped once; then, still running at the sweep, stopped again.
+    expect(stopped).toEqual(['agent-1', 'agent-1']);
 
     stubborn = false;
-    runtime.observation('agent-1').alive = false;
     await reconcile(onlyAgent2, removalDeps(), { fetched: true });
+    expect(stopped).toEqual(['agent-1', 'agent-1', 'agent-1']);
+    expect(runtime.observation('agent-1').alive).toBe(false);
     expect(existsSync(l.agentDir('agent-1'))).toBe(false);
     expect(existsSync(l.watcherRoot('agent-1'))).toBe(false);
+  });
+
+  it('stops a leftover agent’s host the controller no longer knows, then deletes its files', async () => {
+    // Removed while the controller was not running: no store row, no remove
+    // action, only its folders and a host still running from before.
+    plant('r6-zombie');
+    runtime.observation('r6-zombie').alive = true;
+    const l = layout();
+    const stopped: { agentId: string; wait: boolean }[] = [];
+    const stop = runtime.stop.bind(runtime);
+    runtime.stop = async (agentId, options) => {
+      stopped.push({ agentId, wait: options.wait });
+      await stop(agentId, options);
+      runtime.observation(agentId).alive = false;
+    };
+    await fetchedTwice(assignment(agent()));
+    expect(stopped).toEqual([{ agentId: 'r6-zombie', wait: true }]);
+    expect(existsSync(l.agentCredentials('r6-zombie'))).toBe(false);
+    expect(existsSync(l.agentDir('r6-zombie'))).toBe(false);
+    expect(existsSync(l.watcherRoot('r6-zombie'))).toBe(false);
+  });
+
+  it('keeps a leftover’s folders when its host cannot be stopped, and says so as an error', async () => {
+    plant('r6-zombie');
+    runtime.observation('r6-zombie').alive = true;
+    runtime.stop = async () => {
+      throw new Error('The launcher did not stop the agent host (timed_out).');
+    };
+    const errors: unknown[] = [];
+    const deps = removalDeps();
+    const log = { ...silentLogger, error: (...args: unknown[]) => errors.push(args) };
+    const l = layout();
+    await reconcile(assignment(agent()), { ...deps, log }, { fetched: true });
+    clock += LEFTOVER_MIN_MISSING_MS;
+    await reconcile(assignment(agent()), { ...removalDeps(), log }, { fetched: true });
+    expect(existsSync(l.agentDir('r6-zombie'))).toBe(true);
+    expect(errors).toHaveLength(1);
   });
 
   it("clears leftovers of agents removed before, never an assigned agent's, and follows no link out", async () => {
@@ -649,6 +710,28 @@ describe('removing an agent deletes its files', () => {
       await reconcile(assignment(agent()), removalDeps(), { fetched: true });
       expect(existsSync(layout().agentDir('agent-2'))).toBe(true);
     });
+  });
+
+  it("deletes the Codex login its own sessions copied, and nothing else of theirs or another agent's", async () => {
+    const mine = plant('agent-1');
+    const theirs = plant('agent-2');
+    for (const session of [mine, theirs]) {
+      mkdirSync(join(session, 'provider-home', 'abc'), { recursive: true });
+      writeFileSync(join(session, 'provider-home', 'abc', 'auth.json'), '{"tokens":{}}');
+      writeFileSync(join(session, 'provider-home', 'abc', 'config.toml'), 'x');
+    }
+    // A link an agent planted is removed itself, never followed.
+    const outside = join(dir, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'auth.json'), 'keep');
+    symlinkSync(outside, join(mine, 'provider-home', 'linked'));
+    const removal = { layout: layout(), sessionsBase: sessions, log: silentLogger };
+    const result = await deleteSessionLoginCopies(removal, 'agent-1');
+    expect(result.failed).toEqual([]);
+    expect(existsSync(join(mine, 'provider-home', 'abc', 'auth.json'))).toBe(false);
+    expect(existsSync(join(mine, 'provider-home', 'abc', 'config.toml'))).toBe(true);
+    expect(existsSync(join(theirs, 'provider-home', 'abc', 'auth.json'))).toBe(true);
+    expect(existsSync(join(outside, 'auth.json'))).toBe(true);
   });
 
   it('builds no path from an id that is not a safe folder name', async () => {
@@ -991,7 +1074,13 @@ describe('a login fronted by the provider gateway', () => {
       ...deps(),
       gatewayEnv: async (agentId, login) =>
         agentId === 'agent-1' && login.kind === 'api-key'
-          ? { ANTHROPIC_BASE_URL: 'http://127.0.0.1:41000', ANTHROPIC_API_KEY: 'swpg_opaque' }
+          ? {
+              env: {
+                ANTHROPIC_BASE_URL: 'http://127.0.0.1:41000',
+                ANTHROPIC_API_KEY: 'swpg_opaque',
+              },
+              codexConfig: null,
+            }
           : null,
     });
     const launched = runtime.launches()[0]!;
@@ -1002,6 +1091,29 @@ describe('a login fronted by the provider gateway', () => {
     expect(JSON.stringify(launched.template)).not.toContain('REAL');
     // Still in a process of its own, as any given login.
     expect(launched.options.isolation).toBe('isolated');
+  });
+
+  it('points Codex at the gateway in its configuration, ahead of the agent’s own', async () => {
+    givenLogin = {
+      status: 'connected',
+      provider: 'codex',
+      revision: '1',
+      kind: 'auth-json',
+      credential: '{"tokens":{"access_token":"REAL"}}',
+    };
+    const config =
+      'model_provider = "switch_gateway"\nmodel_providers.switch_gateway = { name = "Switch provider gateway", base_url = "http://127.0.0.1:41000/backend-api/codex", env_key = "OPENAI_API_KEY", wire_api = "responses" }\n';
+    await reconcile(assignment(agent({}, { provider: 'codex' })), {
+      ...deps(),
+      gatewayEnv: async () => ({
+        env: { OPENAI_API_KEY: 'swpg_opaque', CODEX_API_KEY: '' },
+        codexConfig: config,
+      }),
+    });
+    const launched = runtime.launches()[0]!;
+    expect(launched.template.start.input.env).toMatchObject({ OPENAI_API_KEY: 'swpg_opaque' });
+    expect(launched.template.execution!.codexConfig.startsWith(config)).toBe(true);
+    expect(JSON.stringify(launched.template)).not.toContain('REAL');
   });
 
   it('with the gateway on, a login it can’t front isn’t put in the environment at all', async () => {

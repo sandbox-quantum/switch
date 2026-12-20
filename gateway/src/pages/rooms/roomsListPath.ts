@@ -1,8 +1,8 @@
-import { useAuth } from "../../data/AuthContext";
-import { gatewayChats } from "../../data/capabilities";
+/** Where the workspace's room list lives. */
+export const ROOMS_LIST_PATH = "/rooms";
 
-/** Where the person's room list is: Chats' Rooms tab where there are Chats,
- * the Rooms page where there are none. */
-export function useRoomsListPath(): string {
-  return gatewayChats(useAuth().capabilities).allowed ? "/chats?tab=rooms" : "/rooms";
+/** A notice left for the room list by whatever sends someone to it, such as
+ * a room's platform channel that could not be cleaned up. */
+export interface RoomsNotice {
+  notice: string;
 }

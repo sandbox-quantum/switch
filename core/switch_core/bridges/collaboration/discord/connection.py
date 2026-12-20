@@ -4,7 +4,7 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -158,7 +158,13 @@ class DiscordConnection:
             ]
             | None
         ) = None
+        self._channel_create_handler: (
+            Callable[[discord.abc.GuildChannel], Awaitable[None]] | None
+        ) = None
         self._takeback_handlers: _TakebackHandlers | None = None
+        self._reaction_handler: (
+            Callable[[discord.RawReactionActionEvent, bool], Awaitable[None]] | None
+        ) = None
 
     def set_interaction_handler(
         self, handler: Callable[[discord.Interaction], Awaitable[None]] | None
@@ -187,6 +193,15 @@ class DiscordConnection:
             thread_delete=on_thread_delete,
         )
 
+    def set_reaction_handler(
+        self,
+        handler: Callable[[discord.RawReactionActionEvent, bool], Awaitable[None]]
+        | None,
+    ) -> None:
+        """One handler for every reaction added (`True`) or taken off
+        (`False`) on the socket. Unset means the event is dropped."""
+        self._reaction_handler = handler
+
     def set_channel_update_handler(
         self,
         handler: Callable[
@@ -195,6 +210,14 @@ class DiscordConnection:
         | None,
     ) -> None:
         self._channel_update_handler = handler
+
+    def set_channel_create_handler(
+        self,
+        handler: Callable[[discord.abc.GuildChannel], Awaitable[None]] | None,
+    ) -> None:
+        """One handler for every guild channel created on the socket. Unset
+        means the event is dropped."""
+        self._channel_create_handler = handler
 
     def set_member_change_handler(
         self, handler: Callable[[GuildMemberChange], None] | None
@@ -211,6 +234,14 @@ class DiscordConnection:
         """Whether this connection asks Discord for the server-members
         intent, which live member events and whole member lists need."""
         return bool(self._intents.members)
+
+    @property
+    def has_message_content_intent(self) -> bool:
+        """Whether this connection asks Discord for the message-content
+        intent. Without it Discord sends the text of a server message only
+        when the message mentions the bot or replies to one of the bot's own
+        posts, and a slash command is the one other way in."""
+        return bool(self._intents.message_content)
 
     def register_message_handler(
         self, guild_id: int, handler: Callable[[discord.Message], Awaitable[None]]
@@ -314,7 +345,9 @@ class DiscordConnection:
     async def connect(
         self,
         *,
-        commands: list[app_commands.Command[Any, ..., Any]],
+        commands: Sequence[
+            app_commands.Command[Any, ..., Any] | app_commands.ContextMenu
+        ],
     ) -> None:
         """Open the Gateway connection and block until it is ready.
 
@@ -341,6 +374,7 @@ class DiscordConnection:
         # none is set.
         client.event(self._make_on_interaction())
         client.event(self._make_on_guild_channel_update())
+        client.event(self._make_on_guild_channel_create())
         client.event(self._make_on_guild_role_update())
         client.event(self._make_on_guild_role_delete())
         if self._intents.members:
@@ -349,6 +383,8 @@ class DiscordConnection:
             self._hook_member_updates(client)
         for takeback_event in self._make_takeback_events():
             client.event(takeback_event)
+        for reaction_event in self._make_reaction_events():
+            client.event(reaction_event)
         if self._guild_remove_handler is not None:
             client.event(self._make_on_guild_remove())
         if self._guild_join_handler is not None:
@@ -512,6 +548,20 @@ class DiscordConnection:
                 logger.exception("Failed to handle a Discord channel update")
 
         return on_guild_channel_update
+
+    def _make_on_guild_channel_create(
+        self,
+    ) -> Callable[[discord.abc.GuildChannel], Coroutine[Any, Any, None]]:
+        async def on_guild_channel_create(channel: discord.abc.GuildChannel) -> None:
+            handler = self._channel_create_handler
+            if handler is None:
+                return
+            try:
+                await handler(channel)
+            except Exception:
+                logger.exception("Failed to handle a Discord channel's creation")
+
+        return on_guild_channel_create
 
     def _note_overwrite_change(
         self, before: discord.abc.GuildChannel, after: discord.abc.GuildChannel
@@ -715,6 +765,30 @@ class DiscordConnection:
             on_guild_channel_delete,
             on_raw_thread_delete,
         ]
+
+    def _make_reaction_events(self) -> list[Callable[..., Coroutine[Any, Any, None]]]:
+        """The raw reaction events, routed to the handler from
+        `set_reaction_handler`, looked up live. Raw, so a reaction on a
+        message discord.py no longer holds is delivered too."""
+
+        async def _route(payload: discord.RawReactionActionEvent, added: bool) -> None:
+            handler = self._reaction_handler
+            if handler is None:
+                return
+            try:
+                await handler(payload, added)
+            except Exception:
+                logger.exception("Failed to handle a Discord reaction")
+
+        async def on_raw_reaction_add(payload: discord.RawReactionActionEvent) -> None:
+            await _route(payload, True)
+
+        async def on_raw_reaction_remove(
+            payload: discord.RawReactionActionEvent,
+        ) -> None:
+            await _route(payload, False)
+
+        return [on_raw_reaction_add, on_raw_reaction_remove]
 
     def _make_on_guild_join(
         self,

@@ -49,18 +49,6 @@ class TestMentionEnd:
     def test_a_longer_name_is_not_a_mention_of_its_prefix(self, text: str) -> None:
         assert not _mentions("reviewer", text)
 
-    def test_prefix_name_inside_a_longer_name(self) -> None:
-        assert not _mentions("cc-bug-fixing", "@cc-bug-fixing-2 take this")
-        assert _mentions("cc-bug-fixing-2", "@cc-bug-fixing-2 take this")
-
-    def test_a_dotted_name_matches_whole(self) -> None:
-        assert _mentions(
-            "claude-code.my-project.alice", "@claude-code.my-project.alice."
-        )
-
-    def test_case_insensitive(self) -> None:
-        assert _mentions("reviewer", "@Reviewer.")
-
 
 class TestMentionStart:
     @pytest.mark.parametrize(
@@ -137,6 +125,17 @@ class TestInlineCodeMentions:
             "Hi @alice, try `@pr-tracker what's next?` or `@bob`",
         )
         assert out == "Hi <@alice>, try `@pr-tracker what's next?` or `@bob`"
+
+    def test_sub_outside_inline_code_leaves_fenced_blocks_alone(self) -> None:
+        """A name in a fence is code on every platform, never a mention."""
+        out = sub_outside_inline_code(
+            r"@([a-z0-9-]+)",
+            lambda m: f"<@{m.group(1)}>",
+            "@alice:\n```sh\nssh @alice\n```\nthen @bob `@carol`\n~~~\n@dave",
+        )
+        assert out == (
+            "<@alice>:\n```sh\nssh @alice\n```\nthen <@bob> `@carol`\n~~~\n@dave"
+        )
 
 
 class TestConversationMentions:

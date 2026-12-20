@@ -99,6 +99,7 @@ const TOOL: CliTool = {
   env: null,
   config_env: 'EXCLI_CONFIG_DIR',
   allow: ['items', 'boards'],
+  commands: null,
   deny: ['auth', '--profile'],
   path_flags: { '--upload': 'read', '--output': 'write', '-o': 'write' },
   path_args: [{ after: '+put', direction: 'read' }],
@@ -131,6 +132,9 @@ function grant(tool: CliTool = TOOL): ServiceGrant {
     access: 'write',
     tool_mode: 'deny',
     tools: [],
+    listed_tools: null,
+    vendor_read_only: false,
+    withheld_tools: [],
     resources: {},
     skill: null,
     mcp_servers: [],
@@ -209,6 +213,47 @@ describe('checkCommand', () => {
 
   it('lets a negative number through as a value', () => {
     expect(checkCommand(TOOL, ['items', 'list', '--offset', '-10']).paths).toEqual([]);
+  });
+});
+
+describe('checkCommand, for a tool whose commands are listed', () => {
+  const LISTED: CliTool = {
+    ...TOOL,
+    commands: [
+      ['items', 'list'],
+      ['items', 'get', 'record'],
+      ['boards', 'show'],
+    ],
+  };
+  const refused = (args: unknown) => () => checkCommand(LISTED, args);
+
+  it.each([
+    [['items', 'list']],
+    [['items', 'list', '--query', 'delete record']],
+    [['items', 'get', 'record', '--id', '7']],
+    [['boards', 'show', '--output', 'a.bin']],
+  ])('takes a listed command followed by its options: %j', (args) => {
+    expect(() => checkCommand(LISTED, args)).not.toThrow();
+  });
+
+  it.each([
+    [['items'], '`excli items` is not available'],
+    [['items', 'delete', 'record'], '`excli items delete record` is not available'],
+    [['items', 'get'], '`excli items get` is not available'],
+    [['items', 'get', '--id', '7', 'record'], '`excli items get` is not available'],
+    [['items', 'list', 'delete'], '`excli items list delete` is not available'],
+    [['items', 'list', 'delete', '--id', '7'], '`excli items list delete` is not available'],
+    [['items', 'get', 'record', 'now'], '`excli items get record now` is not available'],
+    [['list', 'items'], 'The first argument is one of'],
+    [['boards', 'list'], 'A command is one of: items list, items get record, boards show'],
+    [[], 'Give a command: one of items list, items get record, boards show'],
+  ])('refuses %j', (args, message) => {
+    expect(refused(args)).toThrow(CommandRefused);
+    expect(refused(args)).toThrow(message);
+  });
+
+  it('still refuses a denied flag after a listed command', () => {
+    expect(refused(['items', 'list', '--profile', 'work'])).toThrow('`--profile` is not available');
   });
 });
 

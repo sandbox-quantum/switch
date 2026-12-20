@@ -10,11 +10,18 @@ import {
 } from '@sandboxaq/switch-agent-runtime';
 import type { SwitchIdentity } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
+import { withoutProviderTag } from '../adapter';
 import { isProcessAlive } from '../process-alive';
+import { secretInstantNow } from '../sealed-secret';
+import {
+  deliverLiveSecrets,
+  readSecretGrants,
+  SecretLeases,
+  type SecretOpener,
+} from './agent-secrets';
 import type { AdmitKind, BoxValve, LetGoReason } from './box/box-valve';
 import type { HostValve, ValveChannel } from './box/box-valve-client';
 import type { ParkCandidate } from './box/memory-pressure';
-import type { GiveUpReason, RoomWaitList } from './box/room-wait';
 import type { StartFailureKind } from './box/start-failure';
 import type { Handoff } from './handoff';
 import { ensurePrivateDirectory } from './host-permissions';
@@ -29,13 +36,25 @@ import {
 } from './launch';
 import { releaseOwner, replaceOwner, withOwnershipLockOutlasting } from './ownership-lock';
 import { SessionPlacements } from './placements';
+import { tokenForms } from './redaction';
 import { RESET_FAILED_LINE, SESSION_READY_MS } from './room-control-followup';
 import { roomInputId } from './room-inbox';
+import { type GiveUpReason, RESET_WHILE_WAITING_MESSAGE, type RoomWaitList } from './room-wait';
 import {
   SessionHostFailedError,
   type SessionRequest,
   SessionUnavailableError,
 } from './session-channel';
+import {
+  localRoomWaits,
+  localSessionStarts,
+  NoRoomHereError,
+  type SessionRoom,
+  sessionRoom,
+  STOPPED_WAITING_FOR_A_SESSION_MESSAGE,
+  WAITING_FOR_A_SESSION_MESSAGE,
+} from './session-room';
+import { removeSessionSecrets } from './session-secret-files';
 import {
   currentServicesShape,
   GRANTS_CHECK_MS,
@@ -43,10 +62,12 @@ import {
   servicesChanged,
 } from './session-services';
 import { readSharedCredentials, sharedConfigSchema, type SharedHostConfig } from './shared-config';
+import { untilReady } from './start-limiter';
 import { readTakenOver, recordTakenOver } from './taken-over';
 import { awaitWatchChange, onConfigReplaced, readWatchFlags } from './watch-flags';
-import type { SessionState } from './watcher-tools';
+import type { SessionState, StartFailureReport } from './watcher-tools';
 import {
+  announceLine,
   announceSessionStart,
   announceStartFailure,
   type PlaceOutcome,
@@ -227,6 +248,7 @@ function sessionFrom(template: SharedHostConfig, sessionId: string): SharedHostC
     config.start.input.env.SWITCHDASH_SESSION_ID = sessionId;
   delete config.start.input.resume;
   delete config.grant;
+  delete config.rooms;
   return config;
 }
 
@@ -364,11 +386,40 @@ export async function stopSupersededSessions(
  * (`execution.agentDefinition`, a subagent watched under its parent) keeps the
  * agent it runs as: the template's definition is its parent's.
  */
+/**
+ * `template` as its agent's definition stands in `roomId`: with that room's
+ * definition (`rooms`) in place of the agent's own when it has settings of
+ * its own there, and `template` itself otherwise.
+ */
+export function forRoom(template: SharedHostConfig, roomId: string | null): SharedHostConfig {
+  const room = roomId === null ? undefined : template.rooms?.[roomId];
+  if (!room) return template;
+  const next = structuredClone(template);
+  if (room.model) next.start.input.model = structuredClone(room.model);
+  else delete next.start.input.model;
+  if (room.agentName) next.start.input.agentName = room.agentName;
+  else delete next.start.input.agentName;
+  if (room.agentDefinition)
+    next.start.input.agentDefinition = structuredClone(room.agentDefinition);
+  else delete next.start.input.agentDefinition;
+  if (next.execution) {
+    next.execution.codexConfig = room.codexConfig;
+    next.execution.skill = room.skill;
+    next.execution.context = room.context;
+    if (room.instructions === undefined) delete next.execution.instructions;
+    else next.execution.instructions = room.instructions;
+  }
+  return next;
+}
+
 export function withDefinitionOf(
   config: SharedHostConfig,
-  template: SharedHostConfig
+  watcherTemplate: SharedHostConfig,
+  roomId: string | null
 ): SharedHostConfig {
+  const template = forRoom(watcherTemplate, roomId);
   const next = structuredClone(config);
+  delete next.rooms;
   const model = template.start.input.model;
   if (model) next.start.input.model = structuredClone(model);
   else delete next.start.input.model;
@@ -398,6 +449,8 @@ export function withDefinitionOf(
     if (template.execution.instructions === undefined) delete next.execution.instructions;
     else next.execution.instructions = template.execution.instructions;
     next.execution.skill = template.execution.skill;
+    if (template.execution.skills === undefined) delete next.execution.skills;
+    else next.execution.skills = structuredClone(template.execution.skills);
     next.execution.codexConfig = template.execution.codexConfig;
     if (template.execution.defaultCodexSandbox === undefined)
       delete next.execution.defaultCodexSandbox;
@@ -406,9 +459,21 @@ export function withDefinitionOf(
   return next;
 }
 
-/** Whether `config` was saved under a definition other than the one `template` carries. */
-export function definitionChanged(config: SharedHostConfig, template: SharedHostConfig): boolean {
-  return !isDeepStrictEqual(withDefinitionOf(config, template), config);
+/** Whether `config`, a session in `roomId`, was saved under a definition other than the one `template` carries there. */
+export function definitionChanged(
+  config: SharedHostConfig,
+  template: SharedHostConfig,
+  roomId: string | null
+): boolean {
+  return !isDeepStrictEqual(withDefinitionOf(config, template, roomId), config);
+}
+
+/** The room a session serves: where it is placed, or the room it was started to answer. */
+export function roomOfSession(
+  config: SharedHostConfig,
+  placedIn: (sessionId: string) => string | null
+): string | null {
+  return placedIn(config.session.sessionId) ?? config.grant?.roomId ?? null;
 }
 
 /**
@@ -446,7 +511,8 @@ async function sessionConfigAt(sessionRoot: string): Promise<SharedHostConfig | 
  */
 export async function redefinedSessions(
   sessionIds: string[],
-  template: SharedHostConfig
+  template: SharedHostConfig,
+  placedIn: (sessionId: string) => string | null
 ): Promise<{ root: string; config: SharedHostConfig }[]> {
   const found: { root: string; config: SharedHostConfig }[] = [];
   for (const sessionId of new Set(sessionIds)) {
@@ -454,7 +520,7 @@ export async function redefinedSessions(
     const config = await sessionConfigAt(root);
     if (!config) continue;
     if (config.session.agentId !== template.session.agentId) continue;
-    if (!definitionChanged(config, template)) continue;
+    if (!definitionChanged(config, template, roomOfSession(config, placedIn))) continue;
     if (!(await liveSupervisor(root))) continue;
     found.push({ root, config });
   }
@@ -973,6 +1039,12 @@ export type OpenAgentStream = ((deps: AgentStreamDeps) => AgentEventStream) & {
   valveChannel?: ValveChannel;
   /** A host in the controller's own process: the controller's box valve, directly. */
   boxValve?: BoxValve;
+  /**
+   * Opens the agent's secrets with the controller's key, which never leaves
+   * the controller's process: directly for a host in that process, or over
+   * its hub. Absent elsewhere, where a session cannot be given its secrets.
+   */
+  openSecret?: SecretOpener;
 };
 
 /** The watcher's own connection to Switch, with the agent's credentials. */
@@ -982,8 +1054,17 @@ export const openSwitchStream: OpenAgentStream = (deps) => new SwitchEventStream
 export interface HostModeOptions {
   /** Inside a box (`box-mode.ts`): only box-only behaviour branches on this. */
   box: boolean;
-  /** Box mode: where messages wait for room in a full box; the one this process shares unless a test gives its own. */
+  /** Where messages wait for room (in a full box, or past `room`); the one this process shares unless a test gives its own. */
   waits?: RoomWaitList;
+  /** Outside a box: the sessions this machine has room for; the one this process shares unless a test gives its own. */
+  room?: SessionRoom;
+  /**
+   * How long the host waits before it looks again at what it could not do: a
+   * session that did not answer, a room it was not yet allowed to start one for.
+   * A test sets it past its own length, so that only what the host does at once
+   * is seen.
+   */
+  retryMs?: number;
 }
 
 /**
@@ -1002,13 +1083,30 @@ export async function runAgentHost(
   supervision: Supervision,
   control: WatcherControl,
   openStream: OpenAgentStream,
-  // Box mode (`box-mode.ts`), passed down from `shared-daemon`; desktop and v1 run with `box: false`.
+  // Box mode (`box-mode.ts`), passed down from `shared-daemon`; desktop and self-installed machines run
+  // with `box: false`.
   options: HostModeOptions = { box: false }
 ): Promise<void> {
   // Box mode's own modules load here and only here, so Console's hosts never load them.
   const bx = options.box ? await import('./box/agent-host-box') : null;
-  /** A start the box had no room for (box mode only). */
-  const isBoxFull = (error: unknown): boolean => bx !== null && error instanceof bx.BoxFullError;
+  const retryMs = options.retryMs ?? OWNERSHIP_RETRY_MS;
+  /** A start the box had no room for, or outside a box this machine (`session-room.ts`). */
+  const isBoxFull = (error: unknown): boolean =>
+    bx !== null ? error instanceof bx.BoxFullError : error instanceof NoRoomHereError;
+  /** Outside a box: the count of sessions this machine has room for. */
+  const room = bx ? null : (options.room ?? sessionRoom);
+  /** What a message's room is told while it waits for room, and when it is let go. */
+  const roomLines = bx
+    ? {
+        waiting: bx.WAITING_FOR_ROOM_MESSAGE,
+        stopped: bx.STOPPED_WAITING_MESSAGE,
+        reset: bx.RESET_WHILE_WAITING_MESSAGE,
+      }
+    : {
+        waiting: WAITING_FOR_A_SESSION_MESSAGE,
+        stopped: STOPPED_WAITING_FOR_A_SESSION_MESSAGE,
+        reset: RESET_WHILE_WAITING_MESSAGE,
+      };
   const ownerPath = join(root, 'shared-owner.lock');
   const owner = { pid: process.pid, token: randomUUID() };
   // Outlasting: a Console restarting starts this while the one it replaces
@@ -1126,12 +1224,15 @@ export async function runAgentHost(
       token: credentials.SWITCH_API_TOKEN,
     };
     const placements = await SessionPlacements.open(root, () => assignments.placements());
+    /** The room whose settings a session of this agent runs under (`forRoom`). */
+    const roomOf = (config: SharedHostConfig): string | null =>
+      roomOfSession(config, (sessionId) => placements.roomOf(sessionId));
     /**
      * This agent's sessions whose host runs here and has not said it is idle:
      * the ones an agent controller restarting now would cut off mid-turn.
      */
-    /** Box mode: where messages wait for room in a full box. Never touched on Console's hosts. */
-    const waits = (options.waits ?? bx?.roomWaits) as RoomWaitList;
+    /** Where messages wait for room: in a full box, or past this machine's `room`. */
+    const waits = options.waits ?? (bx ? bx.roomWaits : localRoomWaits);
     const busySessions = (): string[] => {
       const live = new Set(links.live());
       const ids = new Set([
@@ -1144,9 +1245,8 @@ export async function runAgentHost(
       });
       // A session with messages waiting for room owes them a start: busy, so
       // nothing that waits for idle (a controller update, a rest) takes it as idle.
-      if (bx)
-        for (const sessionId of waits.sessionsOf(agentId))
-          if (!busy.includes(sessionId)) busy.push(sessionId);
+      for (const sessionId of waits.sessionsOf(agentId))
+        if (!busy.includes(sessionId)) busy.push(sessionId);
       return busy;
     };
     /**
@@ -1203,17 +1303,24 @@ export async function runAgentHost(
     // Console's amber "Waiting for room" card reads this, through the status report.
     const reportWaiting = () =>
       control.report({ busy: busySessions(), waitingForRoom: waits.count(agentId) });
-    if (bx)
+    unbind.push(
+      waits.onChange((changed) => {
+        if (changed === agentId) reportWaiting();
+      }),
+      // This host stopping (signalled, disabled, or stopped by the memory
+      // guard) takes its waiting messages off the list without a line: they
+      // stay in the journal and wait again when the host next starts.
+      () => {
+        waits.removeWhere((waiter) => waiter.host === owner.token);
+      }
+    );
+    // This agent's awake sessions count towards the room this machine has.
+    if (room)
       unbind.push(
-        waits.onChange((changed) => {
-          if (changed === agentId) reportWaiting();
-        }),
-        // This host stopping (signalled, disabled, or stopped by the memory
-        // guard) takes its waiting messages off the list without a line: they
-        // stay in the journal and wait again when the host next starts.
-        () => {
-          waits.removeWhere((waiter) => waiter.host === owner.token);
-        }
+        room.register(
+          owner.token,
+          () => Object.values(sessionStates()).filter((state) => state === 'active').length
+        )
       );
     /** When each live session last went idle, for parking the quietest first. */
     const idleSince = new Map<string, number>();
@@ -1289,6 +1396,10 @@ export async function runAgentHost(
       busy: busySessions(),
       ...(bx ? { sessions: sessionStates() } : {}),
     });
+    // The controller checks the provider's login again when a turn says it was refused.
+    unbind.push(
+      links.onSignInRefused(() => control.report({ signInRefusedAt: new Date().toISOString() }))
+    );
     if (!bx)
       unbind.push(
         placements.onChange((map) => control.report({ placements: map, busy: busySessions() })),
@@ -1444,6 +1555,75 @@ export async function runAgentHost(
           attending: placements.roomOf(line.sessionId),
         });
       });
+    const secretLeases = new SecretLeases();
+    /** The controller whose folder this agent's sessions keep secret files in; null where none can be opened. */
+    const secretsController = openStream.openSecret?.controllerId ?? null;
+    /**
+     * Stops the host of a session holding a secret it may no longer use,
+     * after showing it why, and removes its secret files. Only the host: its
+     * conversation is not ended, and its next start (the room's next message,
+     * say) is delivered the agent's secrets as they are then.
+     */
+    const stopForSecrets = async (sessionId: string, notices: string[]) => {
+      const sessionRoot = sharedSessionRoot(sessionId);
+      if (notices.length === 0)
+        console.warn(
+          `Stopping session ${sessionId} again: it still holds a secret it may no longer use.`
+        );
+      for (const message of notices) {
+        console.warn(`Session ${sessionId}: ${message}`);
+        await links
+          .request(sessionRoot, { type: 'notice', message }, 5_000)
+          .catch((error: unknown) =>
+            console.warn(
+              `Could not show session ${sessionId} why it is stopped: ${error instanceof Error ? error.message : String(error)}`
+            )
+          );
+      }
+      await supervision.stop(sessionRoot);
+      if (secretsController !== null) await removeSessionSecrets(secretsController, sessionId);
+    };
+    const recheckSecretsNow = async () => {
+      const ended = await secretLeases.recheck({
+        live: (sessionId) => links.live().includes(sharedSessionRoot(sessionId)),
+        read: () => readSecretGrants(identity),
+        now: secretInstantNow,
+        deliver: async (offer) => {
+          if (!openStream.openSecret) return [];
+          return deliverLiveSecrets(offer, {
+            endpoint: identity,
+            openSecret: openStream.openSecret,
+            redact: (value) => {
+              links.redactions.add(value);
+              links.shareForms(agentId, tokenForms(value));
+            },
+            // Refused at the last moment if a new host took over: it is offered the grants itself.
+            send: (request) =>
+              links.dispatch(sharedSessionRoot(offer.sessionId), request, 10_000, () => {
+                if (!offer.current()) throw new Error('a new host of the session took over');
+              }),
+            fetch,
+          });
+        },
+      });
+      for (const [sessionId, notices] of ended) {
+        try {
+          await stopForSecrets(sessionId, notices);
+        } catch (error) {
+          console.error(
+            `Could not stop session ${sessionId}, which holds a secret it may no longer use: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
+    };
+    /** One check at a time; one asked for while another runs follows it, so it reads grants given since. */
+    let secretsChecks = Promise.resolve();
+    const recheckSecrets = (): Promise<void> =>
+      (secretsChecks = secretsChecks.then(recheckSecretsNow).catch((error: unknown) => {
+        console.error(
+          `Could not check agent ${agentId}'s secrets: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }));
     // Before any session is started below: a host asks for its tools as soon
     // as its provider comes up.
     unbind.push(
@@ -1472,6 +1652,9 @@ export async function runAgentHost(
           // the session on either, so the move counts as not taken.
           placementsNameCallRooms: () => stream?.placementsNameCallRooms ?? true,
           redactions: links.redactions,
+          openSecret: openStream.openSecret ?? null,
+          secretLeases,
+          recheckSecrets,
         })
       )
     );
@@ -1520,8 +1703,17 @@ export async function runAgentHost(
       })
     );
     unbind.push(
-      links.onExit((_root, exited) => {
+      links.onExit((exitedRoot, exited) => {
         if (!exited || exited.agentId !== agentId) return;
+        // A host killed before its own cleanup leaves its secret files behind.
+        void (async () => {
+          if (secretsController !== null && !links.live().includes(exitedRoot))
+            await removeSessionSecrets(secretsController, exited.sessionId);
+        })().catch((error: unknown) =>
+          console.warn(
+            `Could not remove the secret files of session ${exited.sessionId}: ${error instanceof Error ? error.message : String(error)}`
+          )
+        );
         pending = pending.then(async () => {
           if (placements.roomOf(exited.sessionId) === null) return;
           if (!(await stopped(exited.sessionId))) return;
@@ -1614,7 +1806,7 @@ export async function runAgentHost(
       );
       await ensureSharedProcess({
         root: sessionRoot,
-        config: reachableBy(withDefinitionOf(saved, current), connectionId),
+        config: reachableBy(withDefinitionOf(saved, current, roomOf(saved)), connectionId),
         resuming: true,
         watcher: false,
         restart: true,
@@ -1638,7 +1830,12 @@ export async function runAgentHost(
       launching.set(sessionId, started);
       return started;
     };
-    /** Console's own hosts: started as they ask, with no box valve, start limit or waking. */
+    /**
+     * Console's own hosts, an SSH host or a self-installed controller: no box
+     * valve or waking, but no more sessions awake than this machine has
+     * `room` for. A start past it throws `NoRoomHereError`, and its message
+     * waits for room as in a full box.
+     */
     const launchHere = async (config: SharedHostConfig) => {
       // Both flags are re-read here rather than taken from whoever asked for the
       // launch. Everything that reaches this point was admitted earlier and may
@@ -1647,16 +1844,49 @@ export async function runAgentHost(
       // spawning off cannot be taken back.
       const now = await readWatchFlags(root);
       if (!now.enabled || !now.spawn || (await stopped(config.session.sessionId))) return;
-      await ensureSharedProcess({
-        root: sharedSessionRoot(config.session.sessionId),
-        config: reachableBy(withDefinitionOf(config, await currentTemplate()), connectionId),
-        resuming: false,
-        watcher: false,
-        restart: false,
-        supervision,
-        // Every session this watcher starts answers a room message. Recorded
-        // only if this launch creates the session, so a relaunch is not a start.
-        startSource: 'room',
+      const sessionRoot = sharedSessionRoot(config.session.sessionId);
+      const start = async () =>
+        ensureSharedProcess({
+          root: sessionRoot,
+          config: reachableBy(
+            withDefinitionOf(config, await currentTemplate(), roomOf(config)),
+            connectionId
+          ),
+          resuming: false,
+          watcher: false,
+          restart: false,
+          supervision,
+          // Every session this watcher starts answers a room message. Recorded
+          // only if this launch creates the session, so a relaunch is not a start.
+          startSource: 'room',
+        });
+      if (links.ready(sessionRoot)) {
+        await start();
+        return;
+      }
+      await localSessionStarts.run(async () => {
+        // Stopping: this host no longer counts its sessions towards the room,
+        // so a start now would be counted nowhere.
+        if (stop.signal.aborted) return;
+        if (!room!.reserve()) {
+          lastRefusal = `this machine already runs the ${room!.cap} sessions it has room for`;
+          throw new NoRoomHereError(`No room for another session: ${lastRefusal}.`);
+        }
+        // The place is held until the session host has connected (or failed,
+        // or 30 s passed), so starts made together are all counted.
+        let handedOff = false;
+        try {
+          await start();
+          // Only a limited machine waits here: unlimited, nothing queues behind it.
+          if (Number.isFinite(localSessionStarts.capacity))
+            await untilReady(() => links.ready(sessionRoot));
+          else if (!links.ready(sessionRoot)) {
+            handedOff = true;
+            void untilReady(() => links.ready(sessionRoot)).finally(() => room!.release());
+          }
+        } finally {
+          if (!handedOff) room!.release();
+        }
       });
     };
     const launchNow = async (config: SharedHostConfig, kind: AdmitKind) => {
@@ -1693,7 +1923,10 @@ export async function runAgentHost(
           try {
             await ensureSharedProcess({
               root: sessionRoot,
-              config: reachableBy(withDefinitionOf(config, await currentTemplate()), connectionId),
+              config: reachableBy(
+                withDefinitionOf(config, await currentTemplate(), roomOf(config)),
+                connectionId
+              ),
               resuming: false,
               watcher: false,
               restart: false,
@@ -1746,7 +1979,8 @@ export async function runAgentHost(
       (
         await redefinedSessions(
           assignments.sessions().map((config) => config.session.sessionId),
-          template
+          template,
+          (sessionId) => placements.roomOf(sessionId)
         )
       ).filter((entry) => !stoppedRoots.has(entry.root)),
       supervision
@@ -1868,7 +2102,7 @@ export async function runAgentHost(
           root: sharedSessionRoot(sessionId),
           cwd: config.start.input.cwd,
           threadId: threadOf(event.event),
-          line: (owner) => bx!.keptLine(kind, owner),
+          line: (owner) => bx!.keptLine(kind, owner, config.start.provider, config.session.agentId),
         });
         return true;
       })().catch((error: unknown) => {
@@ -1906,7 +2140,8 @@ export async function runAgentHost(
       kind: 'room' | 'start',
       outcome: 'waiting' | 'already'
     ): Promise<GiveUpReason | 'gone' | null> => {
-      if (outcome !== 'waiting') return null;
+      // Outside a box there is no box list: this host's own decides.
+      if (outcome !== 'waiting' || !valve) return null;
       const answer = await valve!.wait({
         roomId: event.roomId,
         messageId: event.messageId,
@@ -1990,6 +2225,14 @@ export async function runAgentHost(
       pump(entry.config);
       return true;
     };
+    /**
+     * Box mode: sessions that could not start, newest last, while none of
+     * them has taken a message since. The newest is reported in the watcher's
+     * health (`startFailure`), for the agent's owner to see why on its page.
+     */
+    const startFailures = new Map<string, StartFailureReport>();
+    const reportStartFailure = () =>
+      control.report({ startFailure: [...startFailures.values()].at(-1) ?? null });
     const pump = (config: SharedHostConfig) => {
       const sessionId = config.session.sessionId;
       const entry = pumps.get(sessionId)!;
@@ -2007,14 +2250,14 @@ export async function runAgentHost(
             );
             entry.queue.shift();
             entry.restarts = 0;
+            if (startFailures.delete(sessionId)) reportStartFailure();
             // Answered: off the wait list, so its limit can't also let it go.
-            if (bx)
-              waits.removeWhere(
-                (waiter) =>
-                  waiter.host === owner.token &&
-                  waiter.sessionId === sessionId &&
-                  waiter.messageId === event.messageId
-              );
+            waits.removeWhere(
+              (waiter) =>
+                waiter.host === owner.token &&
+                waiter.sessionId === sessionId &&
+                waiter.messageId === event.messageId
+            );
             pending = pending.then(() => assignments.released(event, null));
             await pending;
           } catch (error) {
@@ -2023,8 +2266,19 @@ export async function runAgentHost(
               console.error(
                 `Session ${sessionId} could not start: ${error.failure} Its ${entry.queue.length} room message(s) stay queued; it is started again when the room next addresses the agent or the session is restarted from Console.`
               );
-              if (bx)
-                await keepAfterFailure(config, entry, await bx.readStartFailureKind(sessionRoot));
+              if (bx) {
+                const kind = await bx.readStartFailureKind(sessionRoot);
+                if (kind !== 'unknown') {
+                  startFailures.delete(sessionId);
+                  startFailures.set(sessionId, {
+                    kind,
+                    detail: withoutProviderTag(error.failure),
+                    at: new Date().toISOString(),
+                  });
+                  reportStartFailure();
+                }
+                await keepAfterFailure(config, entry, kind);
+              }
               // Answer the newest message: it is the one somebody just sent.
               else void announce(config, entry.queue.at(-1) ?? event, error.failure);
               break;
@@ -2055,7 +2309,7 @@ export async function runAgentHost(
                 await waitForRoom(config, entry, queuedEvent);
               break;
             }
-            await new Promise((resolve) => setTimeout(resolve, OWNERSHIP_RETRY_MS));
+            await new Promise((resolve) => setTimeout(resolve, retryMs));
           }
         }
         entry.running = false;
@@ -2074,27 +2328,25 @@ export async function runAgentHost(
       body: string,
       what: string
     ): Promise<boolean> =>
-      bx!
-        .announceBoxFull({
-          identity,
-          connectionId,
-          session: config.session,
-          root: sharedSessionRoot(config.session.sessionId),
-          cwd: config.start.input.cwd,
-          threadId: threadOf(event.event),
-          body,
-        })
-        .then(
-          () => true,
-          (failure: unknown) => {
-            console.error(
-              `Could not tell room ${event.roomId} ${what}: ${
-                failure instanceof Error ? failure.message : String(failure)
-              }`
-            );
-            return false;
-          }
-        );
+      (bx ? bx.announceBoxFull : announceLine)({
+        identity,
+        connectionId,
+        session: config.session,
+        root: sharedSessionRoot(config.session.sessionId),
+        cwd: config.start.input.cwd,
+        threadId: threadOf(event.event),
+        body,
+      }).then(
+        () => true,
+        (failure: unknown) => {
+          console.error(
+            `Could not tell room ${event.roomId} ${what}: ${
+              failure instanceof Error ? failure.message : String(failure)
+            }`
+          );
+          return false;
+        }
+      );
     /** Promises being posted now, by message, so a retry never posts one twice at once. */
     const promising = new Set<string>();
     /**
@@ -2256,7 +2508,7 @@ export async function runAgentHost(
         sinceMs,
         retry: () => startWaiting(sessionId),
         giveUp: (reason: GiveUpReason) =>
-          letGo(config, event, `no room in time (${reason})`, bx!.STOPPED_WAITING_MESSAGE),
+          letGo(config, event, `no room in time (${reason})`, roomLines.stopped),
       });
       // The box's list decides too: let go at once, before any line, if it's full.
       const box =
@@ -2266,20 +2518,12 @@ export async function runAgentHost(
         console.warn(
           `Session ${sessionId} was not started for message ${event.messageId}: ${why}, and the box's wait list let it go (${box}).`
         );
-        await letGo(
-          config,
-          event,
-          `no room in time (${box})`,
-          bx!.STOPPED_WAITING_MESSAGE,
-          inChain
-        );
+        await letGo(config, event, `no room in time (${box})`, roomLines.stopped, inChain);
         return;
       }
       if (outcome === 'already') {
         // Still waiting: only a line that didn't go through is tried again.
-        promise(event, () =>
-          tellRoom(config, event, bx!.WAITING_FOR_ROOM_MESSAGE, 'it is waiting for room')
-        );
+        promise(event, () => tellRoom(config, event, roomLines.waiting, 'it is waiting for room'));
         return;
       }
       if (outcome === 'full' || outcome === 'expired') {
@@ -2294,19 +2538,17 @@ export async function runAgentHost(
           config,
           event,
           `no room in time (${outcome === 'full' ? 'list full' : 'timed out'})`,
-          bx!.STOPPED_WAITING_MESSAGE,
+          roomLines.stopped,
           inChain
         );
         return;
       }
       console.warn(
-        `Session ${sessionId} was not started for message ${event.messageId}: ${why}. It waits for room (${waits.size} waiting in this box).`
+        `Session ${sessionId} was not started for message ${event.messageId}: ${why}. It waits for room (${waits.size} waiting here).`
       );
       // Said once per message: a restart finds it told and stays quiet.
       if (since === null) await record(() => assignments.waiting(event, sinceMs), inChain);
-      promise(event, () =>
-        tellRoom(config, event, bx!.WAITING_FOR_ROOM_MESSAGE, 'it is waiting for room')
-      );
+      promise(event, () => tellRoom(config, event, roomLines.waiting, 'it is waiting for room'));
     };
     /** A reset of `sessionId` while messages wait for room to start it: each is let go with the reset line. */
     const letGoWaitingForReset = async (sessionId: string): Promise<void> => {
@@ -2320,12 +2562,7 @@ export async function runAgentHost(
         console.warn(
           `Session ${sessionId} was reset while message ${event.messageId} waited for room; letting it go.`
         );
-        await letGo(
-          entry.config,
-          event,
-          'reset while waiting for room',
-          bx!.RESET_WHILE_WAITING_MESSAGE
-        );
+        await letGo(entry.config, event, 'reset while waiting for room', roomLines.reset);
       }
     };
     /**
@@ -2383,7 +2620,7 @@ export async function runAgentHost(
       // Others in the box are waiting for room, and this needs a start too:
       // it goes behind them rather than to the gate, so room that frees up
       // goes to the oldest first, and a round is run now for it.
-      if (bx && waits.waitingForRoom > 0 && !links.ready(sessionRoot)) {
+      if (waits.waitingForRoom > 0 && !links.ready(sessionRoot)) {
         await waitForRoom(config, entry, event, true, 'others are already waiting for room');
         void waits.tick();
         return true;
@@ -2642,7 +2879,7 @@ export async function runAgentHost(
         const command = { ...rest, sessionId };
         // Messages waiting for room to start this session are not started
         // after a reset: each is let go, and its room told why.
-        if (bx && isReset(command)) await letGoWaitingForReset(sessionId);
+        if (isReset(command)) await letGoWaitingForReset(sessionId);
         const told = !bx || roomTold !== false;
         // A resting session has no host to take the reset, so it is started
         // for it, and goes back to rest once its conversation is cleared (the
@@ -2807,10 +3044,9 @@ export async function runAgentHost(
       control.bind({
         forget: async (sessionId) => {
           const entry = pumps.get(sessionId);
-          if (bx)
-            waits.removeWhere(
-              (waiter) => waiter.host === owner.token && waiter.sessionId === sessionId
-            );
+          waits.removeWhere(
+            (waiter) => waiter.host === owner.token && waiter.sessionId === sessionId
+          );
           if (entry && !bx) {
             entry.queue.length = 0;
             pumps.delete(sessionId);
@@ -2874,7 +3110,7 @@ export async function runAgentHost(
       if (!held.size) return;
       pending = pending.then(resolveHeld);
       void pending.catch((error: Error) => fail(error));
-    }, OWNERSHIP_RETRY_MS);
+    }, retryMs);
     retry.unref();
     /**
      * Brings this watcher's live sessions in step with its agent's definition, as
@@ -2912,7 +3148,7 @@ export async function runAgentHost(
         const retiring = otherIdentity(saved, current);
         if (
           !retiring &&
-          !definitionChanged(saved, current) &&
+          !definitionChanged(saved, current, roomOf(saved)) &&
           !(await servicesStale(sessionRoot, servicesNow))
         )
           continue;
@@ -2941,7 +3177,7 @@ export async function runAgentHost(
         try {
           await ensureSharedProcess({
             root: sessionRoot,
-            config: reachableBy(withDefinitionOf(saved, current), connectionId),
+            config: reachableBy(withDefinitionOf(saved, current, roomOf(saved)), connectionId),
             resuming: true,
             watcher: false,
             restart: true,
@@ -3002,20 +3238,19 @@ export async function runAgentHost(
     grantsCheck = setInterval(() => {
       if (checkingGrants || !anyLive()) return;
       checkingGrants = true;
-      void (async () => {
+      const services = (async () => {
         const shape = await currentServicesShape(latestTemplate);
         if (shape === null) return;
         servicesNow = shape;
         redefine();
-      })()
-        .catch((error: unknown) => {
-          console.warn(
-            `Could not check agent ${agentId}'s granted services: ${error instanceof Error ? error.message : String(error)}`
-          );
-        })
-        .finally(() => {
-          checkingGrants = false;
-        });
+      })().catch((error: unknown) => {
+        console.warn(
+          `Could not check agent ${agentId}'s granted services: ${error instanceof Error ? error.message : String(error)}`
+        );
+      });
+      void Promise.all([services, recheckSecrets()]).finally(() => {
+        checkingGrants = false;
+      });
     }, GRANTS_CHECK_MS);
     grantsCheck.unref();
     while (!stop.signal.aborted) {

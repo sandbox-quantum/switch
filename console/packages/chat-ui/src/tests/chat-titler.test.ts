@@ -1,5 +1,5 @@
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { describe, expect, it, vi } from 'vitest';
-import type { ChatSummary } from '../contracts/chats';
 import { ChatTitler } from '../stores/chat-titler';
 
 function summary(roomId: string, channelType: ChatSummary['channelType'] = 'direct'): ChatSummary {
@@ -50,6 +50,26 @@ describe('ChatTitler', () => {
     await titler.sent('s1', 'r1', 'why does the arm build fail?');
     await titler.sent('s1', 'r1', 'second message');
     expect(deps.title).toHaveBeenCalledOnce();
+    expect(deps.rename).toHaveBeenCalledWith('s1', 'r1', 'Arm build failure');
+    expect(chats.get('r1')?.name).toBe('Arm build failure');
+  });
+
+  it('names a chat the list does not hold yet, as one asked for from another page', async () => {
+    const { chats, deps, titler } = setup(async () => 'Help me create a new agent');
+    titler.created(summary('r1'), false);
+    await titler.sent('s1', 'r1', 'Help me create a new agent. Name: docs-helper');
+    expect(deps.rename).toHaveBeenCalledWith('s1', 'r1', 'Help me create a new agent');
+    expect(deps.warn).not.toHaveBeenCalled();
+    expect(chats.has('r1')).toBe(false);
+  });
+
+  it('puts the new name on the chat when the list loaded it while the title was written', async () => {
+    const { chats, deps, titler } = setup(async () => {
+      chats.set('r1', summary('r1'));
+      return 'Arm build failure';
+    });
+    titler.created(summary('r1'), false);
+    await titler.sent('s1', 'r1', 'why does the arm build fail?');
     expect(deps.rename).toHaveBeenCalledWith('s1', 'r1', 'Arm build failure');
     expect(chats.get('r1')?.name).toBe('Arm build failure');
   });

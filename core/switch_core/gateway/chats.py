@@ -35,7 +35,9 @@ from fastapi import (
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.body_limit import PartTooLarge, read_part
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, commands_for
+from switch_core.chats import require_room_kind
 from switch_core.chats.service import (
     ChatError,
     ChatService,
@@ -56,19 +58,33 @@ from switch_core.config import SwitchConfig
 from switch_core.content_disposition import untrusted_file_headers
 from switch_core.db.models import (
     AgentSessionActivityItem,
+    Message,
     Room,
     User,
     require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.plugin_store import RoomItemStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.agent_sessions import ApprovalRequestView
 from switch_core.gateway.auth import (
     get_current_user,
     session_id_of,
+    session_identity,
     session_still_enters,
 )
 from switch_core.gateway.dependencies import get_config, get_user_store
+from switch_core.gateway.paging import (
+    LIST_PAGE_MAX,
+    Cursor,
+    Limit,
+    decode_cursor,
+    next_cursor,
+    say_next,
+)
+from switch_core.messages.recorded_types import ITEM_EVENT_TYPE
+from switch_core.plugins.service import Plugins, kind_refusal
+from switch_core.plugins.views import RoomItemView
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.session_activity.listener import Change, RoomSubscription
 from switch_core.shielded import finish_shielded
@@ -79,7 +95,13 @@ router = APIRouter()
 
 PING_SECONDS = 20.0
 ACTIVITY_QUEUE_MAX = 256
+# How often a stream checks that the session it was opened with still
+# stands, which is how a sign-out ends it.
 RECHECK_SECONDS = 30.0
+# How often a stream re-reads every room of the caller's on its own. Changes to
+# their rooms wake it through signals and its own rooms' notifications, so
+# this only recovers one of those that was missed.
+REREAD_SECONDS = 120.0
 # The least time between two passes of one chat stream woken by its rooms. A
 # room's first message after a quiet spell is sent at once; the rows that
 # follow it within this are sent together, in one pass, rather than one pass
@@ -93,6 +115,7 @@ _ACTIVITY_SENT_MAX = 10_000
 _RESYNC = object()
 _MEMBERSHIPS = object()
 MAX_PAGE = 200
+_ROOM_ITEMS = RoomItemStore()
 
 
 def get_chat_service(request: Request) -> ChatService:
@@ -109,6 +132,9 @@ async def chat_error_response(_request: Request, exc: Exception) -> JSONResponse
 
 class ChatList(CamelModel):
     chats: list[ChatSummary]
+    # Where the next page starts, when this one stopped short of the end
+    # (`gateway/paging.py`). Never set for the archived list.
+    next_cursor: str | None = None
 
 
 class ChatEnvelope(CamelModel):
@@ -137,6 +163,10 @@ class CreateChatRequest(CamelModel):
     # Only finishes the create this request id already started: 404 when it
     # started none; older clients send none.
     resume_only: bool = False
+    # The caller's direct chat with the agent where it posts a link to the
+    # bridged chat once made (switch-buddy's Welcome chat); older clients
+    # send none.
+    announce_room_id: str | None = None
     # The room's own settings, as a room made on a messaging app takes them;
     # older clients send none. The visibilities go together.
     description: str | None = None
@@ -144,6 +174,13 @@ class CreateChatRequest(CamelModel):
     group_id: str | None = None
     read_visibility: str | None = None
     write_visibility: str | None = None
+    # Refused: a room of a kind is made only by an action of the plug-in that
+    # owns the kind (`POST /plugins/{slug}/actions/{name}`), and the refusal
+    # names it. Older clients made rooms of a kind with it.
+    room_kind: str | None = None
+    # False starts the room in Mentions only (`!follow-ups off`), so only a
+    # message that names an agent reaches it; older clients send none.
+    follow_ups: bool | None = None
 
     def chosen_agents(self) -> list[str]:
         if (self.agent_id is None) == (self.agent_ids is None):
@@ -171,6 +208,12 @@ class SendRequest(CamelModel):
     mention_agent_ids: list[str] = []
     mention_user_ids: list[str] = []
     mention_spans: list[ChatMention] = []
+
+
+class CardPressRequest(CamelModel):
+    request_id: str
+    # The pressed Button's `id`, as the card names it.
+    button_id: str
 
 
 class ControlRequest(CamelModel):
@@ -279,6 +322,22 @@ Service = Annotated[ChatService, Depends(get_chat_service)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
+def room_kind_query(
+    room_kind: Annotated[str | None, Query(alias="roomKind")] = None,
+) -> str | None:
+    """The kind of room a listing is for: only rooms of that kind, or, when
+    not given, only rooms of none."""
+    if room_kind is None:
+        return None
+    try:
+        return require_room_kind(room_kind)
+    except ValueError as exc:
+        raise ChatError(422, "BAD_ROOM_KIND", str(exc)) from exc
+
+
+RoomKind = Annotated[str | None, Depends(room_kind_query)]
+
+
 async def _summary(
     service: ChatService, session: AsyncSession, tenant_id: str, user: User, room: Room
 ) -> ChatSummary:
@@ -296,16 +355,11 @@ async def _summaries(
     """The rooms' summaries, read in a fixed number of queries."""
     if not rooms:
         return []
-    administers = await service.administers(session, tenant_id, user)
     return await chat_summaries(
         session,
         rooms,
         viewer_id=user.id,
-        can_manage={
-            room.id: administers
-            or (room.owner_id is not None and room.owner_id == user.id)
-            for room in rooms
-        },
+        can_manage={room.id: service.can_manage(user, room) for room in rooms},
     )
 
 
@@ -321,27 +375,57 @@ async def _member_list(
 
 
 @router.get("", response_model=ChatList)
-async def list_chats(user: CurrentUser, service: Service) -> ChatList:
+async def list_chats(
+    user: CurrentUser,
+    service: Service,
+    response: Response,
+    room_kind: RoomKind,
+    limit: Limit = LIST_PAGE_MAX,
+    cursor: Cursor = None,
+) -> ChatList:
+    """The caller's chats of `roomKind` (or of none), oldest first, a page at
+    a time, less the ones they hid with nothing said since: a page may hold
+    fewer than `limit`."""
     tenant_id = require_tenant_id()
     await service.sync_owned_rooms(tenant_id, user.id)
     async with tenant_session(service.session_factory, tenant_id) as session:
         if not await service.has_tenant_role(session, tenant_id, user.id):
             return ChatList(chats=[])
-        rooms = await service.list_chats(session, user.id)
+        page, next_page = next_cursor(
+            await service.page_chats(
+                session,
+                user.id,
+                room_kind=room_kind,
+                after=decode_cursor(cursor, by_time=True) if cursor else None,
+                limit=limit,
+            ),
+            limit,
+            lambda room: (room.created_at, room.id),
+            what="chats",
+            cursor=cursor,
+        )
+        say_next(response, next_page)
+        hidden = await service.hidden_with_nothing_since(
+            session, user.id, [room.id for room in page]
+        )
+        rooms = [room for room in page if room.id not in hidden]
         return ChatList(
-            chats=await _summaries(service, session, tenant_id, user, rooms)
+            chats=await _summaries(service, session, tenant_id, user, rooms),
+            next_cursor=next_page,
         )
 
 
 @router.get("/archived", response_model=ChatList)
-async def list_archived_chats(user: CurrentUser, service: Service) -> ChatList:
+async def list_archived_chats(
+    user: CurrentUser, service: Service, room_kind: RoomKind
+) -> ChatList:
     """The caller's archived chats: those `GET /chats` would list were they
     not archived, hidden ones included."""
     tenant_id = require_tenant_id()
     async with tenant_session(service.session_factory, tenant_id) as session:
         if not await service.has_tenant_role(session, tenant_id, user.id):
             return ChatList(chats=[])
-        rooms = await service.archived_chats(session, user.id)
+        rooms = await service.archived_chats(session, user.id, room_kind)
         return ChatList(
             chats=await _summaries(service, session, tenant_id, user, rooms)
         )
@@ -349,9 +433,15 @@ async def list_archived_chats(user: CurrentUser, service: Service) -> ChatList:
 
 @router.post("", response_model=ChatEnvelope)
 async def create_chat(
-    req: CreateChatRequest, user: CurrentUser, service: Service
+    req: CreateChatRequest, user: CurrentUser, service: Service, request: Request
 ) -> ChatEnvelope:
     tenant_id = require_tenant_id()
+    if req.room_kind is not None:
+        kind = room_kind_query(req.room_kind)
+        assert kind is not None
+        plugins: Plugins = request.app.state.plugins
+        async with tenant_session(service.session_factory, tenant_id) as session:
+            raise kind_refusal(kind, await plugins.owner_of_kind(session, kind))
     room = await service.create_chat(
         tenant_id,
         user,
@@ -363,11 +453,13 @@ async def create_chat(
         kind=req.kind,
         bridge_id=req.bridge_id,
         resume_only=req.resume_only,
+        announce_room_id=req.announce_room_id,
         description=req.description,
         instructions=req.instructions,
         group_id=req.group_id,
         read_visibility=req.read_visibility,
         write_visibility=req.write_visibility,
+        follow_ups=req.follow_ups,
     )
     async with tenant_session(service.session_factory, tenant_id) as session:
         return ChatEnvelope(
@@ -384,18 +476,21 @@ def _session_check(
 ) -> Callable[[], Coroutine[Any, Any, bool]]:
     """What a stream asks at each re-read: whether the session it was opened
     with still stands, and may still enter its workspace, or the account's
-    sessions have been ended, this one signed out of, or the workspace left
-    or archived since."""
+    sessions have been ended, this one signed out of, its identity-provider
+    session ended, or the workspace left or archived since."""
     session_version = user.session_version
     session_id = session_id_of(request)
+    identity_session = session_identity(request)
 
     async def still_current() -> bool:
         return await session_still_enters(
+            request,
             service.session_factory,
             user_store,
             user.id,
             session_version,
             session_id,
+            identity_session,
             tenant_id,
         )
 
@@ -408,6 +503,7 @@ async def chat_events_stream(
     user: CurrentUser,
     service: Service,
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    room_kind: RoomKind,
     after: Annotated[str | None, Query()] = None,
 ) -> StreamingResponse:
     tenant_id = require_tenant_id()
@@ -417,8 +513,10 @@ async def chat_events_stream(
             tenant_id,
             user,
             parse_after(after),
+            room_kind=room_kind,
             ping_seconds=PING_SECONDS,
             recheck_seconds=RECHECK_SECONDS,
+            reread_seconds=REREAD_SECONDS,
             session_current=_session_check(
                 service, user_store, user, request, tenant_id
             ),
@@ -456,6 +554,7 @@ async def chat_activity_stream(
     user: CurrentUser,
     service: Service,
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    room_kind: RoomKind,
 ) -> StreamingResponse:
     tenant_id = require_tenant_id()
     return StreamingResponse(
@@ -463,8 +562,10 @@ async def chat_activity_stream(
             service,
             tenant_id,
             user,
+            room_kind=room_kind,
             ping_seconds=PING_SECONDS,
             recheck_seconds=RECHECK_SECONDS,
+            reread_seconds=REREAD_SECONDS,
             queue_max=ACTIVITY_QUEUE_MAX,
             session_current=_session_check(
                 service, user_store, user, request, tenant_id
@@ -542,12 +643,16 @@ async def upload_attachment(
     upload_id: Annotated[str, Form(alias="uploadId")],
 ) -> StagedUploadResponse:
     tenant_id = require_tenant_id()
+    try:
+        data = await read_part(file, service.media_max_bytes)
+    except PartTooLarge as e:
+        raise ChatError(422, "ATTACHMENT_REFUSED", f"{e}.") from e
     staged = await service.stage_upload(
         tenant_id,
         user,
         room_id,
         upload_id=upload_id,
-        data=await file.read(),
+        data=data,
         filename=file.filename or "attachment",
         mimetype=file.content_type or "application/octet-stream",
     )
@@ -602,6 +707,32 @@ async def send_message(
         mention_user_ids=req.mention_user_ids,
         mention_spans=req.mention_spans,
         command=None if req.upload_ids else room_command(req.body),
+        card_press=None,
+    )
+    async with tenant_session(service.session_factory, tenant_id) as session:
+        return SentMessages(messages=await chat_messages(session, room, posted))
+
+
+@router.post("/{room_id}/cards/{card_id}/press", response_model=SentMessages)
+async def press_card(
+    room_id: str,
+    card_id: str,
+    req: CardPressRequest,
+    user: CurrentUser,
+    service: Service,
+) -> SentMessages:
+    """Press a Button on an agent's card (`card_id`, its message) as the
+    signed-in member: posted as their message to the agent in the card's
+    thread, the way a press on a messaging app is (`ChatService.press_card`).
+    The answer is the posted message; a card takes one press."""
+    tenant_id = require_tenant_id()
+    room, posted = await service.press_card(
+        tenant_id,
+        user,
+        room_id,
+        request_id=req.request_id,
+        card_id=card_id,
+        button_id=req.button_id,
     )
     async with tenant_session(service.session_factory, tenant_id) as session:
         return SentMessages(messages=await chat_messages(session, room, posted))
@@ -827,12 +958,20 @@ class _ChatStream:
     """
 
     def __init__(
-        self, service: ChatService, tenant_id: str, user: User, after: dict[str, int]
+        self,
+        service: ChatService,
+        tenant_id: str,
+        user: User,
+        after: dict[str, int],
+        room_kind: str | None,
     ) -> None:
         self.service = service
         self.tenant_id = tenant_id
         self.user = user
         self.after = after
+        # Rooms of another kind are none of this stream's: not followed, not
+        # announced, and removed as "access" when named in `after`.
+        self.room_kind = room_kind
         self.cursors: dict[str, int] = {}
         self.announced: set[str] = set()
         self.sent: dict[str, dict[str, Any]] = {}
@@ -872,6 +1011,13 @@ class _ChatStream:
         self.sent.pop(room_id, None)
         return _removed(room_id, reason)
 
+    async def first_pass(self) -> tuple[list[bytes], bool]:
+        """The first catch-up, once a first-pass slot is free. The wait is not
+        shielded, so a stream whose client went while it queued leaves without
+        reading; the read is, once it holds the slot."""
+        async with self.service.stream_reads.first_slot():
+            return await finish_shielded(self.refresh(None, initial=True))
+
     async def refresh(
         self, read: dict[str, float] | None, initial: bool
     ) -> tuple[list[bytes], bool]:
@@ -885,6 +1031,7 @@ class _ChatStream:
         # A first catch-up is not held to the slots: it pages through every
         # room that moved, so after a deploy reconnects every Console the
         # catch-ups would take every slot and hold up the open streams' wakes.
+        # It waits for a first-pass slot instead (`first_pass`).
         slot: contextlib.AbstractAsyncContextManager[None] = (
             contextlib.nullcontext() if initial else service.stream_reads.slot()
         )
@@ -915,10 +1062,29 @@ class _ChatStream:
                     _removed(room_id, "access") for room_id in self.after if initial
                 )
                 return frames, False
-            rooms = await service.readable_and_listed(session, self.user.id)
-            readable = {room.id: room for room, _ in rooms}
-            listed = {room.id: room for room, is_listed in rooms if is_listed}
-            for room_id in [r for r in self.cursors if r not in readable]:
+            # Woken by its rooms alone, the stream checks those rooms: the
+            # caller's others are re-read when their chats change and on the
+            # timer.
+            checked: set[str] | None = (
+                set(read)
+                if read is not None
+                and not initial
+                and not resummarize
+                and not resummarize_rooms
+                else None
+            )
+            # Which rooms the caller is in and which are chats, as ids: a
+            # pass that finds nothing to say reads no room's row.
+            member_rooms = await service.member_rooms(
+                session, self.user.id, self.room_kind, checked
+            )
+            readable = {room.id for room in member_rooms}
+            listed = {room.id for room in member_rooms if room.listed}
+            for room_id in [
+                r
+                for r in self.cursors
+                if r not in readable and (checked is None or r in checked)
+            ]:
                 frames.append(self._untrack(room_id, "access"))
             if initial:
                 for room_id in self.after:
@@ -932,7 +1098,7 @@ class _ChatStream:
                 frames.append(_removed(room_id, "unlisted"))
                 self.announced.discard(room_id)
                 self.sent.pop(room_id, None)
-            new = [room_id for room_id in readable if room_id not in self.cursors]
+            new = [room.id for room in member_rooms if room.id not in self.cursors]
             heads = (
                 await service.head_seqs(
                     session, [r for r in new if r not in self.after]
@@ -940,16 +1106,15 @@ class _ChatStream:
                 if initial
                 else {}
             )
-            announce: list[Room] = []
+            announce: list[str] = []
             for room_id in new:
-                room = readable[room_id]
                 if initial and room_id in self.after:
                     self.cursors[room_id] = self.after[room_id]
                     if room_id in listed:
                         self.announced.add(room_id)
                 else:
                     if room_id in listed:
-                        announce.append(room)
+                        announce.append(room_id)
                     # A room joined since the stream opened is followed from
                     # where the caller joined it, so whatever was said before
                     # the stream noticed it is still sent.
@@ -959,15 +1124,13 @@ class _ChatStream:
                         else await service.read_position(session, self.user.id, room_id)
                     )
                 service.listener.subscribe(room_id, self.on_room)
-            for room_id, room in listed.items():
-                if room not in announce and (
+            for room_id in [room.id for room in member_rooms if room.listed]:
+                if room_id not in announce and (
                     room_id not in self.announced
                     or resummarize
                     or room_id in resummarize_rooms
                 ):
-                    announce.append(room)
-            frames.extend(await self._announce(session, announce))
-            self.announced.update(room.id for room in announce)
+                    announce.append(room_id)
             to_read = [
                 room_id
                 for room_id in (list(self.cursors) if read is None else read)
@@ -978,15 +1141,23 @@ class _ChatStream:
             moved = await service.moved_rooms(
                 session, {room_id: self.cursors[room_id] for room_id in to_read}
             )
-            for room_id in to_read:
-                if room_id in moved:
-                    frames.extend(
-                        await self._read(
-                            session,
-                            readable[room_id],
-                            read.get(room_id) if read is not None else None,
-                        )
+            reading = [room_id for room_id in to_read if room_id in moved]
+            rooms = await service.rooms_by_id(session, set(announce))
+            # A room deleted, or left, since `member_rooms` read it is gone for
+            # this pass; the next one untracks it.
+            announce = [room_id for room_id in announce if room_id in rooms]
+            frames.extend(
+                await self._announce(session, [rooms[room_id] for room_id in announce])
+            )
+            self.announced.update(announce)
+            for room_id in reading:
+                frames.extend(
+                    await self._read(
+                        session,
+                        room_id,
+                        read.get(room_id) if read is not None else None,
                     )
+                )
         return frames, True
 
     async def _announce(self, session: AsyncSession, rooms: list[Room]) -> list[bytes]:
@@ -1005,45 +1176,83 @@ class _ChatStream:
         return frames
 
     async def _read(
-        self, session: AsyncSession, room: Room, rung_at: float | None
+        self, session: AsyncSession, room_id: str, rung_at: float | None
     ) -> list[bytes]:
         """The room's rows past this stream's cursor, as frames. Pages read for
         another stream are taken when they were read after the room was rung
         here (`rung_at`); a room read for any other reason is read here."""
         frames: list[bytes] = []
         while True:
-            after = self.cursors[room.id]
+            after = self.cursors[room_id]
             page = await self.service.stream_reads.page(
                 self.tenant_id,
-                room.id,
+                room_id,
                 after,
                 rung_at,
-                partial(_page, self.service, session, room, after),
+                partial(_page, self.service, session, room_id, after),
             )
             if page.last_seq is None:
                 return frames
-            self.cursors[room.id] = page.last_seq
+            self.cursors[room_id] = page.last_seq
             frames.extend(page.frames)
             if not page.full:
                 return frames
 
 
 async def _page(
-    service: ChatService, session: AsyncSession, room: Room, after_seq: int
+    service: ChatService, session: AsyncSession, room_id: str, after_seq: int
 ) -> Page:
     """The room's rows after `after_seq`, rendered as every member's stream
-    sends them: what a member sees of a row does not depend on who they are."""
-    rows = await service.messages_after(session, room.id, after_seq, _CATCH_UP_PAGE)
+    sends them: what a member sees of a row does not depend on who they are.
+    The room's own row is read here, once for every stream taking the page."""
+    rows = await service.messages_after(session, room_id, after_seq, _CATCH_UP_PAGE)
     if not rows:
         return Page(frames=(), last_seq=None, full=False)
+    room = (await service.rooms_by_id(session, {room_id})).get(room_id)
+    if room is None:
+        # Deleted since its rows were read: the next pass untracks it.
+        return Page(frames=(), last_seq=None, full=False)
+    frames: dict[int, bytes] = {
+        message.seq: _frame("message", message.model_dump(by_alias=True))
+        for message in await chat_messages(session, room, rows)
+    }
+    frames.update(await _item_frames(session, room_id, rows))
     return Page(
-        frames=tuple(
-            _frame("message", message.model_dump(by_alias=True))
-            for message in await chat_messages(session, room, rows)
-        ),
+        frames=tuple(frames[seq] for seq in sorted(frames)),
         last_seq=rows[-1].seq,
         full=len(rows) >= _CATCH_UP_PAGE,
     )
+
+
+async def _item_frames(
+    session: AsyncSession, room_id: str, rows: list[Message]
+) -> dict[int, bytes]:
+    """By `seq`, a frame for each item change among `rows`: `item` with the
+    item as it is now, or `item.removed` once it is gone from the room."""
+    changes = [row for row in rows if row.event_type == ITEM_EVENT_TYPE]
+    if not changes:
+        return {}
+    current = await _ROOM_ITEMS.get_by_ids(
+        session, list({str(row.content.get("item_id")) for row in changes})
+    )
+    frames: dict[int, bytes] = {}
+    for row in changes:
+        item_id = str(row.content.get("item_id"))
+        found = current.get(item_id)
+        if found is None or found[0].room_id != room_id:
+            frames[row.seq] = _frame(
+                "item.removed", {"roomId": room_id, "seq": row.seq, "itemId": item_id}
+            )
+        else:
+            frames[row.seq] = _frame(
+                "item",
+                {
+                    "roomId": room_id,
+                    "seq": row.seq,
+                    "item": RoomItemView.of(*found).model_dump(by_alias=True),
+                },
+            )
+    return frames
 
 
 async def chat_events(
@@ -1052,24 +1261,29 @@ async def chat_events(
     user: User,
     after: dict[str, int],
     *,
+    room_kind: str | None,
     ping_seconds: float,
     recheck_seconds: float,
+    reread_seconds: float,
     session_current: Callable[[], Coroutine[Any, Any, bool]],
 ) -> AsyncIterator[bytes]:
-    """The caller's chat events as SSE frames.
+    """The caller's chat events as SSE frames, for the rooms of `room_kind`
+    (or of none).
 
     Catches every member room up from its cursor in `after`, says `ready`,
     then pushes as rooms move. A room the caller joined since is announced as
     `chat` and followed from its head; one that leaves the list is `chat.removed`.
+    A change to a room's items is `item` (or `item.removed`), never a message.
     A change to the caller's chats wakes the stream at once, whichever process
-    made it (`chats/signals.py`). A re-read every `recheck_seconds` recovers
-    anything a missed notification or a missed signal left behind, and ends
-    the stream once the caller's session no longer `session_current`.
+    made it (`chats/signals.py`). A re-read every `reread_seconds` recovers
+    anything a missed notification or a missed signal left behind. The stream
+    ends once the caller's session no longer `session_current`, asked every
+    `recheck_seconds`.
     """
-    stream = _ChatStream(service, tenant_id, user, after)
+    stream = _ChatStream(service, tenant_id, user, after, room_kind)
     service.watch_memberships(tenant_id, user.id, stream.on_memberships)
     try:
-        frames, alive = await finish_shielded(stream.refresh(None, initial=True))
+        frames, alive = await stream.first_pass()
         for frame in frames:
             yield frame
         if not alive:
@@ -1078,9 +1292,12 @@ async def chat_events(
         now = time.monotonic()
         next_ping = now + ping_seconds
         next_recheck = now + recheck_seconds
+        next_reread = now + reread_seconds
         last_pass = now
         while True:
-            timeout = max(0.0, min(next_ping, next_recheck) - time.monotonic())
+            timeout = max(
+                0.0, min(next_ping, next_recheck, next_reread) - time.monotonic()
+            )
             try:
                 await asyncio.wait_for(stream.wake.wait(), timeout=timeout)
             except TimeoutError:
@@ -1089,11 +1306,13 @@ async def chat_events(
             if now >= next_ping:
                 next_ping = now + ping_seconds
                 yield b": ping\n\n"
-            read: dict[str, float] | None
             if now >= next_recheck:
                 if not await finish_shielded(session_current()):
                     return
                 next_recheck = now + recheck_seconds
+            read: dict[str, float] | None
+            if now >= next_reread:
+                next_reread = now + reread_seconds
                 read = None
             elif stream.wake.is_set():
                 # Whatever rings in the meantime is read in the same pass.
@@ -1117,25 +1336,30 @@ async def chat_activity_events(
     tenant_id: str,
     user: User,
     *,
+    room_kind: str | None,
     ping_seconds: float,
     recheck_seconds: float,
+    reread_seconds: float,
     queue_max: int,
     session_current: Callable[[], Coroutine[Any, Any, bool]],
 ) -> AsyncIterator[bytes]:
-    """Turn steps and approval requests of the rooms the caller may read, as SSE.
+    """Turn steps and approval requests of the rooms of `room_kind` (or of
+    none) the caller may read, as SSE.
 
     Says `ready` once subscribed, so a snapshot fetched after it misses
     nothing. Only changes in the caller's rooms wake the stream; the rooms are
     re-read when the caller's chats change, on a resync and every
-    `recheck_seconds`. Readability is still checked on every change, so
+    `reread_seconds`. Readability is still checked on every change, so
     leaving a room stops its frames at once. `resync` means changes may have
     been missed (the listener reconnected, this connection fell behind, or the
     caller joined a room): reload snapshots. Each re-read first ends the
-    stream if the caller's session no longer `session_current`. The re-reads
-    after the first hold their connection in a slot shared with the chat
-    streams (`ChatService.stream_reads`). A change's own read does not: steps
-    posted quickly would queue past `queue_max` behind the chat streams' wakes,
-    and the resync that follows costs more than the reads it saved.
+    stream if the caller's session no longer `session_current`, as does the
+    check every `recheck_seconds`. The first read waits for a first-pass slot
+    and the re-reads after it hold their connection in a slot, each shared
+    with the chat streams (`ChatService.stream_reads`). A change's own read
+    does not: steps posted quickly would queue past `queue_max` behind the chat
+    streams' wakes, and the resync that follows costs more than the reads it
+    saved.
     """
     queue: asyncio.Queue[object] = asyncio.Queue(maxsize=queue_max)
     # Whether a re-read of the caller's rooms is already queued: however many
@@ -1173,8 +1397,13 @@ async def chat_activity_events(
     # Per-connection, so a turn reread on every change resends only moved steps.
     sent: dict[tuple[str, str, str, str], int] = {}
     try:
-        await finish_shielded(service.sync_owned_rooms(tenant_id, user.id))
-        rooms = await finish_shielded(_readable_room_ids(service, tenant_id, user))
+        # Queued for a first-pass slot unshielded, as a chat stream's first
+        # catch-up is (`_ChatStream.first_pass`).
+        async with service.stream_reads.first_slot():
+            await finish_shielded(service.sync_owned_rooms(tenant_id, user.id))
+            rooms = await finish_shielded(
+                _readable_room_ids(service, tenant_id, user, room_kind)
+            )
         if rooms is None:
             return
         subscription = service.activity_listener.subscribe_rooms(
@@ -1184,8 +1413,11 @@ async def chat_activity_events(
         now = time.monotonic()
         next_ping = now + ping_seconds
         next_recheck = now + recheck_seconds
+        next_reread = now + reread_seconds
         while True:
-            timeout = max(0.0, min(next_ping, next_recheck) - time.monotonic())
+            timeout = max(
+                0.0, min(next_ping, next_recheck, next_reread) - time.monotonic()
+            )
             item: object = None
             with contextlib.suppress(TimeoutError):
                 item = await asyncio.wait_for(queue.get(), timeout=timeout)
@@ -1195,14 +1427,18 @@ async def chat_activity_events(
             if now >= next_ping:
                 next_ping = now + ping_seconds
                 yield b": ping\n\n"
-            recheck = now >= next_recheck
-            if recheck:
+            if now >= next_recheck:
                 if not await finish_shielded(session_current()):
                     return
                 next_recheck = now + recheck_seconds
-            if recheck or item is _RESYNC or item is _MEMBERSHIPS:
+            reread = now >= next_reread
+            if reread:
+                next_reread = now + reread_seconds
+            if reread or item is _RESYNC or item is _MEMBERSHIPS:
                 current = await finish_shielded(
-                    _readable_room_ids(service, tenant_id, user, slotted=True)
+                    _readable_room_ids(
+                        service, tenant_id, user, room_kind, slotted=True
+                    )
                 )
                 if current is None:
                     return
@@ -1217,7 +1453,7 @@ async def chat_activity_events(
                     # Forgetting only resends steps the client already holds.
                     sent.clear()
                 frames = await finish_shielded(
-                    _activity_frames(service, tenant_id, user, item, sent)
+                    _activity_frames(service, tenant_id, user, room_kind, item, sent)
                 )
                 if frames is None:
                     return
@@ -1230,11 +1466,16 @@ async def chat_activity_events(
 
 
 async def _readable_room_ids(
-    service: ChatService, tenant_id: str, user: User, *, slotted: bool = False
+    service: ChatService,
+    tenant_id: str,
+    user: User,
+    room_kind: str | None,
+    *,
+    slotted: bool = False,
 ) -> set[str] | None:
-    """The rooms the caller may read now; None once the caller has no tenant
-    role, which ends the stream. In a slot when `slotted`: a stream's first
-    read is not, as a chat stream's first catch-up is not."""
+    """The rooms of `room_kind` the caller may read now; None once the caller
+    has no tenant role, which ends the stream. In a slot when `slotted`: a
+    stream's first read is not, as a chat stream's first catch-up is not."""
     slot: contextlib.AbstractAsyncContextManager[None] = (
         service.stream_reads.slot() if slotted else contextlib.nullcontext()
     )
@@ -1244,18 +1485,23 @@ async def _readable_room_ids(
     ):
         if not await service.has_tenant_role(session, tenant_id, user.id):
             return None
-        return {room.id for room in await service.readable_rooms(session, user.id)}
+        return {
+            room.id
+            for room in await service.readable_rooms(session, user.id, room_kind)
+        }
 
 
 async def _activity_frames(
     service: ChatService,
     tenant_id: str,
     user: User,
+    room_kind: str | None,
     change: Change,
     sent: dict[tuple[str, str, str, str], int],
 ) -> list[bytes] | None:
-    """Frames for one change, if the caller may read its room now; None once
-    the caller has no tenant role, which ends the stream.
+    """Frames for one change, if the caller may read its room now and it is
+    of `room_kind`; None once the caller has no tenant role, which ends the
+    stream.
 
     Reads only what moved: an announcement naming its step reads that one
     row, and none at all when a revision at least as new was already sent, so
@@ -1267,7 +1513,7 @@ async def _activity_frames(
             return []
     async with tenant_session(service.session_factory, tenant_id) as session:
         member, reads = await service.reads_room(
-            session, tenant_id, user.id, change.room_id
+            session, tenant_id, user.id, change.room_id, room_kind
         )
         if not member:
             return None

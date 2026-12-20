@@ -8,7 +8,12 @@ handlers in `bridges/agent/commands.py` call the same functions, for a command
 typed somewhere else.
 """
 
+from __future__ import annotations
+
+import logging
 from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Literal
+from urllib.parse import urlencode
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +25,15 @@ from switch_core.db.stores.external_user_store import (
     NoSuchLink,
 )
 from switch_core.db.stores.user_store import UserStore
+from switch_core.telemetry.attribution import chat_account_key
+from switch_core.telemetry.people import as_person, hours_since
+from switch_core.telemetry.service import TelemetryService, emit_after_commit
+from switch_core.telemetry.snapshot import normalise_platform
+
+if TYPE_CHECKING:
+    from switch_core.room_service import RoomService
+
+logger = logging.getLogger(__name__)
 
 # Answered by the bridge that heard them, never relayed into a room.
 ACCOUNT_COMMANDS = frozenset({"link-account", "unlink-account"})
@@ -34,6 +48,46 @@ CODE_REFUSED = (
     "linking."
 )
 NOT_LINKED = "This account isn't linked to any Switch user."
+
+# The dashboard page a person links their chat accounts on.
+MESSAGING_APPS_PATH = "/settings/messaging-apps"
+
+_warned_no_dashboard = False
+
+
+def way_back_to_switch(
+    dashboard_base_url: str | None, linked_bridge_id: str | None
+) -> str | None:
+    """The line that points a chat account's holder back to where they link
+    accounts in Switch, for the end of a message about a link.
+
+    Most people start a link in a browser and come here to tap a number, so
+    the message says where to go back to. After a link is confirmed,
+    `linked_bridge_id` names the app it was in, and the page opens on saying
+    so, as it does for someone who waited there. None on a server with no
+    dashboard address, where there is nowhere true to point: said once in the
+    log rather than guessed at.
+    """
+    global _warned_no_dashboard
+    if dashboard_base_url is None:
+        if not _warned_no_dashboard:
+            _warned_no_dashboard = True
+            logger.warning(
+                "Messages about linking a chat account carry no link back to "
+                "Switch: the server has no dashboard address. Set "
+                "FRONTEND_BASE_URL, or GATEWAY_PUBLIC_URL where switch-core "
+                "serves the dashboard."
+            )
+        return None
+    page = f"{dashboard_base_url.rstrip('/')}{MESSAGING_APPS_PATH}"
+    if linked_bridge_id is not None:
+        page = f"{page}?{urlencode({'linked': linked_bridge_id})}"
+    return f"Back to Switch: {page}"
+
+
+def with_way_back(text: str, way_back: str | None) -> str:
+    return text if way_back is None else f"{text}\n\n{way_back}"
+
 
 #: How to unlink the Switch user a confirmation names, as the rest of "If
 #: that isn't you, …": given their name and the connection's stored config.
@@ -69,6 +123,7 @@ async def confirm_with_code(
     account_name: str,
     code: str,
     only_here: bool,
+    telemetry: TelemetryService | None,
 ) -> str | None:
     """Confirm the link `code` was issued for, from the account that posted
     it, and say what happened.
@@ -108,6 +163,7 @@ async def confirm_with_code(
         account_name=account_name,
         user_id=request.user_id,
         by="code",
+        telemetry=telemetry,
         unlink_instructions=unlink_the_way_you_ran_this,
     )
 
@@ -119,8 +175,9 @@ async def record_confirmed_link(
     account: ExternalUser,
     account_name: str,
     user_id: str,
-    by: str,
+    by: Literal["code", "prompt"],
     unlink_instructions: UnlinkInstructions,
+    telemetry: TelemetryService | None,
 ) -> str:
     """Audit a link `account` has just confirmed to `user_id`, commit, and say
     what to tell the account.
@@ -148,6 +205,23 @@ async def record_confirmed_link(
         target_id=account.id,
         details={"bridge_id": account.bridge_id, "user_id": user_id, "by": by},
     )
+    # Both ids together, so Amplitude merges what the chat account did before
+    # it was linked into the person's account.
+    with as_person(
+        user_id,
+        on_behalf=False,
+        chat_account=chat_account_key(account.bridge_id, account.external_user_id),
+    ):
+        emit_after_commit(
+            session,
+            telemetry,
+            "chat_account_linked",
+            {
+                "bridge_platform": normalise_platform(bridge.type),
+                "method": by,
+                "hours_since_first_seen": hours_since(account.created_at),
+            },
+        )
     await session.commit()
     return linked_notice(
         platform,
@@ -170,12 +244,15 @@ async def unlink_account(
     *,
     external_user_store: ExternalUserStore,
     user_store: UserStore,
+    room_service: RoomService,
     account: ExternalUser,
     wanted: str,
     only_here: bool,
 ) -> str | None:
     """List the Switch users this account is linked to, or remove the one
-    `wanted` names, and say what happened.
+    `wanted` names, and say what happened. Their chat with their switch-buddy
+    from this account stops reaching their buddy's room as the link goes
+    (`RoomService.unbridge_buddy_chats`).
 
     Says nothing (None) when the account has no links here and the command
     may have reached other Switch servers too (`only_here`, as for
@@ -243,6 +320,7 @@ async def unlink_account(
     except NoSuchLink:
         # Unlinked some other way while this ran: the outcome asked for.
         return f"This account is no longer linked to Switch user **{name}**."
+    unbridged = await room_service.unbridge_buddy_chats(session, account, user_id)
     await record_audit_event(
         session,
         tenant_id=account.tenant_id,
@@ -257,4 +335,5 @@ async def unlink_account(
         },
     )
     await session.commit()
+    room_service.buddy_chats_unbridged(account.bridge_id, unbridged)
     return f"Unlinked this account from Switch user **{name}**."

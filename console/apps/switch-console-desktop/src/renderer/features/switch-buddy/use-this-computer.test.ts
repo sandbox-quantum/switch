@@ -3,14 +3,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
-import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
+import type { MachineProvider, OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 
 const rpc = vi.hoisted(() => ({
   embeddedController: {
     getOverview: vi.fn(),
     enable: vi.fn(),
     recheckProviders: vi.fn(),
-    precheckedProviders: vi.fn(async () => []),
+    precheckProviders: vi.fn(),
+    precheckProvidersAgain: vi.fn(async () => {}),
+    precheckedProviders: vi.fn(async (): Promise<MachineProvider[] | null> => []),
   },
   managedAgents: { machines: vi.fn(async () => []) },
 }));
@@ -19,7 +21,18 @@ vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
   MANAGED_AGENTS_KEY: 'managed-agents',
 }));
 
-const { thisComputerIn, thisComputerState, useThisComputer } = await import('./use-this-computer');
+const { thisComputerIn, thisComputerProviders, thisComputerState, useThisComputer } =
+  await import('./use-this-computer');
+
+function provider(id: string, ready: boolean, problem: string | null = null): MachineProvider {
+  return {
+    provider: id,
+    ready,
+    problem: ready ? null : (problem ?? 'not logged in'),
+    detail: null,
+    loginHelps: true,
+  };
+}
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -117,6 +130,40 @@ describe('useThisComputer', () => {
     await act(async () => root.unmount());
   });
 
+  it('knows where the providers stand from its own check while no controller reports', async () => {
+    // The state the providers page was stuck in: this computer not a machine
+    // of the workspace, so nothing reports, every provider "Checking…".
+    rpc.embeddedController.getOverview.mockResolvedValue({
+      unsupportedReason: null,
+      enrollment: null,
+    });
+    rpc.managedAgents.machines.mockResolvedValue([]);
+    rpc.embeddedController.precheckedProviders.mockResolvedValue([
+      provider('claude', true),
+      provider('codex', false, 'not installed'),
+    ]);
+    const { seen, root } = await mounted();
+    await vi.waitFor(() => expect(seen.current?.providers).not.toBeNull());
+    expect(seen.current?.state).toEqual({ kind: 'off' });
+    expect(rpc.embeddedController.precheckProviders).toHaveBeenCalled();
+    expect(seen.current?.providers?.map((each) => [each.provider, each.ready])).toEqual([
+      ['claude', true],
+      ['codex', false],
+    ]);
+
+    // Checking again goes through Console's own check, not a controller there is not.
+    rpc.embeddedController.recheckProviders.mockClear();
+    let said: string | null | undefined;
+    await act(async () => {
+      said = await seen.current?.recheck();
+    });
+    expect(rpc.embeddedController.precheckProvidersAgain).toHaveBeenCalledTimes(1);
+    expect(rpc.embeddedController.recheckProviders).not.toHaveBeenCalled();
+    expect(said).toContain('nothing new is signed in yet');
+    await act(async () => root.unmount());
+    rpc.embeddedController.precheckedProviders.mockResolvedValue([]);
+  });
+
   it('follows a computer that is already enrolled without enrolling it again', async () => {
     rpc.embeddedController.enable.mockClear();
     rpc.embeddedController.getOverview.mockResolvedValue({
@@ -127,6 +174,21 @@ describe('useThisComputer', () => {
     expect(seen.current?.state).toEqual({ kind: 'starting' });
     expect(rpc.embeddedController.enable).not.toHaveBeenCalled();
     await act(async () => root.unmount());
+  });
+});
+
+describe('thisComputerProviders', () => {
+  it('goes by the controller, and by Console’s own check for what it has not checked', () => {
+    expect(thisComputerProviders([], [])).toBeNull();
+    expect(thisComputerProviders([], [provider('claude', true)])).toEqual([
+      provider('claude', true),
+    ]);
+    expect(
+      thisComputerProviders(
+        [provider('claude', false, 'login not checked yet'), provider('codex', false)],
+        [provider('claude', true), provider('codex', true), provider('cursor', true)]
+      )
+    ).toEqual([provider('claude', true), provider('codex', false), provider('cursor', true)]);
   });
 });
 

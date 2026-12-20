@@ -1,9 +1,9 @@
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
+import { failureText } from '@switch-console/switch-client/model/failures';
 import { Archive, ArchiveRestore, LogOut, Pencil, Trash2 } from 'lucide-react';
 import { Fragment, type ReactNode } from 'react';
-import type { ChatSummary } from '../contracts/chats';
 import type { ChatHost } from '../host';
 import { chatRemovalNavigation } from '../model/chat-removal';
-import { failureText } from '../model/failures';
 import { DropdownMenuItem, DropdownMenuSeparator } from '../primitives/dropdown-menu';
 
 export type ChatAction = {
@@ -79,7 +79,9 @@ export function chatActions(
     separatorBefore: true,
     run: () => confirmLeaveChat(serverId, chat, context, host),
   };
-  if (!chat.canManage) return [leave];
+  // The viewer's own agent keeps them in its direct chat, so there is nothing to leave.
+  const leaves = chat.channelType === 'direct' && chat.ownsAgent ? [] : [leave];
+  if (!chat.canManage) return leaves;
   const { roomId } = chat;
   const actions: ChatAction[] = [];
   actions.push({
@@ -151,8 +153,7 @@ export function chatActions(
         );
       })(),
   });
-  actions.push(leave);
-  return actions;
+  return [...actions, ...leaves];
 }
 
 export function ChatActionItems({ actions }: { actions: ChatAction[] }) {

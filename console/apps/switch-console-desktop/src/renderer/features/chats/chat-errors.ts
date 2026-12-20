@@ -1,10 +1,12 @@
-import { type ChatFailure, type FailureReader } from '@switch-console/chat-ui/model/failures';
+import { type ChatFailure, type FailureReader } from '@switch-console/switch-client/model/failures';
 import { describeFailure, failureText } from '@renderer/lib/errors/describe-failure';
 import { log } from '@renderer/utils/logger';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 const API_CODES: Record<string, ChatFailure['kind']> = {
   NOT_A_MEMBER: 'not-a-member',
+  // A chat that is gone and one the person may not see answer alike.
+  ROOM_NOT_FOUND: 'not-found',
   REQUEST_REUSED: 'request-reused',
   MESSAGE_REFUSED: 'refused',
   NOT_A_MANAGER: 'not-a-manager',

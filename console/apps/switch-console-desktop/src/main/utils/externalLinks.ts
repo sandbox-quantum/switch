@@ -2,17 +2,18 @@ import { shell, type BrowserWindow, type WebContents } from 'electron';
 import { DEEPLINK_SCHEME, handleDeeplinkUrl } from '@main/app/deeplinks';
 import { isAppRendererUrl } from '@main/app/protocol';
 import { getMainWindow } from '@main/app/window';
+import { appService } from '@main/core/app/service';
 import { events } from '@main/lib/events';
 import { log } from '@main/lib/logger';
 import { externalLinkOpenRequestedChannel } from '@shared/events/appEvents';
-import { isHttpUrl, isWebContentUrl } from './external-url-policy';
+import { isAllowedExternalUrl, isHttpUrl, isWebContentUrl } from './external-url-policy';
 
 /**
  * Ensure any external HTTP(S) links open in the user's default browser
  * rather than inside the Electron window. Keeps app navigation scoped
  * to our renderer while preserving expected link behavior.
  */
-function requestExternalLinkOpen(url: string) {
+export function requestExternalLinkOpen(url: string) {
   const mainWindow = getMainWindow();
   if (mainWindow && !mainWindow.isDestroyed()) {
     events.emit(externalLinkOpenRequestedChannel, { url });
@@ -25,17 +26,21 @@ function requestExternalLinkOpen(url: string) {
   });
 }
 
-type FrameNavigation = { url: string; preventDefault: () => void };
+type FrameNavigation = { url?: string; preventDefault: () => void };
 
 /**
  * Stop a frame navigating anywhere but web content. A frame pointed at a
  * custom scheme hands the URL to whichever app the OS registered for it, with
  * no click and no question asked.
  */
-function refuseNonWebNavigation(navigation: FrameNavigation, source: string): void {
-  if (isWebContentUrl(navigation.url)) return;
+function refuseNonWebNavigation(
+  navigation: FrameNavigation,
+  url: string | undefined,
+  source: string
+): void {
+  if (url !== undefined && isWebContentUrl(url)) return;
   navigation.preventDefault();
-  log.warn('Blocked a navigation with an unsupported scheme', { source, url: navigation.url });
+  log.warn('Blocked a navigation with an unsupported scheme', { source, url });
 }
 
 /**
@@ -55,16 +60,21 @@ export function registerServerPageLinkHandlers(contents: WebContents): void {
     else log.warn('Blocked a window with an unsupported scheme from a server page', { url });
     return { action: 'deny' };
   });
-  contents.on('will-frame-navigate', (navigation) => refuseNonWebNavigation(navigation, 'server'));
-  contents.on('will-redirect', (navigation) => refuseNonWebNavigation(navigation, 'server'));
+  contents.on('will-frame-navigate', (navigation) =>
+    refuseNonWebNavigation(navigation, navigation.url, 'server')
+  );
+  contents.on('will-redirect', (navigation, url = navigation.url) =>
+    refuseNonWebNavigation(navigation, url, 'server')
+  );
 }
 
 /**
- * Link handling for the app's own window. It never opens a window: a link to
- * a Console page or a session moves the app there, an http(s) link goes to the
- * browser through the confirmation, and anything else is dropped. A
- * navigation to a custom scheme is left to the permission policy
- * (`app/web-security.ts`), the one place an OS launch is decided.
+ * Link handling for the app's own window. It never opens a window, and every
+ * navigation away from the app is cancelled and routed here: a link to a
+ * Console page or a session moves the app there, an http(s) link goes to the
+ * browser through the confirmation, a link to a messaging app a room's channel
+ * opens in (`isAllowedExternalUrl`) goes to that app, and anything else is
+ * dropped.
  */
 export function registerExternalLinkHandlers(win: BrowserWindow) {
   const wc = win.webContents;
@@ -78,6 +88,12 @@ export function registerExternalLinkHandlers(win: BrowserWindow) {
       requestExternalLinkOpen(url);
       return;
     }
+    if (isAllowedExternalUrl(url)) {
+      appService.openExternal(url).catch((error: unknown) => {
+        log.warn('Failed to open a messaging app link from the app window', { url, error });
+      });
+      return;
+    }
     log.warn('Blocked a link with an unsupported scheme from the app window', { url });
   };
 
@@ -88,11 +104,9 @@ export function registerExternalLinkHandlers(win: BrowserWindow) {
   });
 
   // Intercept navigations that would leave the app
-  wc.on('will-navigate', (event, url) => {
+  wc.on('will-navigate', (event, url = event.url) => {
     if (isAppRendererUrl(url)) return;
-    if (url.startsWith(`${DEEPLINK_SCHEME}://`) || isHttpUrl(url)) {
-      event.preventDefault();
-      route(url);
-    }
+    event.preventDefault();
+    route(url);
   });
 }

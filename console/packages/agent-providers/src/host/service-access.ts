@@ -1,3 +1,4 @@
+import { agentFetch, isRelayToken, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime';
 import { z } from 'zod';
 import { validServiceToken } from './service-github';
 
@@ -36,6 +37,16 @@ export const cliToolSchema = z
     config_env: z.string().regex(ENV_NAME).nullable(),
     allow: z.array(z.string().regex(COMMAND)).min(1),
     deny: z.array(z.string().refine((value) => COMMAND.test(value) || FLAG.test(value))),
+    /**
+     * The only commands that run, each the words it begins with, for a tool
+     * whose first word does not tell a read from a delete; null where the
+     * first word alone decides, and from a Switch from before them.
+     */
+    commands: z
+      .array(z.array(z.string().regex(COMMAND)).min(1))
+      .min(1)
+      .nullable()
+      .default(null),
     path_flags: z.record(z.string().regex(FLAG), z.enum(['read', 'write'])),
     /** Positional file arguments: the one right after `after`, wherever it stands. */
     path_args: z.array(
@@ -79,6 +90,39 @@ export const serviceGrantSchema = z.object({
   access: z.enum(['read', 'write']),
   tool_mode: z.enum(['allow', 'deny']),
   tools: z.array(z.string()),
+  /**
+   * The only tools of the vendor's MCP servers the session may list and call,
+   * for a service Switch lists by level; null where the vendor's tools pass
+   * through as it lists them, and from a Switch that predates the lists.
+   */
+  listed_tools: z.array(z.string()).nullable().default(null),
+  /**
+   * True where the session may list and call only the tools the vendor's own
+   * annotations mark read-only (`readOnlyHint`): a read grant on a service
+   * whose levels follow the vendor's labels. False from a Switch from before it.
+   */
+  vendor_read_only: z.boolean().default(false),
+  /** Tools of the vendor's MCP servers no grant is offered, whatever their label. */
+  withheld_tools: z.array(z.string()).default([]),
+  /**
+   * True where the session enforces Read / Write / Destructive tier filtering
+   * (`vendor_labels` or `classified` modes); false for pure `pass_through`
+   * connectors. Absent from older Switch servers.
+   */
+  enforces_tiers: z.boolean().optional(),
+  /** Destructive tool policy for write grants (`off` | `allow`); legacy `ask` maps to `off`. */
+  destructive_mode: z
+    .enum(['off', 'ask', 'allow'])
+    .transform((mode): 'off' | 'allow' => (mode === 'allow' ? 'allow' : 'off'))
+    .optional(),
+  /** Specific destructive tools explicitly confirmed under `destructive_mode: 'allow'`. */
+  allowed_destructive_tools: z.array(z.string()).optional(),
+  /** Catalog overrides marking specific tools as destructive. */
+  destructive_tools: z.array(z.string()).optional(),
+  /** Catalog overrides marking specific tools as read-only (`classified` mode). */
+  classified_read_tools: z.array(z.string()).optional(),
+  /** Catalog overrides marking specific tools as write (`classified` mode). */
+  classified_write_tools: z.array(z.string()).optional(),
   resources: z.record(z.string(), z.unknown()),
   /** Moves on every change to the grant. Absent from a Switch from before it. */
   revision: z.number().int().optional(),
@@ -129,6 +173,21 @@ export const NO_GRANTS_ROUTE_MS = 10 * 60_000;
 /** Where the grants route answered 404, by endpoint and agent, until when that is believed. */
 const noGrantsRoute = new Map<string, number>();
 
+/** How long the grants request, its error body included, may take. */
+const GRANTS_TIMEOUT_MS = 15_000;
+/** How much of an error body is read for its reason; the rest is not waited for. */
+const ERROR_BODY_MAX_BYTES = 8 * 1024;
+/** How long a reason taken from an error body may be, as it reaches the log and the session. */
+const REASON_MAX_CHARS = 300;
+
+const errorEnvelopeSchema = z.object({
+  error: z.object({ code: z.string(), message: z.string() }),
+});
+const detailObjectSchema = z.object({
+  detail: z.object({ code: z.string(), message: z.string() }),
+});
+const detailStringSchema = z.object({ detail: z.string() });
+
 /**
  * The agent's grants. A Switch from before service connections, or one with
  * them off, answers the route with 404, which is the truth: it grants nothing.
@@ -141,16 +200,35 @@ export async function readServiceGrants(
     switchEndpoint.endpoint.replace(/\/$/, '') +
     `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-grants`;
   if ((noGrantsRoute.get(url) ?? 0) > Date.now()) return [];
+  let origin: string;
+  try {
+    const parsed = new URL(switchEndpoint.endpoint);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('bad scheme');
+    origin = parsed.origin;
+  } catch {
+    throw new Error(
+      `This agent's service grants were not read: invalid Switch endpoint URL (${cleanText(switchEndpoint.endpoint, REASON_MAX_CHARS)}).`
+    );
+  }
+  const target = isRelayToken(switchEndpoint.token)
+    ? `the agent controller's relay at ${origin}`
+    : `the Switch server at ${origin}`;
   let response: Response;
   try {
-    response = await fetchImpl(url, {
-      headers: { Authorization: `Bearer ${switchEndpoint.token}` },
-      redirect: 'error',
-      signal: AbortSignal.timeout(15_000),
-    });
+    response = await agentFetch(
+      switchEndpoint,
+      url,
+      {
+        redirect: 'error',
+        signal: AbortSignal.timeout(GRANTS_TIMEOUT_MS),
+      },
+      fetchImpl
+    );
   } catch (error) {
+    if (error instanceof RelayNotProvenError)
+      throw new Error(`This agent's service grants were not read: ${error.message}`);
     throw new Error(
-      `Switch could not be reached for this agent's service grants: ${error instanceof Error ? error.message : String(error)}`
+      `Couldn't reach ${target} to read this agent's service grants (${networkDetail(error)}).`
     );
   }
   if (response.status === 404) {
@@ -160,20 +238,143 @@ export async function readServiceGrants(
   }
   noGrantsRoute.delete(url);
   if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error(`Switch refused this agent's service grants (HTTP ${response.status}).`);
+    const status = response.status;
+    const { reason, envelope } = await grantsBodyReason(response);
+    if ((status === 502 || status === 503 || status === 504) && !envelope) {
+      const between = `HTTP ${status} from something between this machine and Switch`;
+      throw new Error(
+        `Couldn't reach the Switch server at ${origin} to read this agent's service grants (${reason ? `${between}: ${reason}` : between}).`
+      );
+    }
+    if (status >= 400 && status < 500) {
+      throw new Error(
+        `Switch refused this agent's service grants (HTTP ${status}${reason ? `, ${reason}` : ''}).`
+      );
+    }
+    throw new Error(
+      `Switch answered this agent's service grants request with HTTP ${status}${reason ? ` (${reason})` : ''}.`
+    );
   }
   return grantsResponseSchema.parse(await response.json()).grants;
+}
+
+/**
+ * `text` on one line, at most `max` characters before an ellipsis. Format
+ * characters go too, so a bidi override cannot reorder what a reader sees.
+ */
+function cleanText(text: string, max: number): string {
+  const chars = Array.from(text.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim());
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('');
+}
+
+/** A reason code as Switch writes them, or nothing. */
+function cleanCode(code: string): string | null {
+  const cleaned = cleanText(code, 64);
+  return /^[a-z0-9_]{1,64}$/.test(cleaned) ? cleaned : null;
+}
+
+/** The first `ERROR_BODY_MAX_BYTES` of a body as text; null when it cannot be read. */
+async function readBoundedText(response: Response): Promise<string | null> {
+  if (!response.body) return null;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < ERROR_BODY_MAX_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+    if (size >= ERROR_BODY_MAX_BYTES) await reader.cancel();
+  } catch {
+    return null;
+  }
+  const bytes = new Uint8Array(Math.min(size, ERROR_BODY_MAX_BYTES));
+  let offset = 0;
+  for (const chunk of chunks) {
+    if (offset >= bytes.length) break;
+    const part = chunk.subarray(0, bytes.length - offset);
+    bytes.set(part, offset);
+    offset += part.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/**
+ * Why an error answer says it failed, from its body: switch-core's error
+ * envelope (`envelope`), FastAPI's `detail`, or a short plain-text line.
+ * Whatever is taken is put on one line and capped, since it reaches the log
+ * and the session's context.
+ */
+async function grantsBodyReason(
+  response: Response
+): Promise<{ reason: string | null; envelope: boolean }> {
+  const text = await readBoundedText(response);
+  if (text === null) return { reason: null, envelope: false };
+  let code: string | null = null;
+  let message: string | null = null;
+  let envelope = false;
+  let json: unknown;
+  let isJson = true;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    isJson = false;
+  }
+  if (isJson) {
+    const fromEnvelope = errorEnvelopeSchema.safeParse(json);
+    const fromDetailObject = detailObjectSchema.safeParse(json);
+    const fromDetailString = detailStringSchema.safeParse(json);
+    if (fromEnvelope.success) {
+      envelope = true;
+      ({ code, message } = fromEnvelope.data.error);
+    } else if (fromDetailObject.success) {
+      ({ code, message } = fromDetailObject.data.detail);
+    } else if (fromDetailString.success) {
+      message = fromDetailString.data.detail;
+    }
+  } else {
+    const trimmed = text.trim();
+    if (trimmed && !trimmed.startsWith('<')) message = trimmed;
+  }
+  const cleanedCode = code === null ? null : cleanCode(code);
+  const cleanedMessage = message === null ? null : cleanText(message, REASON_MAX_CHARS) || null;
+  const reason =
+    cleanedCode && cleanedMessage
+      ? `${cleanedCode}: ${cleanedMessage}`
+      : (cleanedCode ?? cleanedMessage);
+  return { reason, envelope };
+}
+
+const NETWORK_CODES: Record<string, string> = {
+  ECONNREFUSED: 'connection refused',
+  ECONNRESET: 'connection reset',
+  ENOTFOUND: 'address not found',
+  EAI_AGAIN: 'address not found',
+  ETIMEDOUT: 'connection timed out',
+  UND_ERR_CONNECT_TIMEOUT: 'connection timed out',
+};
+
+/**
+ * What went wrong when a request got no answer. Node's fetch throws
+ * `fetch failed` and keeps the reason on `cause`.
+ */
+function networkDetail(error: unknown): string {
+  const fields = (value: unknown): Record<string, unknown> =>
+    typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  const { name, message, cause } = fields(error);
+  if (name === 'TimeoutError') return `no answer within ${GRANTS_TIMEOUT_MS / 1000} s`;
+  const { code, message: causeMessage } = fields(cause);
+  if (typeof code === 'string' && code.trim()) return NETWORK_CODES[code] ?? cleanText(code, 64);
+  if (typeof causeMessage === 'string' && causeMessage.trim())
+    return cleanText(causeMessage, REASON_MAX_CHARS);
+  return cleanText(typeof message === 'string' ? message : String(error), REASON_MAX_CHARS);
 }
 
 /** The skills of the agent's grants, one per service. */
 export function grantedSkills(grants: ServiceGrant[]): ServiceSkill[] {
   return grants.flatMap((grant) => (grant.skill ? [grant.skill] : []));
-}
-
-/** A skill as system context: its body, without the frontmatter a skills folder needs. */
-export function skillContext(skill: ServiceSkill): string {
-  return skill.content.replace(/^---\n[\s\S]*?\n---\n+/, '').trim();
 }
 
 /**
@@ -190,9 +391,22 @@ export function endsServiceUse(code: string): boolean {
   );
 }
 
+/** A repository the grant chose that the token does not reach now, and why. */
+const missingRepositorySchema = z.object({
+  name: z.string().nullable(),
+  reason: z.string().nullable(),
+});
+export type MissingRepository = z.infer<typeof missingRepositorySchema>;
+
 /** What a session host is answered when it asks for a service token. */
 export const serviceTokenAnswerSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('token'), token: z.string().min(1), expiresAt: z.string() }),
+  z.object({
+    kind: z.literal('token'),
+    token: z.string().min(1),
+    expiresAt: z.string(),
+    /** Absent from a host from before it. */
+    missing: z.array(missingRepositorySchema).optional(),
+  }),
   z.object({
     kind: z.literal('refused'),
     code: z.string(),
@@ -217,6 +431,8 @@ export type IssuedServiceToken = {
   expiresAt: number;
   useUntil: number;
   grantRevision: number | null;
+  /** The repositories the grant chose that the token does not reach now. */
+  missingRepositories: MissingRepository[];
 };
 export type ServiceRefusal = { code: string; message: string; retryable: boolean };
 
@@ -229,6 +445,8 @@ const issuedSchema = z.object({
   expires_in: z.number().int().nonnegative().nullable().optional(),
   use_until: z.string().optional(),
   grant_revision: z.number().int().optional(),
+  // Additive; absent from a Switch that predates it.
+  missing_repositories: z.array(missingRepositorySchema).optional(),
 });
 const refusalSchema = z.object({
   error: z.object({ code: z.string(), message: z.string(), retryable: z.boolean() }),
@@ -246,16 +464,22 @@ export async function issueServiceToken(
 ): Promise<IssuedServiceToken | ServiceRefusal> {
   const url =
     switchEndpoint.endpoint.replace(/\/$/, '') +
-    `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}`;
+    `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}` +
+    // This host enforces both access levels and Read/Write/Destructive tool
+    // classification (`VendorServer`), and holds a command-line tool to its
+    // listed commands (`checkCommand`), which Switch checks before issuing tokens.
+    '?tool_levels=true&destructive_tiers=true&cli_commands=true';
   let response: Response;
   try {
-    response = await fetchImpl(url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${switchEndpoint.token}` },
-      redirect: 'error',
-      signal: AbortSignal.timeout(60_000),
-    });
+    response = await agentFetch(
+      switchEndpoint,
+      url,
+      { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60_000) },
+      fetchImpl
+    );
   } catch (error) {
+    if (error instanceof RelayNotProvenError)
+      throw new Error(`The answer to a ${service} token request was not read: ${error.message}`);
     throw new Error(
       `Switch could not be reached for a ${service} token: ${error instanceof Error ? error.message : String(error)}`
     );
@@ -283,6 +507,7 @@ export async function issueServiceToken(
       expiresAt: localUseUntil,
       useUntil: localUseUntil,
       grantRevision: issued.data.grant_revision ?? null,
+      missingRepositories: issued.data.missing_repositories ?? [],
     };
   }
   const expiresAt = Date.parse(issued.data.expires_at);
@@ -301,6 +526,7 @@ export async function issueServiceToken(
     expiresAt: localExpiry,
     useUntil: localExpiry - (expiresAt - useUntil),
     grantRevision: issued.data.grant_revision ?? null,
+    missingRepositories: issued.data.missing_repositories ?? [],
   };
 }
 

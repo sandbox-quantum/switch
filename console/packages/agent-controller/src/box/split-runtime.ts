@@ -17,9 +17,11 @@ import {
   relayCredentialsBody,
   removeOptional,
   writeAtomic,
+  type ProbeOptions,
 } from '../runtime';
 import type { Provider } from '../schemas';
 import type { GivenLogin } from '../sealed-logins';
+import { keptLoginVariables } from './kept-logins';
 import type { LauncherLink } from './launcher-link';
 import { credentialsCrossing, type LauncherRunner } from './launcher-runner';
 
@@ -99,11 +101,16 @@ export class LaunchGate {
   }
 }
 
-/** A gateway probe for one sign-in check: the CLI environment, and how to end it (`gatewayProbe`). */
+/**
+ * A gateway probe for one sign-in check (`gatewayProbe`): the CLI environment
+ * and how to end it, or the gateway's own answer where the CLI can't check.
+ */
 export type ProbeEnv = (
   provider: Provider,
   login: GivenLogin
-) => Promise<{ env: Record<string, string>; done: () => void } | null>;
+) => Promise<
+  { env: Record<string, string>; done: () => void } | { readiness: ProviderReadiness } | null
+>;
 
 /**
  * How agents run on a box where the controller is its own user: every
@@ -115,6 +122,10 @@ export type ProbeEnv = (
  * (`agents`), where the launcher writes and the host reads them.
  */
 export class SplitRuntime implements AgentRuntime {
+  /** The agents' folders are on the agents container's volume: the launcher writes their skills. */
+  readonly skillsAtLaunch = true;
+  /** Each host ends its sessions with it, so the controller opens their secrets over the hub. */
+  readonly hubSecrets = true;
   /** Each agent's relay credentials, as last read or written: the launcher sends them at launch. */
   private readonly credentials = new Map<string, RelayCredentials>();
   private probeEnv: ProbeEnv | undefined;
@@ -192,11 +203,14 @@ export class SplitRuntime implements AgentRuntime {
   }
 
   /**
-   * Nothing to remove: on a split box no login ever reaches the agents
+   * Nothing to remove: on a split box no given login is written in the agents
    * container. The launcher writes each host's credentials with no login, a
    * given login goes only through the provider gateway (whose token stops
-   * working the moment the login is withdrawn), and a launch or probe that
-   * would carry one is refused (`credentialsCrossing`).
+   * working the moment the login is withdrawn) or, for a kept key, in the
+   * host's environment alone (gone with the host, which a withdrawn login
+   * restarts), and a launch or probe that would carry any other is refused
+   * (`credentialsCrossing`). Cursor's and Antigravity's browser sign-ins are
+   * kept in the agents' home instead (`kept-logins.ts`): no agent's own.
    */
   async forgetProviderLogin(_agentId: string): Promise<void> {}
 
@@ -233,7 +247,8 @@ export class SplitRuntime implements AgentRuntime {
     provider: Provider,
     binaryPath: string,
     _cwd: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options: ProbeOptions = {}
   ): Promise<ProviderReadiness> {
     const unknown = (message: string): ProviderReadiness => ({
       status: 'unknown',
@@ -242,16 +257,18 @@ export class SplitRuntime implements AgentRuntime {
     });
     let probe: { env: Record<string, string>; done: () => void } | null = null;
     if (login) {
-      probe = this.probeEnv ? await this.probeEnv(provider, login) : null;
-      if (!probe)
+      const given = this.probeEnv ? await this.probeEnv(provider, login) : null;
+      if (!given)
         return unknown(
           'This login cannot be checked on this box: it doesn’t go through the provider gateway.'
         );
+      if ('readiness' in given) return given.readiness;
+      probe = given;
     }
     try {
       // The same rule as a launch: only empty values or gateway tokens
       // in credential-carrying variables, or nothing is sent.
-      const crossing = credentialsCrossing(probe?.env ?? {});
+      const crossing = credentialsCrossing(probe?.env ?? {}, keptLoginVariables(provider));
       if (crossing.length > 0)
         return unknown(
           `Not checked: the probe would carry a credential (${crossing.join(', ')}) into the agents container.`
@@ -261,6 +278,7 @@ export class SplitRuntime implements AgentRuntime {
         provider,
         binaryPath,
         env: probe?.env ?? {},
+        ...(options.verify ? { verify: true } : {}),
       });
       if (!reply.ok) return unknown(`The sign-in check did not run (${reply.code ?? 'failed'}).`);
       const readiness = providerReadinessSchema.strict().safeParse(reply.readiness);

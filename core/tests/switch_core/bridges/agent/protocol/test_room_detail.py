@@ -86,6 +86,11 @@ class _FakeRoomStore:
     async def get_join_event_listeners(self, session: Any, room_id: str) -> list[str]:
         return []
 
+    async def agent_settings_in_room(
+        self, session: Any, room_id: str
+    ) -> dict[str, dict]:
+        return {}
+
     async def list_aliases(self, session: Any, room_id: str) -> dict[str, str]:
         return {}
 
@@ -221,11 +226,18 @@ def _build_service(
 
     svc.list_room_roles = _fake_roles  # type: ignore[assignment]
 
+    async def _no_items(agent_id: str, room_id: str) -> dict[str, Any]:
+        return {"items": [], "item_types": []}
+
+    svc.list_room_items = _no_items  # type: ignore[assignment]
+
     # Archiving goes through RoomService rather than straight at the store, so
     # that an agent's archive is reported like any other. This stand-in keeps
     # the fake store as the thing under test.
     class _RoomServiceStub:
-        async def set_room_archived(self, room_id: str, archived: bool) -> None:
+        async def set_room_archived(
+            self, room_id: str, archived: bool, *, acting_user_id: str | None
+        ) -> None:
             async with _session_factory() as session:
                 await svc.room_store.set_archived(session, room_id, archived)
 
@@ -388,7 +400,9 @@ class TestGetRoomDetail:
 
         assert detail.connected_user_names == ["ada.l"]
 
-    async def test_a_room_that_is_not_a_chat_does_not_count_members(self) -> None:
+    async def test_a_room_on_no_messaging_app_names_its_members_whoever_made_it(
+        self,
+    ) -> None:
         svc = _build_service(
             room=_room(),
             agent_ids=["agent-1"],
@@ -400,7 +414,8 @@ class TestGetRoomDetail:
 
         detail = await svc.get_room_detail("agent-1", "room-1")
 
-        assert detail.connected_user_names == []
+        # Not a Console chat, but on no messaging app: its people are members.
+        assert detail.connected_user_names == ["ada"]
 
 
 class TestUpdateRoom:
@@ -468,7 +483,7 @@ class TestUpdateRoom:
         )
 
         with pytest.raises(
-            RoomPermissionError, match="a room admin or a workspace admin can change"
+            RoomPermissionError, match="owner or a room admin can change"
         ):
             await svc.update_room("agent-1", "room-1", name="Hijacked")
 

@@ -8,6 +8,8 @@ function entry(name: string, category: string): ConnectionCatalogEntry {
     name,
     category,
     description: `${name} access.`,
+    publisher: null,
+    links: null,
     enabled: false,
     auth_type: 'oauth',
     connectable: false,
@@ -18,6 +20,8 @@ function entry(name: string, category: string): ConnectionCatalogEntry {
     server_setup_needed: false,
     read_only_reason: null,
     pass_through: false,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: null,
     agent_access_note: null,
     loopback_ports: null,
@@ -31,8 +35,13 @@ function entry(name: string, category: string): ConnectionCatalogEntry {
     external_identity: null,
     choices: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
+    access_limit: null,
+    app: null,
     workspace_enabled: null,
     organization_locked: false,
+    custom: null,
   };
 }
 
@@ -67,6 +76,38 @@ describe('filtering the connections grid', () => {
       'GitLab',
       'Jira',
       'Datadog',
+    ]);
+  });
+
+  it('lists custom connectors before the built-in ones', () => {
+    const custom = {
+      ...entry('Acme', 'Data'),
+      enabled: true,
+      custom: {} as ConnectionCatalogEntry['custom'],
+    };
+    const withCustom = [{ ...entry('Vercel', 'Deployment'), enabled: true }, ...catalog, custom];
+    expect(filterConnections(withCustom, '').map((c) => c.name)).toEqual([
+      'Acme',
+      'Vercel',
+      'GitHub',
+      'GitLab',
+      'Jira',
+      'Datadog',
+    ]);
+  });
+
+  it('leaves out a connection others replace unless it is still connected', () => {
+    const replaced = { ...entry('Google Workspace', 'Productivity'), replaced_by: ['google-docs'] };
+    expect(filterConnections([...catalog, replaced], '').map((c) => c.name)).not.toContain(
+      'Google Workspace'
+    );
+    const connected = { ...replaced, status: 'connected' as const };
+    expect(filterConnections([...catalog, connected], 'google').map((c) => c.name)).toEqual([
+      'Google Workspace',
+    ]);
+    const broken = { ...replaced, status: 'needs_reauthorization' as const };
+    expect(filterConnections([...catalog, broken], 'google').map((c) => c.name)).toEqual([
+      'Google Workspace',
     ]);
   });
 

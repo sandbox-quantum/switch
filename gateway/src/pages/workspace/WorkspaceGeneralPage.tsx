@@ -2,12 +2,17 @@ import { Box, CircularProgress, Stack, Typography } from "@mui/material";
 import { useState } from "react";
 import EditableField from "../../components/EditableField";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
-import { type TenantMembership, WORKSPACE_NAME_MAX, renameWorkspace } from "../../data/api";
+import {
+  type TenantMembership,
+  WORKSPACE_NAME_MAX,
+} from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import DeleteWorkspaceSection from "./DeleteWorkspaceSection";
 import PeopleSection from "./PeopleSection";
 import PrivateChannelRoomsSection from "./PrivateChannelRoomsSection";
 import RetentionSection from "./RetentionSection";
+import SkillSharingSection from "./SkillSharingSection";
 
 /** Retention, for any admin, and erasing people's data, which like setting a
  * retention window takes an admin's own membership. */
@@ -33,6 +38,13 @@ function RoomsSections({ tenant }: { tenant: TenantMembership }) {
   return <PrivateChannelRoomsSection tenantId={tenant.id} />;
 }
 
+/** Whether members can share skills, for any admin where skills are on. */
+function SkillsSections() {
+  const { capabilities } = useAuth();
+  if (!capabilities.administersWorkspace || !capabilities.features.skills) return null;
+  return <SkillSharingSection />;
+}
+
 function DeleteSection({ tenant }: { tenant: TenantMembership }) {
   const { capabilities } = useAuth();
   if (!capabilities.canDeleteWorkspace) return null;
@@ -47,7 +59,7 @@ function WorkspaceNameField({ tenant }: { tenant: TenantMembership }) {
   const [notice, setNotice] = useState<string | null>(null);
 
   const rename = async (draft: string) => {
-    const { name } = await renameWorkspace(tenant.id, draft);
+    const { name } = await workspaceClient.renameWorkspace(tenant.id, draft);
     await recheck();
     setNotice(`Workspace renamed to ${name}.`);
   };
@@ -57,8 +69,12 @@ function WorkspaceNameField({ tenant }: { tenant: TenantMembership }) {
       <EditableField
         label="Workspace name"
         value={tenant.name}
-        canEdit={capabilities.administersWorkspace}
-        readOnlyHelper="An org admin or a workspace admin can change this."
+        canEdit={capabilities.administersWorkspace && !capabilities.membersFromDirectory}
+        readOnlyHelper={
+          capabilities.membersFromDirectory
+            ? "This workspace follows the organization's directory, so its name can't be changed here."
+            : "An org admin or a workspace admin can change this."
+        }
         editLabel="Rename workspace"
         maxLength={WORKSPACE_NAME_MAX}
         width={420}
@@ -77,13 +93,14 @@ export default function WorkspaceGeneralPage() {
 
   return (
     <Box>
-      <Typography variant="h5" mb={3}>
+      <Typography variant="h5" sx={{ mb: 3 }}>
         General
       </Typography>
       <Stack spacing={4}>
         <WorkspaceNameField tenant={tenant} />
         <DataProtectionSections tenant={tenant} />
         <RoomsSections tenant={tenant} />
+        <SkillsSections />
         <DeleteSection tenant={tenant} />
       </Stack>
     </Box>

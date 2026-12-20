@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { CONSOLE_LINK_PREFIX } from '@switch-console/chat-ui/model/console-links';
 import { app } from 'electron';
+import { OWN_DEEPLINK_SCHEME } from '@shared/app-identity';
 import { consoleDeeplinkChannel } from '@shared/core/deeplinks/console-link-events';
 import { sessionDeeplinkChannel } from '@shared/core/switch-rooms/switchRoomEvents';
 import { events } from '../lib/events';
@@ -16,8 +17,28 @@ import { focusMainWindow, getMainWindow } from './window';
 export const DEEPLINK_SCHEME = 'switchdash';
 
 /**
+ * Every scheme this build answers: the shared one above, and this build's own
+ * (`OWN_DEEPLINK_SCHEME`), which is the same on stable. Canary and dev builds
+ * make the links they hand themselves on their own scheme, so a sign-in a
+ * canary started in the browser comes back to the canary, not to a stable
+ * install that also claims `switchdash`.
+ */
+const SCHEMES = [...new Set([DEEPLINK_SCHEME, OWN_DEEPLINK_SCHEME])];
+
+/** Whether `url` is a link this build answers, on either of its schemes. */
+export function isAppDeeplink(url: string): boolean {
+  return SCHEMES.some((scheme) => url.startsWith(`${scheme}://`));
+}
+
+/** The same link on the shared scheme, which is the only one the routing below reads. */
+function onSharedScheme(url: string): string {
+  const own = `${OWN_DEEPLINK_SCHEME}://`;
+  return url.startsWith(own) ? `${DEEPLINK_SCHEME}://${url.slice(own.length)}` : url;
+}
+
+/**
  * Opt-in env var to let an un-packaged dev build claim the `switchdash://` OS
- * handler. Off by default: registering in dev points the scheme at the bare
+ * handler, and its own `switchdash-dev://` with it. Off by default: registering in dev points the scheme at the bare
  * Electron binary and that registration persists in the OS (macOS Launch
  * Services) after the dev process exits, hijacking deeplinks from the installed
  * app. Set to `1` only when you specifically want to test deeplinks against the
@@ -92,12 +113,13 @@ export function bringToFront(): void {
  */
 export function appReturnUrl(): string | null {
   if (!app.isPackaged && process.env[DEV_REGISTER_DEEPLINK_ENV] !== '1') return null;
-  return `${DEEPLINK_SCHEME}://${FOCUS_TARGET}`;
+  return `${OWN_DEEPLINK_SCHEME}://${FOCUS_TARGET}`;
 }
 
 /** Parse, focus the app, and hand the deeplink to the renderer (or buffer it
  * when the renderer isn't up yet). */
-export function handleDeeplinkUrl(rawUrl: string): void {
+export function handleDeeplinkUrl(url: string): void {
+  const rawUrl = onSharedScheme(url);
   if (
     rawUrl === `${DEEPLINK_SCHEME}://${FOCUS_TARGET}` ||
     rawUrl === `${DEEPLINK_SCHEME}://${FOCUS_TARGET}/`
@@ -138,14 +160,34 @@ export function flushPendingDeeplink(): void {
   pending = null;
 }
 
-/** Pull a `switchdash://…` arg out of a process argv list (Windows/Linux pass
- * the deeplink as a launch argument rather than via the open-url event). */
+/** Pull a deeplink arg out of a process argv list (Windows/Linux pass the
+ * deeplink as a launch argument rather than via the open-url event). */
 export function deeplinkFromArgv(argv: string[]): string | undefined {
-  return argv.find((arg) => arg.startsWith(`${DEEPLINK_SCHEME}://`));
+  return argv.find(isAppDeeplink);
 }
 
 /**
- * Register the `switchdash://` scheme and wire the OS entry points:
+ * Become the handler of this build's schemes, in a packaged build.
+ *
+ * Its own scheme is always claimed. On stable that is `switchdash` itself,
+ * reclaimed on every launch as it always was. A canary or dev build claims
+ * `switchdash` only while no other app handles it: taking it from a stable
+ * install alongside would send the links stable makes for itself to the
+ * canary, which is the mix-up the separate scheme exists to end.
+ */
+function claimSchemes(): void {
+  for (const scheme of SCHEMES) {
+    if (app.isDefaultProtocolClient(scheme)) continue;
+    const shared = scheme === DEEPLINK_SCHEME && scheme !== OWN_DEEPLINK_SCHEME;
+    if (shared && app.getApplicationNameForProtocol(`${scheme}://`) !== '') continue;
+    if (!app.setAsDefaultProtocolClient(scheme)) {
+      log.warn('deeplink: failed to register as default protocol client', { scheme });
+    }
+  }
+}
+
+/**
+ * Register this build's schemes and wire the OS entry points:
  * - macOS delivers deeplinks via the `open-url` event (running or cold start).
  * - Windows/Linux deliver them as a process argument: on first launch in
  *   `process.argv`, and for an already-running instance via `second-instance`.
@@ -160,12 +202,12 @@ export function setupDeeplinks(): void {
   // binary — otherwise the OS launches Electron with no app (the welcome screen).
   if (!app.isPackaged) {
     if (process.env[DEV_REGISTER_DEEPLINK_ENV] === '1' && process.argv.length >= 2) {
-      app.setAsDefaultProtocolClient(DEEPLINK_SCHEME, process.execPath, [resolve(process.argv[1])]);
+      for (const scheme of SCHEMES) {
+        app.setAsDefaultProtocolClient(scheme, process.execPath, [resolve(process.argv[1])]);
+      }
     }
-  } else if (!app.isDefaultProtocolClient(DEEPLINK_SCHEME)) {
-    if (!app.setAsDefaultProtocolClient(DEEPLINK_SCHEME)) {
-      log.warn('deeplink: failed to register as default protocol client');
-    }
+  } else {
+    claimSchemes();
   }
 
   app.on('open-url', (event, url) => {

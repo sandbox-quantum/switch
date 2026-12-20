@@ -43,6 +43,7 @@ use `tenant_session` and bind the tenant of the row the work is acting on.
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 
 import switch_core
@@ -66,6 +67,16 @@ _ALLOWED_MODULES = {
     # and claim its due schedules under its own policy, the same shape as
     # session-activity upkeep above.
     "switch_core.room_schedules",
+    # Agent changes nobody answered in time are announced as expired from
+    # every tenant: enumerate the tenants with one due, then bind each and
+    # claim its requests under its own policy, the same shape as room
+    # schedules above.
+    "switch_core.bridges.agent.agent_change_requests",
+    # The hosted sweep's login-check upkeep expires stale checks and cuts the
+    # sealed login from finished ones on every controller: enumerate the
+    # tenants with one to sweep, then bind each and work under its own
+    # policy, the same shape as agent changes above.
+    "switch_core.management.service",
     # Service-token upkeep revokes tokens whose grant or owner is gone and
     # prunes issuance records past retention, in every tenant: enumerate,
     # then bind each tenant and work under its own policy, the same shape as
@@ -76,6 +87,21 @@ _ALLOWED_MODULES = {
     # workspace: enumerate, then read each one's connections under its own
     # policy, the same shape as service-token upkeep above.
     "switch_core.gateway.connector_apps",
+    # The Switch Trust agent inventory sends each organization's workspaces'
+    # agents to the Switch Trust it connected: enumerate the organizations
+    # and their workspaces, then read each organization's settings and each
+    # workspace's agents under its own policy.
+    "switch_core.trust.inventory",
+    # The room routing migration's dry run reports on every workspace's rooms
+    # for the operator: enumerate, then read each one's rooms under its own
+    # policy in a read-only transaction, the same shape as the Connectors
+    # page above.
+    "switch_core.routing_migration_dryrun",
+    # The operator skill-storage CLI (`switch-skill-storage`) reports status,
+    # migrates, verifies, and sweeps skill blobs across every workspace:
+    # enumerate workspaces via `all_tenant_ids`, then bind each workspace with
+    # `tenant_session`.
+    "switch_core.skill_storage_admin",
     # Data retention deletes what each workspace no longer keeps, hourly:
     # enumerate, then bind each tenant and work under its own policy, the same
     # shape as session-activity upkeep.
@@ -136,6 +162,11 @@ _ALLOWED_MODULES = {
     # holds no membership. Everything it then reads or deletes in a workspace
     # is bound to that workspace.
     "switch_core.accounts.organization_purge",
+    # The operator exporting an organization: which workspaces it has, asked
+    # with no tenant bound just before and just after its snapshot is taken,
+    # as the purge asks. Every read in the snapshot binds the workspace or
+    # organization it reads.
+    "switch_core.accounts.organization_export",
     # The operator taking an account out of every room of a workspace names
     # the workspace by id, holding no membership of it: whether that id is a
     # workspace is asked with nothing bound, and everything after is bound to
@@ -162,6 +193,19 @@ _ALLOWED_MODULES = {
     # the tenant it produced, so a wrong answer here is a miss rather than a
     # cross-tenant read.
     "switch_core.bridges.collaboration.install_service",
+    # A plugin's change notice: signed with the secret it shares with Switch,
+    # and naming the plugin by id, or by the slug a declared plugin has in
+    # every workspace, with the item it is about. Which workspace holds the
+    # plugin (or the item) is read before its secret can be, and the plugin
+    # is then re-read scoped to that workspace, so a wrong answer is a miss.
+    "switch_core.plugins.items",
+    # Keeping the declared plug-ins in every workspace at boot: a boot
+    # enumeration, each workspace then written in a session scoped to it.
+    "switch_core.plugins.service",
+    # The URLs installed plug-ins' screens are served at, read before any
+    # workspace is known (the Origin check, single sign-on's landing): every
+    # workspace listed, each read scoped to it, only URLs kept.
+    "switch_core.plugins.urls",
     # A sign-in's browser steps (leaving for the vendor, coming back,
     # continuing to Switch Console) carry no Switch session, only the flow's
     # state, and may reach any process. The state is the one thing that names
@@ -218,6 +262,10 @@ _ALLOWED_MODULES = {
     # in audit_log). Reached only from `require_operator` routes and the
     # operator worker's bearer.
     "switch_core.visibility.operator_actions",
+    # The rooms-by-routing gauge counts every workspace's rooms for one
+    # server-wide reading: enumerate, then count each one's rooms under its
+    # own policy, the same shape as the usage snapshot.
+    "switch_core.decision.routing_gauge",
     # The platform operator's server commands run with no caller to take a
     # tenant from: `switch-orgs list` enumerates every organization and its
     # workspaces to print them, and `switch-promote-org-admin` resolves the
@@ -230,6 +278,28 @@ _ALLOWED_MODULES = {
     # that workspace bound (`tenant_session`). Reached only from the operator's
     # command, run where switch-core runs.
     "switch_core.visibility.hosted_migration",
+    # Every process keeps each workspace's custom connectors in memory, so a
+    # service looked up by slug answers without a read: on boot, reconnect
+    # and each re-check it enumerates the workspaces that have one, then reads
+    # each one's connectors under its own policy, the same shape as the
+    # bindings above.
+    "switch_core.connections.custom",
+    # The operator exporting a single user's data across workspaces: enumerates
+    # tenants with no tenant bound, then reads each workspace under its own
+    # policy (`tenant_session`), the same shape as organization_export.
+    "switch_core.accounts.user_export",
+    # Trial-end data lifecycle enumerates organizations with no tenant bound,
+    # then binds each organization (`organization_session`) to warn admins and
+    # schedule/trigger 30-day purges of unpaid trials.
+    "switch_core.retention.trial_lifecycle",
+    # Making the first workspace asks whether the organization has any, before one is bound.
+    "switch_core.gateway.workspace_creation",
+    # An organization invite link stops when its maker stops being the
+    # organization's `org_admin`, whichever of its workspaces it sits in and
+    # whatever their membership there: enumerate the organization's
+    # workspaces, then revoke each one's links with it bound. The WorkOS
+    # mirror calls this with nothing bound at all.
+    "switch_core.invitation_revocation",
 }
 
 # Every module allowed to open a session straight from the factory. Not short,
@@ -242,10 +312,18 @@ _RAW_SESSION_FACTORY_MODULES = {
     # it stands; these are not to-dos.
     "switch_core.gateway.auth",
     "switch_core.gateway.dependencies",
+    # Confirming an address: reached only from an authenticated request (and
+    # sign-up, once the account exists), and touches only the caller's own
+    # `users` row and the server's count of links in `auth_attempts`, neither
+    # of which carries a policy.
+    "switch_core.gateway.email_verification",
     "switch_core.bridges.agent.dependencies",
     "switch_core.bridges.agent.operations.context",
     "switch_core.bridges.agent.operations.definitions",
     "switch_core.bridges.agent.operations.agent_management",
+    # `request_agent_rule` and `suggest_agent_rule`: agent operations, run
+    # from an authenticated agent call like the two modules above.
+    "switch_core.bridges.agent.operations.rule_links",
     # An agent's risky change is held from its authenticated operation and
     # applied from the owner's `!agent-change` command, which `commands`
     # below runs with the room's tenant bound.
@@ -255,6 +333,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # Runs: reached from the gateway's run endpoints and from an agent's room
     # creation, both of which have bound the caller's tenant.
     "switch_core.agent_runs",
+    # The one-buddy-per-person lock: reached only from an authenticated
+    # template run (the gateway's rooms endpoint and an agent's run_template).
+    # Its session holds a Postgres advisory lock and reads no table.
+    "switch_core.template_runs",
     # ── Reached only from inside a unit of work that has already bound the
     # tenant of the row it is acting on — an inbound bridge event, a delivery,
     # a sweep row, an authenticated agent operation.
@@ -300,13 +382,17 @@ _RAW_SESSION_FACTORY_MODULES = {
     # theatre. Same shape, and same reasoning, as reading `users`.
     "switch_core.telemetry.deployment",
     "switch_core.telemetry.reporter",
-    # Its own reads are the per-tenant fan-out above; this is the one global
-    # read beside them, the deployment's user count.
-    "switch_core.telemetry.snapshot",
+    # A person's milestones: a claim in `telemetry_milestones`, as above,
+    # and how old the person's account is, from `users`, which is global too.
+    "switch_core.telemetry.milestones",
     # This process's lease in `switch_core_processes`, a table with no tenant
     # and no policy (`rls_ddl.GLOBAL_TABLES`): a process serves every tenant,
     # so its lease belongs to none. It touches only that table.
     "switch_core.process_lease",
+    # `switch-skill-storage` records instance-wide operator audit events in
+    # `server_audit_events` (global table, no tenant policy) under `no_tenant()`.
+    # Every workspace-scoped query in the module uses `tenant_session`.
+    "switch_core.skill_storage_admin",
     # Which process runs each piece of work that must run once: it reads
     # `switch_core_processes` and claims and releases `ownership_leases`, both
     # tables with no tenant and no policy (`rls_ddl.GLOBAL_TABLES`). One
@@ -340,6 +426,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # (`rls_ddl.GLOBAL_TABLES`); every workspace and organization it touches
     # is bound.
     "switch_core.accounts.organization_purge",
+    # The operator's organization export records itself in the server's
+    # audit log (`server_audit_events`, in `rls_ddl.GLOBAL_TABLES`); every
+    # workspace and organization it reads is bound on its snapshot.
+    "switch_core.accounts.organization_export",
     # Deleting an account counts the server's other platform operators, a
     # read of `users` alone (`rls_ddl.GLOBAL_TABLES`); every workspace and
     # organization the account leaves is bound.
@@ -362,6 +452,12 @@ _RAW_SESSION_FACTORY_MODULES = {
     # and reads `oidc_identities` to match people, both global
     # (`rls_ddl.GLOBAL_TABLES`); every organization it changes is bound.
     "switch_core.workos_mirror",
+    # The identity-provider sessions gateway sign-ins stand on
+    # (`identity_sessions`, in `rls_ddl.GLOBAL_TABLES`): one sign-in serves
+    # every workspace the person is in, so following it, and retention's pruning
+    # of it, binds no tenant. Neither touches any other table.
+    "switch_core.gateway.identity_sessions",
+    "switch_core.retention.service",
     #
     # ── The OAuth client Core registers for itself at a vendor that offers
     # no other (`service_oauth_clients`, in `rls_ddl.GLOBAL_TABLES`). The
@@ -374,6 +470,12 @@ _RAW_SESSION_FACTORY_MODULES = {
     # deployment and service, shared by every tenant's sign-ins, so read at
     # boot and after the operator changes one, in a session bound to none.
     "switch_core.connections.app_credentials",
+    # Where the Switch Trust agent inventory was sent and what each
+    # workspace's last did there (`trust_inventory_targets`,
+    # `trust_inventory_sent`, in `rls_ddl.GLOBAL_TABLES`): one process sends
+    # it for every organization, and a row outlives the organization it was
+    # sent for. Every organization and workspace it reads is bound.
+    "switch_core.trust.inventory",
     #
     # ── The hosted alerts: raised and cleared as `server_audit_events` rows, decided
     # from `cloud_machines` heartbeats, both tables with no tenant and no
@@ -403,6 +505,21 @@ _RAW_SESSION_FACTORY_MODULES = {
     # tables with no tenant and no policy. Each workspace's part goes through
     # the store's lookup and `tenant_session`.
     "switch_core.visibility.hosted_migration",
+    # The box update sweep: its unbound sessions touch only
+    # `box_update_records` (what Core did about each box's update),
+    # `server_audit_events` (who was told, what was stopped) and
+    # `cloud_machines` (the boxes behind, and stopping one), all tables with
+    # no tenant and no policy (`GLOBAL_TABLES`). A box's workspace comes from
+    # the store's `workspaces_on`; the owner notice reads the person and
+    # workspace in its own module.
+    "switch_core.visibility.box_updates",
+    # An owner's update of their box: its unbound sessions touch only
+    # `box_update_requests` (each press and where it has got to),
+    # `server_audit_events` (who pressed, how it ended), `hosted_migrations`
+    # and `cloud_machines` (sleeping and waking the box), all tables with no
+    # tenant and no policy (`GLOBAL_TABLES`). The box's turns are read and
+    # interrupted on a session with its workspace bound (`tenant_session`).
+    "switch_core.visibility.box_update_now",
     #
     # ── Factories handed in as `factory`. The check below only
     # saw calls named `session_factory` until it was widened to bare
@@ -418,6 +535,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # with no tenant and no policy. Each workspace a box serves is read on a
     # session with that workspace bound (`tenant_scope`).
     "switch_core.gateway.hosted_controller",
+    # The box cluster's network reporter: its credential's session is opened
+    # under `no_tenant()` and only reads `cloud_machines` (box to machine and
+    # owner), a table with no tenant and no policy. Its events are log-only.
+    "switch_core.gateway.hosted_network",
     # Core's own hosted sweep loop: each pass opens one session under
     # `no_tenant()` and does nothing but call `sweep_hosted_machines`, the
     # sweep the operator controller's poll runs, which touches only
@@ -425,6 +546,12 @@ _RAW_SESSION_FACTORY_MODULES = {
     # workspaces a box serves, and revoking a deleted box's controllers) runs
     # on `tenant_session`, with that workspace bound.
     "switch_core.gateway.hosted_sweep",
+    # Cloud controllers: the first-reply list's refresh opens one session
+    # under `no_tenant()` and reads only `cloud_machines` (the ready boxes'
+    # start marks), a table with no tenant and no policy. Each box's agents
+    # are read per workspace on `tenant_session`, and the reply itself on
+    # `tenant_session` with the agent's own workspace.
+    "switch_core.gateway.cloud_controllers",
     # The provisioner routes: its credential's session is opened under
     # `no_tenant()` and touches only `cloud_machines` and `server_audit_events`
     # (the claim and the result, through box_provision). The pause and
@@ -460,6 +587,13 @@ _RAW_SESSION_FACTORY_MODULES = {
     "switch_core.operator_commands",
     "switch_core.accounts_admin",
     "switch_core.connector_apps_admin",
+    # The operator's auto-route switch (`server_settings`, in
+    # `rls_ddl.GLOBAL_TABLES`): one row for the whole server, written by
+    # `switch-auto-route` with its server audit event, and re-read by every
+    # process's decision gate, each in a session bound to none under
+    # `no_tenant()`. Neither reads anything in a workspace.
+    "switch_core.auto_route_admin",
+    "switch_core.decision.gate",
 }
 
 # Calls that end in `session_factory` but hand one back rather than open a
@@ -586,14 +720,17 @@ def _calls_session_factory(path: Path) -> bool:
     )
 
 
-def _modules_where(predicate: object, *, skip: Path | None = None) -> set[str]:
+@functools.cache
+def _modules_where(predicate: object, *, skip: Path | None = None) -> frozenset[str]:
+    """Walked and parsed once per (predicate, skip): the tree does not change
+    while the tests run."""
     found = set()
     for path in _PACKAGE_ROOT.rglob("*.py"):
         if skip is not None and path == skip:
             continue
         if predicate(path):  # type: ignore[operator]
             found.add(_module_name(path))
-    return found
+    return frozenset(found)
 
 
 def test_only_the_allowed_modules_reach_the_exemption() -> None:

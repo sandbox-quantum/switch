@@ -300,9 +300,12 @@ class TestSendMessage:
         sent: list[tuple[str, str]] = []
 
         class _Client:
-            agent = SimpleNamespace(name="member")
+            agent = SimpleNamespace(id=member_id, name="member", display_name=None)
 
-            def admit_message(self, authored: str | None) -> None:
+            async def admit_media(self, sizes: list[int]) -> None:
+                return None
+
+            def admit_message(self, authored: str | None, room_id: str) -> None:
                 return None
 
             async def send_message(
@@ -312,7 +315,7 @@ class TestSendMessage:
                 return "$event"
 
         svc.client_lifecycle = SimpleNamespace(  # type: ignore[assignment]
-            get_by_agent_id=lambda _agent_id: _Client()
+            get_tenant_agent=lambda _agent_id, _tenant_id: _Client()
         )
 
         sent_message = await svc.send_message(member_id, room_id, "hello")

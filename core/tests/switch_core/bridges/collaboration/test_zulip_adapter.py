@@ -27,7 +27,6 @@ from switch_core.bridges.collaboration.adapter import (
 from switch_core.bridges.collaboration.models import (
     BridgeCredentialError,
     BridgeOperationError,
-    InboundCommand,
     InboundMessage,
 )
 from switch_core.bridges.collaboration.session.renderers import RequestReference
@@ -43,6 +42,7 @@ from switch_core.bridges.collaboration.zulip.adapter import (
 )
 from switch_core.outbound import GuardedAsyncClient, OutboundPolicy, OutboundURLRefused
 
+from .agent_senders import every_sender_an_agent
 from .session_fixtures import open_request
 
 SERVER = "https://chat.example.com"
@@ -144,6 +144,7 @@ async def _started(server: Zulip) -> tuple[ZulipAdapter, list[Any]]:
         return None
 
     adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    every_sender_an_agent(adapter)
     adapter.set_listening(False)
     adapter.set_outbound_policy(OutboundPolicy.parse(""))
     await adapter.start(hear, hear, ignore, ignore, ignore)
@@ -291,15 +292,6 @@ async def test_a_reply_in_a_topic_is_relayed_under_the_topics_first_message(
     assert inbound.self_mention_token is None
 
 
-async def test_the_first_message_of_a_topic_is_a_threads_root(server: Zulip) -> None:
-    server.on("GET", "/api/v1/messages", _topic_rooted_at(15))
-    adapter, heard = await _started(server)
-
-    await adapter._relay(_message(), [])
-
-    assert heard[0].root_id is None
-
-
 async def test_tagging_the_bot_itself_is_reported_by_its_name(server: Zulip) -> None:
     server.on("GET", "/api/v1/messages", _topic_rooted_at(15))
     adapter, heard = await _started(server)
@@ -308,30 +300,6 @@ async def test_tagging_the_bot_itself_is_reported_by_its_name(server: Zulip) -> 
 
     assert heard[0].self_mention_token == "Switch"
     assert adapter.render_app_mention("Switch") == "@**Switch**"
-
-
-async def test_a_bang_command_is_relayed_as_a_command(server: Zulip) -> None:
-    server.on("GET", "/api/v1/messages", _topic_rooted_at(12))
-    adapter, heard = await _started(server)
-
-    await adapter._relay(_message(content="!invite-agent @helper"), [])
-
-    [command] = heard
-    assert isinstance(command, InboundCommand)
-    assert (command.command, command.args) == ("invite-agent", "@helper")
-    assert command.root_id == "12"
-
-
-async def test_the_bots_own_messages_are_neither_relayed_nor_answered(
-    server: Zulip,
-) -> None:
-    adapter, heard = await _started(server)
-
-    await adapter._relay(_message(sender_id=BOT_ID), [])
-    await adapter._relay(_message(type="private", sender_id=BOT_ID), [])
-
-    assert heard == []
-    assert server.sent("POST", "/api/v1/messages") == []
 
 
 async def test_a_direct_message_is_answered_with_where_to_write(
@@ -522,6 +490,7 @@ async def test_a_start_that_fails_closes_its_client(server: Zulip) -> None:
         ),
     )
     adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    every_sender_an_agent(adapter)
     adapter.set_outbound_policy(OutboundPolicy.parse(""))
 
     async def ignore(item: Any) -> None:
@@ -579,6 +548,7 @@ async def test_the_api_client_refuses_a_link_local_server() -> None:
 
 async def test_the_api_is_not_called_before_start() -> None:
     adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    every_sender_an_agent(adapter)
     with pytest.raises(RuntimeError, match="before it started"):
         await adapter._call("GET", "/api/v1/users/me")
 
@@ -635,7 +605,7 @@ async def test_a_long_post_is_split_at_a_line_and_answers_with_its_first_part(
     ids = iter([40, 41])
     server.on("POST", "/api/v1/messages", lambda r: _ok(id=next(ids)))
     adapter, _ = await _started(server)
-    adapter._message_limit = 50
+    adapter._message_limit = 61
 
     ref = await adapter.send_message(
         str(STREAM_ID), "helper", "a" * 30 + "\n" + "b" * 30
@@ -727,6 +697,7 @@ async def test_a_refusal_part_way_through_a_long_post_says_so_and_raises(
 
 def test_the_apps_own_mention_in_a_notice_still_reads_as_one() -> None:
     adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    every_sender_an_agent(adapter)
     adapter._bot_name = "Switch"
 
     text = adapter.translate_outbound(

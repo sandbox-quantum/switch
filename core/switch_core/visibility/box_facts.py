@@ -51,6 +51,7 @@ def with_box_facts(
     restarts: int | None,
     evictions: int | None,
     now: datetime | None = None,
+    image: str | None = None,
 ) -> dict[str, Any]:
     """The heartbeat with this observation's box facts merged in, as a new
     dict (so the JSON column sees the change). `restarts` and `evictions`
@@ -74,6 +75,7 @@ def with_box_facts(
     )[-MAX_TIMES:]
     current[BOX_KEY] = {
         "node": node if node is not None else facts.get("node"),
+        "image": image if image is not None else facts.get("image"),
         "day": day,
         "restarts_today": min(today + max(0, restarts or 0), MAX_COUNT),
         "restart_times": restart_times,

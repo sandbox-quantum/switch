@@ -34,7 +34,11 @@ from switch_core.transport.ephemeral import EphemeralBus
 from switch_core.transport.invites import InviteBus
 from switch_core.transport.membership_signals import MembershipSignals
 from switch_core.transport.observer import IgnoreParticipantMessages
-from switch_core.transport.postgres import DELIVERY_PAGE, PostgresTransport
+from switch_core.transport.postgres import (
+    DELIVERY_PAGE,
+    ExtraRooms,
+    PostgresTransport,
+)
 from switch_core.transport.room_cache import RoomCacheLimits, RoomDeliveryCache
 from tests.routing import router_on
 
@@ -179,7 +183,7 @@ def _process(
         media_store=MediaStore(),
         listener=listener,  # type: ignore[arg-type]
         invites=invites,
-        ephemeral=EphemeralBus(),
+        ephemeral=EphemeralBus.local_only(),
         room_cache=RoomDeliveryCache(
             session_factory=session_factory,
             message_store=MessageStore(),
@@ -193,6 +197,7 @@ def _process(
         ),
         message_observer=IgnoreParticipantMessages(),
         router=router_on(session_factory),
+        extra_rooms=ExtraRooms(0),
     )
     process = _Process(
         transport=transport,
@@ -321,7 +326,7 @@ def _speaker(
         media_store=MediaStore(),
         listener=_Listener(),  # type: ignore[arg-type]
         invites=InviteBus(),
-        ephemeral=EphemeralBus(),
+        ephemeral=EphemeralBus.local_only(),
         room_cache=RoomDeliveryCache(
             session_factory=session_factory,
             message_store=MessageStore(),
@@ -335,6 +340,7 @@ def _speaker(
         ),
         message_observer=IgnoreParticipantMessages(),
         router=router_on(session_factory),
+        extra_rooms=ExtraRooms(0),
     )
 
 

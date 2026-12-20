@@ -83,9 +83,13 @@ redeploy, not a manual call. The webhook it sets, with `HOST` standing for
 ```json
 {
   "url": "https://HOST/messaging/telegram/events",
-  "allowed_updates": ["message", "channel_post", "edited_message", "edited_channel_post", "my_chat_member", "callback_query"]
+  "allowed_updates": ["message", "channel_post", "edited_message", "edited_channel_post", "my_chat_member", "callback_query", "message_reaction"]
 }
 ```
+
+`message_reaction` feeds product telemetry's reaction counts. Telegram sends
+it only to a bot that is an administrator of the group, so in a group where
+the bot is a plain member no reactions are counted.
 
 The start runs in the background and retries, so an unreachable Telegram never
 holds up a deployment serving other platforms. Until it succeeds Switch offers

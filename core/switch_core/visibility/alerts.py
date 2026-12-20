@@ -1,6 +1,7 @@
 """Operator alerts for hosted agents.
 
-Seven conditions raise an alert, each with ids only:
+Each condition below raises an alert, with ids only (the box conditions of
+an owner's update, A17 and A18, are described with `Condition`):
 
 - A1 a box pushed off its machine;
 - A2 a box restarting 3 or more times in an hour;
@@ -61,13 +62,14 @@ from switch_core.observability.catalogue import HOSTED_ALERTS_OPEN
 from switch_core.observability.hosted import MachineRow, expected_to_run
 from switch_core.observability.metrics import GaugeReading
 from switch_core.tenant_context import no_tenant
+from switch_core.visibility.box_identity import box_keyed_id
 from switch_core.visibility.cluster_report import (
     NODE_NAME_RE,
     SHARED_SERVICES,
     ClusterReport,
     HeldReport,
 )
-from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind, is_keyed_id
+from switch_core.visibility.keyed_id import KeyedIdKey, is_keyed_id
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +109,21 @@ class Condition(StrEnum):
     # The box operator's live boxes passed 80% (`box_map_80`) or 95%
     # (`box_map_95`) of its ceiling, from its report with each claim.
     BOX_MAP_NEAR_CEILING = "box_map_near_ceiling"  # A14
+    # A deleted account's v1 machine, disk or snapshot handed to the operator
+    # over a day ago (A15) or past the 7 days promised (A16), and not yet
+    # recorded destroyed. Raised and cleared by the hosted sweep only. Its
+    # target is the machine's keyed id.
+    V1_LEFTOVERS_WAITING = "v1_leftovers_waiting"  # A15
+    V1_LEFTOVERS_OVERDUE = "v1_leftovers_overdue"  # A16
+    # A box its owner updated (`box_update_now`) didn't start on the new
+    # version and was moved back (A17), or didn't start on its old one either
+    # (A18). Raised by that update's sweep only, and cleared when a later
+    # update of the box finishes. Its target is the box's keyed id.
+    BOX_UPDATE_MOVED_BACK = "box_update_moved_back"  # A17
+    BOX_UPDATE_STUCK = "box_update_stuck"  # A18
+    # An owner's update whose move didn't happen (`update_failed`) or can't be
+    # confirmed (`move_unconfirmed`): the device is fine, so a warning.
+    BOX_UPDATE_NOT_MOVED = "box_update_not_moved"  # A19
 
 
 class TargetType(StrEnum):
@@ -117,6 +134,7 @@ class TargetType(StrEnum):
     USER = "user"
     CAP = "cap"  # a provisioning cap: one of CAP_TARGETS
     MEMBER = "member"  # a user in one workspace: "<user keyed id>:<workspace keyed id>"
+    CLOUD_MACHINE = "cloud_machine"  # a cloud machine's keyed id
 
 
 SEVERITY: Mapping[Condition, str] = {
@@ -134,6 +152,11 @@ SEVERITY: Mapping[Condition, str] = {
     Condition.BOX_REMOVAL_UNJUSTIFIED: "critical",
     Condition.BOX_REMOVAL_STUCK: "warning",
     Condition.BOX_MAP_NEAR_CEILING: "warning",
+    Condition.V1_LEFTOVERS_WAITING: "warning",
+    Condition.V1_LEFTOVERS_OVERDUE: "critical",
+    Condition.BOX_UPDATE_MOVED_BACK: "critical",
+    Condition.BOX_UPDATE_STUCK: "critical",
+    Condition.BOX_UPDATE_NOT_MOVED: "warning",
 }
 
 TARGET_OF: Mapping[Condition, TargetType] = {
@@ -151,6 +174,11 @@ TARGET_OF: Mapping[Condition, TargetType] = {
     Condition.BOX_REMOVAL_UNJUSTIFIED: TargetType.BOX,
     Condition.BOX_REMOVAL_STUCK: TargetType.BOX,
     Condition.BOX_MAP_NEAR_CEILING: TargetType.CAP,
+    Condition.V1_LEFTOVERS_WAITING: TargetType.CLOUD_MACHINE,
+    Condition.V1_LEFTOVERS_OVERDUE: TargetType.CLOUD_MACHINE,
+    Condition.BOX_UPDATE_MOVED_BACK: TargetType.BOX,
+    Condition.BOX_UPDATE_STUCK: TargetType.BOX,
+    Condition.BOX_UPDATE_NOT_MOVED: TargetType.BOX,
 }
 
 BOX_CONDITIONS = frozenset(
@@ -223,7 +251,7 @@ def _valid_target(condition: Condition, target_id: str) -> bool:
     """Every target is checked before it's written: a keyed id, a node name,
     a listed service, or A7's one fixed target. Nothing else gets in."""
     kind = TARGET_OF[condition]
-    if kind in (TargetType.BOX, TargetType.USER):
+    if kind in (TargetType.BOX, TargetType.USER, TargetType.CLOUD_MACHINE):
         return is_keyed_id(target_id)
     if kind is TargetType.CAP:
         if condition is Condition.BOX_MAP_NEAR_CEILING:
@@ -298,7 +326,7 @@ def box_verdicts(
     running is never in trouble, so its alerts clear."""
     out: list[Verdict] = []
     for row in rows:
-        box_id = key.keyed_id(KeyedIdKind.BOX, row.id)
+        box_id = box_keyed_id(key, row)
         facts = (row.heartbeat or {}).get("box") or {}
         if not isinstance(facts, Mapping):
             facts = {}
@@ -597,10 +625,20 @@ def alert_title(condition: Condition, target_id: str, figure: float | None) -> s
         case Condition.BOX_REMOVAL_UNJUSTIFIED:
             return f"Box {t} is listed for removal without Core's claim"
         case Condition.BOX_REMOVAL_STUCK:
-            return f"Box {t} has waited over a day to be removed"
+            return f"Box {t} is stuck waiting to be removed"
         case Condition.BOX_MAP_NEAR_CEILING:
             level = "95%" if target_id == "box_map_95" else "80%"
             return f"The box operator's live boxes passed {level} of its ceiling ({n}%)"
+        case Condition.V1_LEFTOVERS_WAITING:
+            return f"A deleted account's v1 copy on machine {t} has waited over a day to be destroyed"
+        case Condition.V1_LEFTOVERS_OVERDUE:
+            return f"A deleted account's v1 copy on machine {t} is past its 7 days"
+        case Condition.BOX_UPDATE_MOVED_BACK:
+            return f"Box {t} didn't start on its new version after its owner's update and was moved back"
+        case Condition.BOX_UPDATE_NOT_MOVED:
+            return f"Box {t} wasn't moved to its new version at its owner's update"
+        case Condition.BOX_UPDATE_STUCK:
+            return f"Box {t} didn't start on its new version or its old one after its owner's update"
         case Condition.TURN_OFF_FAILED:
             user, _, workspace = target_id.partition(":")
             return (
@@ -623,8 +661,13 @@ DETAIL: Mapping[Condition, str] = {
     Condition.BOX_CAP_REACHED: "New users wait for room until provisioning drops back under the cap. The cap is a Core setting.",
     Condition.OPERATOR_BULK_ACTIONS: "Check the Audit log for this operator's recent actions. Nothing is blocked until the hourly limit.",
     Condition.BOX_REMOVAL_UNJUSTIFIED: "Nothing is deleted for it. If the box is a person's live box, an admin must repair its entry (the deployment repository's runbook).",
-    Condition.BOX_REMOVAL_STUCK: "Check the box provisioner's and the reaper's logs for this box. Its disk is still in the cluster.",
+    Condition.BOX_REMOVAL_STUCK: "Named for removal over an hour ago, or 15 minutes when an account deletion or reset waits on it. The box operator's log says what's left (`removal of <namespace> stuck`); a disk the cluster kept is deleted by hand.",
     Condition.BOX_MAP_NEAR_CEILING: "New boxes are refused at the ceiling. Check that removals are going through, or raise the operator's ceiling.",
+    Condition.V1_LEFTOVERS_WAITING: "Destroy its v1 VM, disk and snapshot with the migration clean-up, then record it (switch-hosted-migration leftovers-destroyed).",
+    Condition.V1_LEFTOVERS_OVERDUE: "The person was told their copy goes within 7 days. Destroy it now, then record it (switch-hosted-migration leftovers-destroyed).",
+    Condition.BOX_UPDATE_MOVED_BACK: "Its agents run on the old version again. The new version may not start for others either: check the box's logs before more owners update.",
+    Condition.BOX_UPDATE_NOT_MOVED: "It runs where it was. Check the box operator's logs for why the move was refused or not answered; the owner can try again.",
+    Condition.BOX_UPDATE_STUCK: "The owner's agents are down and they were told we're looking at it. Check the box's StatefulSet and logs, and move it to a version that starts.",
 }
 
 
@@ -740,7 +783,7 @@ async def raised_since(
 # ── The evaluator ────────────────────────────────────────────────────────────
 
 _MACHINES = text(
-    "SELECT id, state, desired_state, heartbeat, heartbeat_at "
+    "SELECT id, state, desired_state, heartbeat, heartbeat_at, box_generation "
     "FROM cloud_machines WHERE state <> 'deleted'"
 )
 _TRY_LOCK = text("SELECT pg_try_advisory_lock(hashtext(:name))")
@@ -857,6 +900,7 @@ class AlertEvaluator:
                 desired_state=str(row.desired_state),
                 heartbeat=row.heartbeat if isinstance(row.heartbeat, Mapping) else None,
                 heartbeat_at=row.heartbeat_at,
+                box_generation=int(row.box_generation),
             )
             for row in result
         ]

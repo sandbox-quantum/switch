@@ -29,6 +29,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
+from urllib.error import HTTPError
 
 logger = logging.getLogger(__name__)
 
@@ -149,9 +150,17 @@ class EvictionWatch:
         self._counts: dict[str, int] = {}  # machine id -> evictions since start
         self._unreported: dict[str, int] = {}  # machine id -> evictions Core hasn't accepted yet
         self._events_warned: set[str] = set()  # namespaces whose events couldn't be read
+        # Set when an events read timed out or couldn't reach the API this pass: the
+        # other boxes' events aren't asked for until `new_pass`, so an unreachable
+        # API costs a pass one timeout, not one per box.
+        self._events_unreachable = False
         # The box pods each machine's last look found, for the restart count and
         # node in the observation, so they aren't listed twice a pass.
         self.last_pods: dict[str, list[dict[str, Any]]] = {}
+
+    def new_pass(self) -> None:
+        """A new full pass over the boxes: their events are asked for again."""
+        self._events_unreachable = False
 
     def counts(self) -> dict[str, int]:
         return dict(self._counts)
@@ -180,17 +189,24 @@ class EvictionWatch:
                 for p in pods
                 if _is_box(p) and (n := _safe((p.get("metadata") or {}).get("name")))
             }
-            try:
-                events = self._kube.events(namespace)
-            except Exception as exc:  # the pod's own reason still counts
-                if namespace not in self._events_warned:
-                    self._events_warned.add(namespace)
+            events: list[dict[str, Any]] = []
+            if not self._events_unreachable:
+                try:
+                    events = self._kube.events(namespace)
+                except HTTPError as exc:  # refused at once: the pod's own reason still counts
+                    if namespace not in self._events_warned:
+                        self._events_warned.add(namespace)
+                        logger.warning(
+                            "Machine %s: could not read box events (HTTP %s); checking the pod only.",
+                            machine_id,
+                            exc.code,
+                        )
+                except Exception as exc:  # timed out or unreachable: no more events this pass
+                    self._events_unreachable = True
                     logger.warning(
-                        "Machine %s: could not read box events (%s); checking the pod only.",
-                        machine_id,
+                        "Box events unreadable (%s); checking pods only for the rest of this pass.",
                         type(exc).__name__,
                     )
-                events = []
             found += [e for e in (from_event(ev, names) for ev in events) if e]
         except Exception as exc:  # the scaler goes on; the next pass looks again
             logger.warning(

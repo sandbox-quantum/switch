@@ -17,10 +17,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   fetchManagementControllers: vi.fn(),
   giveMachineLogin: vi.fn(),
+  withdrawMachineLogin: vi.fn(),
+  fetchMachineListedLogins: vi.fn(),
   fetchMachineOperation: vi.fn(),
+  startMachineBrowserSignIn: vi.fn(),
+  fetchMachineBrowserSignIn: vi.fn(),
+  sendMachineSignInCode: vi.fn(),
+  managementErrorMessage: vi.fn(),
   readLocalProviderSignIn: vi.fn(),
   pins: new Map<string, string>(),
   thisComputer: null as string | null,
+  thisComputerKey: null as string | null,
   sshHosts: [] as { controllerId: string; sshHost: string }[],
   hostKey: vi.fn(),
 }));
@@ -28,7 +35,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@main/core/agent-migration/agent-migration', () => ({ agentMigrationService: {} }));
 vi.mock('@main/lib/logger', () => ({ log: { warn: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('@main/core/embedded-controller/embedded-controllers', () => ({
-  embeddedControllerService: { enrolledControllerId: async () => mocks.thisComputer },
+  embeddedControllerService: {
+    enrolledControllerId: async () => mocks.thisComputer,
+    sealingPublicKey: async () => mocks.thisComputerKey,
+  },
 }));
 vi.mock('@main/core/host-controllers/host-controllers', () => ({
   hostControllerService: {
@@ -59,20 +69,38 @@ vi.mock('@main/core/switch-servers/local-provider-sign-in', () => ({
 }));
 vi.mock('@main/core/switch-servers/gateway-client', () => ({
   AgentManagementUnavailableError: class extends Error {},
-  GatewayError: class extends Error {},
+  GatewayError: class extends Error {
+    constructor(
+      readonly kind: string,
+      message: string,
+      readonly status?: number,
+      readonly detail?: string,
+      readonly code?: string,
+      readonly body?: string
+    ) {
+      super(message);
+    }
+  },
   deleteAgent: vi.fn(),
   deleteManagedAgent: vi.fn(),
   fetchAdvancedConfigSchema: vi.fn(),
   fetchManagedAgents: vi.fn(),
-  managementErrorMessage: vi.fn(),
+  managementErrorMessage: mocks.managementErrorMessage,
+  managementErrorCode: vi.fn(() => null),
   setManagedAgentDesiredState: vi.fn(),
   updateManagedAgent: vi.fn(),
   fetchManagementControllers: mocks.fetchManagementControllers,
   giveMachineLogin: mocks.giveMachineLogin,
+  withdrawMachineLogin: mocks.withdrawMachineLogin,
+  fetchMachineListedLogins: mocks.fetchMachineListedLogins,
   fetchMachineOperation: mocks.fetchMachineOperation,
+  startMachineBrowserSignIn: mocks.startMachineBrowserSignIn,
+  fetchMachineBrowserSignIn: mocks.fetchMachineBrowserSignIn,
+  sendMachineSignInCode: mocks.sendMachineSignInCode,
 }));
 
 const { managedAgentsController } = await import('./controller');
+const { GatewayError } = await import('@main/core/switch-servers/gateway-client');
 
 const keys = generateSealingKeyPair();
 const FINGERPRINT = sealingKeyFingerprint(keys.publicKey);
@@ -85,6 +113,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.pins.clear();
   mocks.thisComputer = null;
+  mocks.thisComputerKey = null;
   mocks.sshHosts = [];
   mocks.giveMachineLogin.mockResolvedValue({ operationId: 'op-1', revision: 1 });
 });
@@ -109,6 +138,102 @@ describe('giving a machine a provider login', () => {
     expect(
       openProviderLogin({ keys, controllerId: 'controller-1', provider: 'claude', sealed })
     ).toEqual({ kind: 'setup-token', credential: 'sk-ant-oat-given' });
+  });
+
+  it('seals a model provider key as the provider, the key and the model the CLI needs', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([
+      machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }),
+    ]);
+    const give = (provider: string, model: string) =>
+      managedAgentsController.giveMachineLogin({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        provider,
+        login: {
+          source: 'model-key',
+          provider: 'openai',
+          key: ' model-key-placeholder ',
+          model,
+          baseUrl: 'https://llm.example.test/v1',
+          region: '',
+          project: '',
+        },
+        fingerprint: FINGERPRINT,
+      });
+    await give('goose', 'gpt-5.6');
+    const [, , provider, sealed] = mocks.giveMachineLogin.mock.calls[0]!;
+    expect(provider).toBe('goose');
+    const opened = openProviderLogin({ keys, controllerId: 'controller-1', provider, sealed });
+    expect(opened.kind).toBe('model-key');
+    expect(JSON.parse(opened.credential)).toEqual({
+      v: 1,
+      provider: 'openai',
+      key: 'model-key-placeholder',
+      model: 'gpt-5.6',
+      baseUrl: 'https://llm.example.test/v1',
+    });
+    // Refused before anything is sent: Goose needs a model, and Junie takes no endpoint.
+    await expect(give('goose', '')).rejects.toThrow(
+      'Goose needs the model to use with the OpenAI key.'
+    );
+    await expect(give('junie', 'gpt-5.6')).rejects.toThrow(
+      'Junie cannot be pointed at another OpenAI endpoint.'
+    );
+    expect(mocks.giveMachineLogin).toHaveBeenCalledOnce();
+  });
+
+  it('holds a model provider key on a Switch Cloud box to the model providers the box offers', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([
+      { ...machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }), kind: 'ec2' },
+      {
+        ...machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }),
+        id: 'controller-2',
+      },
+    ]);
+    const give = (machineId: string, provider: string, key: Record<string, string>) =>
+      managedAgentsController.giveMachineLogin({
+        serverId: 'server-1',
+        machineId,
+        provider,
+        login: {
+          source: 'model-key',
+          key: 'model-key-placeholder',
+          model: '',
+          baseUrl: '',
+          region: '',
+          project: '',
+          ...key,
+        } as never,
+        fingerprint: FINGERPRINT,
+      });
+    // Through the box's gateway: xAI and Groq for Pi, Bedrock for Junie.
+    await give('controller-1', 'pi', { provider: 'xai' });
+    await give('controller-1', 'pi', { provider: 'groq' });
+    await give('controller-1', 'junie', { provider: 'amazon-bedrock', region: 'eu-central-1' });
+    expect(mocks.giveMachineLogin).toHaveBeenCalledTimes(3);
+    const [, , provider, sealed] = mocks.giveMachineLogin.mock.calls[0]!;
+    expect(
+      JSON.parse(
+        openProviderLogin({ keys, controllerId: 'controller-1', provider, sealed }).credential
+      )
+    ).toMatchObject({ provider: 'xai' });
+    // Not one the box doesn't offer the provider, nor an endpoint of one's own there.
+    await expect(
+      give('controller-1', 'cline', {
+        provider: 'vertex',
+        key: JSON.stringify(SERVICE_ACCOUNT_KEY_FIXTURE),
+        project: 'example-project',
+        region: 'europe-west1',
+      })
+    ).rejects.toThrow('cannot use a Vertex AI key');
+    await expect(
+      give('controller-1', 'pi', { provider: 'openai', baseUrl: 'https://llm.example.test/v1' })
+    ).rejects.toThrow('cannot be pointed at another OpenAI endpoint');
+    // A machine of one's own takes only what the CLI takes there.
+    await expect(give('controller-2', 'pi', { provider: 'xai' })).rejects.toThrow(
+      'cannot use a xAI key'
+    );
+    expect(mocks.giveMachineLogin).toHaveBeenCalledTimes(3);
   });
 
   it("sends this computer's own sign-in, for a provider that has one", async () => {
@@ -335,15 +460,29 @@ describe('giving a machine a provider login', () => {
       expect(mocks.pins.size).toBe(0);
     });
 
-    it('refuses any key the server reports for this computer, whose controller keeps none', async () => {
+    it("seals to this computer's own key, the one Console keeps for it, and refuses any other", async () => {
       mocks.thisComputer = 'controller-1';
-      mocks.fetchManagementControllers.mockResolvedValue([keyed(attacker.publicKey)]);
+      // Before its controller first started with one.
+      mocks.fetchManagementControllers.mockResolvedValue([keyed(keys.publicKey)]);
+      expect(await shown()).toMatchObject({ state: 'refused' });
 
+      mocks.thisComputerKey = keys.publicKey;
+      mocks.fetchManagementControllers.mockResolvedValue([keyed(attacker.publicKey)]);
       expect(await shown()).toMatchObject({ state: 'refused' });
       await expect(give(sealingKeyFingerprint(attacker.publicKey))).rejects.toThrow(
-        /this computer, whose controller keeps no key.*not this computer’s/
+        /another key for build-box, this computer .* than its controller holds/
       );
       expect(mocks.giveMachineLogin).not.toHaveBeenCalled();
+
+      mocks.fetchManagementControllers.mockResolvedValue([keyed(keys.publicKey)]);
+      expect(await shown()).toEqual({
+        state: 'verified',
+        fingerprint: FINGERPRINT,
+        source: 'machine',
+      });
+      await give();
+      expect(mocks.giveMachineLogin).toHaveBeenCalledOnce();
+      // Nothing to pin: Console holds the key itself.
       expect(mocks.pins.size).toBe(0);
     });
 
@@ -402,5 +541,298 @@ describe('giving a machine a provider login', () => {
       code: 'provider_login_expired',
       message: 'It does not sign in.',
     });
+  });
+});
+
+describe('signing a machine in through a browser', () => {
+  const PAGE = 'https://claude.ai/oauth/authorize?code=true';
+  const read = () =>
+    managedAgentsController.machineBrowserSignIn({
+      serverId: 'server-1',
+      machineId: 'controller-1',
+      operationId: 'op-b',
+    });
+
+  it('starts it on the machine, with nothing sealed or sent from here', async () => {
+    mocks.startMachineBrowserSignIn.mockResolvedValue({ operationId: 'op-b' });
+    expect(
+      await managedAgentsController.startMachineBrowserSignIn({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        provider: 'claude',
+      })
+    ).toEqual({ operationId: 'op-b' });
+    expect(mocks.startMachineBrowserSignIn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'server-1' }),
+      'controller-1',
+      'claude'
+    );
+    expect(mocks.fetchManagementControllers).not.toHaveBeenCalled();
+    expect(mocks.giveMachineLogin).not.toHaveBeenCalled();
+  });
+
+  it("says why Switch refused to start it, in Switch's words", async () => {
+    const body = JSON.stringify({
+      error: { code: 'validation_error', message: 'This machine is still starting.' },
+    });
+    mocks.startMachineBrowserSignIn.mockRejectedValue(
+      new GatewayError('http', 'Gateway request failed (409)', 409, undefined, undefined, body)
+    );
+    mocks.managementErrorMessage.mockReturnValue('This machine is still starting.');
+    await expect(
+      managedAgentsController.startMachineBrowserSignIn({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        provider: 'claude',
+      })
+    ).rejects.toThrow('This machine is still starting.');
+  });
+
+  it('reads the page to open, then how it ended', async () => {
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue(null);
+    expect(await read()).toEqual({ state: 'starting' });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'pending',
+      progress: null,
+      result: null,
+    });
+    expect(await read()).toEqual({ state: 'starting' });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'claimed',
+      progress: { sign_in: { url: PAGE, needs_code: true } },
+      result: null,
+    });
+    expect(await read()).toEqual({ state: 'open', url: PAGE, userCode: null, needsCode: true });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'claimed',
+      progress: { sign_in: { url: 'http://claude.ai/oauth', needs_code: true } },
+      result: null,
+    });
+    expect(await read()).toEqual({ state: 'starting' });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'succeeded',
+      progress: null,
+      result: { outcome: 'succeeded' },
+    });
+    expect(await read()).toEqual({ state: 'succeeded' });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'failed',
+      progress: null,
+      result: { error: { code: 'login_rejected', message: 'Claude refused the code.' } },
+    });
+    expect(await read()).toEqual({ state: 'failed', message: 'Claude refused the code.' });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'expired',
+      progress: null,
+      result: null,
+    });
+    expect(await read()).toEqual({
+      state: 'failed',
+      message: 'The machine did not finish the sign-in in time. Start it again.',
+    });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'cancelled',
+      progress: null,
+      result: null,
+    });
+    expect(await read()).toEqual({
+      state: 'failed',
+      message: 'A newer sign-in replaced this one.',
+    });
+  });
+
+  it('sends the code the page showed', async () => {
+    mocks.sendMachineSignInCode.mockResolvedValue(undefined);
+    await managedAgentsController.sendMachineSignInCode({
+      serverId: 'server-1',
+      operationId: 'op-b',
+      code: 'abc#def',
+    });
+    expect(mocks.sendMachineSignInCode).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'server-1' }),
+      'op-b',
+      'abc#def'
+    );
+  });
+});
+
+describe('whether this computer uses Claude through Vertex AI', () => {
+  it("reads this computer's environment and Claude Code's settings", async () => {
+    const config = mkdtempSync(join(tmpdir(), 'claude-config-'));
+    try {
+      vi.stubEnv('CLAUDE_CONFIG_DIR', config);
+      vi.stubEnv('CLAUDE_CODE_USE_VERTEX', '');
+      expect(await managedAgentsController.localClaudeUsesVertex()).toBe(false);
+      writeFileSync(
+        join(config, 'settings.json'),
+        JSON.stringify({ env: { CLAUDE_CODE_USE_VERTEX: '1' } })
+      );
+      expect(await managedAgentsController.localClaudeUsesVertex()).toBe(true);
+      rmSync(join(config, 'settings.json'));
+      vi.stubEnv('CLAUDE_CODE_USE_VERTEX', 'true');
+      expect(await managedAgentsController.localClaudeUsesVertex()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(config, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a Switch Cloud box’s model logins', () => {
+  const box = () => ({
+    ...machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }),
+    kind: 'ec2',
+  });
+  const bedrockLogin = {
+    source: 'model-key' as const,
+    provider: 'amazon-bedrock' as const,
+    key: 'bedrock-key-placeholder',
+    model: 'eu.anthropic.claude-sonnet-5',
+    baseUrl: '',
+    region: 'eu-central-1',
+    project: '',
+  };
+
+  it('seals one to the box’s key under its model provider’s box login id', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([box()]);
+    expect(
+      await managedAgentsController.giveBoxModelLogin({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        login: {
+          source: 'model-key',
+          provider: 'amazon-bedrock',
+          key: ' bedrock-key-placeholder ',
+          model: 'eu.anthropic.claude-sonnet-5',
+          baseUrl: '',
+          region: 'eu-central-1',
+          project: '',
+        },
+        fingerprint: FINGERPRINT,
+      })
+    ).toEqual({ operationId: 'op-1' });
+    const [, controllerId, provider, sealed] = mocks.giveMachineLogin.mock.calls[0]!;
+    expect([controllerId, provider]).toEqual(['controller-1', 'model:amazon-bedrock']);
+    expect(JSON.stringify(sealed)).not.toContain('bedrock-key-placeholder');
+    const opened = openProviderLogin({
+      keys,
+      controllerId: 'controller-1',
+      provider: 'model:amazon-bedrock',
+      sealed,
+    });
+    expect(opened.kind).toBe('model-key');
+    expect(JSON.parse(opened.credential)).toEqual({
+      v: 1,
+      provider: 'amazon-bedrock',
+      key: 'bedrock-key-placeholder',
+      model: 'eu.anthropic.claude-sonnet-5',
+      region: 'eu-central-1',
+    });
+  });
+
+  it('refuses one for a machine that is not a Switch Cloud box, or no model provider', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([
+      machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }),
+    ]);
+    const give = (login: typeof bedrockLogin) =>
+      managedAgentsController.giveBoxModelLogin({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        login,
+        fingerprint: FINGERPRINT,
+      });
+    await expect(give(bedrockLogin)).rejects.toThrow(/build-box is not a Switch Cloud box/);
+    mocks.fetchManagementControllers.mockResolvedValue([box()]);
+    await expect(
+      give({ ...bedrockLogin, provider: 'claude' as unknown as 'amazon-bedrock' })
+    ).rejects.toThrow(/'claude' is not a model provider/);
+    expect(mocks.giveMachineLogin).not.toHaveBeenCalled();
+  });
+
+  it('refuses one without the model every provider starts on, or with an endpoint', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([box()]);
+    const give = (login: typeof bedrockLogin) =>
+      managedAgentsController.giveBoxModelLogin({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        login,
+        fingerprint: FINGERPRINT,
+      });
+    await expect(give({ ...bedrockLogin, model: '' })).rejects.toThrow(/needs the model/);
+    await expect(
+      give({
+        ...bedrockLogin,
+        provider: 'openai' as unknown as 'amazon-bedrock',
+        region: '',
+        baseUrl: 'https://proxy.example/v1',
+      })
+    ).rejects.toThrow(/cannot be pointed at another OpenAI endpoint/);
+    expect(mocks.giveMachineLogin).not.toHaveBeenCalled();
+  });
+
+  it('refuses one the box could not use before anything leaves this computer', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([box()]);
+    await expect(
+      managedAgentsController.giveBoxModelLogin({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        login: {
+          source: 'model-key',
+          provider: 'amazon-bedrock',
+          key: 'bedrock-key-placeholder',
+          model: '',
+          baseUrl: '',
+          region: '',
+          project: '',
+        },
+        fingerprint: FINGERPRINT,
+      })
+    ).rejects.toThrow(/AWS region/);
+    expect(mocks.giveMachineLogin).not.toHaveBeenCalled();
+  });
+
+  it('lists the box’s logins and removes one by its model provider', async () => {
+    mocks.fetchMachineListedLogins.mockResolvedValue([
+      { provider: 'model:anthropic', revision: 1, updatedAt: null },
+    ]);
+    expect(
+      await managedAgentsController.machineListedLogins({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+      })
+    ).toEqual([{ provider: 'model:anthropic', revision: 1, updatedAt: null }]);
+    await managedAgentsController.removeBoxModelLogin({
+      serverId: 'server-1',
+      machineId: 'controller-1',
+      modelProvider: 'anthropic',
+    });
+    expect(mocks.withdrawMachineLogin).toHaveBeenCalledWith(
+      expect.anything(),
+      'controller-1',
+      'model:anthropic'
+    );
+  });
+});
+
+describe('giving Claude Code an Amazon Bedrock API key', () => {
+  it('seals a `bedrock` login only for a provider that takes one', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([
+      machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }),
+    ]);
+    const give = (provider: string) =>
+      managedAgentsController.giveMachineLogin({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        provider,
+        login: {
+          source: 'bedrock',
+          key: 'bedrock-key-placeholder',
+          region: 'eu-central-1',
+          model: '',
+        },
+        fingerprint: FINGERPRINT,
+      });
+    await expect(give('codex')).rejects.toThrow(/does not sign in with an Amazon Bedrock API key/);
+    expect(mocks.giveMachineLogin).not.toHaveBeenCalled();
   });
 });

@@ -16,6 +16,9 @@ const grant = (service: string, overrides: Partial<ServiceGrant> = {}): ServiceG
   access: 'read',
   tool_mode: 'allow',
   tools: [],
+  listed_tools: null,
+  vendor_read_only: false,
+  withheld_tools: [],
   resources: {},
   revision: 1,
   skill: { name: service, content: `# ${service}` },
@@ -43,6 +46,23 @@ describe('the shape of a session’s grants', () => {
       revision: 2,
     });
     expect(servicesShape({ grants: [widened], unavailable: null })).toBe(before);
+  });
+
+  it('follows the tools a listed service’s level offers', () => {
+    const read = grant('stripe', { access: 'read', listed_tools: ['search'] });
+    const write = grant('stripe', { access: 'write', listed_tools: ['write', 'search'] });
+    const shape = (g: ServiceGrant) => servicesShape({ grants: [g], unavailable: null });
+    expect(shape(write)).not.toBe(shape(read));
+    expect(shape(grant('stripe', { listed_tools: ['search', 'write'] }))).toBe(shape(write));
+  });
+
+  it('follows a level that the vendor’s labels decide, and withheld tools', () => {
+    const shape = (g: ServiceGrant) => servicesShape({ grants: [g], unavailable: null });
+    const read = grant('stripe', { access: 'read', vendor_read_only: true });
+    const write = grant('stripe', { access: 'write' });
+    expect(shape(read)).not.toBe(shape(write));
+    expect(shape(grant('stripe', { withheld_tools: ['send_money'] }))).not.toBe(shape(write));
+    expect(shape(grant('stripe', { withheld_tools: [] }))).toBe(shape(write));
   });
 
   it('follows which tools may be called, whatever order the grants come in', () => {
@@ -94,6 +114,62 @@ describe('whether a session’s grants changed', () => {
   it('is never a change on a guess', () => {
     expect(servicesChanged(undefined, '[1]')).toBe(false);
     expect(servicesChanged('[]', null)).toBe(false);
+  });
+
+  it('changes shape when destructive_mode, allowed_destructive_tools, or tier overrides change', () => {
+    const base = servicesShape({
+      grants: [grant('vercel', { access: 'write', enforces_tiers: true, destructive_mode: 'off' })],
+      unavailable: null,
+    });
+    const allowTwo = servicesShape({
+      grants: [
+        grant('vercel', {
+          access: 'write',
+          enforces_tiers: true,
+          destructive_mode: 'allow',
+          allowed_destructive_tools: ['pause_project', 'delete_sandbox'],
+        }),
+      ],
+      unavailable: null,
+    });
+    const allowTwoReordered = servicesShape({
+      grants: [
+        grant('vercel', {
+          access: 'write',
+          enforces_tiers: true,
+          destructive_mode: 'allow',
+          allowed_destructive_tools: ['delete_sandbox', 'pause_project'],
+        }),
+      ],
+      unavailable: null,
+    });
+    const allowOne = servicesShape({
+      grants: [
+        grant('vercel', {
+          access: 'write',
+          enforces_tiers: true,
+          destructive_mode: 'allow',
+          allowed_destructive_tools: ['delete_sandbox'],
+        }),
+      ],
+      unavailable: null,
+    });
+    const overridesChanged = servicesShape({
+      grants: [
+        grant('vercel', {
+          access: 'write',
+          enforces_tiers: true,
+          destructive_mode: 'off',
+          destructive_tools: ['pause_project'],
+        }),
+      ],
+      unavailable: null,
+    });
+    expect(servicesChanged(base, allowTwo)).toBe(true);
+    expect(servicesChanged(allowTwo, allowTwoReordered)).toBe(false);
+    expect(servicesChanged(allowTwo, allowOne)).toBe(true);
+    expect(servicesChanged(allowOne, base)).toBe(true);
+    expect(servicesChanged(base, overridesChanged)).toBe(true);
   });
 });
 

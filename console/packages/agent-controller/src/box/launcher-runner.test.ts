@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { HostTickets } from '../host-tickets';
 import { isCredentialFailure } from '../status';
 import { buildWatcherTemplate } from '../template';
-import type { LauncherOrder, LauncherReport } from './launcher-protocol';
+import { openCodeGatewayEnv } from './gateway-logins';
+import { type LauncherOrder, type LauncherReport, launcherOrderSchema } from './launcher-protocol';
 import { credentialsCrossing, failureLine, LauncherRunner } from './launcher-runner';
 import { OwnerMarkers } from './owner-marker';
 
@@ -94,6 +95,54 @@ describe('LauncherRunner', () => {
     gateway.start.input.env = { [name]: 'swpg_0123456789abcdef0123' };
     await runner.launch(AGENT, gateway, options);
     expect(orders.map((o) => o.kind)).toEqual(['launch', 'launch']);
+  });
+
+  it('sends the definition’s skills with the launch, for the launcher to write where the agent runs', async () => {
+    const { runner, orders } = setup();
+    const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
+    await runner.launch(AGENT, template(), { ...options, skills });
+    await runner.launch(AGENT, template(), options);
+    const [withSkills, without] = orders as Extract<LauncherOrder, { kind: 'launch' }>[];
+    expect(withSkills!.skills).toEqual(skills);
+    expect(without!.skills).toEqual([]);
+    expect(launcherOrderSchema.safeParse({ ...withSkills, id: 1 }).success).toBe(true);
+  });
+
+  it('lets OpenCode’s inline sign-in through only as the gateway gives it, around a gateway token', () => {
+    const issued = 'swpg_0123456789abcdef0123';
+    const env = openCodeGatewayEnv('http://127.0.0.1:4000/backend-api/codex', issued);
+    expect(credentialsCrossing(env)).toEqual([]);
+    expect(credentialsCrossing({ OPENCODE_AUTH_CONTENT: '' })).toEqual([]);
+    for (const value of [
+      JSON.stringify({ openai: { type: 'oauth', access: 'eyJ.real', refresh: 'rt', expires: 1 } }),
+      JSON.stringify({ openai: { type: 'api', key: 'sk-proj-x' } }),
+      env.OPENCODE_AUTH_CONTENT!.replace('switch-gateway', 'rt-real'),
+      'not json',
+    ])
+      expect(credentialsCrossing({ OPENCODE_AUTH_CONTENT: value })).toEqual([
+        'OPENCODE_AUTH_CONTENT',
+      ]);
+  });
+
+  it('lets a kept provider’s own key through for an agent on that provider only', async () => {
+    const key = { COPILOT_GITHUB_TOKEN: 'github_pat_real' };
+    expect(credentialsCrossing(key, ['COPILOT_GITHUB_TOKEN'])).toEqual([]);
+    expect(credentialsCrossing(key)).toEqual(['COPILOT_GITHUB_TOKEN']);
+    // Only the named variable: anything else with it is still refused.
+    expect(
+      credentialsCrossing({ ...key, ANTHROPIC_API_KEY: 'sk-ant-real' }, ['COPILOT_GITHUB_TOKEN'])
+    ).toEqual(['ANTHROPIC_API_KEY']);
+    const launch = (provider: string) =>
+      ({
+        start: { provider, input: { cwd: '/data/workspaces/a', env: { ...key } } },
+      }) as unknown as SharedHostConfig;
+    const { runner, orders } = setup();
+    await runner.launch(AGENT, launch('copilot'), options);
+    expect(orders).toHaveLength(1);
+    await expect(runner.launch(AGENT, launch('claude'), options)).rejects.toThrow(
+      /COPILOT_GITHUB_TOKEN/
+    );
+    expect(orders).toHaveLength(1);
   });
 
   it('leaves variables that carry no credential alone', () => {
@@ -205,6 +254,16 @@ describe('LauncherRunner', () => {
       observation: { alive: false, health: null, failure: 'rm -rf / please', outdated: false },
     }));
     expect((await words.runner.observe(AGENT)).failure).toBe('The agent host reported a failure.');
+    for (const proto of ['toString', 'valueOf', 'constructor', 'hasOwnProperty', '__proto__']) {
+      expect(failureLine(proto)).toBe('The agent host reported a failure.');
+      const protoReply = setup(() => ({
+        ok: true,
+        observation: { alive: false, health: null, failure: proto, outdated: false },
+      }));
+      expect((await protoReply.runner.observe(AGENT)).failure).toBe(
+        'The agent host reported a failure.'
+      );
+    }
     // An extra field, or a failure past 64 characters: not taken at all.
     for (const observation of [
       { alive: true, health: null, failure: null, outdated: false, configured: { cwd: '/etc' } },

@@ -1,14 +1,16 @@
-import ContentCopyOutlined from "@mui/icons-material/ContentCopyOutlined";
+import { ChevronRight, Copy, Download, ExternalLink } from "lucide-react";
 import {
   Alert,
   Box,
   Button,
   Checkbox,
+  Chip,
   CircularProgress,
-  Dialog,
+  Collapse,
   DialogActions,
   DialogContent,
   DialogTitle,
+  Drawer,
   FormControlLabel,
   IconButton,
   Link,
@@ -19,30 +21,41 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useEffect, useState } from "react";
-import {
-  type ConnectorApp,
-  type ConnectorAppField,
-  type ConnectorAppImpact,
-  ConnectorAppRefusal,
-  fetchConnectorAppImpact,
-  type SavedConnectorApp,
-  saveConnectorApp,
-} from "../../data/api";
+import { type ReactNode, useEffect, useState } from "react";
+import { refusedConnectorAppField } from "@switch-console/switch-client/contracts/connectors";
+import type {
+  ConnectorApp,
+  ConnectorAppField,
+  ConnectorAppImpact,
+  SavedConnectorApp,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import {
   type Audience,
+  asksForOrgAddress,
   asksWhoConnects,
   confirmBeforeCheck,
+  fitsChoice,
+  type InstructionDownload,
+  type ManualSetupFallback,
+  manualSetupFallback,
   peopleIn,
   type SecretField,
   secretFields,
+  type SetupField,
   setupInstructions,
+  offersOneClick,
   switchWarning,
-  vendorName,
+  createStepTitle,
+  installFirst,
 } from "./connectorApps";
+import { GitHubOneClick } from "./GitHubManifest";
+import { StageBar, StepCard, StepCards } from "./StepCards";
 import { useConnectorAppScope } from "./scope";
 
 export type SetupMode = "set_up" | "switch" | "enter_again";
+
+const STAGES = ["Create the app", "Paste its values", "Check and save"];
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -50,9 +63,13 @@ function errorText(err: unknown): string {
 
 function Copyable({ value }: { value: string }) {
   return (
-    <Stack direction="row" alignItems="center" spacing={0.5}>
+    <Stack
+      direction="row"
+      spacing={0.5}
+      sx={{ alignItems: "center", px: 1.25, py: 0.5, bgcolor: "action.hover", borderRadius: 1.5 }}
+    >
       <Typography
-        variant="body1"
+        variant="body2"
         sx={{ fontFamily: "monospace", wordBreak: "break-all", flexGrow: 1 }}
       >
         {value}
@@ -63,10 +80,215 @@ function Copyable({ value }: { value: string }) {
           aria-label={`Copy ${value}`}
           onClick={() => void navigator.clipboard?.writeText(value)}
         >
-          <ContentCopyOutlined fontSize="small" />
+          <Copy size={18} />
         </IconButton>
       </Tooltip>
     </Stack>
+  );
+}
+
+/** Locally generated manifest JSON download button + short reassurance note. */
+function ManifestDownload({ download }: { download: InstructionDownload }) {
+  const triggerDownload = () => {
+    const blob = new Blob([`${download.content}\n`], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = download.filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <Stack spacing={0.75} sx={{ mt: 0.25, alignItems: "flex-start" }}>
+      <Button
+        variant="contained"
+        size="small"
+        startIcon={<Download size={15} aria-hidden="true" />}
+        onClick={triggerDownload}
+      >
+        {download.label}
+      </Button>
+      {download.note && (
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
+          {download.note}
+        </Typography>
+      )}
+    </Stack>
+  );
+}
+
+/** Borderless text toggle tucked beneath manifest setup steps for manual entry. */
+function ManualSetupDropdown({ fallback }: { fallback: ManualSetupFallback }) {
+  const [expanded, setExpanded] = useState(false);
+  const [scopeQuery, setScopeQuery] = useState("");
+  const [copiedAll, setCopiedAll] = useState(false);
+
+  const showFilter = fallback.scopes.length > 15;
+  const normalized = scopeQuery.trim().toLowerCase();
+  const visibleScopes =
+    showFilter && normalized
+      ? fallback.scopes.filter((scope) => scope.toLowerCase().includes(normalized))
+      : fallback.scopes;
+
+  const copyAllScopes = () => {
+    void navigator.clipboard?.writeText(fallback.scopes.join("\n"));
+    setCopiedAll(true);
+    window.setTimeout(() => setCopiedAll(false), 1800);
+  };
+
+  return (
+    <Box sx={{ pt: 0.25 }}>
+      <Box
+        component="button"
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((open) => !open)}
+        sx={{
+          border: 0,
+          p: 0,
+          bgcolor: "transparent",
+          color: "text.secondary",
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 0.5,
+          cursor: "pointer",
+          fontFamily: "inherit",
+          "&:hover": { color: "text.primary" },
+        }}
+      >
+        <ChevronRight
+          size={15}
+          aria-hidden="true"
+          style={{
+            flexShrink: 0,
+            transform: expanded ? "rotate(90deg)" : "none",
+            transition: "transform 0.15s ease",
+          }}
+        />
+        <Typography variant="body2" sx={{ color: "inherit" }}>
+          {fallback.title}
+        </Typography>
+      </Box>
+      <Collapse in={expanded} unmountOnExit>
+        <Stack
+          spacing={1.5}
+          sx={{
+            mt: 1.25,
+            pl: 2.25,
+            borderLeft: "2px solid var(--sw-border)",
+          }}
+        >
+          <Stack spacing={0.5}>
+            <Typography variant="caption" sx={{ fontWeight: 600, color: "text.primary" }}>
+              {fallback.redirectHeading}
+            </Typography>
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
+              {fallback.redirectText}
+            </Typography>
+            {fallback.redirectUris.map((uri) => (
+              <Copyable key={uri} value={uri} />
+            ))}
+          </Stack>
+          {fallback.scopes.length > 0 && (
+            <Stack spacing={0.5}>
+              <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+                <Typography variant="caption" sx={{ fontWeight: 600, color: "text.primary" }}>
+                  {fallback.scopesHeading}
+                </Typography>
+                <Button size="small" variant="text" onClick={copyAllScopes} sx={{ minWidth: 0, py: 0 }}>
+                  {copiedAll ? "Copied" : "Copy all"}
+                </Button>
+              </Stack>
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                {fallback.scopesText}
+              </Typography>
+              {showFilter && (
+                <TextField
+                  size="small"
+                  placeholder={`Filter ${fallback.scopes.length} scopes…`}
+                  value={scopeQuery}
+                  onChange={(event) => setScopeQuery(event.target.value)}
+                  slotProps={{ htmlInput: { "aria-label": "Filter scopes" } }}
+                />
+              )}
+              {visibleScopes.length === 0 ? (
+                <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                  No scopes match &ldquo;{scopeQuery}&rdquo;.
+                </Typography>
+              ) : (
+                <Box
+                  component="ul"
+                  sx={{
+                    m: 0,
+                    pl: 2,
+                    maxHeight: 168,
+                    overflowY: "auto",
+                  }}
+                >
+                  {visibleScopes.map((scope) => (
+                    <Typography
+                      component="li"
+                      key={scope}
+                      variant="caption"
+                      sx={{ fontFamily: "monospace", display: "list-item", lineHeight: 1.65 }}
+                    >
+                      {scope}
+                    </Typography>
+                  ))}
+                </Box>
+              )}
+            </Stack>
+          )}
+        </Stack>
+      </Collapse>
+    </Box>
+  );
+}
+
+/** Fields to fill in at the vendor, one row each: its label, then what goes in it. */
+function SetupFields({ fields }: { fields: SetupField[] }) {
+  return (
+    <Box
+      component="dl"
+      sx={{ m: 0, mt: 1, border: 1, borderColor: "divider", borderRadius: 1.5, overflow: "hidden" }}
+    >
+      {fields.map((field) => (
+        <Box
+          key={field.label}
+          sx={{
+            display: "grid",
+            rowGap: 0.5,
+            px: 1.5,
+            py: 1,
+            "& + &": { borderTop: 1, borderColor: "divider" },
+          }}
+        >
+          <Typography component="dt" variant="body2" sx={{ color: "text.secondary" }}>
+            {field.label}
+          </Typography>
+          <Box component="dd" sx={{ m: 0, minWidth: 0 }}>
+            {field.copy ? (
+              field.values.map((value) => <Copyable key={value} value={value} />)
+            ) : field.values.length === 1 ? (
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                {field.values[0]}
+              </Typography>
+            ) : (
+              <Box component="ul" sx={{ pl: 2, m: 0 }}>
+                {field.values.map((value) => (
+                  <Typography component="li" key={value} variant="body2" sx={{ fontWeight: 600 }}>
+                    {value}
+                  </Typography>
+                ))}
+              </Box>
+            )}
+          </Box>
+        </Box>
+      ))}
+    </Box>
   );
 }
 
@@ -108,7 +330,7 @@ export function SecretInputs({
                 }}
               />
             </Button>
-            <Typography variant="caption" color="text.secondary" display="block">
+            <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
               Read here in your browser and sent only to Switch; never shown.
             </Typography>
           </Box>
@@ -128,6 +350,31 @@ export function SecretInputs({
   );
 }
 
+/** The same width and white background as an app's own side panel, so both read as one. */
+export const SIDE_PANEL_PAPER = {
+  width: { xs: "100%", sm: 480 },
+  backgroundColor: "var(--sw-card)",
+} as const;
+
+/** The setup's side panel, beside the list it was opened from. */
+function Surface({
+  open,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  onClose: (() => void) | undefined;
+  children: ReactNode;
+}) {
+  return (
+    <Drawer anchor="right" open={open} onClose={onClose} slotProps={{ paper: { sx: SIDE_PANEL_PAPER } }}>
+      <Box role="region" aria-label="App setup" sx={{ display: "flex", flexDirection: "column", minHeight: "100%" }}>
+        {children}
+      </Box>
+    </Drawer>
+  );
+}
+
 /**
  * Setting up an app, entering it again, or switching to a different one:
  * create it at the vendor, paste its values, and check and save in one
@@ -140,6 +387,7 @@ export default function SetupDialog({
   open,
   onClose,
   onSaved,
+  notice,
 }: {
   app: ConnectorApp;
   publicUrl: string | null;
@@ -147,40 +395,57 @@ export default function SetupDialog({
   open: boolean;
   onClose: () => void;
   onSaved: (saved: SavedConnectorApp) => void;
+  /** What just happened to the app, above the steps. */
+  notice: ReactNode;
 }) {
   const scope = useConnectorAppScope();
   const first = mode === "switch" ? 0 : 1;
   const [step, setStep] = useState(first);
   const [audience, setAudience] = useState<Audience>("internal");
+  const [orgAddress, setOrgAddress] = useState("");
   const [clientId, setClientId] = useState(mode === "enter_again" ? (app.saved_client_id ?? "") : "");
   const [secrets, setSecrets] = useState<Record<string, string>>({});
+  const [choices, setChoices] = useState<Record<string, string>>(app.choices ?? {});
   const [error, setError] = useState<string | null>(null);
   const [field, setField] = useState<ConnectorAppField | null>(null);
   const [busy, setBusy] = useState(false);
   const [impact, setImpact] = useState<ConnectorAppImpact | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  const [byHand, setByHand] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setStep(first);
+    setByHand(false);
     setConfirmed(false);
     setClientId(mode === "enter_again" ? (app.saved_client_id ?? "") : "");
     setSecrets({});
+    setChoices(app.choices ?? {});
     setError(null);
     setField(null);
     setImpact(null);
-  }, [open, first, mode, app.saved_client_id]);
+  }, [open, first, mode, app.saved_client_id, app.choices]);
 
   const fields = secretFields(app);
+  const choiceFields = app.choice_fields ?? [];
   const confirmation = confirmBeforeCheck(app);
   const complete =
     clientId.trim() !== "" &&
     fields.every((f) => (secrets[f.name] ?? "") !== "") &&
+    choiceFields.every((f) => fitsChoice(f, (choices[f.name] ?? "").trim())) &&
     (confirmation === null || confirmed);
   const replacing = app.saved_client_id !== null && clientId.trim() !== app.saved_client_id;
   // An organization taking its own app over from the server's moves everyone
   // connected through that, as switching does.
-  const movesPeople = mode === "switch" || (mode === "set_up" && app.server_app === true);
+  // Another pinned account or server ends every connection made for the saved one.
+  const pinsChanged = choiceFields.some((f) => {
+    const saved = app.choices?.[f.name] ?? "";
+    return saved !== "" && saved !== (choices[f.name] ?? "").trim();
+  });
+  const movesPeople =
+    mode === "switch" || (mode === "set_up" && app.server_app === true) || pinsChanged;
+  // On the last stage once nothing is left to check but saving.
+  const saving = impact !== null || (busy && !movesPeople);
 
   const save = async () => {
     setBusy(true);
@@ -188,19 +453,26 @@ export default function SetupDialog({
     setField(null);
     try {
       if (movesPeople && impact === null) {
-        setImpact(await fetchConnectorAppImpact(scope, app.slug, clientId.trim()));
+        setImpact(await connectorsClient.connectorAppImpact(scope, app.slug, clientId.trim(), pinsChanged));
         setBusy(false);
         return;
       }
-      const saved = await saveConnectorApp(scope, app.slug, {
+      const saved = await connectorsClient.saveConnectorApp(scope, app.slug, {
         client_id: clientId.trim(),
         ...secrets,
-        replace: mode === "switch",
+        replace: mode === "switch" || pinsChanged,
+        ...(choiceFields.length > 0
+          ? {
+              choices: Object.fromEntries(
+                choiceFields.map((f) => [f.name, (choices[f.name] ?? "").trim()]),
+              ),
+            }
+          : {}),
       });
       onSaved(saved);
     } catch (err) {
       setError(errorText(err));
-      setField(err instanceof ConnectorAppRefusal ? err.field : null);
+      setField(refusedConnectorAppField(err));
       setStep(2);
     } finally {
       setBusy(false);
@@ -214,11 +486,33 @@ export default function SetupDialog({
         ? `Enter ${app.name}'s app again`
         : `Set up ${app.kind === "github_app" ? "GitHub" : app.name}`;
 
+  if (offersOneClick(app, mode) && publicUrl !== null && !byHand)
+    return (
+      <Surface open={open} onClose={onClose}>
+        <DialogTitle>{title}</DialogTitle>
+        {notice && <Box sx={{ px: 3 }}>{notice}</Box>}
+        <GitHubOneClick
+          service={app.slug}
+          scope={scope}
+          publicUrl={publicUrl}
+          takesOver={app.server_app === true}
+          onByHand={() => setByHand(true)}
+          onCancel={onClose}
+        />
+      </Surface>
+    );
+
   return (
-    <Dialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="sm">
+    <Surface open={open} onClose={busy ? undefined : onClose}>
       <DialogTitle>{title}</DialogTitle>
+      {step > 0 && (
+        <Box sx={{ px: 3, pb: 2, borderBottom: "1px solid var(--sw-border)" }}>
+          <StageBar stages={STAGES} current={saving ? 3 : step} />
+        </Box>
+      )}
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
+          {notice}
           {step === 0 && (
             <Alert severity="warning">
               {switchWarning(app, app).map((line) => (
@@ -231,13 +525,25 @@ export default function SetupDialog({
 
           {step === 1 && (
             <>
-              <Typography variant="subtitle1">
-                Step 1 of 3 · Create the app at {vendorName(app)}
+              <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                Step 1 of 3 · {createStepTitle(app)}
               </Typography>
+              {(app.serves ?? []).length > 0 && (
+                <Box data-testid="setup-serves">
+                  <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                    This app also signs people in to these connectors, so setting it up here sets up all of them:
+                  </Typography>
+                  <Stack direction="row" useFlexGap spacing={0.75} sx={{ flexWrap: "wrap", mt: 0.75 }}>
+                    {(app.serves ?? []).map((name) => (
+                      <Chip key={name} size="small" variant="outlined" label={name} />
+                    ))}
+                  </Stack>
+                </Box>
+              )}
               {asksWhoConnects(app) && (
                 <Box>
-                  <Typography variant="body1" fontWeight={600}>
-                    Who will connect?
+                  <Typography variant="body1" sx={{ fontWeight: 600 }}>
+                    Who can connect?
                   </Typography>
                   <RadioGroup
                     value={audience}
@@ -246,7 +552,7 @@ export default function SetupDialog({
                     <FormControlLabel
                       value="internal"
                       control={<Radio size="small" />}
-                      label="Only people in your Google organization (recommended)"
+                      label="Your Google organization (recommended)"
                     />
                     <FormControlLabel
                       value="external"
@@ -256,22 +562,45 @@ export default function SetupDialog({
                   </RadioGroup>
                 </Box>
               )}
-              <Box component="ol" sx={{ pl: 2.5, m: 0 }}>
-                {setupInstructions(app, audience, publicUrl).map((instruction) => (
-                  <Box component="li" key={instruction.text} sx={{ mb: 1.5 }}>
-                    <Typography variant="body1">
+              {asksForOrgAddress(app) && (
+                <TextField
+                  label="Your Salesforce address (optional)"
+                  placeholder="acme.my.salesforce.com"
+                  helperText="Paste any address from your Salesforce tab and the steps below link straight to its Setup pages."
+                  value={orgAddress}
+                  autoComplete="off"
+                  onChange={(event) => setOrgAddress(event.target.value)}
+                />
+              )}
+              <StepCards>
+                {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction, index) => (
+                  <StepCard
+                    key={instruction.text}
+                    number={index + 1}
+                    title={instruction.title ?? null}
+                    state="todo"
+                    tag={null}
+                  >
+                    <Typography variant="body2" sx={{ color: instruction.title ? "text.secondary" : "text.primary" }}>
                       {instruction.text}
-                      {instruction.link && (
-                        <>
-                          {" "}
-                          <Link href={instruction.link.href} target="_blank" rel="noreferrer">
-                            {instruction.link.label}
-                          </Link>
-                        </>
-                      )}
                     </Typography>
+                    {instruction.download && (
+                      <ManifestDownload key={`${app.slug}-${String(open)}`} download={instruction.download} />
+                    )}
+                    {instruction.link && (
+                      <Link
+                        href={instruction.link.href}
+                        target="_blank"
+                        rel="noreferrer"
+                        variant="body2"
+                        sx={{ display: "inline-flex", alignItems: "center", gap: 0.5, alignSelf: "flex-start" }}
+                      >
+                        {instruction.link.label}
+                        <ExternalLink size="0.9em" aria-hidden="true" />
+                      </Link>
+                    )}
                     {instruction.items.length > 0 && (
-                      <Box component="ul" sx={{ pl: 2.5, my: 0.5 }}>
+                      <Box component="ul" sx={{ pl: 2.5, my: 0 }}>
                         {instruction.items.map((item) => (
                           <Typography
                             component="li"
@@ -287,15 +616,46 @@ export default function SetupDialog({
                     {instruction.copy.map((value) => (
                       <Copyable key={value} value={value} />
                     ))}
-                  </Box>
+                    {instruction.fields.length > 0 && <SetupFields fields={instruction.fields} />}
+                    {instruction.after && (
+                      <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                        {instruction.after}
+                      </Typography>
+                    )}
+                  </StepCard>
                 ))}
-              </Box>
+              </StepCards>
+              {(() => {
+                const fallback = manualSetupFallback(app);
+                return fallback ? (
+                  <ManualSetupDropdown key={`${app.slug}-${String(open)}`} fallback={fallback} />
+                ) : null;
+              })()}
             </>
           )}
 
           {step === 2 && (
             <>
-              <Typography variant="subtitle1">Step 2 of 3 · Paste its values</Typography>
+              <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                {saving ? "Step 3 of 3 · Check and save" : "Step 2 of 3 · Paste its values"}
+              </Typography>
+              {choiceFields.map((choice) => {
+                const value = choices[choice.name] ?? "";
+                const wrong = value.trim() !== "" && !fitsChoice(choice, value.trim());
+                return (
+                  <TextField
+                    key={choice.name}
+                    label={choice.label}
+                    value={value}
+                    autoComplete="off"
+                    error={wrong || field === "choices"}
+                    helperText={wrong ? `${choice.label} is not in the form ${app.name} uses.` : choice.help}
+                    onChange={(event) => {
+                      setChoices((current) => ({ ...current, [choice.name]: event.target.value }));
+                    }}
+                  />
+                );
+              })}
               <TextField
                 label="Client ID"
                 value={clientId}
@@ -313,7 +673,7 @@ export default function SetupDialog({
                 onChange={(name, value) => setSecrets((current) => ({ ...current, [name]: value }))}
               />
               {app.kind === "github_app" && (
-                <Typography variant="caption" color="text.secondary">
+                <Typography variant="caption" sx={{ color: "text.secondary" }}>
                   The App&apos;s name is read from GitHub when Switch checks it.
                 </Typography>
               )}
@@ -329,10 +689,10 @@ export default function SetupDialog({
                   }
                   label={
                     <Box sx={{ pt: 0.75 }}>
-                      <Typography variant="body2" fontWeight={500}>
+                      <Typography variant="body2" sx={{ fontWeight: 500 }}>
                         {confirmation.label}
                       </Typography>
-                      <Typography variant="caption" color="text.secondary">
+                      <Typography variant="caption" sx={{ color: "text.secondary" }}>
                         {confirmation.why}
                       </Typography>
                     </Box>
@@ -347,17 +707,18 @@ export default function SetupDialog({
                 </Alert>
               )}
               {impact && (
-                <Alert severity="warning">
+                <Alert severity={impact.connected_members === 0 ? "info" : "warning"}>
                   {impact.connected_members === 0
                     ? "Nobody is connected through the current app."
                     : `${peopleIn(impact)} will need to reconnect.`}
+                  {app.kind === "github_app" && installFirst(impact) && ` ${installFirst(impact)}`}
                 </Alert>
               )}
             </>
           )}
         </Stack>
       </DialogContent>
-      <DialogActions>
+      <DialogActions sx={{ borderTop: "1px solid var(--sw-border)" }}>
         <Button onClick={onClose} disabled={busy}>
           Cancel
         </Button>
@@ -390,6 +751,6 @@ export default function SetupDialog({
           </Button>
         )}
       </DialogActions>
-    </Dialog>
+    </Surface>
   );
 }

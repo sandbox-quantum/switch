@@ -29,7 +29,7 @@ from switch_core.bridges.collaboration.slack.adapter import (
 
 _RESPONSE_URL = "https://hooks.slack.com/commands/T123/1/abc"
 _PROMPT = DirectPrompt(
-    text="**Ada** (ada@example.com) is linking this Slack account.",
+    text="Someone is linking this Slack account. Tap **Not me** if it isn't you.",
     token="lnk.abcdefghijklmnop",
     labels=("23", "71", "48", "Not me"),
 )
@@ -174,6 +174,8 @@ class TestAnsweringAccountCommands:
         assert str(request.url) == _RESPONSE_URL
         body = request.read().decode()
         assert '"response_type":"ephemeral"' in body.replace(" ", "")
+        assert '"unfurl_links":false' in body.replace(" ", "")
+        assert '"unfurl_media":false' in body.replace(" ", "")
         assert "*Linked*" in body
         assert web.calls == []
 
@@ -258,7 +260,7 @@ class TestDirectPrompts:
         section, actions = posted["blocks"]
         assert (
             section["text"]["text"]
-            == "*Ada* (ada@example.com) is linking this Slack account."
+            == "Someone is linking this Slack account. Tap *Not me* if it isn't you."
         )
         buttons = actions["elements"]
         assert [b["text"]["text"] for b in buttons] == list(_PROMPT.labels)
@@ -306,6 +308,30 @@ class TestDirectPrompts:
         assert kwargs["ts"] == "111.1"
         assert [block["type"] for block in kwargs["blocks"]] == ["section"]
         assert "*Linked*" in kwargs["text"]
+
+    async def test_nothing_the_bot_sends_about_a_link_unfurls(self) -> None:
+        # The requester's address is defused against mentions, which leaves
+        # its domain a bare link Slack unfurled into a preview of that site,
+        # and an update keeps a preview unless told to drop it.
+        adapter = _adapter()
+        web = _WebClient()
+        adapter._web_client = web  # type: ignore[assignment]
+
+        await adapter.send_direct_prompt("U-ada", _PROMPT)
+        await adapter.settle_direct_prompt(
+            "D42:111.1",
+            "✅ **Linked**\n\nBack to Switch: https://switch.example/settings/messaging-apps",
+        )
+
+        posted = dict(web.calls)["chat_postMessage"]
+        assert posted["unfurl_links"] is False
+        assert posted["unfurl_media"] is False
+        updated = dict(web.calls)["chat_update"]
+        assert updated["attachments"] == []
+        assert updated["unfurled_attachments"] == []
+        assert updated["text"].endswith(
+            "Back to Switch: https://switch.example/settings/messaging-apps"
+        )
 
     async def test_settling_never_raises(self) -> None:
         adapter = _adapter()
@@ -428,7 +454,12 @@ class TestNoSilentFailures:
         assert "7KQ2-M9XD" not in caplog.text
 
     def test_the_reply_names_no_reason(self) -> None:
-        assert slack_adapter.COULD_NOT_PROCESS.startswith("Switch couldn't process")
+        assert slack_adapter.could_not_process({}).startswith("Switch couldn't process")
+
+    def test_the_reply_names_the_command_the_app_has(self) -> None:
+        assert "`/link-account`" in slack_adapter.could_not_process({})
+        official = slack_adapter.could_not_process({"event_delivery": "webhook"})
+        assert "`/switch-link-account`" in official
 
 
 class TestCodeInstructions:
@@ -445,3 +476,4 @@ class TestCodeInstructions:
         )
 
         assert "Interactivity" not in text
+        assert text.startswith("Type `/switch-link-account 7KQ2-M9XD`")

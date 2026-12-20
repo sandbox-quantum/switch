@@ -1,15 +1,18 @@
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { agentFetch, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime';
 import { commandSchema, hasOwnActivity } from '@switch-console/shared/session-v1';
 import type { Command, CommandStatus, Session, Snapshot } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
 import type { ProviderAdapter, ProviderSessionStartInput } from '../adapter';
 import { ActivityReporter, type Report } from './activity-reporter';
+import { liveSecretNotice, readSecretGrants, receiveSessionSecrets } from './agent-secrets';
 import { readStagedAttachment, stageAttachment, MAX_ATTACHMENT_BYTES } from './attachments';
 import { cliToolsBase, pinnedBinary } from './cli-binaries';
 import { HostWaker } from './handoff';
 import { agentHasOwnUser } from './host-permissions';
+import { removeClaudeSkillsPlugin, removeSessionSkillsDir } from './managed-skills';
 import { describeToolsFor } from './mcp-tool-descriptions';
 import type { TicketJudge } from './ownership-lock';
 import { Redactions } from './redaction';
@@ -47,10 +50,12 @@ import {
 } from './session-channel';
 import { HostedSession, type SessionHostBox } from './session-host';
 import { startSessionMcp } from './session-mcp';
+import { removeSessionSecretsAt, writeSessionSecretFile } from './session-secret-files';
 import { owedSessionStart, settleSessionStart, type OwedSessionStart } from './session-start';
 import {
   needsGitHubHelpers,
   prepareSharedConfig,
+  readSharedCredentials,
   type SessionServices,
   type SharedHostConfig,
 } from './shared-config';
@@ -119,6 +124,8 @@ export type SharedHostOptions = {
   redactions: Redactions;
   /** Its services falling back to the machine's own sign-in, shown in the session once it is up. */
   serviceNotices: ServiceNotices;
+  /** The session's private secrets folder (`SWITCH_SECRETS_DIR`); null where it has none. */
+  secretsDir: string | null;
   /** Box mode only; absent, the host behaves as on Console's own hosts. */
   box?: SharedHostBox;
 };
@@ -261,15 +268,19 @@ export const READ_ONLY_SWITCH_TOOLS = new Set([
   'list_linked_rooms',
   'list_machines',
   'list_managed_agents',
+  'list_my_secrets',
   'list_participants',
   'list_reference_types',
   'list_references',
   'list_roles',
   'list_room_groups',
   'list_rooms',
+  'list_skills',
   'list_templates',
   'load_internal_documents',
   'read_context',
+  'read_skill',
+  'suggest_agent_rule',
 ]);
 
 /**
@@ -286,7 +297,15 @@ export function actedInSwitch(name: string, result: unknown): boolean {
   );
 }
 
-class TransportError extends Error {}
+class TransportError extends Error {
+  constructor(
+    message: string,
+    /** Something answered without proving it is the relay, rather than nothing answering. */
+    readonly notProven = false
+  ) {
+    super(message);
+  }
+}
 class RequestError extends Error {
   constructor(
     readonly code: string,
@@ -364,15 +383,16 @@ export async function runSharedHost(
   ): Promise<unknown> => {
     let response: Response;
     try {
-      response = await fetch(`${origin}${route}`, {
+      response = await agentFetch({ token: options.token, agentId }, `${origin}${route}`, {
         method,
-        headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json' },
         body: method === 'POST' ? JSON.stringify(body) : undefined,
         signal: AbortSignal.any([callSignal, AbortSignal.timeout(5000)]),
         redirect: 'error',
       });
     } catch (error) {
       if (callSignal.aborted) throw error;
+      if (error instanceof RelayNotProvenError) throw new TransportError(error.message, true);
       throw new TransportError(`Switch unavailable: ${String(error)}`);
     }
     if ([429, 500, 502, 503, 504].includes(response.status))
@@ -404,7 +424,7 @@ export async function runSharedHost(
         return result;
       } catch (error) {
         if (!(error instanceof TransportError)) throw error;
-        if (!disconnected) console.warn(error.message);
+        if (!disconnected) (error.notProven ? console.error : console.warn)(error.message);
         disconnected = true;
         await delay(500, undefined, { signal: callSignal });
       }
@@ -458,8 +478,7 @@ export async function runSharedHost(
       bytes: number
     ): Promise<{ data: Uint8Array; sha256: string }> => {
       const url = `${origin}/agents/${encodeURIComponent(agentId)}/rooms/${encodeURIComponent(source.roomId)}/media?mxc=${encodeURIComponent(source.mxc)}`;
-      const response = await fetch(url, {
-        headers: { authorization: `Bearer ${options.token}` },
+      const response = await agentFetch({ token: options.token, agentId }, url, {
         signal: AbortSignal.any([executionSignal, AbortSignal.timeout(15000)]),
         redirect: 'error',
       });
@@ -566,8 +585,30 @@ export async function runSharedHost(
     };
     // Retry new optional fields independently: a server may predate either
     // usage or child progress. Preserve the tool row and its terminal status.
+    // Fields sent on every running turn's row: once refused, left out from
+    // then on rather than refused, and warned about, every two seconds.
+    let refusesDescription = false;
+    let refusesTool = false;
+    let refusesTokenCount = false;
+    let refusesBackground = false;
     const sendCompatible = async (item: Report): Promise<void> => {
       let report = item;
+      if (
+        report.kind === 'activity' &&
+        (refusesDescription || refusesTool || refusesTokenCount || refusesBackground)
+      ) {
+        const { description, tool, output_tokens, background, ...row } = report.row;
+        report = {
+          kind: 'activity',
+          row: {
+            ...row,
+            ...(description !== undefined && !refusesDescription ? { description } : {}),
+            ...(tool !== undefined && !refusesTool ? { tool } : {}),
+            ...(output_tokens !== undefined && !refusesTokenCount ? { output_tokens } : {}),
+            ...(background !== undefined && !refusesBackground ? { background } : {}),
+          },
+        };
+      }
       for (;;) {
         try {
           await send(report);
@@ -579,7 +620,13 @@ export async function runSharedHost(
             report.kind !== 'activity'
           )
             throw error;
-          if (report.row.usage) {
+          if (report.row.error_kind) {
+            const { error_kind: _errorKind, ...row } = report.row;
+            console.warn(
+              `Switch does not take why turn ${row.turn_id} failed, so its usage data says only that it did: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.usage) {
             const { usage: _usage, ...row } = report.row;
             console.warn(
               `Switch refused the usage of turn ${row.turn_id}, so it is not counted against the workspace: ${error.message}`
@@ -589,6 +636,34 @@ export async function runSharedHost(
             const { delivery, ...row } = report.row;
             console.warn(
               `Switch refused how message ${row.item_id} was delivered, so platforms do not say it was ${delivery}: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.description !== undefined) {
+            const { description: _description, ...row } = report.row;
+            refusesDescription = true;
+            console.warn(
+              `Switch refused the agent's description of ${row.item_id}, so platforms show none: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.tool !== undefined) {
+            const { tool: _tool, ...row } = report.row;
+            refusesTool = true;
+            console.warn(
+              `Switch refused the name of the tool ${row.item_id} called, so platforms show none: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.output_tokens !== undefined) {
+            const { output_tokens: _outputTokens, ...row } = report.row;
+            refusesTokenCount = true;
+            console.warn(
+              `Switch refused turn ${row.turn_id}'s token count, so platforms show no token counts: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.background !== undefined) {
+            const { background: _background, ...row } = report.row;
+            refusesBackground = true;
+            console.warn(
+              `Switch refused turn ${row.turn_id}'s background work, so platforms show none: ${error.message}`
             );
             report = { kind: 'activity', row };
           } else if (report.row.subagent) {
@@ -613,7 +688,8 @@ export async function runSharedHost(
         const reports = reporter.reports(
           event,
           (turnId) => host!.originOf(turnId),
-          (turnId) => host!.usageOf(turnId)
+          (turnId) => host!.usageOf(turnId),
+          (turnId) => host!.errorKindOf(turnId)
         );
         for (const item of reports) {
           try {
@@ -812,6 +888,8 @@ export async function runSharedHost(
           `Could not give session ${options.session.sessionId} its changed instructions as a developer message (${error instanceof Error ? error.message : String(error)}); it is told with its next room message instead.`
         );
       }
+    /** Secrets given while the session runs, told with its next room message. */
+    const secretNotes: string[] = [];
     // ── Telling a conversation the instructions of the rooms it is in ─────
     let toldRooms = await readToldRoomInstructions(options.root);
     const roomInstructionsTold = async (rooms: Record<string, string>): Promise<void> => {
@@ -1027,6 +1105,9 @@ export async function runSharedHost(
     };
     /** Turn each room message handed over into the command it amounts to, in order. */
     const admitRoomMessages = async (inbox: SharedRoomInbox): Promise<void> => {
+      // Which attachments the session takes is read from its snapshot, which
+      // an event still being written to disk has not reached yet.
+      if (inbox.pending().length) await host!.published();
       for (const event of inbox.pending()) {
         const message = roomMessageSchema.safeParse(event.event);
         if (!message.success) {
@@ -1054,7 +1135,8 @@ export async function runSharedHost(
           }
         }
         const room = await roomInstructionsFor(event.roomId);
-        const preface = [instructionsNote, room.note].filter((note) => note !== null);
+        const told = secretNotes.splice(0);
+        const preface = [instructionsNote, ...told, room.note].filter((note) => note !== null);
         const snapshot = host!.snapshot();
         const command = roomCommand({
           agentId,
@@ -1078,7 +1160,7 @@ export async function runSharedHost(
           if (instructionsNote !== null) await instructionsTold();
           if (room.instructions !== null)
             await roomInstructionsTold({ ...toldRooms, [event.roomId]: room.instructions });
-        }
+        } else secretNotes.unshift(...told);
         await inbox.acknowledge(event);
       }
     };
@@ -1145,6 +1227,17 @@ export async function runSharedHost(
         return { accepted: true };
       },
       snapshot: async () => host!.snapshot(),
+      notice: async ({ message }) => host!.serviceFallback(message),
+      'agent-secret': async ({ secret }) => {
+        if (options.secretsDir === null)
+          throw new Error('This session has no secrets folder to write a secret into.');
+        options.redactions.add(secret.value);
+        await writeSessionSecretFile(options.secretsDir, secret.scope.name, secret.value);
+        const notice = liveSecretNotice(secret.scope.name);
+        secretNotes.push(notice);
+        options.serviceNotices.raise(notice);
+        return null;
+      },
       reasoning: async ({ turnIds }) => host!.reasoning(turnIds),
       ...(options.box
         ? {
@@ -1178,6 +1271,7 @@ export async function runSharedHost(
         return busyNow();
       });
       host.onPublished((event) => parent.push(event));
+      host.onSignInRefused(() => parent.signInRefused());
       announceBusy();
       parent.ready();
     }
@@ -1356,7 +1450,7 @@ export async function hostSessionProcess(input: {
   servicesChange: string | null;
   /** This host's bundle, which the session's service helpers run from. */
   entrypoint: string;
-  /** Box mode (`box-mode.ts`), passed down from `shared-daemon`; absent is desktop and v1. */
+  /** Box mode (`box-mode.ts`), passed down from `shared-daemon`; absent is desktop and self-installed machines. */
   box?: boolean;
   signal: AbortSignal;
 }): Promise<void> {
@@ -1374,7 +1468,31 @@ export async function hostSessionProcess(input: {
   let endpoint: ServiceEndpointServer | null = null;
   let vendors: VendorServers | null = null;
   let clis: VendorServers | null = null;
+  let secretsDir: string | null = null;
+  let failed: { error: unknown } | null = null;
   try {
+    // The parent answers only a host that has said which session it runs.
+    parent.identify({
+      agentId: config.session.agentId,
+      sessionId: config.session.sessionId,
+      hostId: config.session.hostId,
+      epoch: config.session.epoch,
+    });
+    const secrets = await receiveSessionSecrets({
+      sessionId: config.session.sessionId,
+      ask: parent.ask,
+      readGrants: async () => {
+        const credentials = await readSharedCredentials(config);
+        return readSecretGrants({
+          endpoint: credentials.SWITCH_API_ENDPOINT,
+          token: credentials.SWITCH_API_TOKEN,
+          agentId: credentials.SWITCH_AGENT_ID,
+        });
+      },
+      redactions,
+      notices: serviceNotices,
+    });
+    secretsDir = secrets.filesDir;
     const { grants, unavailable } = input.services;
     vendors = await startVendorServers({
       grants,
@@ -1433,9 +1551,14 @@ export async function hostSessionProcess(input: {
       endpoint && { endpoint, execPath: process.execPath, entrypoint: input.entrypoint },
       { ...vendors.specs, ...clis.specs },
       (secret) => redactions.add(secret),
+      secrets.env,
       box?.sharedConfigBox
     );
     for (const notice of prepared.notices) serviceNotices.raise(notice);
+    if (secrets.filesDir !== null) prepared.input.env.SWITCH_SECRETS_DIR = secrets.filesDir;
+    prepared.input.systemContext = [prepared.input.systemContext, ...secrets.context]
+      .filter(Boolean)
+      .join('\n\n');
     // The people watching see it as a notice; the agent reads it with the
     // context it resumes under, so it does not go looking for tools it no
     // longer has.
@@ -1463,17 +1586,40 @@ export async function hostSessionProcess(input: {
         instructions: config.execution?.instructions ?? null,
         redactions,
         serviceNotices,
+        secretsDir: secrets.filesDir,
         ...(box ? { box: box.sharedHostBox } : {}),
       },
       input.adapter,
       input.signal
     );
-  } finally {
-    await clis?.close();
-    await vendors?.close();
-    await endpoint?.close();
-    await mcp.close();
+  } catch (error) {
+    failed = { error };
   }
+  const failures: unknown[] = [];
+  for (const cleanup of [
+    () => removeClaudeSkillsPlugin(input.root, config.session.sessionId).catch(() => undefined),
+    () => removeSessionSkillsDir(input.root).catch(() => undefined),
+    () => (secretsDir === null ? undefined : removeSessionSecretsAt(secretsDir)),
+    () => clis?.close(),
+    () => vendors?.close(),
+    () => endpoint?.close(),
+    () => mcp.close(),
+  ])
+    await Promise.resolve()
+      .then(cleanup)
+      .catch((error: unknown) => failures.push(error));
+  for (const failure of failures)
+    console.error(
+      `Session ${config.session.sessionId} did not clean up after itself: ${failure instanceof Error ? failure.message : String(failure)}`
+    );
+  // The session's own failure is the one thrown; one in cleaning up after it is logged above.
+  if (failed) throw failed.error;
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1)
+    throw new AggregateError(
+      failures,
+      `Session ${config.session.sessionId} did not clean up after itself.`
+    );
 }
 
 /** Whether the parent found a `once` room reply already in the room and did not post it. */

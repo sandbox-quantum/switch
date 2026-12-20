@@ -7,7 +7,7 @@
       "recipient_user_id": "U0ASKER",
       "task_display_mode": "plan",
       "thread_ts": "1700000000.000100",
-      "username": "scout"
+      "username": "Scout"
     },
     "method": "chat.startStream"
   },
@@ -22,20 +22,11 @@
               "tasks": [
                 {
                   "status": "in_progress",
-                  "task_id": "switch-session",
-                  "title": "Switch session"
-                },
-                {
-                  "icon": {
-                    "name": "code",
-                    "type": "icon"
-                  },
-                  "status": "in_progress",
                   "task_id": "i1",
                   "title": "Read README.md"
                 }
               ],
-              "title": "Working… · Running: Read README.md",
+              "title": "Read README.md",
               "type": "plan"
             }
           ],
@@ -78,17 +69,8 @@
               "tasks": [
                 {
                   "status": "complete",
-                  "task_id": "switch-session",
-                  "title": "Switch session"
-                },
-                {
-                  "icon": {
-                    "name": "code",
-                    "type": "icon"
-                  },
-                  "status": "complete",
                   "task_id": "i1",
-                  "title": "Read README.md"
+                  "title": "Read README.md · OK"
                 }
               ],
               "title": "Worked for 9s. 1 tool call.",

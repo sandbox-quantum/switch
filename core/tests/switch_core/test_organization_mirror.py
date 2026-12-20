@@ -18,7 +18,7 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.organization_directory import DirectoryMembership
-from switch_core.organization_mirror import bring_in_memberships
+from switch_core.organization_mirror import SignInMemberships, bring_in_memberships
 from tests.conftest import RLSHarness
 
 pytestmark = pytest.mark.no_ambient_tenant
@@ -133,6 +133,27 @@ class TestBringingInMemberships:
         )
 
         assert await _role(session_factory, organization_id, ada) is None
+
+    async def test_it_tells_the_organizations_that_list_them_from_those_not_followed(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        session_factory, restricted = rls_harness.owner, rls_harness.restricted
+        linked, unfollowed = _id("org_workos"), _id("org_workos")
+        organization_id = await _organization(session_factory, linked)
+        ada = await _person(session_factory)
+
+        found = await bring_in_memberships(
+            restricted,
+            ada,
+            [
+                DirectoryMembership(linked, "member"),
+                DirectoryMembership(unfollowed, "member"),
+            ],
+        )
+
+        assert found == SignInMemberships(
+            listed=[organization_id], unfollowed=[unfollowed]
+        )
 
     async def test_an_organization_nobody_linked_is_left_alone(
         self, rls_harness: RLSHarness

@@ -31,13 +31,18 @@ from fastmcp.server.middleware import Middleware, MiddlewareContext
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from switch_core.bridges.agent.admission import TokenLookups
 from switch_core.bridges.agent.auth import BearerAuthMiddleware, OIDCTokenValidator
 from switch_core.bridges.agent.operations import (
     all_operations,
     declared_operations,
     get_operation,
 )
-from switch_core.bridges.agent.operations.callctx import CallContext, call_context
+from switch_core.bridges.agent.operations.callctx import (
+    CallContext,
+    call_context,
+    switch_url_of,
+)
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 
 if TYPE_CHECKING:
@@ -90,6 +95,7 @@ class CallContextMiddleware(Middleware):
                 # host lease behind it, so it has no fenced room binding of its
                 # own and resolves its room from the transport as it always has.
                 session=None,
+                switch_url=switch_url_of(request.url.scheme, request.url.netloc),
             )
         ):
             return await call_next(context)
@@ -183,6 +189,7 @@ def create_mcp_app(
     api_key_store: ApiKeyStore,
     protocol: AgentCore,
     config: SwitchConfig,
+    token_lookups: TokenLookups,
 ) -> tuple[ASGIApp, Any]:
     """Returns (asgi_app, lifespan). The lifespan must be wired into the parent app."""
     init_mcp_protocol(protocol)
@@ -205,5 +212,6 @@ def create_mcp_app(
         api_key_cache=protocol.api_key_cache,
         session_factory=protocol.session_factory,
         oidc_validator=oidc_validator,
+        token_lookups=token_lookups,
     )
     return app, starlette_app.lifespan

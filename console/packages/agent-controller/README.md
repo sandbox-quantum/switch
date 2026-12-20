@@ -85,12 +85,12 @@ switch-agent-controller enroll \
   [--name build-box] [--description "The build box in the office"] [--data-dir <dir>] \
   [--secret-store keychain|secret-service|file]
 
-switch-agent-controller install-service [--data-dir <dir>] [--env-file <path>]
-switch-agent-controller run [--data-dir <dir>] [--env-file <path>]
-switch-agent-controller status [--data-dir <dir>]
-switch-agent-controller sealing-key [--data-dir <dir>]
-switch-agent-controller set-info [--name <name>] [--description <text>] [--data-dir <dir>]
-switch-agent-controller doctor [--data-dir <dir>] [--env-file <path>]
+switch-agent-controller install-service [--data-dir <dir>] [--workspace <[server/]id or name>] [--env-file <path>]
+switch-agent-controller run [--data-dir <dir>] [--workspace <[server/]id or name>] [--env-file <path>]
+switch-agent-controller status [--data-dir <dir>] [--workspace <[server/]id or name>]
+switch-agent-controller sealing-key [--data-dir <dir>] [--workspace <[server/]id or name>]
+switch-agent-controller set-info [--name <name>] [--description <text>] [--data-dir <dir>] [--workspace <[server/]id or name>]
+switch-agent-controller doctor [--data-dir <dir>] [--workspace <[server/]id or name>] [--env-file <path>]
 switch-agent-controller update [--check]
 ```
 
@@ -110,8 +110,18 @@ switch-agent-controller update [--check]
   controller whose credential is handed over with `--credential-stdin` is
   renamed in the gateway instead. It can run while `run` does.
 - `status` reads only local state. It makes no network call.
+- One machine can be enrolled in several workspaces: run `enroll` again with a
+  code from the other workspace. See
+  [Several workspaces on one machine](#several-workspaces-on-one-machine).
 - Logging goes to stderr. Set the level with `SWITCH_CONTROLLER_LOG_LEVEL`
   (`debug`, `info`, `warn`, `error`; the default is `info`).
+- Outside a box, `SWITCH_MAX_AGENT_HOSTS` and `SWITCH_MAX_LIVE_SESSIONS` set
+  how many agent hosts the machine runs and how many sessions are awake at
+  once. Neither is limited unless set. An agent past the first reports
+  `failed` with `capacity_exceeded` until another stops. A room message past
+  the second waits, and its room is told; it is let go with a line after 10
+  minutes, or when 20 messages already wait. An idle session stays awake for
+  a day and is not parked to make room, so set the second with that in mind.
 - Exit codes:
 
   | Code | Meaning | Restart? |
@@ -352,18 +362,33 @@ swapped in its own key could open the login:
   to it, and refuses to seal to a different one until its owner trusts the new
   key. Switch keeps one key per controller, and enrolling again makes a new
   controller, so a pinned machine whose key changes is suspect.
-- This computer's own controller is handed its credential and keeps no key, so
-  it takes no given logins.
+- This computer's own controller is handed its credential and its keypair
+  together (`--credential-stdin --sealing-key-stdin`): Console keeps the
+  keypair in its encrypted secrets store across starts, and seals a login
+  given to this computer (the key form in Meet switch-buddy and Settings → AI
+  providers) to that key alone, whatever Switch reports.
 
 Console shows the key's fingerprint where the login is given. `enroll` prints
 it (`Login key:`), and `status` shows it, so it can be checked on the machine.
 
 Switch then queues a `provider.login` operation. The controller fetches the
 login, opens it, checks the provider signs in with it, and reports the result.
-Console shows that result: the operation fails with `provider_login_expired`
-when the provider does not sign in with the login, and `provider_login_missing`
-when there is none. From then on the provider is reported ready with
-`auth_source: "sealed"`.
+Console shows that result: the operation fails with `login_rejected` when the
+provider turns the login down before it ever signed in here (the provider is
+then reported `auth: "missing"`, saying the login was not accepted, and the
+give form in Console and on the web takes it back), `provider_login_expired`
+when a login that signed in no longer does or its check cannot confirm it, and
+`provider_login_missing` when there is none. From then on the provider is
+reported ready with `auth_source: "sealed"`.
+
+On a box, a login can also be checked before it is given: Switch queues a
+`provider.check_login` operation carrying the sealed login, and the controller
+opens it, keeps nothing of it, and answers with the verdict alone (it succeeds,
+or fails with `login_rejected` or `login_not_checked`). A Codex API key is
+checked by listing OpenAI's models with it through the box's proxy, a Vertex
+AI login by asking Google for a token; neither passes on anything the provider
+said. Switch Cloud's web page checks an OpenAI key this way before giving it,
+so a key OpenAI turns down never replaces one that works.
 
 - The machine's own login comes first. A given login is used only for a
   provider the machine has none for, on `PATH` or in the `--env-file`.
@@ -393,13 +418,114 @@ when there is none. From then on the provider is reported ready with
   `agy` CLI only, not the retired `antigravity-acp`) gets `AGY_ADC_AUTH=true`,
   `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_QUOTA_PROJECT` (the project),
   `GOOGLE_CLOUD_LOCATION` (the region) and the same
-  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked.
+  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked. Each agy
+  process also gets `BAICODE_MANAGEMENT_ENDPOINT_URL`, pointing at a loopback
+  relay in the agent host that passes agy's Business AI Code calls to Google
+  unchanged, but answers Google's refusal to bill the model catalog to a
+  project the account may not use (`USER_PROJECT_DENIED`) as the service
+  being turned off, so agy 1.5.30 and later run on their built-in model list
+  rather than none (`agent-providers/src/antigravity/model-catalog-relay.ts`).
+  The relay reaches Google through the proxy agy is set to use
+  (`HTTPS_PROXY`). Node before 22.21 (or 24.5 on Node 24) cannot, so there
+  agy behind a proxy runs without the relay, and the host log says so.
+- Claude can also be given an Amazon Bedrock login, on a server with the
+  `additional_agent_providers` flag on: a Bedrock API key, the AWS region it
+  was made in, and optionally a model (a Bedrock model or inference profile
+  id). The agent's environment gets `CLAUDE_CODE_USE_BEDROCK=1`,
+  `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`, here as on a person's own
+  computer in Console. On a Switch Cloud box the provider gateway holds the
+  key instead (see `src/box/BOX-MODE.md`).
+- On a Switch Cloud box, a model login can also be given to the box once, for
+  every provider there that can use it (box model logins, in
+  `src/box/BOX-MODE.md`).
 - Logins are kept in memory only, and fetched again every ten minutes and on
   each `provider.login` and `provider.recheck`. When Switch cannot be reached,
   the login already held is kept.
 - A controller whose credential is handed over (`--credential-stdin`) keeps no
-  key across starts, so it registers none and uses only the machine's own
-  logins.
+  key across starts unless its parent hands one over with it (`--sealing-key-stdin`), so without one
+  it registers none and uses only the machine's own logins.
+
+#### Signing a provider in through a browser
+
+The owner can also have the machine sign Claude Code, Codex, OpenCode, Cursor
+or Antigravity in itself, from Switch's web dashboard ("Sign in with browser"),
+with no login to paste. Switch
+queues `provider.login` with `method: "browser"`, which runs beside the other
+operations rather than holding them up:
+
+- Claude Code: the controller runs `claude setup-token` under a terminal
+  (`script`, util-linux on Linux and BSD on macOS; Windows is not supported),
+  with a config folder of its own so nothing of the machine's changes. It
+  reports the authorize link; the owner signs in on it and pastes back the code
+  the page shows, which the controller types in. The CLI prints a long-lived
+  token.
+- Codex: the controller runs `codex login --device-auth` with a `CODEX_HOME` of
+  its own, and reports the page and the one-time code to type there. Once the
+  owner signs in, it reads the `auth.json` the CLI wrote and removes it.
+- OpenCode: the controller runs `opencode auth login --pure --provider openai
+  --method "ChatGPT Pro/Plus (headless)"` with XDG folders of its own: the same
+  ChatGPT page and one-time code as Codex. It reads the `auth.json` the CLI
+  wrote (it must hold a ChatGPT sign-in, as the CLI ends without an error
+  when it saved none) and removes it.
+- Cursor: the controller runs `agent login` (with `NO_OPEN_BROWSER`) and reports
+  the page; the CLI notices the owner signed in there by itself. With the
+  server's `grok_build` flag on, Grok Build, which Cursor became, runs `grok
+  login --device-code`: an xAI page with its code, and the login kept in
+  `~/.grok/auth.json`. The controller learns the flag from each status answer
+  (`feature_flags`) and checks its providers again when it changes.
+- Antigravity: the controller runs Google's `agy acp --login` and reports the
+  Google page; the owner pastes back the code the page ends on (or its full
+  address), which the controller types in as a line. The retired
+  `antigravity-acp` wrapper is refused.
+
+The login Claude Code, Codex or OpenCode ends with is sealed to the machine's
+own key and kept by Switch as a login given to the machine, then taken up like
+any other: it is used and withdrawn the same way, and outlives the controller.
+Cursor and Antigravity keep the login inside their own CLI instead (the system
+keychain on macOS; `~/.config/cursor/auth.json` and
+`~/.gemini/antigravity-cli/antigravity-oauth-token` on a Linux machine without
+one), and read a Google or Cursor sign-in from nowhere else: Cursor takes no
+given login but an API key, and agy no token file. So their sign-in leaves the
+machine signed in as if done there by hand, in the controller user's own
+profile: Switch never holds it, it is not withdrawn from Switch (sign out on the
+machine), and agents that run as users of their own (`--separate-users`) do not
+see it. The controller then checks the provider and reports it. The controller
+reports the page as the operation's progress every couple of seconds (which
+renews its lease), never logs the login, and ends the sign-in, with the CLI,
+after ten minutes, when the operation is cancelled (starting another for the
+provider cancels it) and when it stops. A code Claude Code refuses fails the
+sign-in at once with the CLI's words. A controller that keeps no key across
+starts cannot keep the login, so it refuses.
+
+In box mode (Switch Cloud) only Claude Code signs in through a browser
+(`BOX_BROWSER_SIGN_IN` in `box/gateway-logins.ts`): its setup token is kept as
+above and then goes through the provider gateway like a pasted one, so the
+agents' CLI never holds it. The others are refused: the gateway can't front
+Codex's or OpenCode's ChatGPT tokens, which refresh and rotate, and Cursor and
+Antigravity keep their login inside the CLI.
+
+### Agent secrets
+
+A person's own secrets given to an agent are sealed to the same machine key, and
+the controller reports `agent.secrets` whenever it keeps that key across starts.
+Each session's agent host reads the agent's grants from Switch, and the
+controller opens each one with its key, for its own id and the agent it runs,
+never for ones Switch names. The key never leaves the controller's process:
+
+- An agent host in the controller's process is handed the opener directly.
+- An agent host that runs as a user of its own (`--separate-users`), or in a
+  split box's agents container, asks the controller over its hub
+  (`open_secret`, answered `secret`). The agent is the one the hub connection's
+  signed upgrade names, never one the request does, and on a split box nothing
+  is opened before the host's ticketed hello. The controller names itself in
+  those hosts' credentials (`SWITCH_CONTROLLER_ID`), which is what turns the
+  request on.
+- An isolated agent run detached (desktop, an unsplit box) gets no secrets yet:
+  its session says so.
+
+Agents that share an OS user can read each other's delivered secrets: a grant
+controls delivery, not isolation. Only `--separate-users` keeps one agent's
+secrets from another's.
 
 ### The controller credential
 
@@ -570,7 +696,10 @@ switch-agent-controller run \
   `--server`. Only the server moves this way; a different controller id is
   still refused.
 - `--credential-stdin` reads the controller credential from stdin, to the end of
-  the pipe, and keeps it in memory only (the memory secret store). The parent
+  the pipe, and keeps it in memory only (the memory secret store). With
+  `--sealing-key-stdin` it is JSON `{"credential", "sealingKey": {"publicKey",
+  "privateKey"}}` from a parent that keeps the machine's sealing keypair
+  (Console does), which the controller then uses and registers as its own. The parent
   writes it and closes the pipe; the controller gives up after 10 s, and refuses a
   terminal. Nothing is written to `secrets/`, and nothing goes into the
   environment, so the agent hosts and sessions the controller starts never inherit
@@ -635,10 +764,36 @@ session hosts it launches with `process.execPath` run as Node too.
   with a token minted for that agent (`swlr_…`) as `SWITCH_API_TOKEN`. A token the
   relay did not mint is refused with `401`; while the controller is still starting,
   with `503`.
+- **The token never crosses the port.** Any local process can bind the port while
+  the controller restarts, so the agent host signs each request instead
+  (`Authorization: SwitchRelay-v1 agent=…,ts=…,nonce=…,mac=…`, an HMAC with a key
+  derived from the token over the method, path, agent, time and nonce), and the
+  relay answers with a proof over the nonce (`X-Switch-Relay-Proof`; on the hub, a
+  `relay_proof` first frame). The agent host reads no answer, and sends no hub hello,
+  without it, and keeps retrying. The relay takes each signature once, within a
+  minute, and only if it was made after the relay began listening: one made while
+  the port was free may have gone to whoever held it. If the clock steps back past
+  when the relay began listening, the relay counts as listening from then, and logs
+  it.
+- **Refusals the relay can prove carry a proof too**, bound to their status and
+  code (`X-Switch-Relay-Refusal`: `signature_invalid`, `signature_stale`,
+  `signature_reused`, `agent_not_assigned`; on the hub, a `relay_refused` frame and
+  close `4403`). The agent host takes one as final, except a stale or reused
+  signature, which it signs again once. A refusal made without the agent's key (an
+  agent the relay does not know, or `503` while it starts) carries none: the agent
+  host treats it as it treats a squatter's answer, logs it as an error, and
+  retries. An agent host that cannot connect at all only warns.
+- **An agent host from before signing sends its relay token as a bearer.** The relay
+  takes that only from an agent whose running host is on another shared-host bundle
+  than the controller's (an outdated host, restarted onto the controller's bundle
+  once none of its sessions is mid-turn), logs a warning for each such request,
+  and answers it without a proof, as that host expects. Once the host runs the
+  controller's bundle, or from any other agent, a bearer is refused with `401`
+  (`relay_signature_required`). See `relay-auth.ts` in `switch-agent-runtime`.
 - It serves no event stream and no connection bookkeeping of the agent protocol
   (`GET /agents/{id}/events`, `POST /agents/{id}/connection/…` answer `410`): the
   controller holds each agent's connection to Switch itself.
-- **The hub**, at `ws://127.0.0.1:<port>/hub` with the agent's relay token, named in
+- **The hub**, at `ws://127.0.0.1:<port>/hub` with a signed upgrade, named in
   the credentials file as `SWITCH_AGENT_HUB`. An agent host in a process of its own
   hears its events there: the hub sends each event, gap, room control and approval
   outcome as a request, and counts it handled when the agent host answers `done`, as
@@ -688,7 +843,10 @@ session hosts it launches with `process.execPath` run as Node too.
   - **Revision older than the one already applied:** the controller refuses it
     (fencing).
 - Status (`PUT .../status`) is sent on every observed change and at least every
-  `report_within_s`, and never more than once a second. It carries:
+  `report_within_s`, and never more than once a second. While the socket is
+  attached, once a report taken `report_within_s` after it attached went out,
+  the floor is `attached_report_within_s` from `connection_state` instead. It
+  carries:
   - **Machine:** platform, disk, memory, sessions.
   - **Providers:** installed (a `PATH` lookup and `--version`), and login (the
     bundle's `--probe`, cached for 10 minutes).
@@ -747,7 +905,8 @@ It holds:
 | `releases/` | With `install-service`: the releases the controller installed for itself, each an npm prefix, and `current`, the link the service runs through. |
 
 An agent whose definition names no directory works in
-`~/.switch/agents/<server>/<name>/`, where `<server>` is the server's address
+`~/.switch/agents/<server>/<name>/` (`~/.switch/workspaces/<server>/workspace-<workspace id>/<name>/`
+for a controller that knows its workspace: see below), where `<server>` is the server's address
 (`localhost-8000`, `switch.example.com`). The server fills this path in once the
 controller reports `machine.workspaces_dir`. A missing directory under that folder
 is made; any other must already exist. A directory in the data directory is
@@ -764,6 +923,40 @@ with the user's. A controller Switch Console runs keeps the user's folder, where
 Console reads its sessions, and so does a named data directory that ran agents
 before this version, so its sessions are found again. `SWITCH_SDK_SESSIONS_DIR`
 names the folder outright.
+
+### Several workspaces on one machine
+
+Each workspace's controller has a folder of its own in the data directory,
+`workspace-controllers/<server>/workspace-<workspace id>/`, from the workspace
+Switch says the code belonged to (a workspace's id is unique only on its
+server); `--data-dir` and `SWITCH_CONTROLLER_DATA_DIR` name that data directory,
+as the OS default does. Each controller is a device of its own in its workspace,
+with its own service, keychain entries and relay; the machine is the same device
+in every workspace, so enrolling one again takes over the controller it ran
+there, in its folder.
+
+A data directory from before holds its controller itself. It stays there, and
+any further workspace's controller goes in a folder beside it. A server too
+old to say the workspace gets `controller-<controller id>/` instead.
+
+Without `--workspace`, the other commands act on the controller the data
+directory holds itself, from before; else on the only one in its workspace
+folders; with more than one, they list them and ask for `--workspace`. It takes
+the workspace's id or name, ignoring case, optionally after its server
+(`switch.example.com/Engineering`), and a value naming no controller, or more
+than one, is refused rather than falling back. What the CLI prints and writes
+into a service names a controller beyond doubt: `--data-dir <data dir>
+--workspace <server>/<workspace id>`, or `--data-dir <its folder>` for a
+controller that knows no workspace. `install.sh` and Switch Console's SSH hosts
+follow the folder `enroll` chose.
+
+An agent's working directory may not be in the data directory or any of its
+folders, whichever controller runs it. An agent with no directory of its own
+works in `~/.switch/workspaces/<server>/workspace-<workspace id>/<name>/` when its
+controller knows its workspace, so agents of the same name in two workspaces
+don't share one; the tree is apart from the one below, so an agent's name never
+meets a workspace's folder. A controller enrolled before it knew its workspace keeps
+`~/.switch/agents/<server>/<name>/`, and its agents keep their folders.
 
 ## The file secret store
 

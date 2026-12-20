@@ -39,6 +39,7 @@ from switch_core.db.models import (
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.user_store import UserStore
+from tests.buddy_chat_rooms import BuddyChatBridges, room_service
 
 from .dummy_platform.adapter import (
     DummyChatAdapter,
@@ -51,6 +52,7 @@ _STORE = ExternalUserStore()
 class _Adapter:
     def __init__(self) -> None:
         self.answers: list[tuple[InboundCommand, str]] = []
+        self.dashboard_base_url: str | None = None
 
     async def answer_command(self, command: InboundCommand, text: str) -> None:
         self.answers.append((command, text))
@@ -130,6 +132,7 @@ def _bridge(world: _World) -> tuple[SimpleNamespace, _Adapter]:
         _session_factory=world.session_factory,
         _external_user_store=_STORE,
         _user_store=UserStore(),
+        _room_service=room_service(world.session_factory, BuddyChatBridges()),
         _receipts=MessagingEventReceiptStore(),
         _adapter=adapter,
         _channel_to_room={},
@@ -518,6 +521,29 @@ class TestUnlinkAccount:
         )
 
         assert adapter.answers[0][1] == NOT_LINKED
+
+
+class TestTheAnswerPointsBackToSwitch:
+    async def test_linking_and_unlinking_end_with_the_dashboard_page(
+        self, world: _World
+    ) -> None:
+        code = await _code(world)
+        bridge, adapter = _bridge(world)
+        adapter.dashboard_base_url = "https://switch.example/"
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account", code)
+        )
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("unlink-account", "Ada")
+        )
+
+        linked, unlinked = (text for _command_, text in adapter.answers)
+        back = "\n\nBack to Switch: https://switch.example/settings/messaging-apps"
+        assert linked.startswith("✅ Linked this Acme Slack account (ada)")
+        # Back to the page saying it is linked, for the app it was linked in.
+        assert linked.endswith(f"{back}?linked={world.bridge_id}")
+        assert unlinked == f"Unlinked this account from Switch user **Ada**.{back}"
 
 
 class _PrivateDummy(DummyChatAdapter):

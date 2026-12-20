@@ -1,13 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as api from "../../data/api";
-import type { BridgeDetail } from "../../data/api";
+import type { BridgeDetail, InstalledApp } from "@switch-console/switch-client/contracts/messaging";
 import { useAuth } from "../../data/AuthContext";
 import { ALL_OFF } from "../../data/featureFlags";
 import * as hooks from "../../data/hooks";
 import type { UseQueryResult } from "../../data/hooks";
 import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations/testFixtures";
-import MessagingAppsPage from "./MessagingAppsPage";
+import MessagingAppsPage, { NEW_APP_READ_GAP_MS, NEW_APP_READS } from "./MessagingAppsPage";
+import { messagingClient } from "../../data/clients";
 
 /** The order the table opens in. */
 const openingOrder = vi.hoisted(() => ({ current: undefined as unknown }));
@@ -25,23 +25,39 @@ vi.mock("../../components/DataTable", async () => {
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
+/** Stands in for the connect dialog: each button is an app it reports added,
+ * by install or by details entered, which reach the page the same way. */
+vi.mock("../collaborations/RegisterMessagingAppDialog", () => ({
+  default: ({ open, onSuccess, onClose }: { open: boolean; onSuccess: (app: unknown) => void; onClose: () => void }) =>
+    open ? (
+      <div>
+        <button
+          onClick={() => {
+            onSuccess({ bridgeId: "b-new", displayName: "New Slack", directorySearchSupported: true });
+            onClose();
+          }}
+        >
+          Report Slack added
+        </button>
+        <button
+          onClick={() => {
+            onSuccess({ bridgeId: "b-new", displayName: "New Telegram", directorySearchSupported: false });
+            onClose();
+          }}
+        >
+          Report Telegram added
+        </button>
+      </div>
+    ) : null,
+}));
+
 vi.mock("../../data/hooks", () => ({
   useBridges: vi.fn(),
   useBridgeTypes: vi.fn(),
   useInstallablePlatforms: vi.fn(),
   useInstalledApps: vi.fn(),
 }));
-
-vi.mock("../../data/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../data/api")>()),
-  updateBridge: vi.fn(),
-  deleteBridge: vi.fn(),
-  beginAppInstall: vi.fn(),
-  fetchUnconfirmedLinks: vi.fn(),
-  requireLinkConfirmation: vi.fn(),
-  fetchMyIdentities: vi.fn(),
-  fetchMyPendingIdentities: vi.fn(),
-}));
+vi.mock("../../data/clients", () => ({ messagingClient: { updateBridge: vi.fn(), deleteBridge: vi.fn(), restartBridge: vi.fn(), disconnectApp: vi.fn(), beginAppInstall: vi.fn(), unconfirmedLinks: vi.fn(), requireLinkConfirmation: vi.fn(), myIdentities: vi.fn(), myPendingIdentities: vi.fn(), bridges: vi.fn(), teamPlacements: vi.fn() } }));
 
 function signIn(isAdmin: boolean, standsHere = true) {
   const workspace = {
@@ -66,6 +82,7 @@ function signIn(isAdmin: boolean, standsHere = true) {
       inOrganization: false,
       canDeleteWorkspace: false,
       canManageDataProtection: false,
+      membersFromDirectory: false,
       canManageConnectorApps: false,
       features: ALL_OFF,
     },
@@ -76,11 +93,28 @@ function queryResult<T>(data: T | null, error: string | null = null): UseQueryRe
   return { data, loading: false, error, refetch: vi.fn() };
 }
 
+function install(overrides: Partial<InstalledApp> = {}): InstalledApp {
+  return {
+    id: "i1",
+    platform: "discord",
+    external_workspace_id: "1234567890",
+    name: "Final bug bash",
+    status: "active",
+    scopes: "bot",
+    bridge_id: "b1",
+    installed_at: "2026-12-03",
+    ended_at: null,
+    can_disconnect: true,
+    ...overrides,
+  };
+}
+
 function setup({
   isAdmin = true,
   standsHere = true,
   bridges = [bridgeDetail()],
-}: { isAdmin?: boolean; standsHere?: boolean; bridges?: BridgeDetail[] } = {}) {
+  installs = [],
+}: { isAdmin?: boolean; standsHere?: boolean; bridges?: BridgeDetail[]; installs?: InstalledApp[] } = {}) {
   signIn(isAdmin, standsHere);
   vi.mocked(hooks.useBridges).mockReturnValue(
     queryResult(isAdmin ? bridges : bridges.map((b) => ({ ...b, can_manage: false, can_delete: false }))),
@@ -89,16 +123,16 @@ function setup({
   vi.mocked(hooks.useInstallablePlatforms).mockReturnValue(
     queryResult(Object.assign([] as string[], { claimable: [] })),
   );
-  vi.mocked(hooks.useInstalledApps).mockReturnValue(queryResult([]));
+  vi.mocked(hooks.useInstalledApps).mockReturnValue(queryResult(installs));
 }
 
 const openMenu = (name: string) => fireEvent.click(screen.getByRole("button", { name: `Actions for ${name}` }));
 
 describe("MessagingAppsPage", () => {
   beforeEach(() => {
-    vi.mocked(api.fetchMyIdentities).mockResolvedValue([]);
-    vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([]);
-    vi.mocked(api.fetchUnconfirmedLinks).mockResolvedValue([]);
+    vi.mocked(messagingClient.myIdentities).mockResolvedValue([]);
+    vi.mocked(messagingClient.myPendingIdentities).mockResolvedValue([]);
+    vi.mocked(messagingClient.unconfirmedLinks).mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -132,18 +166,18 @@ describe("MessagingAppsPage", () => {
     expect(screen.queryByRole("button", { name: "Add messaging app" })).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
     expect(await screen.findByText("Slack · Acme Slack")).toBeTruthy();
-    expect(api.fetchUnconfirmedLinks).not.toHaveBeenCalled();
+    expect(messagingClient.unconfirmedLinks).not.toHaveBeenCalled();
   });
 
   it("says when a switch is refused", async () => {
     setup({ bridges: [bridgeDetail({ display_name: "Acme Corp" })] });
-    vi.mocked(api.updateBridge).mockRejectedValue(new Error("Only an admin may change this."));
+    vi.mocked(messagingClient.updateBridge).mockRejectedValue(new Error("Only an admin may change this."));
     render(<MessagingAppsPage />);
 
     fireEvent.click(screen.getByRole("switch", { name: "Channel creation for Acme Corp" }));
 
     expect(await screen.findByText("Only an admin may change this.")).toBeTruthy();
-    expect(api.updateBridge).toHaveBeenCalledWith("b1", { channel_creation_enabled: true });
+    expect(messagingClient.updateBridge).toHaveBeenCalledWith("b1", { channel_creation_enabled: true });
   });
 
   it("says the apps could not be loaded instead of claiming there are none", () => {
@@ -214,30 +248,30 @@ describe("MessagingAppsPage", () => {
       user_id: "u-bob",
       user_name: "Bob",
     };
-    vi.mocked(api.fetchUnconfirmedLinks).mockResolvedValue([older]);
-    vi.mocked(api.requireLinkConfirmation).mockResolvedValue(1);
+    vi.mocked(messagingClient.unconfirmedLinks).mockResolvedValue([older]);
+    vi.mocked(messagingClient.requireLinkConfirmation).mockResolvedValue(1);
     setup({ bridges: [bridgeDetail({ display_name: "Acme Slack" })] });
     render(<MessagingAppsPage />);
 
-    await waitFor(() => expect(api.fetchUnconfirmedLinks).toHaveBeenCalledWith("b1"));
+    await waitFor(() => expect(messagingClient.unconfirmedLinks).toHaveBeenCalledWith("b1"));
     openMenu("Acme Slack");
     fireEvent.click(await screen.findByText("Require confirmation for older links (1)…"));
     // Read again on opening, so the admin agrees to the list as it is now.
     const dialog = await screen.findByRole("dialog", { name: "Require confirmation for older links?" });
-    expect(api.fetchUnconfirmedLinks).toHaveBeenCalledTimes(2);
+    expect(messagingClient.unconfirmedLinks).toHaveBeenCalledTimes(2);
     expect(within(dialog).getByText("Bob as @bob")).toBeTruthy();
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Require confirmation" })));
 
-    expect(api.requireLinkConfirmation).toHaveBeenCalledWith("b1", [older]);
+    expect(messagingClient.requireLinkConfirmation).toHaveBeenCalledWith("b1", [older]);
     expect(await screen.findByText("1 link now needs confirming.")).toBeTruthy();
   });
 
   it("says why older links could not be counted rather than hiding the action", async () => {
-    vi.mocked(api.fetchUnconfirmedLinks).mockRejectedValue(new Error("Bridge not found"));
+    vi.mocked(messagingClient.unconfirmedLinks).mockRejectedValue(new Error("Bridge not found"));
     setup({ bridges: [bridgeDetail({ display_name: "Acme Slack" })] });
     render(<MessagingAppsPage />);
 
-    await waitFor(() => expect(api.fetchUnconfirmedLinks).toHaveBeenCalled());
+    await waitFor(() => expect(messagingClient.unconfirmedLinks).toHaveBeenCalled());
     openMenu("Acme Slack");
     expect(await screen.findByText("Could not check for older links: Bridge not found")).toBeTruthy();
   });
@@ -255,7 +289,7 @@ describe("MessagingAppsPage", () => {
   });
 
   it("lists the admin's own linked account below the table", async () => {
-    vi.mocked(api.fetchMyIdentities).mockResolvedValue([linkedIdentity({ bridge_id: "b1", external_username: "ada" })]);
+    vi.mocked(messagingClient.myIdentities).mockResolvedValue([linkedIdentity({ bridge_id: "b1", external_username: "ada" })]);
     setup({ bridges: [bridgeDetail({ display_name: "Acme Slack", bridge_type: "slack" })] });
     render(<MessagingAppsPage />);
 
@@ -263,7 +297,7 @@ describe("MessagingAppsPage", () => {
   });
 
   it("deletes an app after asking, and keeps the dialog open with Switch's refusal", async () => {
-    vi.mocked(api.deleteBridge)
+    vi.mocked(messagingClient.deleteBridge)
       .mockRejectedValueOnce(new Error("Disconnect the app instead."))
       .mockResolvedValue({ ok: true });
     setup({ bridges: [bridgeDetail({ display_name: "Acme Slack", bridge_type: "slack" })] });
@@ -276,13 +310,157 @@ describe("MessagingAppsPage", () => {
     expect(within(dialog).getByText("Disconnect the app instead.")).toBeTruthy();
 
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Delete" })));
-    expect(api.deleteBridge).toHaveBeenLastCalledWith("b1");
+    expect(messagingClient.deleteBridge).toHaveBeenLastCalledWith("b1");
   });
 
-  it("starts approving again from the needs-attention banner", async () => {
-    vi.mocked(api.beginAppInstall).mockResolvedValue("https://login.example.com/consent");
-    const original = window.location;
-    Object.defineProperty(window, "location", { configurable: true, writable: true, value: { ...original, href: "" } });
+  it("offers Disconnect in place of Delete for an app an installed app created, and disconnects its install", async () => {
+    vi.mocked(messagingClient.disconnectApp).mockResolvedValue(install({ status: "disconnected", ended_at: "2026-12-04" }));
+    setup({
+      bridges: [bridgeDetail({ display_name: "Final bug bash", bridge_type: "discord" })],
+      installs: [install()],
+    });
+    render(<MessagingAppsPage />);
+
+    openMenu("Final bug bash");
+    const menu = screen.getByRole("menu");
+    expect(within(menu).queryByText("Delete…")).toBeNull();
+    fireEvent.click(within(menu).getByText("Disconnect…"));
+
+    const dialog = screen.getByRole("dialog", { name: "Disconnect the app" });
+    expect(within(dialog).getByText(/The bot stays in the Discord server until you remove it there/)).toBeTruthy();
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect" })));
+
+    expect(messagingClient.disconnectApp).toHaveBeenCalledWith("i1");
+    expect(messagingClient.deleteBridge).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Disconnect the app" })).toBeNull());
+  });
+
+  it("names each install when more than one created the app", () => {
+    setup({
+      bridges: [bridgeDetail({ display_name: "Acme Slack", bridge_type: "slack" })],
+      installs: [
+        install({ id: "i1", platform: "slack", name: "Acme" }),
+        install({ id: "i2", platform: "slack", name: null, external_workspace_id: "T999" }),
+      ],
+    });
+    render(<MessagingAppsPage />);
+
+    openMenu("Acme Slack");
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getByText("Disconnect Acme…")).toBeTruthy();
+    expect(within(menu).getByText("Disconnect T999…")).toBeTruthy();
+    expect(within(menu).queryByText("Delete…")).toBeNull();
+  });
+
+  it("keeps Delete where no live install created the app, and for a Telegram app whose chats it disconnects", () => {
+    setup({
+      bridges: [
+        bridgeDetail({ bridge_id: "b1", display_name: "Old Discord", bridge_type: "discord" }),
+        bridgeDetail({ bridge_id: "b2", display_name: "Our Telegram", bridge_type: "telegram" }),
+      ],
+      installs: [
+        install({ id: "i1", bridge_id: "b1", status: "disconnected", ended_at: "2026-12-01" }),
+        install({ id: "i2", bridge_id: "b2", platform: "telegram", name: "Ops chat" }),
+      ],
+    });
+    render(<MessagingAppsPage />);
+
+    openMenu("Old Discord");
+    expect(within(screen.getByRole("menu")).getByText("Delete…")).toBeTruthy();
+    expect(within(screen.getByRole("menu")).queryByText("Disconnect…")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    openMenu("Our Telegram");
+    expect(within(screen.getByRole("menu")).getByText("Delete…")).toBeTruthy();
+    expect(within(screen.getByRole("menu")).queryByText("Disconnect…")).toBeNull();
+  });
+
+  it("lets an admin restart an app, and says when it worked", async () => {
+    vi.mocked(messagingClient.restartBridge).mockResolvedValue(bridgeDetail({ display_name: "Acme Slack" }));
+    setup({ bridges: [bridgeDetail({ display_name: "Acme Slack", bridge_type: "slack" })] });
+    render(<MessagingAppsPage />);
+
+    openMenu("Acme Slack");
+    await act(async () => fireEvent.click(within(screen.getByRole("menu")).getByText("Restart")));
+
+    expect(messagingClient.restartBridge).toHaveBeenCalledWith("b1");
+    expect(await screen.findByText("Restarted Acme Slack.")).toBeTruthy();
+  });
+
+  it("says why a restart failed", async () => {
+    vi.mocked(messagingClient.restartBridge).mockRejectedValue(new Error("The bot token was revoked."));
+    setup({ bridges: [bridgeDetail({ display_name: "Acme Slack", bridge_type: "slack" })] });
+    render(<MessagingAppsPage />);
+
+    openMenu("Acme Slack");
+    await act(async () => fireEvent.click(within(screen.getByRole("menu")).getByText("Restart")));
+
+    expect(await screen.findByText("Could not restart Acme Slack: The bot token was revoked.")).toBeTruthy();
+  });
+
+  it("does not offer a restart to someone who cannot manage the app", () => {
+    setup({ isAdmin: false, bridges: [bridgeDetail({ display_name: "Acme Slack", bridge_type: "slack" })] });
+    render(<MessagingAppsPage />);
+
+    const actions = screen.queryByRole("button", { name: "Actions for Acme Slack" });
+    if (actions === null) return;
+    fireEvent.click(actions);
+    expect(within(screen.getByRole("menu")).queryByText("Restart")).toBeNull();
+  });
+
+  describe("a Teams app Switch is in no team on", () => {
+    const NO_TEAM = "No default team is set for this Teams messaging app.";
+    const teamless = (overrides: Partial<BridgeDetail> = {}) =>
+      bridgeDetail({
+        display_name: "Acme Teams",
+        team_placement_supported: true,
+        channel_creation_enabled: true,
+        channel_creation_blocker: NO_TEAM,
+        ...overrides,
+      });
+
+    it("says why channels can't be made, and opens Manage Microsoft Teams from it", async () => {
+      vi.mocked(messagingClient.teamPlacements).mockResolvedValue({
+        teams: [],
+        default_team_id: null,
+        in_catalog: true,
+        catalog_problem: null,
+      });
+      setup({ bridges: [teamless()] });
+      render(<MessagingAppsPage />);
+
+      expect(screen.getByText(NO_TEAM)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Manage Microsoft Teams…" }));
+
+      expect(await screen.findByText("Microsoft Teams: Acme Teams")).toBeTruthy();
+      expect(messagingClient.teamPlacements).toHaveBeenCalledWith("b1");
+    });
+
+    it("gives the reason alone where the app can't be changed from here", () => {
+      setup({ bridges: [teamless({ can_manage: false })] });
+      render(<MessagingAppsPage />);
+
+      expect(screen.getByText(NO_TEAM)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Manage Microsoft Teams…" })).toBeNull();
+    });
+
+    it("says nothing once there is a default team, or where channel creation is off", () => {
+      setup({
+        bridges: [
+          teamless({ bridge_id: "b1", channel_creation_blocker: null }),
+          teamless({ bridge_id: "b2", display_name: "Other Teams", channel_creation_enabled: false }),
+        ],
+      });
+      render(<MessagingAppsPage />);
+
+      expect(screen.queryByText(NO_TEAM)).toBeNull();
+    });
+  });
+
+  it("starts approving again from the needs-attention banner, in a tab of its own", async () => {
+    vi.mocked(messagingClient.beginAppInstall).mockResolvedValue("https://login.example.com/consent");
+    const tab = { location: { href: "" }, close: vi.fn() };
+    const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
     setup({
       bridges: [
         bridgeDetail({ display_name: "Acme Teams", team_placement_supported: true, attention: "Approval was withdrawn." }),
@@ -295,9 +473,10 @@ describe("MessagingAppsPage", () => {
 
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Approve again" })));
 
-    expect(api.beginAppInstall).toHaveBeenCalledWith("teams");
-    expect(window.location.href).toBe("https://login.example.com/consent");
-    Object.defineProperty(window, "location", { configurable: true, writable: true, value: original });
+    expect(messagingClient.beginAppInstall).toHaveBeenCalledWith("teams");
+    expect(open).toHaveBeenCalledWith("", "_blank");
+    expect(tab.location.href).toBe("https://login.example.com/consent");
+    open.mockRestore();
   });
 
   it("says why channel creation is off where the platform has none, where a keyboard reaches it", () => {
@@ -328,15 +507,104 @@ describe("MessagingAppsPage", () => {
 
   it("reads your accounts again now and then while one waits to be confirmed", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([pendingIdentity({ bridge_id: "b1" })]);
+    vi.mocked(messagingClient.myPendingIdentities).mockResolvedValue([pendingIdentity({ bridge_id: "b1" })]);
     setup({ isAdmin: false, bridges: [bridgeDetail({ display_name: "Acme Slack", bridge_type: "slack" })] });
     render(<MessagingAppsPage />);
     await screen.findByText(/Waiting for confirmation/);
-    const before = vi.mocked(api.fetchMyIdentities).mock.calls.length;
+    const before = vi.mocked(messagingClient.myIdentities).mock.calls.length;
 
     await act(async () => vi.advanceTimersByTime(10_100));
 
-    expect(vi.mocked(api.fetchMyIdentities).mock.calls.length).toBeGreaterThan(before);
+    expect(vi.mocked(messagingClient.myIdentities).mock.calls.length).toBeGreaterThan(before);
     vi.useRealTimers();
+  });
+
+  describe("after adding an app", () => {
+    const added = bridgeDetail({ bridge_id: "b-new", bridge_type: "slack", display_name: "New Slack" });
+
+    const add = async (which: string) => {
+      fireEvent.click(screen.getByRole("button", { name: "Add messaging app" }));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: which })));
+    };
+
+    it("goes straight on to linking your account there", async () => {
+      vi.mocked(messagingClient.bridges).mockResolvedValue([bridgeDetail(), added]);
+      setup();
+      render(<MessagingAppsPage />);
+
+      await add("Report Slack added");
+
+      expect(await screen.findByRole("dialog", { name: "Link your Slack account" })).toBeTruthy();
+      expect(vi.mocked(hooks.useBridges).mock.results.at(-1)?.value.refetch).toHaveBeenCalled();
+    });
+
+    it("offers no linking where the app has no directory to search", async () => {
+      setup();
+      render(<MessagingAppsPage />);
+
+      await add("Report Telegram added");
+
+      expect(messagingClient.bridges).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog", { name: /Link your/ })).toBeNull();
+    });
+
+    it("reads the apps again until the new one is running", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.mocked(messagingClient.bridges)
+        .mockResolvedValueOnce([bridgeDetail()])
+        .mockResolvedValueOnce([{ ...added, status: "starting" }])
+        .mockResolvedValue([added]);
+      setup();
+      render(<MessagingAppsPage />);
+
+      await add("Report Slack added");
+      expect(screen.queryByRole("dialog", { name: /Link your/ })).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(2 * NEW_APP_READ_GAP_MS));
+
+      expect(messagingClient.bridges).toHaveBeenCalledTimes(3);
+      expect(await screen.findByRole("dialog", { name: "Link your Slack account" })).toBeTruthy();
+      vi.useRealTimers();
+    });
+
+    it("says linking didn't start when the app never shows as running", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.mocked(messagingClient.bridges).mockResolvedValue([{ ...added, status: "error" }]);
+      setup();
+      render(<MessagingAppsPage />);
+
+      await add("Report Slack added");
+      await act(async () => vi.advanceTimersByTimeAsync(NEW_APP_READS * NEW_APP_READ_GAP_MS));
+
+      expect(messagingClient.bridges).toHaveBeenCalledTimes(NEW_APP_READS);
+      expect(screen.getByText(/New Slack isn't running yet, so linking your account there didn't start/)).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: /Link your/ })).toBeNull();
+      vi.useRealTimers();
+    });
+
+    it("says linking didn't start when the apps can't be read", async () => {
+      vi.mocked(messagingClient.bridges).mockRejectedValue(new Error("Bad gateway"));
+      setup();
+      render(<MessagingAppsPage />);
+
+      await add("Report Slack added");
+
+      expect(
+        await screen.findByText(/Couldn't check that New Slack is running, so linking your account there didn't start \(Bad gateway\)/),
+      ).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: /Link your/ })).toBeNull();
+    });
+
+    it("leaves linking closed where you already have an account there", async () => {
+      vi.mocked(messagingClient.bridges).mockResolvedValue([bridgeDetail(), added]);
+      vi.mocked(messagingClient.myIdentities).mockResolvedValue([linkedIdentity({ bridge_id: "b-new" })]);
+      setup();
+      render(<MessagingAppsPage />);
+
+      await add("Report Slack added");
+      await waitFor(() => expect(messagingClient.bridges).toHaveBeenCalled());
+      await act(async () => {});
+
+      expect(screen.queryByRole("dialog", { name: /Link your/ })).toBeNull();
+    });
   });
 });

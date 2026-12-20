@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { TelemetrySettingKey } from '@main/core/telemetry/events';
 import { forgetInstallId } from '@main/core/telemetry/install-id';
 import { launchInstallKind } from '@main/core/telemetry/launch-history';
+import { forgetServerUserIds } from '@main/core/telemetry/server-user-ids';
 import { trackBackgroundEvent, trackEvent } from '@main/core/telemetry/telemetry-service';
 import { log } from '@main/lib/logger';
 import type { TelemetrySettings } from '@shared/core/app-settings';
@@ -120,6 +121,11 @@ export const appSettingsController = createRPCController({
     if (key === 'telemetry' && !(value as TelemetrySettings).enabled) {
       await forgetInstallId().catch((error: unknown) => {
         log.error('telemetry: could not delete the install id after sharing was turned off', {
+          error,
+        });
+      });
+      await forgetServerUserIds().catch((error: unknown) => {
+        log.error('telemetry: could not forget the person ids after sharing was turned off', {
           error,
         });
       });

@@ -58,7 +58,7 @@ export function parameterize(yamlText: string, substitutions: ParamSubstitution[
   if (result.startsWith('room:')) {
     result = paramsBlock + result;
   } else {
-    result = result.replace(/^(room:)/m, paramsBlock + '$1');
+    result = result.replace(/^(room:)/m, () => `${paramsBlock}room:`);
   }
 
   return result;

@@ -1,24 +1,22 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
-import {
-  type CurrentTenant,
-  type Session,
-  type SessionUser,
-  fetchFeatureFlags,
-  fetchSession,
-  loadCurrentTenant,
-  login as apiLogin,
-  logout as apiLogout,
-  signUp as apiSignUp,
-  signOutEverywhere,
-  switchTenant,
-} from "./api";
+import { signUp as apiSignUp } from "./signIn";
+import type { CurrentTenant, Session, SessionUser } from "@switch-console/switch-client/contracts/workspace";
+import type { SignedOut } from "@switch-console/switch-client/contracts/account";
+import { fetchFeatureFlags } from "./featureFlags";
+import { accountClient, workspaceClient } from "./clients";
 import { type Capabilities, capabilitiesOf } from "./capabilities";
 import { ALL_OFF, type FeatureFlags } from "./featureFlags";
 import { onSessionSignal, setShownWorkspace } from "./gatewayFetch";
 import { landingAfterSwitch } from "./settingsLanding";
-import { clearPendingInvite } from "./sessionState";
+import {
+  clearPendingInvite,
+  forgetInviteForConfirmation,
+  clearSignInMarks,
+  keepSignOutNotice,
+  markSignedOut,
+} from "./sessionState";
 import {
   followWorkspaceLink,
   forgetLinkForSignIn,
@@ -29,6 +27,8 @@ import {
   takeLinkAfterSignIn,
   withoutLinkedWorkspace,
 } from "./workspaceLink";
+import { failureReason } from "../telemetry/failure";
+import { reportFailed } from "../telemetry/onboarding";
 
 interface AuthState {
   session: Session | null;
@@ -59,7 +59,9 @@ interface AuthState {
   login: (email: string, password: string) => Promise<void>;
   signUp: (input: { email: string; password: string; name: string | null }) => Promise<void>;
   logout: () => Promise<void>;
-  logoutEverywhere: () => Promise<void>;
+  // Finishes a sign-out the server already made, such as deleting the
+  // account: leaves for WorkOS when it says to, else shows sign-in.
+  finishSignOut: (signedOut: SignedOut) => void;
   switchTo: (tenantId: string) => Promise<void>;
 }
 
@@ -74,15 +76,16 @@ interface Loaded {
  * the server sees the caller in it. All three or an error, never a partial
  * answer that would hide pages for the wrong reason. */
 async function loadAll(): Promise<Loaded> {
-  return loadFor(await fetchSession());
+  return loadFor(await accountClient.session());
 }
 
 /** `loadAll` for a session already read. */
 async function loadFor(session: Session | null): Promise<Loaded> {
   if (session === null) return { session: null, tenant: null, flags: ALL_OFF };
+  clearSignInMarks();
   const [flags, tenant] = await Promise.all([
     fetchFeatureFlags(),
-    session.state === "ready" ? loadCurrentTenant() : Promise.resolve(null),
+    session.state === "ready" ? workspaceClient.currentTenant() : Promise.resolve(null),
   ]);
   return { session, tenant, flags };
 }
@@ -125,6 +128,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoadError(null);
       setStaleError(null);
     } catch (err) {
+      reportFailed("session_load_failed", failureReason(err));
       setLoadError(errorMessage(err));
     }
   }, []);
@@ -174,12 +178,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     started.current = true;
     void (async () => {
       try {
-        const session = await fetchSession();
+        const session = await accountClient.session();
         if (await followLink(session)) return;
         setLoaded(await loadFor(session));
         setLoadError(null);
         setStaleError(null);
       } catch (err) {
+        reportFailed("session_load_failed", failureReason(err));
         setLoadError(errorMessage(err));
       }
       setLoading(false);
@@ -288,7 +293,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (email: string, password: string) => {
-      await apiLogin(email, password);
+      await accountClient.login(email, password);
       const kept = takeLinkAfterSignIn();
       if (kept !== null) {
         window.location.replace(linkAddress(kept));
@@ -310,27 +315,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // The next person to sign in on this tab must not inherit an invitation,
   // or a link, they never followed. Both are dropped only once signed out: a
   // sign-out that fails leaves the person here, with what they had.
-  const signOutWith = useCallback(async (signOut: () => Promise<void>) => {
+  //
+  // A session that stood on a WorkOS sign-in leaves for WorkOS to end that
+  // too, and comes back to sign-in, which hands straight to WorkOS's sign-in
+  // page again, as the other applications sharing that sign-in do: WorkOS no
+  // longer holds a session to sign the person straight back in with.
+  // Otherwise this tab is marked signed out on purpose, so sign-in waits to
+  // be asked rather than handing off to an identity provider whose own
+  // session would sign the person straight back in.
+  const finishSignOut = useCallback((signedOut: SignedOut) => {
     signingOut.current = true;
-    try {
-      await signOut();
-    } catch (err) {
-      signingOut.current = false;
-      throw err;
-    }
     clearPendingInvite();
+    forgetInviteForConfirmation();
     forgetLinkForSignIn();
     held.current = null;
+    if (signedOut.notice !== null) keepSignOutNotice(signedOut.notice);
+    if (signedOut.endSessionUrl !== null) {
+      window.location.assign(signedOut.endSessionUrl);
+      return;
+    }
+    markSignedOut();
     setLoaded({ session: null, tenant: null, flags: ALL_OFF });
     signingOut.current = false;
   }, []);
-  const logout = useCallback(() => signOutWith(apiLogout), [signOutWith]);
-  const logoutEverywhere = useCallback(() => signOutWith(signOutEverywhere), [signOutWith]);
+  const signOutWith = useCallback(
+    async (signOut: () => Promise<SignedOut>) => {
+      signingOut.current = true;
+      let signedOut: SignedOut;
+      try {
+        signedOut = await signOut();
+      } catch (err) {
+        signingOut.current = false;
+        throw err;
+      }
+      finishSignOut(signedOut);
+    },
+    [finishSignOut],
+  );
+  const logout = useCallback(() => signOutWith(() => accountClient.logout()), [signOutWith]);
 
   // A full reload rather than a state update: every page holds data fetched
   // for the workspace it was opened in, and none of it is valid in the next.
   const switchTo = useCallback(async (tenantId: string) => {
-    await switchTenant(tenantId);
+    await accountClient.switchTenant(tenantId);
     window.location.assign(landingAfterSwitch(window.location.pathname));
   }, []);
 
@@ -352,7 +379,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     login,
     signUp,
     logout,
-    logoutEverywhere,
+    finishSignOut,
     switchTo,
   };
 

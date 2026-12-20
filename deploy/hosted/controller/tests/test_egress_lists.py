@@ -1,16 +1,22 @@
 import json
 import logging
+import re
 from itertools import count
+from pathlib import Path
 from urllib.error import HTTPError
 
 import pytest
 
 from switch_hosted_controller.egress_lists import (
+    AI_PROVIDERS_LIST,
+    AI_REFUSED_LIST,
     PARTS,
+    PROVIDER_PARTS,
     BoxEgress,
     EgressConfigError,
     EgressKubeApi,
     box_files,
+    flagged_providers_from_env,
     hash_matches,
     load_egress,
     login_from_url,
@@ -19,6 +25,7 @@ from switch_hosted_controller.egress_lists import (
     passwd_hashes,
     reconcile_once,
     sha512_crypt,
+    shared_files,
 )
 
 BOXES = {
@@ -26,6 +33,20 @@ BOXES = {
     "22222222-2222-2222-2222-222222222222": "agents-user-bo",
 }
 PROXY = "squid.egress-proxy.svc:3128"
+
+
+def reached(files, acl):  # type: ignore[no-untyped-def]
+    """The hosts squid's acl `acl` matches in a box's files: every list its `dstdomain` lines name, the shared ones
+    (`shared_files()`) included, as squid would read them."""
+    every = files | shared_files()
+    conf = next(v for k, v in files.items() if k.endswith(".conf"))
+    hosts: set[str] = set()
+    for line in conf.splitlines():
+        if line.startswith(f"acl {acl} dstdomain -n "):
+            for name in re.findall(r'"/etc/squid/boxes/([^"]+)"', line):
+                hosts |= set(every[name].split())
+            hosts |= {w for w in line.split()[4:] if not w.startswith('"')}
+    return hosts
 
 
 def write(tmp_path, doc, mode=0o600):
@@ -112,15 +133,18 @@ def test_a_bad_default_part_is_refused(tmp_path):
 
 def test_an_unsplit_box_keeps_the_provider_hosts_on_its_own_login_as_today():
     box = BoxEgress("agents-user-bo", ())
-    assert set(box.agent_hosts()) == set(PARTS["base"]) | set(PARTS["ai-providers"])
+    assert set(box.agent_hosts()) == (
+        set(PARTS["base"]) | set(PARTS["provider-clis"]) | set(PARTS["ai-providers"])
+    )
     files = box_files(box)
     assert set(files) == {"bo.conf", "bo.list"}
-    assert "github.com" not in files["bo.list"]
+    assert "github.com" not in files["bo.list"].split()
 
 
 def test_a_split_box_moves_the_provider_hosts_to_the_controllers_login_only():
     box = BoxEgress("agents-user-ada", ("github",), split=True)
-    assert not set(box.agent_hosts()) & set(PARTS["ai-providers"])
+    # Only Google's token endpoint, which the agents' own Antigravity renews its login at too.
+    assert set(box.agent_hosts()) & set(PARTS["ai-providers"]) == {"oauth2.googleapis.com"}
     assert set(PARTS["ai-providers"]) <= set(box.ctl_hosts())
     files = box_files(box)
     assert files["ada.conf"].splitlines()[1:] == [
@@ -129,9 +153,112 @@ def test_a_split_box_moves_the_provider_hosts_to_the_controllers_login_only():
         "http_access allow CONNECT b_ada l_ada",
         "acl c_ada proxy_auth box-ada-ctl",
         'acl lc_ada dstdomain -n "/etc/squid/boxes/ada.ctl.list"',
+        'acl lc_ada dstdomain -n "/etc/squid/boxes/_ai-providers.list"',
         "http_access allow CONNECT c_ada lc_ada",
     ]
-    assert "aiplatform.googleapis.com" in files["ada.ctl.list"]
+    assert reached(files, "lc_ada") == set(box.ctl_hosts())
+    assert reached(files, "l_ada") == set(box.agent_hosts())
+    assert "aiplatform.googleapis.com" in reached(files, "lc_ada")
+    # A Codex ChatGPT sign-in: the gateway calls its backend and renews it at OpenAI's sign-in, on its own login.
+    # OpenCode Go: the gateway calls opencode.ai with the key, so the agents never reach it.
+    for host in ("chatgpt.com", "auth.openai.com", "platform.claude.com", "opencode.ai"):
+        assert host in reached(files, "lc_ada")
+        assert host not in reached(files, "l_ada")
+
+
+def test_every_box_lets_its_agents_cursor_and_antigravity_reach_their_providers():
+    """Those two CLIs keep their login on the box and call their providers themselves. Their browser sign-in runs in
+    the controller, which on a split box goes out on its own login: so both logins name their hosts."""
+    for split in (False, True):
+        box = BoxEgress("agents-user-ada", (), split=split)
+        files = box_files(box)
+        for host in (
+            "api2.cursor.sh",
+            "agentn.api5.cursor.sh",
+            "cloudcode-pa.googleapis.com",
+            "www.googleapis.com",
+        ):
+            assert host in files["ada.list"].split()
+            if split:
+                assert host in files["ada.ctl.list"].split()
+    with pytest.raises(EgressConfigError):
+        parse_egress(json.dumps({"agents-user-ada": {"parts": ["provider-clis"]}}), BOXES, ())
+
+
+def test_with_the_flagged_providers_on_every_box_lets_its_agents_reach_each_kept_key_providers_hosts():
+    """Copilot, Droid, Cline and Junie run on a box with the person's own key in the agents' environment: the
+    agents' CLI calls the provider itself, so on a split box its hosts are on the agents' login, not only the
+    controller's. Where the deployment turns the flagged providers on, each provider's part is on for every box and
+    isn't an operator's choice."""
+    assert PROVIDER_PARTS == tuple(sorted(PROVIDER_PARTS, key=list(PARTS).index))
+    assert {
+        name for name in PARTS if name.startswith("provider-") and name != "provider-clis"
+    } == set(PROVIDER_PARTS)
+    for split in (False, True):
+        box = BoxEgress("agents-user-ada", (), split=split, flagged_providers=True)
+        files = box_files(box)
+        for host in (
+            "api.githubcopilot.com",
+            "api.factory.ai",
+            "api.cline.bot",
+            "junie.jetbrains.com",
+        ):
+            assert host in files["ada.list"].split()
+            if split:
+                assert host in files["ada.ctl.list"].split()
+    # None of them opens GitHub itself: that stays the operator's `github` part.
+    assert (
+        "github.com" not in BoxEgress("agents-user-ada", (), flagged_providers=True).agent_hosts()
+    )
+    for part in PROVIDER_PARTS:
+        with pytest.raises(EgressConfigError):
+            parse_egress(json.dumps({"agents-user-ada": {"parts": [part]}}), BOXES, ())
+
+
+def test_with_the_flagged_providers_off_no_box_reaches_their_hosts():
+    """Off (prod today), every box's lists are as before the flagged providers: none of their hosts, split or not."""
+    flagged = {host for part in PROVIDER_PARTS for host in PARTS[part]} - set().union(
+        *(PARTS[n] for n in PARTS if n not in PROVIDER_PARTS)
+    )
+    assert flagged
+    for split in (False, True):
+        files = box_files(BoxEgress("agents-user-ada", (), split=split))
+        listed = set(files["ada.list"].split()) | set(files.get("ada.ctl.list", "").split())
+        assert not flagged & listed
+    for box in parse_egress("{}", BOXES, ()):
+        assert not box.flagged_providers
+
+
+def test_parse_egress_turns_the_flagged_providers_on_for_every_box_but_the_gate():
+    boxes = parse_egress(
+        json.dumps({"_gate": {"hosts": ["example.com"]}}), BOXES, (), flagged_providers=True
+    )
+    for box in boxes:
+        if box.fixed_hosts is None:
+            assert box.flagged_providers
+            assert "api.cline.bot" in box.agent_hosts()
+        else:
+            assert box.agent_hosts() == ["example.com"]
+
+
+def test_the_flagged_providers_follow_switch_cores_feature_flags():
+    assert not flagged_providers_from_env({})
+    assert not flagged_providers_from_env(
+        {"FEATURE_FLAGS_ENABLED": "agent_management,switch_cloud"}
+    )
+    assert flagged_providers_from_env(
+        {"FEATURE_FLAGS_ENABLED": "agent_management, additional_agent_providers"}
+    )
+
+
+def test_an_open_web_split_box_still_lets_its_agents_reach_their_kept_key_providers():
+    files = box_files(
+        BoxEgress("agents-user-ada", (), split=True, open_web=True, flagged_providers=True)
+    )
+    denied = next(line for line in files["ada.conf"].splitlines() if line.startswith("acl ai_ada"))
+    for part in PROVIDER_PARTS:
+        for host in PARTS[part]:
+            assert host not in denied.split()
 
 
 def test_github_downloads_are_off_unless_asked_for_on_their_own():
@@ -207,6 +334,8 @@ def test_the_generator_makes_logins_writes_the_files_and_removes_a_gone_box():
         "ada.ctl.list",
         "bo.conf",
         "bo.list",
+        AI_PROVIDERS_LIST,
+        AI_REFUSED_LIST,
     }  # gone.* removed
     lines = kube.passwd_text.splitlines()
     assert [line.split(":")[0] for line in lines] == ["box-ada", "box-ada-ctl", "box-bo"]
@@ -758,7 +887,7 @@ def test_main_uses_the_fresh_token_client_and_reads_through_the_api(tmp_path, mo
     monkeypatch.setattr(workers_main.ssl, "create_default_context", lambda cafile=None: object())
     seen = {}
 
-    def fake_run(kube, load, proxy, stop):
+    def fake_run(kube, load, proxy, stop, load_rules):
         seen["kube"], seen["proxy"] = kube, proxy
 
     monkeypatch.setattr(egress_lists, "run", fake_run)
@@ -863,7 +992,7 @@ def _clocked_run(monkeypatch, loads, fail_passes=()):
     passes: list[float] = []
     calls = {"n": 0}
 
-    def fake_reconcile(kube, boxes, proxy):
+    def fake_reconcile(kube, boxes, proxy, rules):
         calls["n"] += 1
         if calls["n"] in fail_passes:
             raise RuntimeError("API down")
@@ -916,7 +1045,7 @@ def test_a_refused_map_is_logged_once_per_interval_not_every_check(monkeypatch, 
     def sleep(seconds):
         clock["now"] += seconds
 
-    monkeypatch.setattr(egress_lists, "reconcile_once", lambda *a: pytest.fail("no pass"))
+    monkeypatch.setattr(egress_lists, "reconcile_once", lambda *a, **k: pytest.fail("no pass"))
     egress_lists.run(
         None, load, PROXY, stop=lambda: clock["now"] >= 66, sleep=sleep, clock=lambda: clock["now"]
     )
@@ -939,9 +1068,12 @@ def test_an_open_split_box_reaches_any_host_but_the_ai_providers_and_its_control
     assert "http_access allow b_ada" in conf
     deny = conf.index("http_access deny b_ada ai_ada")
     assert deny < conf.index("http_access allow b_ada")  # the AI providers are refused first
-    assert "acl ai_ada dstdomain -n aiplatform.googleapis.com oauth2.googleapis.com" in conf
+    # Google's token endpoint is left to the agents: their own Antigravity renews its login there.
+    assert 'acl ai_ada dstdomain -n "/etc/squid/boxes/_ai-refused.list"' in conf
+    assert reached(files, "ai_ada") == set(PARTS["ai-providers"]) - {"oauth2.googleapis.com"}
     assert "ada.list" not in files  # no list limits the agents
-    assert files["ada.ctl.list"].split() == box.ctl_hosts()  # the controller's login is unchanged
+    # The controller's login is unchanged.
+    assert sorted(reached(files, "lc_ada")) == box.ctl_hosts()
     assert "http_access allow CONNECT c_ada lc_ada" in conf
 
 
@@ -999,7 +1131,7 @@ def test_main_reads_the_open_setting_and_refuses_a_bad_one(tmp_path, monkeypatch
     (tmp_path / "token").write_text("t1")
     (tmp_path / "ca.crt").write_text("x")
     monkeypatch.setattr(workers_main.ssl, "create_default_context", lambda cafile=None: object())
-    monkeypatch.setattr(egress_lists, "run", lambda kube, load, proxy, stop: None)
+    monkeypatch.setattr(egress_lists, "run", lambda kube, load, proxy, stop, load_rules: None)
     monkeypatch.setattr(egress_lists.signal, "signal", lambda *a: None)
     env = {"KUBERNETES_SERVICE_HOST": "10.100.0.1", "SWITCH_EGRESS_OPEN": "maybe"}
     assert egress_lists.main(env, sa_dir=tmp_path) == 2
@@ -1272,3 +1404,280 @@ def test_an_empty_settings_secret_is_what_egress_lists_accepts() -> None:
     from switch_hosted_controller.egress_lists import parse_egress
 
     assert parse_egress("{}", {}, ()) == []
+
+
+# ---- host rules ----
+
+RULES = json.dumps(
+    {
+        "_host_rules": [
+            ["site.example.com", "ok"],
+            [".example.com", "bad"],
+            ["example.com", "bad"],
+            ["a.example.com", "bad"],
+            ["203.0.113.0/24", "bad"],
+            ["otherstuff.com", "ok"],
+            ["otherstuff.com", "ok"],
+        ],
+        "_host_policy": {"ok": "allow", "bad": "block"},
+    }
+)
+
+
+def test_host_rules_become_squid_rules_first_match_wins() -> None:
+    from switch_hosted_controller.egress_lists import (
+        HOST_RULES_CONF,
+        SQUID_BOXES_DIR,
+        host_rule_files,
+        parse_host_rules,
+    )
+
+    files = host_rule_files(parse_host_rules(RULES))
+    assert files[HOST_RULES_CONF].splitlines()[1:] == [
+        "acl switch_box_login proxy_auth REQUIRED",
+        f'acl switch_rule_1 dstdomain -n "{SQUID_BOXES_DIR}/_rules-1.list"',
+        "note switch_category allow:ok switch_box_login switch_rule_1",
+        f'acl switch_rule_2 dstdomain -n "{SQUID_BOXES_DIR}/_rules-2.list"',
+        "note switch_category block:bad switch_box_login switch_rule_2 !switch_rule_1",
+        "http_access deny switch_box_login switch_rule_2 !switch_rule_1",
+        f'acl switch_rule_3 dst "{SQUID_BOXES_DIR}/_rules-3.list"',
+        "note switch_category block:bad switch_box_login switch_rule_3 !switch_rule_1 !switch_rule_2",
+        "http_access deny switch_box_login switch_rule_3 !switch_rule_1 !switch_rule_2",
+        f'acl switch_rule_4 dstdomain -n "{SQUID_BOXES_DIR}/_rules-4.list"',
+        "note switch_category allow:ok switch_box_login switch_rule_4 !switch_rule_1 !switch_rule_2 !switch_rule_3",
+    ]
+    # Repeats and what `.example.com` covers are dropped, which squid would refuse in one list.
+    assert files["_rules-2.list"] == ".example.com\n"
+    assert files["_rules-3.list"] == "203.0.113.0/24\n"
+    assert files["_rules-4.list"] == "otherstuff.com\n"
+    # It sorts before every box's own file, so its denies come first.
+    assert HOST_RULES_CONF < "_gate.conf" < "_none.conf" < "box-k1-0000000000000001.conf"
+
+
+def test_no_rules_no_files_and_an_unnamed_category_is_blocked() -> None:
+    from switch_hosted_controller.egress_lists import (
+        HOST_RULES_CONF,
+        host_rule_files,
+        parse_host_rules,
+    )
+
+    assert host_rule_files(parse_host_rules("{}")) == {}
+    files = host_rule_files(
+        parse_host_rules(json.dumps({"_host_rules": [["x.example", "unnamed"]]}))
+    )
+    assert "http_access deny switch_box_login switch_rule_1" in files[HOST_RULES_CONF]
+    assert (
+        "note switch_category block:unnamed switch_box_login switch_rule_1"
+        in files[HOST_RULES_CONF]
+    )
+
+
+def test_a_halt_category_is_refused_like_block_and_tagged_halt() -> None:
+    """A threat list (the DNS Firewall's answers, by address) is refused as a block category is, and tagged `halt`
+    so the network reporter beside squid posts each hit to Core."""
+    from switch_hosted_controller.egress_lists import (
+        HOST_RULES_CONF,
+        host_rule_files,
+        parse_host_rules,
+    )
+
+    rules = {
+        "_host_rules": [["198.51.100.1", "malware"], ["203.0.113.9", "seen"]],
+        "_host_policy": {"malware": "halt", "seen": "watch"},
+    }
+    conf = host_rule_files(parse_host_rules(json.dumps(rules)))[HOST_RULES_CONF].splitlines()
+    assert "note switch_category halt:malware switch_box_login switch_rule_1" in conf
+    assert "http_access deny switch_box_login switch_rule_1" in conf
+    assert "note switch_category watch:seen switch_box_login switch_rule_2 !switch_rule_1" in conf
+    assert not any(
+        line.startswith("http_access deny switch_box_login switch_rule_2") for line in conf
+    )
+
+
+def test_only_a_request_with_a_box_login_is_tagged_by_a_host_rule() -> None:
+    """A request refused before its login (squid's challenge, a CONNECT to another port, a non-GET on port 80)
+    names no box: a `halt` tag on it would have the network reporter page for nothing to halt."""
+    from switch_hosted_controller.egress_lists import (
+        HOST_RULES_CONF,
+        host_rule_files,
+        parse_host_rules,
+    )
+
+    rules = {
+        "_host_rules": [
+            ["198.51.100.1", "malware"],
+            ["c2.example", "feed"],
+            ["ok.example", "fine"],
+        ],
+        "_host_policy": {"malware": "halt", "feed": "halt", "fine": "allow"},
+    }
+    conf = host_rule_files(parse_host_rules(json.dumps(rules)))[HOST_RULES_CONF].splitlines()
+    assert "acl switch_box_login proxy_auth REQUIRED" in conf
+    notes = [line for line in conf if line.startswith("note switch_category ")]
+    assert len(notes) == 3
+    for note in notes:
+        assert note.split()[3] == "switch_box_login", note
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"_host_rules": [["*.example.com", "bad"]]},  # one form only: .example.com
+        {"_host_rules": [["example.com"]]},
+        {"_host_rules": [["exa mple.com", "bad"]]},
+        {"_host_rules": [["example.com\nhttp_access allow all", "bad"]]},
+        {"_host_rules": [["example.com", "Bad"]]},
+        {"_host_rules": {"example.com": "bad"}},
+        {"_host_policy": {"bad": "drop"}},
+    ],
+)
+def test_bad_host_rules_refuse_the_settings(settings: dict) -> None:
+    from switch_hosted_controller.egress_lists import EgressConfigError, parse_host_rules
+
+    with pytest.raises(EgressConfigError):
+        parse_host_rules(json.dumps(settings))
+
+
+def test_the_box_settings_ignore_the_host_rules() -> None:
+    boxes = parse_egress(RULES, {}, ())
+    assert boxes == []
+
+
+def test_numeric_prefixed_domain_rules_use_dstdomain() -> None:
+    from switch_hosted_controller.egress_lists import (
+        HOST_RULES_CONF,
+        SQUID_BOXES_DIR,
+        _is_address,
+        host_rule_files,
+        parse_host_rules,
+    )
+
+    for domain in ("1337x.to", ".1337x.to", "3cx.com", "007.com", "4chan.org", "1password.com"):
+        assert not _is_address(domain)
+
+    rules_json = json.dumps(
+        {
+            "_host_rules": [
+                ["1337x.to", "malware"],
+                [".3cx.com", "malware"],
+                ["203.0.113.7", "malware"],
+            ],
+            "_host_policy": {"malware": "block"},
+        }
+    )
+    rules = parse_host_rules(rules_json)
+    files = host_rule_files(rules)
+
+    assert (
+        f'acl switch_rule_1 dstdomain -n "{SQUID_BOXES_DIR}/_rules-1.list"'
+        in files[HOST_RULES_CONF]
+    )
+    assert files["_rules-1.list"] == "1337x.to\n.3cx.com\n"
+    assert f'acl switch_rule_2 dst "{SQUID_BOXES_DIR}/_rules-2.list"' in files[HOST_RULES_CONF]
+    assert files["_rules-2.list"] == "203.0.113.7/32\n"
+
+
+def test_a_pass_writes_the_host_rules_beside_the_box_files() -> None:
+    from switch_hosted_controller.egress_lists import HOST_RULES_CONF, parse_host_rules
+
+    kube = FakeKube({"agents-user-ada": {}})
+    boxes = [BoxEgress("agents-user-ada", ())]
+    reconcile_once(kube, boxes, PROXY, rules=parse_host_rules(RULES))
+    assert HOST_RULES_CONF in kube.files and "_rules-1.list" in kube.files
+    reconcile_once(kube, boxes, PROXY)
+    assert HOST_RULES_CONF not in kube.files and "_rules-1.list" not in kube.files
+
+
+def test_the_controller_reaches_every_provider_its_gateway_forwards_and_the_agents_none_of_them():
+    """Anthropic, OpenAI and Vertex: the gateway's providers are on the controller's list, and refused to a split
+    box's agents even with the open web, so their calls go through the gateway, which holds the key."""
+    box = BoxEgress("agents-user-ada", (), split=True, open_web=True)
+    files, conf = _conf(box)
+    [_] = [line for line in conf if line.startswith("acl ai_ada dstdomain -n ")]
+    for host in PARTS["ai-providers"]:
+        assert host in reached(files, "lc_ada")
+        if host not in PARTS["provider-clis"]:
+            assert host in reached(files, "ai_ada")
+    closed = BoxEgress("agents-user-bea", (), split=True)
+    closed_files, _ = _conf(closed)
+    for host in set(PARTS["ai-providers"]) - set(PARTS["provider-clis"]):
+        assert host not in reached(closed_files, "l_bea")
+        assert host in reached(closed_files, "lc_bea")
+
+
+# ---- the gateway's regional hosts ----
+
+_CLOUD_REGIONS = (
+    Path(__file__).resolve().parents[4]
+    / "console/packages/agent-controller/src/box/cloud-regions.ts"
+)
+_GATEWAY_HOSTS = (
+    "api.anthropic.com",
+    "api.openai.com",
+    "aiplatform.googleapis.com",
+    "chatgpt.com",
+    "opencode.ai",
+    "api.x.ai",
+    "openrouter.ai",
+    "api.groq.com",
+    "generativelanguage.googleapis.com",
+)
+
+
+def _ts_regions(name: str) -> list[str]:
+    text = _CLOUD_REGIONS.read_text()
+    match = re.search(rf"export const {name}: readonly string\[\] = \[(.*?)\];", text, re.S)
+    assert match, f"{name} is not in {_CLOUD_REGIONS}"
+    regions = re.findall(r"'([^']*)'", match.group(1))
+    assert regions and all(re.fullmatch(r"[a-z0-9-]+", r) for r in regions)
+    return regions
+
+
+def test_the_ai_providers_part_holds_every_region_the_gateway_may_call_and_no_other():
+    """Bedrock's (runtime and Mantle) and Vertex's regional hosts, one for each region in the gateway's lists
+    (`cloud-regions.ts`): a region the gateway accepts reaches its host, and no regional host is open that the
+    gateway would never call."""
+    bedrock = {f"bedrock-runtime.{r}.amazonaws.com" for r in _ts_regions("BEDROCK_REGIONS")}
+    mantle = {f"bedrock-mantle.{r}.api.aws" for r in _ts_regions("MANTLE_REGIONS")}
+    vertex = {f"{r}-aiplatform.googleapis.com" for r in _ts_regions("VERTEX_REGIONS")}
+    part = set(PARTS["ai-providers"])
+    assert len(PARTS["ai-providers"]) == len(part)
+    assert {h for h in part if h.startswith("bedrock-runtime.")} == bedrock
+    assert {h for h in part if h.startswith("bedrock-mantle.")} == mantle
+    assert set(_ts_regions("MANTLE_REGIONS")) <= set(_ts_regions("BEDROCK_REGIONS"))
+    assert {h for h in part if h.endswith("-aiplatform.googleapis.com")} == vertex
+    assert set(_GATEWAY_HOSTS) <= part
+    assert all(not h.startswith("*") and not h.startswith(".") for h in part)  # never a wildcard
+
+
+def test_only_the_controllers_login_reaches_the_new_model_hosts():
+    """xAI, OpenRouter, Groq, Gemini and every regional Bedrock and Vertex host: on a split box the controller's
+    login reaches them and the agents' never does, closed or on the open web."""
+    new = [h for h in PARTS["ai-providers"] if h not in PARTS["provider-clis"]]
+    for box in (
+        BoxEgress("agents-user-ada", ("github", "python"), split=True, flagged_providers=True),
+        BoxEgress("agents-user-ada", (), split=True, open_web=True, flagged_providers=True),
+    ):
+        files = box_files(box)
+        agents_reach = reached(files, "l_ada")
+        for host in new:
+            assert host in reached(files, "lc_ada")
+            assert host not in agents_reach
+            if box.open_web:
+                assert host in reached(files, "ai_ada")
+    assert "europe-west1-aiplatform.googleapis.com" in new
+    assert "bedrock-runtime.eu-central-1.amazonaws.com" in new
+    assert "bedrock-mantle.eu-west-1.api.aws" in new
+
+
+def test_the_regional_hosts_are_written_once_not_into_every_box():
+    """`squid-boxes` is one ConfigMap (at most 1 MiB): the shared list holds the part, so a box's own files stay
+    small however many regions there are."""
+    kube = FakeKube({f"agents-user-b{n}": {} for n in range(50)})
+    boxes = [BoxEgress(f"agents-user-b{n}", ("github",), split=n % 2 == 0) for n in range(50)]
+    pw, salt = fixed()
+    reconcile_once(kube, boxes, PROXY, pw, salt)
+    assert kube.files[AI_PROVIDERS_LIST].split() == sorted(PARTS["ai-providers"])
+    for name, text in kube.files.items():
+        if not name.startswith("_"):
+            assert all(r not in text for r in ("amazonaws.com", "api.aws", "aiplatform")), name

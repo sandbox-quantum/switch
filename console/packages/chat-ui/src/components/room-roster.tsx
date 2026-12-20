@@ -155,15 +155,14 @@ function AgentRow({
   act: (action: () => Promise<void>, fallback: string) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
-  const presence = roomAgentPresence(agent.status);
-  const detail = [agent.status === undefined ? null : presence.label, ...agent.roles]
-    .filter(Boolean)
-    .join(' · ');
+  const presence = agent.status === undefined ? null : roomAgentPresence(agent.status);
+  const roles = agent.roles.join(' · ');
+  // The dot alone says how the agent is here; its words are for hovering and screen readers.
   const body = (
     <>
-      <span className="relative flex shrink-0">
+      <span className="relative flex shrink-0" title={presence?.label ?? undefined}>
         {agent.mark}
-        {agent.status !== undefined && (
+        {presence && (
           <span
             aria-hidden
             className={cn(
@@ -179,8 +178,9 @@ function AgentRow({
           {agent.uniqueName && (
             <span className="text-foreground-passive"> @{agent.uniqueName}</span>
           )}
+          {presence?.label && <span className="sr-only">, {presence.label}</span>}
         </span>
-        {detail && <span className="truncate text-xs text-foreground-muted">{detail}</span>}
+        {roles && <span className="truncate text-xs text-foreground-muted">{roles}</span>}
       </span>
     </>
   );

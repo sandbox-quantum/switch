@@ -37,13 +37,7 @@ import {
  */
 
 /** The flags every row of the matrix assumes are on. A row that needs another names it. */
-const MATRIX_FLAGS = [
-  'agent_management',
-  'service_connections',
-  'organization_connector_apps',
-  'gateway_chats',
-  'gateway_onboarding',
-];
+const MATRIX_FLAGS = ['agent_management', 'hosted_agents'];
 
 /** The server's flags, which the dashboard reads, once the matrix's assumed ones are seen on. */
 async function matrixFlags(switchClient: SwitchClient): Promise<Set<string>> {
@@ -267,6 +261,7 @@ const twoWorkspaces: BrowserScenario = {
     'POST /gateway/auth/signup',
     'POST /gateway/organizations',
     'POST /gateway/organizations/current/workspaces',
+    'PATCH /gateway/organizations/current/members/{user_id}',
     'POST /gateway/tenants/{tenant_id}/invitations',
     'POST /gateway/invitations/accept',
     'POST /gateway/tenants/{tenant_id}/switch',
@@ -274,8 +269,7 @@ const twoWorkspaces: BrowserScenario = {
   async run({ env, names, switchClient, fixtures, ui }) {
     const flags = await matrixFlags(switchClient);
     const world = new RoleWorld(switchClient, env.switch, names, fixtures);
-    const organization = await world.organization('oa');
-    const second = await world.addWorkspace(organization.admin, 'ws2');
+    const { organization, second } = await world.organizationWithTwoWorkspaces('oa', 'ws2');
     const person = await world.account('wa', 'workspace admin');
     await world.invite(organization.admin, second, person, 'member');
     // Last, so signing in lands here.
@@ -297,9 +291,9 @@ const twoWorkspaces: BrowserScenario = {
 /**
  * One person, the admin of one organization and a plain member in another's
  * workspace: the switcher groups their workspaces by organization, the
- * organization's reach makes them an admin of a workspace a fellow admin
- * added, which they hold no membership of, and in the other organization
- * they are a member.
+ * organization's reach makes them an admin of a workspace the platform
+ * operator made it with, which they hold no membership of, and in the other
+ * organization they are a member.
  */
 const twoOrganizations: BrowserScenario = {
   header: roleMatrixHeader('role-matrix-two-organizations', [
@@ -314,11 +308,7 @@ const twoOrganizations: BrowserScenario = {
   async run({ env, names, switchClient, fixtures, ui }) {
     const flags = await matrixFlags(switchClient);
     const world = new RoleWorld(switchClient, env.switch, names, fixtures);
-    const ours = await world.organization('oa');
-    const colleague = await world.account('oa2', 'fellow organization admin');
-    await world.invite(ours.admin, ours.workspace, colleague, 'member');
-    await ours.admin.client.setOrganizationRole(colleague.id, 'org_admin');
-    const second = await world.addWorkspace(colleague, 'ws2');
+    const { organization: ours, second } = await world.organizationWithTwoWorkspaces('oa', 'ws2');
     const theirs = await world.organization('ob');
     await world.invite(theirs.admin, theirs.workspace, ours.admin, 'member');
     // Signing in lands on the workspace last chosen.
@@ -331,7 +321,7 @@ const twoOrganizations: BrowserScenario = {
     for (const organization of [ours, theirs]) {
       if (!headings.includes(organization.name)) {
         wrong.push(
-          `the switcher has no heading for ${organization.name} (it has ${headings.join(', ') || 'none'})`
+          `the switcher does not list ${organization.name} (it lists ${headings.join(', ') || 'nothing'})`
         );
       }
     }

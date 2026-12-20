@@ -32,6 +32,13 @@ WORKSPACE_EVENTS_SCOPES = (
     "https://www.googleapis.com/auth/chat.spaces.readonly "
     "https://www.googleapis.com/auth/chat.memberships.readonly"
 )
+# What the same sign-in needs to make a space for a room and fill it: create
+# the space, add this app to it, and add people to it.
+SPACE_MANAGEMENT_SCOPES = (
+    "https://www.googleapis.com/auth/chat.spaces.create "
+    "https://www.googleapis.com/auth/chat.memberships.app "
+    "https://www.googleapis.com/auth/chat.memberships"
+)
 
 
 _TOKEN_REQUEST_TIMEOUT_SECONDS = 30.0
@@ -215,7 +222,9 @@ class GoogleAuthManager:
                     await client.aclose()
 
             if resp.status_code != 200:
-                raise _oauth_rejection(resp, "service account assertion")
+                raise _oauth_rejection(
+                    resp, "service account assertion"
+                ) from _token_endpoint_status(resp, self._token_uri)
 
             token_data = resp.json()
             access_token = token_data.get("access_token")
@@ -275,7 +284,9 @@ class GoogleAuthManager:
                     await client.aclose()
 
             if resp.status_code != 200:
-                raise _oauth_rejection(resp, "User OAuth refresh token")
+                raise _oauth_rejection(
+                    resp, "User OAuth refresh token"
+                ) from _token_endpoint_status(resp, DEFAULT_TOKEN_URI)
 
             token_data = resp.json()
             access_token = token_data.get("access_token")
@@ -288,3 +299,14 @@ class GoogleAuthManager:
             self._user_token = str(access_token)
             self._user_token_expiry = now + float(expires_in)
             return self._user_token
+
+
+def _token_endpoint_status(resp: httpx.Response, uri: str) -> httpx.HTTPStatusError:
+    """The token endpoint's answer as the cause of the `BridgeCredentialError`
+    raised for it, so a 429 or a 5xx is counted as what it was rather than as
+    credentials refused."""
+    return httpx.HTTPStatusError(
+        f"Google OAuth answered {resp.status_code}",
+        request=httpx.Request("POST", uri),
+        response=resp,
+    )

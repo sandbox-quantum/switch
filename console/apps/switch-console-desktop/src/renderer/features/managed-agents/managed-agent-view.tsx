@@ -177,7 +177,7 @@ function ManagedAgentActionsMenu({ agent }: { agent: ManagedAgentView }) {
 function ManagedAgentActionItems({ agent }: { agent: ManagedAgentView }) {
   const { busy, setDesiredState, remove } = useManagedAgentActions(agent);
   const chatsOn = useFeatureFlags(agent.serverId).agent_chats;
-  const showMoveModal = useShowModal('moveAgentModal');
+  const showPlacement = useShowModal('agentPlacementModal');
 
   return (
     <>
@@ -192,9 +192,9 @@ function ManagedAgentActionItems({ agent }: { agent: ManagedAgentView }) {
           Turn on agent
         </DropdownMenuItem>
       )}
-      <DropdownMenuItem disabled={busy} onClick={() => showMoveModal({ agent })}>
+      <DropdownMenuItem disabled={busy} onClick={() => showPlacement({ agent })}>
         <ArrowRightLeft className="size-4" />
-        Move to another device…
+        Change device or AI provider…
       </DropdownMenuItem>
       {!chatsOn && (
         <>

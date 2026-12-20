@@ -18,10 +18,16 @@ WebSocket), so the adapter uses two Microsoft APIs and hosts its own HTTP
 listener:
 
 - **Bot Framework** (outbound + partial inbound). Outbound messages post via the
-  Bot Connector REST API at the per-tenant `serviceUrl`. Inbound activities (1:1
-  and group chats in full; channel messages only when the bot is @mentioned;
-  conversation/member updates) arrive at `POST /api/messages`, where the JWT the
-  Bot Connector attaches is verified before the activity is trusted.
+  Bot Connector REST API at the per-tenant `serviceUrl`. Inbound activities
+  (1:1 chats in full; group chats and channel messages only when the app is
+  @mentioned; conversation/member updates) arrive at `POST /api/messages`,
+  where the JWT the Bot Connector attaches is verified before the activity is
+  trusted. In a group chat a command or an agent mention therefore needs the
+  app mentioned too (`@Switch !invite-agent @agent-name`, `@Switch @agent-name
+  …`); the welcome and the no-agents notice say so. A channel is read in full
+  through its Graph subscription; while that capture has failed, or waits for
+  the Switch app to be added to the channel's team, the channel too sees only
+  @mentions of the app.
 - **Microsoft Graph change notifications** (full channel capture). To see *every*
   channel message — not just @mentions — the adapter subscribes to
   `teams/{team}/channels/{channel}/messages` per channel. Graph delivers
@@ -46,13 +52,30 @@ and listing a team's channels reports `layoutType` as null for all of them, so
 the per-channel read is the only route; an unreadable layout is treated as
 `post`, Graph's own default.
 
-**Commands** arrive three ways and all land on the same dispatcher: `!name`,
-`/name`, and a bare `name` on a *targeted* message (`recipient.isTargeted`),
-which is what Teams' `/` picker sends — it prints the slash and inserts the
-name without it. A bare name is only read as a command when it is both
-targeted and known, and an unknown `/name` is left as text, since `/` opens
-paths and dates as often as commands. `!` is Switch's own prefix, so an
-unknown `!name` still answers "unknown command".
+**Commands** are typed with `!` (`!help`, `!invite-agent @agent-name`); in a
+channel or group chat whose messages Switch does not capture, the app is
+mentioned first. In a channel or group chat a person can also pick a command
+from Teams' `/` menu (the app package declares them, with
+`supportsTargetedMessages`). Teams sends it as a targeted message only the app
+sees, and Switch answers with a targeted message only that person sees
+(`isTargetedActivity=true`, with a `targetedMessageInfo` entity naming their
+message). A command that changed the room (a `room_change` result) is also
+posted for everyone, naming who ran it. Where Teams refuses the targeted
+answer, it is posted for everyone under a line naming who asked. Targeted
+message ids are kept in memory, so an answer sent after a restart is addressed
+as a reply to the targeted message, which Teams does not take.
+
+**Rendering.** Fenced code becomes a `CodeBlock` (highlighted on desktop and
+web, monospace on a phone) and a Markdown table a card `Table`; inline code,
+headings and quotes stay as written, since card text has no markup for them.
+A rich card is fitted to the activity size limit before it is sent rather
+than refused: chart fallback tables go first, then table rows (leaving a line
+saying how many more are in Switch), then long text, cut short with "…". A
+Markdown table too long for one message is split across messages, its header
+repeated on each. A system notice with code or a table in it (a template
+kickoff, say) is drawn as a card in the bot's own voice. Approval notices carry Approve and
+Drop buttons when the bridge handles interactions, and a handled press is
+answered with the Universal Action message body Teams expects.
 
 ## Security note
 
@@ -60,8 +83,12 @@ Graph resource-data encryption proves message **integrity, not origin** (the
 wrapping key is the public certificate, which anyone can encrypt to). The
 `clientState` shared secret is therefore the only control that authenticates a
 notification's origin, so it is **required** and validated on every notification —
-data and lifecycle events alike. Inbound Bot Framework activities are separately
-authenticated by verifying the Bot Connector JWT.
+data and lifecycle events alike. On the distributed app the deployment's shared
+notifications route checks it first, against the value derived for the
+organisation each notification names, and drops any notification without it
+before looking anything up; a batch of more than 1,000 notifications is refused
+whole. Inbound Bot Framework activities are separately authenticated by
+verifying the Bot Connector JWT.
 
 ## Ops prerequisites (must exist before onboarding)
 
@@ -121,11 +148,29 @@ but per-channel Graph subscriptions are skipped and an error is logged.
 
 ## Known limitations / follow-ups
 
-- **Switch-initiated DM rooms** are user-initiated (as on Mattermost);
-  bootstrapping one bot-side needs proactive app installation via Graph.
-- **Attachments** (inbound media and outbound files) are currently **disclosed,
-  not relayed**: the message text bridges and a note names the un-relayed media.
-  Native relay is a tenant-validated follow-up.
+- **Switch-initiated DM rooms** open the person's one-to-one chat with the
+  Switch app (Bot Connector `createConversation`). The bot finds the person's
+  `29:` id in the roster of a team the app is in, default team first, or
+  reaches someone who installed the app themselves by their Entra id. Switch
+  never installs the app for a person, so someone in no team with the app is
+  refused, with how to add Switch to a team. The chat's link is
+  `https://teams.microsoft.com/l/chat/0/0?users=28:<bot app id>&tenantId=<tenant>`.
+- **Linking a chat account by tapping a number** goes to that same chat: the
+  prompt is a card with a button per number and `Not me`, and the answer
+  replaces it. Anyone the bot can't open a chat with (in no team with the
+  app, not a directory account) is told to post the code instead.
+- **Files an agent sends are not relayed.** A bot can post a document only in
+  a personal chat, after the person accepts each file; channels and group
+  chats need Graph write access to every file in the organisation. Teams gets
+  one post per send instead, naming each file and its size and saying it is in
+  the Switch room, and the agent's `send_attachment` result says Teams did not
+  get them (`not_delivered`).
+- **Inbound, images pasted into a message come through**: from Graph's copy of
+  a channel message (`ChannelMessage.Read.All`, already granted), and from the
+  Bot Connector for a chat (only from `smba.trafficmanager.net`). Teams gives
+  no app a document shared in a channel or group chat, and Switch takes no
+  file in a chat yet, so those are reported to the sender and noted in the
+  room.
 - **An outbound @mention is real only for someone Switch can address** — a
   person who has linked their Teams account, whose AAD object id Switch
   therefore holds. Everyone else, and every agent, bridges as plain `@name`
@@ -133,10 +178,26 @@ but per-channel Graph subscriptions are skipped and an error is logged.
 - **In a posts-layout channel, an untied reply lands in the post the channel
   last spoke in** (see Threading above) — wrong when two conversations run in
   one channel at once. Teams offers nothing better to key on.
-- **Private and shared channels** are declared supported
-  (`supportsChannelFeatures: tier1`, which Teams requires of any v1.25+
-  manifest taking the `team` scope) but are not exercised: they must be added
-  to per channel, and Graph refuses message subscriptions on them for
-  RSC-consented apps.
+- **Private channels**: Teams makes an app be added to each private channel
+  separately, and Switch can't add itself (Graph offers that only in beta,
+  behind a permission every organisation would have to approve again). After
+  Switch creates or binds a private channel, add the Switch app to it in Teams
+  (channel ⋯ > Manage channel > Apps > Add). Until then messages posted there
+  still reach Switch, but nothing Switch posts reaches the channel. Switch says
+  so in the room and lists the channel on the connection's attention note
+  until the app is added, a post there succeeds or Switch restarts (the list
+  is kept in memory, by the process that holds the bridge).
+- **Message size**: a message over Teams' limit is split into several posts of
+  about 7,000 characters, each measured against the 64 KiB guard. In a
+  posts-layout channel the later parts are replies in the first part's post;
+  in chats and chat-layout channels they follow in sequence.
+- **Refusals**: where the channel still takes posts, a post Teams refuses for
+  good is replaced by a short note saying it's in the Switch room. The room
+  gets a notice under the original message, addressed to the agent that sent
+  it, once per channel per agent until a post gets through. A 429 is waited
+  out for up to 30 seconds, then the message is posted later.
+- **Threading after a restart**: a notice under an agent message that Teams
+  steered into a post goes into that post. This is tracked in memory, so after
+  a restart such a notice is addressed as before.
 - **One Teams bridge per listener port** — run multiple Teams bridges on distinct
   ports (and ingress routes) if needed.

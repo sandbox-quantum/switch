@@ -26,7 +26,6 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.agents import update_can_manage_agents
 from switch_core.gateway.schemas import AgentDetail, UpdateAgentCanManageAgentsRequest
 from tests.switch_core.gateway.agent_route_harness import (
-    SERVICES_ON,
     add_agent,
     add_user,
     is_admin,
@@ -50,7 +49,6 @@ async def _set(
         ),
         user,
         await is_admin(session, user),
-        SERVICES_ON,  # type: ignore[arg-type]
     )
 
 
@@ -60,7 +58,7 @@ async def _stored(session: AsyncSession, agent_id: str) -> bool:
     return agent.can_manage_agents
 
 
-async def test_is_off_for_a_new_agent(
+async def test_the_owner_turns_it_on_and_off(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
@@ -68,14 +66,6 @@ async def test_is_off_for_a_new_agent(
         agent = await add_agent(session, name="helper", owner_id=owner.id)
         await session.commit()
         assert await _stored(session, agent.id) is False
-
-
-async def test_the_owner_turns_it_on_and_off(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    async with session_factory() as session:
-        owner = await add_user(session, name="owner")
-        agent = await add_agent(session, name="helper", owner_id=owner.id)
 
         detail = await _set(session, agent.id, owner, True)
         assert detail.can_manage_agents is True

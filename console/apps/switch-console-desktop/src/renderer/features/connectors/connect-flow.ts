@@ -128,11 +128,12 @@ export function connectFlowReducer(
 export function allowListHint(
   state: Pick<ConnectFlowState, 'callbackUrl' | 'flow'>,
   name: string
-): { text: string; url: string } | null {
+): { summary: string; text: string; url: string } | null {
   if (state.callbackUrl === null) return null;
   if (state.flow?.status === 'checking' || state.flow?.status === 'failed') return null;
   return {
-    text: `If ${name} shows an error, an admin must allow-list this URL at ${name}.`,
+    summary: `${name} showed an error?`,
+    text: `An admin at ${name} may need to allow this address first:`,
     url: state.callbackUrl,
   };
 }
@@ -165,7 +166,8 @@ export function signInChoicesReady(
 ): Record<string, string> | null {
   const ready: Record<string, string> = {};
   for (const field of fields ?? []) {
-    const value = picked[field.name];
+    // The account an app pins is offered as its one value, already picked.
+    const value = picked[field.name] ?? (field.pinned ? field.choices?.[0] : undefined);
     if (value === undefined || !field.choices?.includes(value)) return null;
     ready[field.name] = value;
   }

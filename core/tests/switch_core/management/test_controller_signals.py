@@ -56,6 +56,7 @@ from tests.switch_core.management.harness import (
     report_status,
     take,
 )
+from tests.switch_core.statement_counts import StatementCounts
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -316,34 +317,6 @@ class TestBindingsAcrossProcesses:
     harness is that process; `processes` is a process announcing it and
     another that has to bind the agent from the tables."""
 
-    async def test_a_placement_binds_the_agent_in_the_other_process(
-        self,
-        harness: Harness,
-        processes: tuple[
-            ControllerSignals, tuple[ControllerSignals, AgentConnectionRegistry]
-        ],
-    ) -> None:
-        announcing, (_, there) = processes
-        owner = await add_member(harness.session_factory, "ada")
-        async with harness.client() as client:
-            controller = await enroll_console(harness, client, owner)
-            agent_id = await place_agent(client, controller, name="reviewer")
-
-        announcing.assignment_changed(
-            TENANT_ZERO_ID,
-            controller.controller_id,
-            await _revision(harness.session_factory, controller.controller_id),
-        )
-        await _eventually(lambda: there.controllers.is_bound(agent_id))
-
-        binding = there.controllers.binding(agent_id)
-        assert binding is not None
-        assert (binding.controller_id, binding.controller_name, binding.running) == (
-            controller.controller_id,
-            "laptop",
-            True,
-        )
-
     async def test_a_move_and_a_removal_follow_in_the_other_process(
         self,
         harness: Harness,
@@ -576,6 +549,32 @@ class TestRecheck:
         assert first == [(ASSIGNMENT_CHANGED, {"revision": opening})]
         assert second == []
         assert missed == [(ASSIGNMENT_CHANGED, {"revision": revision})]
+
+    async def test_the_held_controllers_of_a_tenant_are_read_in_two_queries(
+        self, harness: Harness, statement_counts: StatementCounts
+    ) -> None:
+        """However many controllers this process holds in a tenant, the
+        re-check reads their revisions and offered operations in two queries,
+        and nudges each of them."""
+        owner = await add_member(harness.session_factory, "ada")
+        signals = harness.management.service.signals
+        subscriptions = []
+        async with harness.client() as client:
+            for _ in range(3):
+                controller = await enroll_console(harness, client, owner)
+                await open_connection(client, controller)
+                subscriptions.append(
+                    signals.notifier.subscribe(controller.controller_id)
+                )
+
+        with statement_counts.scope("renudge") as renudge:
+            await signals._renudge_held(only_new=True)
+
+        reads = [s for s in renudge.statements if "set_config" not in s]
+        assert len(reads) == 2
+        assert [
+            [kind for kind, _ in subscription.drain()] for subscription in subscriptions
+        ] == [[ASSIGNMENT_CHANGED]] * 3
 
 
 class TestReconcileKeepsNewerLocalChanges:

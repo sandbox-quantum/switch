@@ -12,6 +12,7 @@ from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import room_schedules
+from switch_core.config import SwitchConfig
 from switch_core.db.models import SwitchCoreProcess
 from switch_core.db.stores.ownership_lease_store import OwnershipLeaseStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
@@ -19,6 +20,8 @@ from switch_core.ownership import Ownership
 from switch_core.process_lease import LEASE_TTL
 from switch_core.signals import SignalBus
 from tests.ownership import process_lease_on
+
+LIMITS = room_schedules.ScheduleLimits.from_config(SwitchConfig.model_construct())
 
 
 def _never_listening() -> Any:
@@ -58,6 +61,7 @@ async def test_one_process_runs_the_scheduler_and_another_takes_over(
             ownership,
             session_factory,
             object(),  # type: ignore[arg-type]
+            LIMITS,
         )
         processes.append((lease, ownership, kind))
 
@@ -114,6 +118,7 @@ async def test_a_scheduler_that_ends_with_an_error_is_restarted(
         _Ownership(),  # type: ignore[arg-type]
         session_factory,
         object(),  # type: ignore[arg-type]
+        LIMITS,
     )
     await starts["start"](room_schedules.SCHEDULER_KEY, None)
     await asyncio.wait_for(second_run.wait(), timeout=1)

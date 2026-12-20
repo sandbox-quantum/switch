@@ -41,6 +41,13 @@ from tests.switch_core.connections.adapters.test_github import _app_files, _conf
 from tests.switch_core.connections.standing import connectable, sign_in
 
 PUBLIC_URL = "https://switch.example.test"
+GOOGLE_PRODUCTS = (
+    "google-drive",
+    "google-docs",
+    "google-sheets",
+    "google-slides",
+    "google-calendar",
+)
 GOOGLE_VARIABLE = "GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH"
 
 
@@ -83,7 +90,6 @@ def _apps(
             keyring=TEST_KEYRING,
             public_url=settings.gateway_public_url,
             server_name="switch.local",
-            redirects=settings.service_sign_in_redirect,
         ),
     )
 
@@ -142,17 +148,37 @@ def _broker(session_factory: async_sessionmaker[AsyncSession]) -> ServiceBroker:
 
 
 class TestSpecs:
+    def test_an_entry_sharing_another_s_app_has_none_of_its_own(
+        self, session_factory
+    ) -> None:
+        specs = _apps(session_factory).specs
+        assert "google-workspace" in specs
+        assert not set(GOOGLE_PRODUCTS) & set(specs)
+
     def test_the_catalogs_apps_are_github_and_the_oauth_clients(self, session_factory):
         specs = _apps(session_factory).specs
         assert {slug: spec.kind for slug, spec in specs.items()} == {
             "github": "github_app",
             "google-workspace": "oauth_client",
             "airtable": "oauth_client",
+            "bigquery": "oauth_client",
+            "box": "oauth_client",
             "gitlab": "oauth_client",
+            "gmail": "oauth_client",
+            "hubspot": "oauth_client",
+            "pagerduty": "oauth_client",
+            "salesforce": "oauth_client",
+            "asana": "oauth_client",
+            "snowflake": "oauth_client",
+            "zoom": "oauth_client",
         }
         assert specs["google-workspace"].variables == (GOOGLE_VARIABLE,)
         assert specs["airtable"].variables == ("AIRTABLE_CLIENT_CONFIG_PATH",)
+        assert specs["bigquery"].variables == ("BIGQUERY_CLIENT_CONFIG_PATH",)
         assert specs["gitlab"].variables == ("GITLAB_CLIENT_CONFIG_PATH",)
+        assert specs["gmail"].variables == ("GMAIL_CLIENT_CONFIG_PATH",)
+        assert specs["salesforce"].variables == ("SALESFORCE_CLIENT_CONFIG_PATH",)
+        assert specs["asana"].variables == ("ASANA_CLIENT_CONFIG_PATH",)
         assert specs["github"].secret_names == {"client_secret", "private_key"}
 
 
@@ -288,22 +314,6 @@ class TestPrecedence:
 
 
 class TestSavedGitHubApp:
-    async def test_it_is_called_back_at_the_public_url(self, session_factory) -> None:
-        await _save(
-            session_factory,
-            "github",
-            client_id="example-client-id",
-            settings={"slug": "example-app"},
-            secrets={"client_secret": "example-secret-0000", "private_key": _rsa_pem()},
-        )
-        apps = _apps(session_factory)
-        await apps.load()
-        app = apps.github_app()
-        assert app is not None and app.signer is not None
-        assert app.connections.callback == (
-            f"{PUBLIC_URL}/gateway/provider-connections/github/callback"
-        )
-
     async def test_it_is_not_set_up_on_another_computers_http_address(
         self, session_factory
     ) -> None:
@@ -321,9 +331,11 @@ class TestSavedGitHubApp:
         assert effective.load_error == GITHUB_NEEDS_HTTPS
 
     @pytest.mark.parametrize(
-        "public_url", ["http://127.0.0.1:8000", "http://localhost:8000"]
+        "public_url",
+        [PUBLIC_URL, "http://127.0.0.1:8000", "http://localhost:8000"],
+        ids=["https", "loopback-ip", "localhost"],
     )
-    async def test_it_is_set_up_on_this_computers_http_address(
+    async def test_it_is_set_up_at_https_or_this_computers_http_address(
         self, session_factory, public_url: str
     ) -> None:
         await _save(
@@ -337,7 +349,7 @@ class TestSavedGitHubApp:
         await apps.load()
         assert apps.effective("github").load_error is None
         app = apps.github_app()
-        assert app is not None
+        assert app is not None and app.signer is not None
         assert app.connections.callback == (
             f"{public_url}/gateway/provider-connections/github/callback"
         )
@@ -404,6 +416,33 @@ class TestApply:
             await session.commit()
         await apps.apply("google-workspace", broker=broker, state=State())
         assert await connectable(broker, "google-workspace") is False
+
+    async def test_a_saved_client_is_in_use_at_once_for_the_entries_sharing_it(
+        self, session_factory
+    ) -> None:
+        """The Google products sign in through Google Workspace's app: one
+        save puts it to work for all of them."""
+        apps = _apps(session_factory)
+        await apps.load()
+        broker = _broker(session_factory)
+        users = apps.users("google-workspace")
+        assert set(users) == {"google-workspace", *GOOGLE_PRODUCTS}
+        for slug in users:
+            assert await connectable(broker, slug) is False
+
+        await _save(
+            session_factory,
+            "google-workspace",
+            client_id="saved-client-id",
+            secrets={"client_secret": "example-secret-1111"},
+        )
+        await apps.apply("google-workspace", broker=broker, state=State())
+
+        for slug in users:
+            assert await connectable(broker, slug) is True
+            assert apps.effective(slug).values is not None
+            assert apps.effective(slug).values.client_id == "saved-client-id"
+        assert set(apps.oauth_clients()) == set(users)
 
     async def test_the_saved_github_app_is_swapped_in_place(
         self, session_factory

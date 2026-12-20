@@ -23,6 +23,7 @@ from switch_core.trust.client import (
     TrustCheckResult,
     TrustFinding,
 )
+from switch_core.trust.identity import TrustAgent
 
 
 async def _not_handed_in(_msg: object) -> bool:
@@ -60,7 +61,10 @@ class _FakeHumanActor:
         self.admitted: list[str | None] = []
         self._fail_send = fail_send
 
-    def admit_message(self, authored: str | None) -> None:
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         self.admitted.append(authored)
 
     async def send_message(
@@ -90,6 +94,10 @@ class _FakeAdapter:
     def unlinkable_account_reason(self, _external_user_id: str) -> str | None:
         return None
 
+    async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+        # A platform that threads answers to a channel message, as Slack does.
+        return root_ref
+
     async def admin_message(
         self,
         channel_id: str,
@@ -107,13 +115,21 @@ class _FixedTrustClient:
     def __init__(self, result: TrustCheckResult) -> None:
         self._result = result
         self.room_ids: list[str] = []
+        self.agents: list[TrustAgent | None] = []
         self.tenant_ids: list[str] = []
         self.contents: list[str] = []
 
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: TrustAgent | None,
     ) -> TrustCheckResult:
         self.room_ids.append(room_id)
+        self.agents.append(agent)
         self.tenant_ids.append(tenant_id)
         self.contents.append(content)
         return self._result
@@ -123,7 +139,13 @@ class _FailingTrustClient:
     """A Switch Trust outage: every check raises, never answers an outcome."""
 
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: TrustAgent | None,
     ) -> TrustCheckResult:
         raise GuardrailsCheckError("boom")
 
@@ -316,6 +338,8 @@ async def test_allowed_message_is_relayed_unaffected(
     # The check is scoped to the room it happened in, and made against the
     # policy of the room's own workspace's organization.
     assert trust_client.room_ids == ["room-uuid"]
+    # A person's message is written by no agent.
+    assert trust_client.agents == [None]
     assert trust_client.tenant_ids == [TENANT_ZERO_ID]
     bridge._room_tenant.assert_awaited_once_with("room-uuid")
 
@@ -465,7 +489,7 @@ async def test_the_agent_named_for_a_channel_does_not_count_against_its_sender(
     bridge = _bridge(
         session_factory, human_actor, _FakeAdapter(), _FixedTrustClient(_OK)
     )
-    bridge._resolve_self_mention_target = AsyncMock(return_value="helper")
+    bridge._self_mention_to_buddy = AsyncMock(return_value="helper")
     message = _message("hello").model_copy(update={"self_mention_token": "bot"})
 
     await CollaborationCore._handle_inbound_message(bridge, message)
@@ -482,7 +506,10 @@ class _RefusingHumanActor(_FakeHumanActor):
         super().__init__()
         self._refusals = list(refusals)
 
-    def admit_message(self, authored: str | None) -> None:
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         raise self._refusals.pop(0)
 
 

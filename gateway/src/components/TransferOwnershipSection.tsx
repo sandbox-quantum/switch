@@ -1,4 +1,4 @@
-import SwapHoriz from "@mui/icons-material/SwapHoriz";
+import { ArrowRightLeft } from "lucide-react";
 import {
   Alert,
   Button,
@@ -15,7 +15,8 @@ import {
 } from "@mui/material";
 import { useEffect, useState } from "react";
 import { useAuth } from "../data/AuthContext";
-import { type Member, type OwnershipKind, fetchMembers, transferOwnership } from "../data/api";
+import type { Member, OwnershipKind } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../data/clients";
 
 interface Props {
   kind: OwnershipKind;
@@ -64,7 +65,7 @@ export default function TransferOwnershipSection({
       </Typography>
       <Button
         variant="outlined"
-        startIcon={<SwapHoriz />}
+        startIcon={<ArrowRightLeft size="1em" />}
         onClick={() => setOpen(true)}
         disabled={blockedReason !== null}
         sx={{ alignSelf: "flex-start" }}
@@ -123,7 +124,7 @@ export function TransferOwnershipDialog({
   useEffect(() => {
     if (!tenantId) return;
     let cancelled = false;
-    fetchMembers(tenantId)
+    workspaceClient.members(tenantId)
       .then((found) => {
         if (!cancelled) setMembers(found);
       })
@@ -144,7 +145,7 @@ export function TransferOwnershipDialog({
     setSubmitting(true);
     setError(null);
     try {
-      await transferOwnership(kind, resourceId, recipient);
+      await workspaceClient.transferOwnership(kind, resourceId, recipient);
       onTransferred();
     } catch (e) {
       setError(e instanceof Error ? e.message : "The transfer failed");
@@ -171,7 +172,7 @@ export function TransferOwnershipDialog({
         {members === null && !error ? (
           <CircularProgress size={20} />
         ) : members !== null && candidates.length === 0 ? (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             There is no one else in this workspace to give it to.
           </Typography>
         ) : (

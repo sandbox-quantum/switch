@@ -81,6 +81,14 @@ async def test_an_agent_posts_under_its_own_name_and_icon_in_the_thread(
     ]
 
 
+async def test_a_sender_who_is_not_an_agent_is_not_labelled_as_one(
+    adapter: RocketChatAdapter, fake: FakeRocketChat
+) -> None:
+    await adapter.send_message(ROOM, "alice", "hello", "root")
+    [post] = _posts(fake)
+    assert post["alias"] == "alice"
+
+
 async def test_a_long_message_is_split_in_order_into_the_same_thread(
     adapter: RocketChatAdapter, fake: FakeRocketChat
 ) -> None:

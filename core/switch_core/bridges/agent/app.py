@@ -8,10 +8,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from switch_core.announcer import Announcer
+from switch_core.body_limit import BodyLimit
+from switch_core.bridges.agent.admission import AgentAdmission, TokenLookups
 from switch_core.bridges.agent.api.activity_routes import router as activity_router
 from switch_core.bridges.agent.api.handlers import router as api_router
 from switch_core.bridges.agent.api.operations import router as operations_router
 from switch_core.bridges.agent.api.service_routes import router as service_router
+from switch_core.bridges.agent.api.service_routes import (
+    secrets_router as agent_secrets_router,
+)
 from switch_core.bridges.agent.api.version_routes import router as version_router
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.auth import (
@@ -21,6 +27,12 @@ from switch_core.bridges.agent.auth import (
 from switch_core.bridges.agent.deeplink import router as deeplink_router
 from switch_core.bridges.agent.dependencies import get_protocol, init_dependencies
 from switch_core.bridges.agent.mcp import create_mcp_app
+from switch_core.bridges.agent.operations.definitions import PLUGIN_OPERATIONS
+from switch_core.bridges.agent.operations.registry import (
+    disable_operation_group,
+    enable_operation_group,
+)
+from switch_core.bridges.agent.operations.skills import SKILL_LIBRARY_OPERATIONS
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
@@ -37,6 +49,14 @@ from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableError
+from switch_core.db.stores.skill_store import SkillFilesMissingError
+from switch_core.feature_flags import (
+    agent_secrets_enabled,
+    plugins_enabled,
+    skills_enabled,
+)
+from switch_core.gateway.admission import WAIT_S
 from switch_core.gateway.ui import GatewayUi, GatewayUiMiddleware
 from switch_core.logging_context import log_context
 from switch_core.observability.http import MetricsMiddleware, route_label
@@ -49,7 +69,10 @@ from switch_core.runtime_errors import UnhandledExceptionMiddleware
 from switch_core.session_activity.outcomes import ApprovalOutcomes
 from switch_core.sessions.errors import SessionError
 from switch_core.sessions.http import session_error_response
+from switch_core.skill_limits import set_skill_limits
+from switch_core.skill_storage import configure_skill_storage
 from switch_core.telemetry import TelemetryService
+from switch_core.telemetry.attribution import TelemetryAttributionMiddleware
 from switch_core.trust.client import TrustClient
 
 logger = logging.getLogger(__name__)
@@ -79,6 +102,7 @@ async def log_http_exceptions(request: Request, exc: HTTPException) -> JSONRespo
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail},
+        headers=exc.headers,
     )
 
 
@@ -120,6 +144,7 @@ def create_agent_bridge_app(
     connections: AgentConnectionRegistry | None = None,
     room_access: RoomAccessCache | None = None,
     telemetry: TelemetryService | None = None,
+    announcer: Announcer | None = None,
 ) -> tuple[FastAPI, AgentCore]:
     # One registry for the whole process: the live connection set is the source
     # of truth for reachability, so every service must see the same one. The
@@ -156,6 +181,7 @@ def create_agent_bridge_app(
         trust_client=trust_client,
         room_access=room_access,
         telemetry=telemetry,
+        announcer=announcer,
     )
 
     # The one `init_dependencies` just built, not a second of its own. Every
@@ -170,11 +196,41 @@ def create_agent_bridge_app(
     app.add_exception_handler(HTTPException, log_http_exceptions)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, log_validation_errors)  # type: ignore[arg-type]
     app.add_exception_handler(SessionError, session_error_response)
+
+    async def _skill_storage_unavailable_response(
+        _request: Request, _exc: Exception
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Skill storage is temporarily unavailable. Try again."},
+        )
+
+    async def _skill_files_missing_response(
+        _request: Request, _exc: Exception
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": {
+                    "code": "skill_files_missing",
+                    "message": (
+                        "Some of this skill's files are missing from storage. "
+                        "Ask your operator to run switch-skill-storage verify."
+                    ),
+                }
+            },
+        )
+
+    app.add_exception_handler(
+        SkillBlobStorageUnavailableError, _skill_storage_unavailable_response
+    )
+    app.add_exception_handler(SkillFilesMissingError, _skill_files_missing_response)
     app.include_router(activity_router, tags=["session activity"])
     app.include_router(api_router, prefix="/agents", tags=["api"])
-    if config.service_connections_enabled:
+    app.include_router(service_router, prefix="/agents", tags=["service connections"])
+    if agent_secrets_enabled(config.feature_flags):
         app.include_router(
-            service_router, prefix="/agents", tags=["service connections"]
+            agent_secrets_router, prefix="/agents", tags=["service connections"]
         )
     app.include_router(operations_router)
     app.include_router(deeplink_router, tags=["deeplink"])
@@ -182,11 +238,18 @@ def create_agent_bridge_app(
 
     app.state.config = config
 
+    # One for both doors, as `api_key_cache` is: a stream of made-up tokens
+    # gets one budget of lookups however it is split between them.
+    token_lookups = TokenLookups(
+        limit=config.agent_unknown_token_lookups,
+        wait_s=WAIT_S,
+    )
     mcp_asgi, mcp_lifespan = create_mcp_app(
         agent_store=agent_store,
         api_key_store=api_key_store,
         protocol=protocol,
         config=config,
+        token_lookups=token_lookups,
     )
     app.mount("/mcp", mcp_asgi)
     app.router.lifespan_context = mcp_lifespan
@@ -198,10 +261,29 @@ def create_agent_bridge_app(
         api_key_cache=api_key_cache,
         session_factory=session_factory,  # type: ignore[arg-type]
         controller_auth=controller_auth,
+        token_lookups=token_lookups,
+    )
+    # Outside the bearer middleware, so a request past its caller's or the
+    # process's share waits, or is answered, before its credential is looked
+    # up. Inside the open gate and the breaker, which answer from memory.
+    app.add_middleware(
+        AgentAdmission,
+        limit=max(
+            1,
+            int(
+                config.agent_pool_share * (config.db_pool_size + config.db_max_overflow)
+            ),
+        ),
+        per_caller=config.agent_requests_per_caller,
     )
     # Outside the bearer middleware, so an open the process cannot take yet is
     # told when to come back before its credential is looked up.
-    app.add_middleware(OpenGate, limit=config.agent_open_limit, clock=time.monotonic)
+    app.add_middleware(
+        OpenGate,
+        limit=config.agent_open_limit,
+        caller_share=config.agent_open_caller_share,
+        clock=time.monotonic,
+    )
     # Outside the bearer middleware, so a caller that keeps repeating a refused
     # request is answered before its credential is looked up again.
     app.add_middleware(RefusalBreaker, clock=time.monotonic)
@@ -219,9 +301,31 @@ def create_agent_bridge_app(
     # Tags every log line of an agent request as the agent bridge's, as a
     # field. Only agent paths: the gateway is mounted on this same app.
     app.add_middleware(AgentBridgeLogContextMiddleware)
+    # Outside the bearer middleware, which attributes an agent's requests to
+    # the agent in its place.
+    app.add_middleware(TelemetryAttributionMiddleware)
     # Added last, so it wraps the bearer middleware: a request rejected for bad
     # credentials is logged with a request id like any other.
     app.add_middleware(RequestContextMiddleware)
+    set_skill_limits(config.skill_limits)
+    if skills_enabled(config.feature_flags):
+        enable_operation_group(SKILL_LIBRARY_OPERATIONS)
+    else:
+        disable_operation_group(SKILL_LIBRARY_OPERATIONS)
+    if plugins_enabled(config.feature_flags):
+        enable_operation_group(PLUGIN_OPERATIONS)
+    else:
+        disable_operation_group(PLUGIN_OPERATIONS)
+    # Outermost, so an oversize body is refused before any layer reads it:
+    # the refusal breaker reads a token exchange's body to name its caller.
+    configure_skill_storage(config, session_factory)
+    app.add_middleware(
+        BodyLimit,
+        request_max_bytes=config.request_max_bytes,
+        upload_max_bytes=config.upload_max_bytes,
+        skill_import_max_bytes=config.skill_limits.import_body_max_bytes,
+        plugin_relay_max_bytes=config.plugin_relay_max_bytes,
+    )
 
     return app, protocol
 

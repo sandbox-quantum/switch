@@ -136,12 +136,33 @@ describe('received messages', () => {
           agent_id: 'a',
           revision: 1,
           desired_state: 'running',
-          definition: { ...definition, skills: [] },
+          definition: { ...definition, future_def_field: [] },
         },
       ],
     });
     expect(parsed).not.toHaveProperty('future_field');
-    expect(parsed.agents[0]!.definition).not.toHaveProperty('skills');
+    expect(parsed.agents[0]!.definition).not.toHaveProperty('future_def_field');
+    expect(parsed.agents[0]!.definition.skills).toBeUndefined();
+  });
+
+  it('parses template skills on an agent definition', () => {
+    const parsed = assignmentSchema.parse({
+      revision: 1,
+      agents: [
+        {
+          agent_id: 'a',
+          revision: 1,
+          desired_state: 'running',
+          definition: {
+            ...definition,
+            skills: [{ name: 'switch-buddy-playbook', content: '# Playbook\n' }],
+          },
+        },
+      ],
+    });
+    expect(parsed.agents[0]!.definition.skills).toEqual([
+      { name: 'switch-buddy-playbook', content: '# Playbook\n' },
+    ]);
   });
 
   it('reads a definition without auto_mode, from a server older than the setting, as off', () => {
@@ -233,7 +254,7 @@ describe('status report', () => {
     expect(statusReportSchema.safeParse(report).success).toBe(true);
   });
 
-  it('leaves a desktop or v1 report exactly as it was: the box-only fields are all optional and absent', () => {
+  it('leaves a desktop or self-installed report exactly as it was: the box-only fields are all optional and absent', () => {
     const parsed = statusReportSchema.parse(report);
     expect(parsed.machine).toEqual(report.machine);
     expect(parsed.agents).toEqual(report.agents);
@@ -316,5 +337,45 @@ describe('status response', () => {
       statusResponseSchema.parse({ ...base, controller_release: release }).controller_release
     ).toEqual(release);
     expect(statusResponseSchema.safeParse({ ...base, controller_release: 42 }).success).toBe(true);
+  });
+});
+
+describe('assignment skills', () => {
+  it('accepts skills with files null, empty, omitted, or populated', () => {
+    const parsed = assignmentSchema.parse({
+      revision: 1,
+      server_time: '2026-01-01T00:00:00Z',
+      agents: [
+        {
+          agent_id: 'buddy-1',
+          owner_id: 'u1',
+          revision: 1,
+          desired_state: 'running',
+          definition: {
+            name: 'switch-buddy',
+            display_name: 'Switch Buddy',
+            provider: 'claude',
+            model: null,
+            advanced_config: {},
+            instructions: '',
+            auto_approve: false,
+            auto_mode: false,
+            directory: null,
+            isolation: 'shared',
+            skills: [
+              { name: 'switch-buddy', content: '# Buddy', files: null },
+              { name: 'switch-buddy-console', content: '# Console', files: {} },
+              { name: 'switch-buddy-onboarding', content: '# Onboarding' },
+              { name: 'with-extra', content: '# Extra', files: { 'ref.md': 'ok' } },
+            ],
+          },
+        },
+      ],
+    });
+    const skills = parsed.agents[0]!.definition.skills!;
+    expect(skills[0]!.files).toBeUndefined();
+    expect(skills[1]!.files).toBeUndefined();
+    expect(skills[2]!.files).toBeUndefined();
+    expect(skills[3]!.files).toEqual({ 'ref.md': 'ok' });
   });
 });

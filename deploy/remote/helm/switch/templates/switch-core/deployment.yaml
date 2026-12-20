@@ -118,19 +118,11 @@ spec:
             - name: HOSTED_IDLE_STOP_MINUTES
               value: {{ .Values.switchCore.hostedIdleStopMinutes | quote }}
             {{- end }}
-            {{- if eq (toString .Values.switchCore.hostedBoxProvisioning) "true" }}
-            {{- if not .Values.switchCore.hostedControllerSecret }}
-            {{- fail "switchCore.hostedBoxProvisioning needs switchCore.hostedControllerSecret: hosted agents v2 runs boxes through the hosted controller config." }}
-            {{- end }}
-            {{- if le (int .Values.switchCore.hostedLaunchCapacity) 0 }}
-            {{- fail "switchCore.hostedBoxProvisioning needs switchCore.hostedLaunchCapacity above 0: with 0 no box is ever made." }}
-            {{- end }}
-            {{- if not (and (has "hosted_agents" .Values.switchCore.featureFlags.enabled) (has "agent_management" .Values.switchCore.featureFlags.enabled)) }}
-            {{- fail "switchCore.hostedBoxProvisioning needs \"hosted_agents\" and \"agent_management\" in switchCore.featureFlags.enabled: without them no box is ever made." }}
-            {{- end }}
-            {{- if not .Values.switchCore.visibilityKeyedIdKeySecret }}
-            {{- fail "switchCore.hostedBoxProvisioning needs switchCore.visibilityKeyedIdKeySecret: without the keyed-id key the Hosted area and the box operator's actions can't work." }}
-            {{- end }}
+            {{- /* The warm pool needs the hosted controller config (switch-core
+                   refuses a pool larger than its launch capacity, which is 0
+                   without it), and makes boxes only with a box cluster.
+                   hostedBoxProvisioning is no longer read. */}}
+            {{- if .Values.switchCore.hostedControllerSecret }}
             {{- with .Values.switchCore.hostedPoolSize }}
             {{- $pool := int . }}
             {{- $ceiling := int (default 50 $.Values.switchCore.hostedBoxCeiling) }}
@@ -143,8 +135,6 @@ spec:
             - name: HOSTED_POOL_SIZE
               value: {{ . | quote }}
             {{- end }}
-            - name: HOSTED_BOX_PROVISIONING
-              value: "true"
             {{- end }}
             {{- with .Values.switchCore.hostedProvisionsPerMinute }}
             - name: HOSTED_PROVISIONS_PER_MINUTE
@@ -154,9 +144,29 @@ spec:
             - name: HOSTED_BOX_CEILING
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.switchCore.hostedBoxUpdate }}
+            - name: HOSTED_BOX_UPDATE
+              value: {{ toJson . | quote }}
+            {{- end }}
             {{- with .Values.switchCore.hostedLaunchCapacityPerWorkspace }}
             - name: HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE
               value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.switchCore.hostedBoxesPerPerson }}
+            - name: HOSTED_BOXES_PER_PERSON
+              value: {{ . | quote }}
+            {{- end }}
+            {{- $quotaEnv := dict "agentsPerUser" "QUOTA_AGENTS_PER_USER" "agentsPerWorkspace" "QUOTA_AGENTS_PER_WORKSPACE" "subagentsPerAgent" "QUOTA_SUBAGENTS_PER_AGENT" "roomsPerWorkspace" "QUOTA_ROOMS_PER_WORKSPACE" "roomsPerUserPerHour" "QUOTA_ROOMS_PER_USER_PER_HOUR" "apiKeysPerUser" "QUOTA_API_KEYS_PER_USER" "controllersPerUser" "QUOTA_CONTROLLERS_PER_USER" "enrollmentCodesPerUser" "QUOTA_ENROLLMENT_CODES_PER_USER" }}
+            {{- range $key, $value := .Values.switchCore.quotas }}
+            {{- if not (hasKey $quotaEnv $key) }}
+            {{- fail (printf "switchCore.quotas.%s is not a quota: use one of %s." $key (keys $quotaEnv | sortAlpha | join ", ")) }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $value) }}
+            {{- if ne (toString $value) "" }}
+            - name: {{ get $quotaEnv $key }}
+              value: {{ int64 $value | quote }}
+            {{- end }}
+            {{- end }}
             {{- end }}
             {{- if .Values.switchCore.visibilityKeyedIdKeySecret }}
             - name: VISIBILITY_KEYED_ID_KEY_PATH
@@ -183,15 +193,27 @@ spec:
             - name: AIRTABLE_CLIENT_CONFIG_PATH
               value: /etc/switch-airtable/client.json
             {{- end }}
+            {{- if .Values.switchCore.bigqueryClientSecret }}
+            - name: BIGQUERY_CLIENT_CONFIG_PATH
+              value: /etc/switch-bigquery/client.json
+            {{- end }}
+            {{- if .Values.switchCore.asanaClientSecret }}
+            - name: ASANA_CLIENT_CONFIG_PATH
+              value: /etc/switch-asana/client.json
+            {{- end }}
             {{- if .Values.switchCore.gitlabClientSecret }}
             - name: GITLAB_CLIENT_CONFIG_PATH
               value: /etc/switch-gitlab/client.json
+            {{- end }}
+            {{- if .Values.switchCore.salesforceClientSecret }}
+            - name: SALESFORCE_CLIENT_CONFIG_PATH
+              value: /etc/switch-salesforce/client.json
             {{- end }}
             {{- if .Values.switchCore.googleWorkspaceClientSecret }}
             - name: GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH
               value: /etc/switch-google-workspace/client.json
             {{- end }}
-            {{- include "switch.coreEnv" (merge (dict "omitOwnerCredentials" true) .) | nindent 12 }}
+            {{- include "switch.coreEnv" (merge (dict "omitOwnerCredentials" true "declarePlugins" true) .) | nindent 12 }}
           # Readiness checks the database; liveness deliberately does not.
           # With one replica a failing readiness probe empties the Service
           # rather than shifting traffic, which is right while the database is
@@ -262,9 +284,24 @@ spec:
               mountPath: /etc/switch-airtable
               readOnly: true
             {{- end }}
+            {{- if .Values.switchCore.bigqueryClientSecret }}
+            - name: bigquery-client
+              mountPath: /etc/switch-bigquery
+              readOnly: true
+            {{- end }}
+            {{- if .Values.switchCore.asanaClientSecret }}
+            - name: asana-client
+              mountPath: /etc/switch-asana
+              readOnly: true
+            {{- end }}
             {{- if .Values.switchCore.gitlabClientSecret }}
             - name: gitlab-client
               mountPath: /etc/switch-gitlab
+              readOnly: true
+            {{- end }}
+            {{- if .Values.switchCore.salesforceClientSecret }}
+            - name: salesforce-client
+              mountPath: /etc/switch-salesforce
               readOnly: true
             {{- end }}
             {{- if .Values.switchCore.googleWorkspaceClientSecret }}
@@ -314,10 +351,28 @@ spec:
             secretName: {{ .Values.switchCore.airtableClientSecret | quote }}
             defaultMode: 0400
         {{- end }}
+        {{- if .Values.switchCore.bigqueryClientSecret }}
+        - name: bigquery-client
+          secret:
+            secretName: {{ .Values.switchCore.bigqueryClientSecret | quote }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if .Values.switchCore.asanaClientSecret }}
+        - name: asana-client
+          secret:
+            secretName: {{ .Values.switchCore.asanaClientSecret | quote }}
+            defaultMode: 0400
+        {{- end }}
         {{- if .Values.switchCore.gitlabClientSecret }}
         - name: gitlab-client
           secret:
             secretName: {{ .Values.switchCore.gitlabClientSecret | quote }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if .Values.switchCore.salesforceClientSecret }}
+        - name: salesforce-client
+          secret:
+            secretName: {{ .Values.switchCore.salesforceClientSecret | quote }}
             defaultMode: 0400
         {{- end }}
         {{- if .Values.switchCore.googleWorkspaceClientSecret }}

@@ -143,6 +143,30 @@ async def test_a_channel_in_another_guild_cannot_be_bound(delivery: str) -> None
         await adapter.require_bindable_channel("555")
 
 
+@pytest.mark.parametrize("delivery", ["shared", "own_connection"])
+async def test_require_bindable_channel_enforces_guild_id_directly(
+    delivery: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`require_bindable_channel` itself validates that the resolved channel's
+    guild matches `self._guild_id`, even if `_channel_to_bind` returns a
+    foreign channel object or one carrying only `guild_id`."""
+    adapter = _guild_1_bridge_seeing(_Channel(guild_id=1), delivery)
+
+    async def foreign_channel(_channel_id: str) -> Any:
+        return _Channel(guild_id=2)
+
+    monkeypatch.setattr(adapter, "_channel_to_bind", foreign_channel)
+    with pytest.raises(ChannelNotBindable):
+        await adapter.require_bindable_channel("555")
+
+    async def partial_foreign_channel(_channel_id: str) -> Any:
+        return type("_PartialCh", (), {"id": 555, "guild": None, "guild_id": 2})()
+
+    monkeypatch.setattr(adapter, "_channel_to_bind", partial_foreign_channel)
+    with pytest.raises(ChannelNotBindable):
+        await adapter.require_bindable_channel("555")
+
+
 async def test_a_channel_in_its_own_guild_can_be_bound() -> None:
     adapter = _guild_1_bridge_seeing(_Channel(guild_id=1), "shared")
 

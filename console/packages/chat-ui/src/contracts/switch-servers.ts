@@ -6,6 +6,8 @@
  * containing only what the shared agent management UI needs.
  */
 
+import type { CloudMachine } from '@switch-console/switch-client/contracts/cloud-machines';
+
 export type SwitchServer = {
   id: string;
   name: string;
@@ -64,33 +66,7 @@ export type SwitchServerDeclaration = {
   contracts: Record<string, { speaks: number; accepts: number }>;
 };
 
-export type CloudMachine = {
-  machine_id: string;
-  state:
-    | 'queued'
-    | 'provisioning'
-    | 'ready'
-    | 'stopping'
-    | 'stopped'
-    | 'error'
-    | 'retained'
-    | 'deleting'
-    | 'deleted';
-  desired_state: 'running' | 'stopped' | 'retained' | 'deleted';
-  stop_reason: 'idle' | 'owner' | null;
-  stopped_by_admin: boolean;
-  sleeping: boolean;
-  revision: number;
-  instance_type: string | null;
-  error: string | null;
-  error_code: string | null;
-  retain_until: string | null;
-  heartbeat_at: string | null;
-  disk: { total_bytes: number; available_bytes: number } | null;
-  memory: { total_bytes: number; available_bytes: number } | null;
-  agents: string[];
-  controller_id: string | null;
-};
+export type { CloudMachine };
 
 export type RemoteBridge = {
   id: string;
@@ -102,6 +78,8 @@ export type RemoteBridge = {
   homeUrl: string | null;
   channelCreationSupported: boolean;
   canCreateChannels: boolean;
+  /** Why a new channel cannot be made here even so (a Teams connection in no team yet), or null. */
+  channelCreationBlocker: string | null;
   directorySearchSupported: boolean;
   directorySearchHint: string;
   attention: string | null;
@@ -165,6 +143,12 @@ export type MessagingAppType = {
   channelCreationSupported: boolean;
   /** Whether its people can be searched, which linking an account needs. */
   directorySearchSupported: boolean;
+  /** Whether its connections receive the platform's events on an address of their own,
+   * which the platform has to be able to reach. */
+  receivesWebhooks: boolean;
+  /** For a type that receives webhooks, whether the server has a public address for
+   * the platform to send them to; null where the server doesn't say. */
+  publicAddress: boolean | null;
 };
 
 /** A platform whose chats are connected one at a time with a link or code (the Switch Telegram app). */

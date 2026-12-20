@@ -1,0 +1,41 @@
+properties:
+  - id: decision.explicit-mention-precedence
+    title: Explicit mentions and addressing policies take precedence over auto-routing
+    statement: >
+      A message that explicitly `@mentions` an agent is never sent to the
+      decision service, and auto-routing never overrides an agent's addressing
+      policy constraints.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_decision_domain.py` end to end through
+      `Journey` and `DecisionService` against Postgres: an explicitly
+      `@mentioned` message is delivered directly with zero `PendingDecision`
+      rows and zero calls to the decision service, and an owner-only agent
+      picked by the decision service for another sender is not delivered the
+      message.
+  - id: decision.unavailable-fails-visibly
+    title: An unreachable decision service falls back or warns visibly
+    statement: >
+      When the decision service is unavailable, auto-routing either delivers to
+      the configured fallback triage agent or surfaces a visible unavailability
+      notice rather than failing silently.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: proposed
+    gaps:
+      system: >
+        `decision-settings.ts` checks settings and `auto-route` rejection when
+        no decision service is configured, rather than an outage of a
+        configured decision service posting `DECISION_NOTICE` or routing to
+        a fallback triage agent at runtime.
+    notes: >
+      Checked at the code level by `test_decision_domain.py` end to end through
+      `Journey` and a failing `DecisionService` (HTTP 500): without a fallback
+      agent, `DECISION_NOTICE` is posted to the room; with a fallback agent
+      configured, it receives the message with `routed_reason="fallback"`.

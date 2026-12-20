@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { z } from 'zod';
 import { PROVIDER_RUNTIMES } from '../providers/registry';
 
 export const AGENT_ENV_VARS = [
@@ -160,4 +163,29 @@ export function codexKeyringReaderEnvironment(
     ...pick(hostEnv, KEYRING_BUS_ENV),
     ...pick(sessionEnv, [...CODEX_KEYRING_READER_ENV, ...KEYRING_BUS_ENV]),
   };
+}
+
+/** The systemd credential an agent run as a user of its own gets its provider variables in. */
+export const ENVIRONMENT_CREDENTIAL = 'environment.json';
+
+/**
+ * Sets the provider variables (`PROVIDER_ENV_VARS`, nothing else) an agent
+ * controller hands this host as the `environment.json` systemd credential:
+ * an agent run as a user of its own gets them that way rather than as an
+ * `EnvironmentFile=`, which systemd would apply to its root pre-start command
+ * too. Does nothing outside such a unit.
+ */
+export async function loadCredentialEnvironment(env: NodeJS.ProcessEnv): Promise<void> {
+  const directory = env.CREDENTIALS_DIRECTORY;
+  if (!directory) return;
+  let text: string;
+  try {
+    text = await readFile(join(directory, ENVIRONMENT_CREDENTIAL), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  const given = z.record(z.string(), z.string()).parse(JSON.parse(text));
+  const allowed = new Set(PROVIDER_ENV_VARS);
+  for (const [name, value] of Object.entries(given)) if (allowed.has(name)) env[name] = value;
 }

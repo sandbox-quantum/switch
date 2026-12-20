@@ -5,10 +5,13 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-import pytest
-
 from switch_core.budgets import BudgetGuard
-from switch_core.clients.admin_messages import AUTO_REPLY_FLAG
+from switch_core.clients.admin_messages import (
+    AUTO_REPLY_FLAG,
+    RELAY_FAILED_ABOUT_KEY,
+    AdminMessageType,
+    admin_extra_content,
+)
 from switch_core.clients.admin_messages import PLATFORM_MARKER as _PLATFORM_MARKER
 from switch_core.db.stores.budget_store import BudgetStanding
 from switch_core.delivery.addressing import (
@@ -39,7 +42,7 @@ async def _session_factory():  # type: ignore[no-untyped-def]
 
 
 def _meta(room_id: str = "room-1") -> SimpleNamespace:
-    return SimpleNamespace(room_id=room_id)
+    return SimpleNamespace(room_id=room_id, bridge_id=None)
 
 
 def _event(sender: str = "@u:switch.local", auto_reply: bool = False) -> InboundMessage:
@@ -90,8 +93,12 @@ class TestResolveSenderPrincipal:
             agent=SimpleNamespace(id="agent-7", owner_id="user-1"),
             external_user=None,
         )
+
+        async def _owner(_model, _id):  # type: ignore[no-untyped-def]
+            return SimpleNamespace(metadata_={})
+
         result = await AddressingResolver.resolve_sender(
-            client, object(), "@a:switch.local"
+            client, SimpleNamespace(get=_owner), "@a:switch.local"
         )
         assert result == ("agent", "agent-7", [], "user-1", None)
 
@@ -214,7 +221,9 @@ def _allowed_client(
     `claimed_external_ids`, each on its bridge in `claimed_on_bridges` (or
     `bridge-1`)."""
 
-    agent = SimpleNamespace(name="fixer", addressing_policy=policy, owner_id=owner_id)
+    agent = SimpleNamespace(
+        id="a-fixer", name="fixer", addressing_policy=policy, owner_id=owner_id
+    )
 
     async def _resolve(_session, _mxid, _content=None):  # type: ignore[no-untyped-def]
         if principal is None:
@@ -313,6 +322,57 @@ class TestPlatformAddressing:
     in, even by an open policy. A message it sends on a person's behalf is
     judged as that person, for that one event."""
 
+    async def test_a_relay_failure_notice_reaches_a_restricted_agent(self) -> None:
+        # Telling an agent its own message went undelivered asks nothing of it
+        # on anyone's authority, so a policy that admits only one person does
+        # not keep it out.
+        policy = {"rules": [{"users": ["ext-3"], "agents": []}]}
+        client = _allowed_client(policy=policy, principal=("platform", "c1", []))
+        notice = {
+            **admin_extra_content(AdminMessageType.RELAY_FAILED),
+            RELAY_FAILED_ABOUT_KEY: "a-fixer",
+        }
+        assert (await _decide(client, content=notice)).allowed is True
+
+    async def test_a_relay_failure_notice_about_another_agent_is_not_let_in(
+        self,
+    ) -> None:
+        policy = {"rules": [{"users": ["ext-3"], "agents": []}]}
+        client = _allowed_client(policy=policy, principal=("platform", "c1", []))
+        notice = {
+            **admin_extra_content(AdminMessageType.RELAY_FAILED),
+            RELAY_FAILED_ABOUT_KEY: "a-someone-else",
+        }
+        assert (await _decide(client, content=notice)).allowed is False
+
+    async def test_a_spoofed_relay_failure_notice_is_not_let_in(self) -> None:
+        # Only the platform's own relay-failure notice bypasses the policy; a
+        # non-platform or unresolvable sender forging the marker is judged as
+        # themselves.
+        policy = {"rules": [{"users": ["ext-3"], "agents": []}]}
+        notice = {
+            **admin_extra_content(AdminMessageType.RELAY_FAILED),
+            RELAY_FAILED_ABOUT_KEY: "a-fixer",
+        }
+        principals: tuple[tuple[str, str, list[str]] | None, ...] = (
+            ("user", "someone-else", []),
+            ("agent", "agent-other", []),
+            None,
+        )
+        for principal in principals:
+            client = _allowed_client(policy=policy, principal=principal)
+            decision = await _decide(client, content=notice)
+            assert decision.allowed is False
+            assert decision.refusal == _ADDRESSING_DENIED_MESSAGE
+        on_behalf = _allowed_client(
+            policy=policy,
+            principal=("platform", "c1", []),
+            on_behalf_of="user-stranger",
+        )
+        assert (await _decide(on_behalf, content=notice)).allowed is False
+        permitted_user = _allowed_client(policy=policy, principal=("user", "ext-3", []))
+        assert (await _decide(permitted_user, content=notice)).allowed is True
+
     async def test_open_policy_denies_bare_platform(self) -> None:
         client = _allowed_client(policy=None, principal=("platform", "c1", []))
         decision = await _decide(client, content=PLATFORM_CONTENT)
@@ -393,15 +453,6 @@ class TestOwnerAddressing:
         client = _allowed_client(
             policy=self._POLICY,
             principal=("user", "ext-3", ["user-1"]),
-            owner_id="user-1",
-        )
-        assert (await _decide(client)).allowed is True
-
-    async def test_owner_among_several_claimants_allowed(self) -> None:
-        # Someone else claiming the same account does not lock the owner out.
-        client = _allowed_client(
-            policy=self._POLICY,
-            principal=("user", "ext-3", ["user-2", "user-1"]),
             owner_id="user-1",
         )
         assert (await _decide(client)).allowed is True
@@ -498,14 +549,6 @@ class TestOwnerAddressing:
         assert decision.allowed is False
         assert decision.refusal == _ADDRESSING_DENIED_MESSAGE
 
-    async def test_ownerless_agent_denies_its_would_be_owner(self) -> None:
-        client = _allowed_client(
-            policy=self._POLICY,
-            principal=("user", "ext-3", ["user-1"]),
-            owner_id=None,
-        )
-        assert (await _decide(client)).allowed is False
-
     async def test_allowed_agent_still_gets_in(self) -> None:
         policy = {"rules": [{"users": [], "agents": ["agent-7"], "owner": True}]}
         client = _allowed_client(
@@ -596,13 +639,14 @@ def _gate_client(  # type: ignore[no-untyped-def]
     allowed: bool,
     refusal: str = _ADDRESSING_DENIED_MESSAGE,
     budgets: list[BudgetStanding] | None = None,
-    cap_line: str | None = None,
+    owner: str | None = None,
 ):
-    """Fake client for _gate_addressed and the auto-reply it hands back."""
+    """Fake client for _gate_addressed and the auto-reply it hands back.
+    `owner` is how the agent's owner can be named in the room, if at all."""
     sent: list[dict] = []
 
-    async def _daily_cap_refusal(_session, _agent, _meta):  # type: ignore[no-untyped-def]
-        return cap_line
+    async def _owner_to_ask(_session, _agent, _bridge_id):  # type: ignore[no-untyped-def]
+        return owner
 
     async def _addressing_allowed(
         _session, _agent, _sender_user_id, _room_id, _content=None
@@ -621,10 +665,10 @@ def _gate_client(  # type: ignore[no-untyped-def]
     client = SimpleNamespace(
         agent=SimpleNamespace(id="agent-1", name="fixer"),
         _hosted_block=_hosted_block,
+        _owner_to_ask=_owner_to_ask,
         tenant_id="tenant-1",
         _budget_guard=BudgetGuard(_FakeBudgetStore(budgets or [])),  # type: ignore[arg-type]
         _addressing_allowed=_addressing_allowed,
-        _daily_cap_refusal=_daily_cap_refusal,
         actor=SimpleNamespace(send_message=_send_message),
         _sender_handle=_sender_handle,
         _triggered_by_auto_reply=AgentRecipient._triggered_by_auto_reply,
@@ -672,6 +716,34 @@ class TestGateAddressed:
         assert reply["extra_content"] == {AUTO_REPLY_FLAG: True}
         assert reply["thread_root_id"] == "$root"
 
+    async def test_an_owner_who_can_be_named_is_asked_in_the_same_reply(self) -> None:
+        client = _gate_client(allowed=False, owner="ada")
+        await _gate(client, _event())
+        assert client.sent[0]["body"] == (
+            "You can't talk to me in this room: my owner, @ada, has "
+            "limited who can talk to me here. @ada, do you want to let @human "
+            "talk to me in this room? Reply yes here and I'll ask you to "
+            "approve it."
+        )
+
+    async def test_an_owner_only_agent_asks_its_owner_too(self) -> None:
+        client = _gate_client(
+            allowed=False, refusal=_ADDRESSING_OWNER_ONLY_MESSAGE, owner="ada"
+        )
+        await _gate(client, _event())
+        body = client.sent[0]["body"]
+        assert body.startswith("I only talk to my owner, @ada. @ada, do you")
+        assert "let @human talk to me in this room" in body
+
+    async def test_a_sender_who_may_be_the_owner_is_not_asked_about(self) -> None:
+        """An unlinked account may be the owner's own: linking it settles
+        that, and asking the owner to let themselves in would not."""
+        client = _gate_client(
+            allowed=False, refusal=_ADDRESSING_UNCLAIMED_MESSAGE, owner="ada"
+        )
+        await _gate(client, _event())
+        assert _ADDRESSING_UNCLAIMED_MESSAGE in client.sent[0]["body"]
+
     async def test_denied_auto_reply_does_not_ping_pong(self) -> None:
         # If the tagging message was itself an auto-reply, do not reply again.
         client = _gate_client(allowed=False)
@@ -718,25 +790,6 @@ class TestGateAddressed:
         outcome = await _gate(client, _event(auto_reply=True))
         assert outcome.addressed is False
         assert client.sent == []
-
-    @pytest.mark.usefixtures("hosted_v2_on")
-    async def test_a_capped_box_demotes_the_message_and_says_so_once(self) -> None:
-        # Like a budget, the agent never starts a turn its gateway would refuse.
-        line = "My owner (@ada) has reached today's AI limit, so I can't start on this."
-        client = _gate_client(allowed=True, cap_line=line)
-        outcome = await _gate(client, _event())
-        assert outcome.addressed is False
-        assert line in client.sent[0]["body"]
-        assert client.sent[0]["extra_content"] == {AUTO_REPLY_FLAG: True}
-        again = _gate_client(allowed=True, cap_line=line)
-        assert (await _gate(again, _event(auto_reply=True))).refusal is None
-
-    async def test_a_budget_is_said_before_the_cap(self) -> None:
-        client = _gate_client(
-            allowed=True, budgets=[_standing(spent=10)], cap_line="cap"
-        )
-        await _gate(client, _event())
-        assert "has reached its budget" in client.sent[0]["body"]
 
     async def test_a_denied_sender_hears_the_policy_not_the_budget(self) -> None:
         client = _gate_client(allowed=False, budgets=[_standing(spent=10)])
@@ -888,65 +941,4 @@ class TestCommandTargetsMeExplicitly:
                 client, None, "@manager", "room-1"
             )
             is True
-        )
-
-
-class TestDailyCapRefusal:
-    """`_daily_cap_refusal` reads only this agent's own controller's last report."""
-
-    @staticmethod
-    def _client(status: object, *, bound: bool = True):  # type: ignore[no-untyped-def]
-        from switch_core.db.models import AgentController
-
-        controller = AgentController(id="c1", status=status)
-
-        class Session:
-            async def get(self, _model, controller_id):  # type: ignore[no-untyped-def]
-                return controller if controller_id == "c1" else None
-
-        async def owner_handle_in(_session, _agent, _bridge_id):  # type: ignore[no-untyped-def]
-            return "ada"
-
-        controllers = SimpleNamespace(
-            binding=lambda _agent_id: (
-                SimpleNamespace(controller_id="c1") if bound else None
-            )
-        )
-        client = SimpleNamespace(
-            agent=SimpleNamespace(id="agent-1"),
-            _connections=SimpleNamespace(controllers=controllers),
-            owner_handle_in=owner_handle_in,
-        )
-        return client, Session()
-
-    async def _refusal(self, status: object, *, bound: bool = True):  # type: ignore[no-untyped-def]
-        client, session = self._client(status, bound=bound)
-        meta = SimpleNamespace(room_id="room-1", bridge_id="bridge-1")
-        return await AgentRecipient._daily_cap_refusal(
-            client, session, SimpleNamespace(id="agent-1"), meta
-        )
-
-    async def test_a_capped_box_gets_the_cap_line_with_its_owner_and_00_00_utc(
-        self,
-    ) -> None:
-        line = await self._refusal({"machine": {"gateway_capped": True}})
-        assert line == (
-            "My owner (@ada) has reached today's AI limit, so I can't start on this. "
-            "It resets at 00:00 UTC. Send it again after that."
-        )
-
-    async def test_anything_but_a_real_true_never_blocks(self) -> None:
-        for status in (
-            None,
-            {},
-            {"machine": {}},
-            {"machine": {"gateway_capped": False}},
-            {"machine": {"gateway_capped": "yes"}},
-            {"machine": "capped"},
-            [],
-        ):
-            assert await self._refusal(status) is None, status
-        assert (
-            await self._refusal({"machine": {"gateway_capped": True}}, bound=False)
-            is None
         )

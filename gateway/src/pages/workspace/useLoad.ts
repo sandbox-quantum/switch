@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 
 /** Load with the error kept: these calls fail for reasons the person should
  * read (not an admin, workspace gone), not only for being offline. */

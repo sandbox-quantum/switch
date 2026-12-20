@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PrivateChannelRoom } from "../../data/api";
+import type { PrivateChannelRoom } from "@switch-console/switch-client/contracts/workspace";
 import { useAuth } from "../../data/AuthContext";
 import PrivateChannelRoomsPage, {
   CAUTION_TEXT,

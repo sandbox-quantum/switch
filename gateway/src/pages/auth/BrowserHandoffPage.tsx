@@ -1,13 +1,9 @@
 import { Alert, Box, Button, Card, CircularProgress, Stack, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { Link as RouterLink } from "react-router";
-import {
-  ApiError,
-  type BrowserHandoffPeek,
-  errorText,
-  peekBrowserHandoff,
-  redeemBrowserHandoff,
-} from "../../data/api";
+import type { BrowserHandoffPeek } from "@switch-console/switch-client/contracts/account";
+import { accountClient } from "../../data/clients";
+import { ApiError, errorText } from "../../data/gatewayCall";
 
 /** Where Switch Console's sign-in link opens. */
 export const HANDOFF_PATH = "/auth/handoff";
@@ -28,8 +24,18 @@ export function codeFromHash(hash: string): string | null {
 /** `next` as a path on this dashboard, or `/` if it would leave it. The
  * server only hands out its own pages; this holds even if it did not. */
 export function pageToOpen(next: string): string {
-  const url = new URL(next, window.location.origin);
-  return url.origin === window.location.origin ? `${url.pathname}${url.search}${url.hash}` : "/";
+  try {
+    const url = new URL(next, window.location.origin);
+    return (url.protocol === "http:" || url.protocol === "https:") &&
+      url.origin === window.location.origin &&
+      url.pathname.startsWith("/") &&
+      !url.pathname.startsWith("//") &&
+      !url.pathname.startsWith("/\\")
+      ? `${url.pathname}${url.search}${url.hash}`
+      : "/";
+  } catch {
+    return "/";
+  }
 }
 
 function person(who: { name: string; email: string }): string {
@@ -61,7 +67,7 @@ export default function BrowserHandoffPage() {
   const redeem = async (taken: string) => {
     setState({ kind: "working" });
     try {
-      const { next } = await redeemBrowserHandoff(taken);
+      const { next } = await accountClient.redeemBrowserHandoff(taken);
       // A full load, so the dashboard starts on the session just set.
       window.location.replace(pageToOpen(next));
     } catch (err) {
@@ -81,7 +87,7 @@ export default function BrowserHandoffPage() {
     void (async () => {
       let link: BrowserHandoffPeek;
       try {
-        link = await peekBrowserHandoff(taken);
+        link = await accountClient.peekBrowserHandoff(taken);
       } catch (err) {
         setState({ kind: "refused", message: refusal(err) });
         return;

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import ColumnElement, and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.db.models import Invitation
+from switch_core.db.models import Invitation, require_tenant_id
 
 _TOKEN_BYTES = 32
 
@@ -62,6 +62,8 @@ class InvitationStore:
         expires_at: datetime,
         uses_remaining: int,
         created_by: str,
+        organization_link: bool = False,
+        allowed_domains: list[str] | None = None,
     ) -> tuple[Invitation, str]:
         """Mint an invitation, returning the row and its plaintext token.
 
@@ -79,6 +81,8 @@ class InvitationStore:
             expires_at=expires_at,
             uses_remaining=uses_remaining,
             created_by=created_by,
+            organization_link=organization_link,
+            allowed_domains=allowed_domains,
         )
         session.add(invitation)
         await session.flush()
@@ -147,13 +151,17 @@ class InvitationStore:
         return invitation
 
     async def list_for_tenant(self, session: AsyncSession) -> list[Invitation]:
-        """Every invitation of the session's bound tenant.
+        """Every invitation of the session's bound tenant that is the
+        workspace's own: an organization invite link is its organization's,
+        listed and revoked there (`gateway/organization_invite_links.py`).
 
         No `WHERE tenant_id = …` of its own: the policy is what narrows this,
         the same as every other listing in this package.
         """
         result = await session.execute(
-            select(Invitation).order_by(Invitation.created_at)
+            select(Invitation)
+            .where(Invitation.organization_link.is_(False))
+            .order_by(Invitation.created_at)
         )
         return list(result.scalars().all())
 
@@ -210,6 +218,26 @@ class InvitationStore:
         )
         return int(result.scalar_one())
 
+    async def revoke_organization_links_made_by(
+        self, session: AsyncSession, tenant_id: str, user_id: str
+    ) -> list[Invitation]:
+        """`revoke_made_by` for the organization invite links alone, which
+        stop with their maker's `org_admin` role whatever their role in the
+        workspace."""
+        result = await session.execute(
+            update(Invitation)
+            .where(
+                Invitation.tenant_id == tenant_id,
+                Invitation.created_by == user_id,
+                Invitation.organization_link.is_(True),
+                _usable(),
+            )
+            .values(revoked_at=func.now())
+            .returning(Invitation)
+            .execution_options(populate_existing=True)
+        )
+        return list(result.scalars().all())
+
     async def revoke_made_by(
         self, session: AsyncSession, tenant_id: str, user_id: str
     ) -> list[Invitation]:
@@ -241,13 +269,19 @@ class InvitationStore:
         when it has already ended — revoked, expired or used up: revoking it
         again would rewrite when, and by whom, it ended.
         """
-        invitation = await session.get(
-            Invitation, invitation_id, with_for_update=True, populate_existing=True
+        tenant_id = require_tenant_id()
+        invitation = await session.scalar(
+            select(Invitation)
+            .where(Invitation.id == invitation_id, Invitation.tenant_id == tenant_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
-        if invitation is None:
+        if invitation is None or invitation.tenant_id != tenant_id:
             raise ValueError(f"Invitation not found: {invitation_id}")
         if not await session.scalar(
-            select(_usable()).where(Invitation.id == invitation_id)
+            select(_usable()).where(
+                Invitation.id == invitation_id, Invitation.tenant_id == tenant_id
+            )
         ):
             raise InvitationNotUsableError(
                 "This invitation has already ended: revoked, expired or used up."

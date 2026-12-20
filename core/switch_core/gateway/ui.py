@@ -50,10 +50,11 @@ PAGE_PATHS: tuple[str, ...] = (
     "/",
     "/login",
     "/invite",
+    # Where the link confirming an account's address opens.
+    "/confirm-email",
     # Where Switch Console's sign-in link opens.
     "/auth/handoff",
     "/ecosystem",
-    # Behind `gateway_chats`.
     "/chats",
     "/chats/agents/{agent_id}",
     "/chats/rooms/{room_id}",
@@ -70,6 +71,7 @@ PAGE_PATHS: tuple[str, ...] = (
     "/resources/documents/{id}",
     "/resources/packages/{id}",
     "/resources/templates/{id}",
+    "/resources/skills/{id}",
     "/agents",
     "/agents/{agent_id}",
     "/agents/{agent_id}/manage",
@@ -81,7 +83,7 @@ PAGE_PATHS: tuple[str, ...] = (
     "/workspace",
     "/workspace/private-channel-rooms",
     "/organization",
-    # Behind `gateway_onboarding`.
+    # Getting started, on a server with cloud machines (`hosted_agents`).
     "/get-started",
     "/overview",
     "/templates",
@@ -95,11 +97,13 @@ PAGE_PATHS: tuple[str, ...] = (
     "/settings/room-graph",
     "/settings/messaging-apps",
     "/settings/connectors",
+    "/settings/plugins",
     "/settings/api-keys",
     "/settings/guardrails",
     "/settings/message-routing",
     "/settings/ai-providers",
     "/settings/devices",
+    "/settings/devices/{device_id}",
     "/settings/account",
     "/settings/org",
     "/settings/org/general",
@@ -110,6 +114,10 @@ PAGE_PATHS: tuple[str, ...] = (
     "/settings/org/guardrails",
     "/settings/org/devices",
     "/settings/org/audit-log",
+    "/settings/org/billing",
+    # A link to a Switch Console page, which `/deeplink/open/…` sends a
+    # browser to: any path under it.
+    "/open/*",
     # Pages the dashboard no longer has, which it redirects.
     "/users",
     "/operator/workspaces",
@@ -121,11 +129,16 @@ PAGE_PATHS: tuple[str, ...] = (
 
 _PARAM = re.compile(r"\{[^/}]+\}")
 
+# A `{param}` segment is one segment; a final `*` is any path under its parent.
 _PAGE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(
         "^"
         + "/".join(
-            "[^/]+" if _PARAM.fullmatch(segment) else re.escape(segment)
+            "[^/]+"
+            if _PARAM.fullmatch(segment)
+            else ".+"
+            if segment == "*"
+            else re.escape(segment)
             for segment in path.split("/")
         )
         + "$"

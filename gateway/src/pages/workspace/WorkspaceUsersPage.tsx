@@ -1,21 +1,22 @@
-import Add from "@mui/icons-material/Add";
+import { Plus } from "lucide-react";
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import { useCallback, useState } from "react";
 import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
-import { type Session, type TenantMembership, fetchMembers } from "../../data/api";
+import type { Session, TenantMembership } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import { type Capabilities, organizationAdmins } from "../../data/capabilities";
-import CreateInvitationDialog from "./CreateInvitationDialog";
+import { useInvitePeople } from "../../layout/useInvitePeople";
 import InviteLinksSection from "./InviteLinksSection";
 import UsersTable from "./UsersTable";
 import { useLoad } from "./useLoad";
 
 /** Workspace settings › Users: everyone in the workspace, and for those who
- * administer it, the invite links that bring people in. A member sees the
+ * administer it, the invitations that bring people in. A member sees the
  * roster read-only. */
 export default function WorkspaceUsersPage() {
   const { session, capabilities, refresh } = useAuth();
-  const [inviteOpen, setInviteOpen] = useState(false);
+  const invite = useInvitePeople();
   // What the last removal handed over, and what it could not revoke. Held
   // here, above the roster, so they are still shown after leaving, when the
   // roster starts again for the workspace the session is on now.
@@ -28,21 +29,19 @@ export default function WorkspaceUsersPage() {
 
   const tenant = session?.tenant ?? null;
   if (!session || !tenant) return <CircularProgress />;
-  const administers = capabilities.administersWorkspace;
-
   return (
     <Box>
       <PageHeader
         sx={{ mb: 3 }}
         title={<Typography variant="h5">Users</Typography>}
         description={
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+          <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
             Everyone in {tenant.name}.
           </Typography>
         }
         actions={
-          administers && (
-            <Button variant="contained" startIcon={<Add />} onClick={() => setInviteOpen(true)}>
+          invite.canInvite && (
+            <Button variant="contained" startIcon={<Plus size="1em" />} onClick={invite.open}>
               Invite users
             </Button>
           )
@@ -74,16 +73,7 @@ export default function WorkspaceUsersPage() {
         onRemoved={onRemoved}
         onSessionChanged={refresh}
       />
-      {administers && (
-        <CreateInvitationDialog
-          open={inviteOpen}
-          tenantId={tenant.id}
-          fromOrganization={false}
-          workspaceName={tenant.name}
-          emailEnabled={session.invite_email_enabled}
-          onClose={() => setInviteOpen(false)}
-        />
-      )}
+      {invite.dialog}
     </Box>
   );
 }
@@ -103,7 +93,7 @@ function Roster({
    * here has changed; after leaving, it is on another workspace, or none. */
   onSessionChanged: () => Promise<void>;
 }) {
-  const load = useCallback(() => fetchMembers(tenant.id), [tenant.id]);
+  const load = useCallback(() => workspaceClient.members(tenant.id), [tenant.id]);
   const members = useLoad(load);
   const administers = capabilities.administersWorkspace;
 
@@ -129,10 +119,9 @@ function Roster({
           />
         )
       )}
-      {administers && (
+      {administers && !capabilities.membersFromDirectory && (
         <InviteLinksSection
           tenantId={tenant.id}
-          inOrganization={tenant.organization_id !== null}
           members={members.data}
         />
       )}

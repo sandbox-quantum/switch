@@ -1,4 +1,4 @@
-import OpenInNewOutlined from "@mui/icons-material/OpenInNewOutlined";
+import { ExternalLink } from "lucide-react";
 import {
   Alert,
   Chip,
@@ -18,23 +18,20 @@ import {
   Typography,
 } from "@mui/material";
 import { useState } from "react";
-import { type ServiceConnection, type ServicePasteMethod, connectServiceWithPaste } from "../../data/api";
-import { CONSOLE_SIGN_IN_NOTE, pastedLasts, prefilledAccess } from "./connectorProfile";
-
-/** What the person picked for the service's choices: what they connected
- * with before, else each list's first. */
-function initialChoices(connection: ServiceConnection): Record<string, string> {
-  return Object.fromEntries(
-    (connection.sign_in_choices ?? []).map((field) => [
-      field.name,
-      connection.choices?.[field.name] ?? field.choices?.[0] ?? "",
-    ]),
-  );
-}
+import type {
+  ServiceConnection,
+  ServicePasteMethod,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
+import { CONSOLE_SIGN_IN_NOTE, initialChoices, isPasted, pastedLasts, prefilledAccess } from "./connectorProfile";
 
 function blank(method: ServicePasteMethod): Record<string, string> {
   return Object.fromEntries(method.fields.map((field) => [field.name, ""]));
 }
+
+/** Said when GitHub, signed in through its App, is connected with a token instead. */
+export const SWITCH_TO_TOKEN_NOTE =
+  "This replaces your GitHub App sign-in. Your agents keep their grants, but a token can't be limited to their repositories, so those grants give no access until you sign in with the GitHub App again.";
 
 /**
  * Connecting a service that signs in only through Switch Console by pasting
@@ -79,7 +76,7 @@ export default function PasteDialog({
     setError(null);
     try {
       const fields = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, value.trim()]));
-      const { warning } = await connectServiceWithPaste(connection.slug, { method: method.method, fields, choices });
+      const { warning } = await connectorsClient.connectServiceWithPaste(connection.slug, { method: method.method, fields, choices });
       onSaved(warning);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -104,21 +101,21 @@ export default function PasteDialog({
                 1. Create a {what} in {vendor}
               </Typography>
               <DialogContentText>
-                {vendor}&apos;s form opens filled in with what agents need. Choose what it can reach, then generate
-                it and copy it.
+                {vendor}&apos;s form opens filled in. Pick what it can reach, then copy the {what}.
               </DialogContentText>
               <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap" }} aria-label="Filled in for you">
                 {prefilledAccess(method.create_url).map((said) => (
                   <Chip key={said} size="small" variant="outlined" label={said} />
                 ))}
               </Stack>
+              {method.tip && <Alert severity="info">{method.tip}</Alert>}
               <Stack direction="row" spacing={2} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
                 <Button
                   variant="outlined"
                   href={method.create_url}
                   target="_blank"
                   rel="noreferrer"
-                  endIcon={<OpenInNewOutlined />}
+                  endIcon={<ExternalLink size="1em" />}
                 >
                   Create a {what} in {vendor}
                 </Button>
@@ -145,6 +142,7 @@ export default function PasteDialog({
               )}
             </DialogContentText>
           )}
+          {!method.create_url && method.tip && <Alert severity="info">{method.tip}</Alert>}
           {(connection.sign_in_choices ?? []).map((field) => (
             <TextField
               key={field.name}
@@ -195,13 +193,19 @@ export default function PasteDialog({
               onChange={(event) => setValues({ ...values, [field.name]: event.target.value })}
             />
           ))}
-          <Typography variant="caption" color="text.secondary">
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>
             {method.create_url
               ? method.access_note
               : `${pastedLasts(connection.name, method.expires)} ${method.access_note}`}
           </Typography>
-          {!replacing && !connection.web_sign_in && connection.sign_in_unavailable_reason === null && (
-            <Typography variant="caption" color="text.secondary">
+          {!replacing && connection.slug === "github" && connection.status === "active" && !isPasted(connection) && (
+            <Alert severity="info">{SWITCH_TO_TOKEN_NOTE}</Alert>
+          )}
+          {!replacing &&
+            !connection.web_sign_in &&
+            !connection.manual_sign_in &&
+            connection.sign_in_unavailable_reason === null && (
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
               {CONSOLE_SIGN_IN_NOTE}
             </Typography>
           )}

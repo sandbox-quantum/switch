@@ -29,6 +29,9 @@ auth:
       # The person picks the repositories it reaches there.
       manage_url: https://github.com/settings/personal-access-tokens
       create_url: https://github.com/settings/personal-access-tokens/new?name=Switch%20agents&description=Used%20by%20Switch%20agents%20you%20turn%20GitHub%20on%20for&expires_in=30&contents=write&pull_requests=write
+      # GitHub's form defaults to the person's own account, and an
+      # organization can hold a token back until an owner approves it.
+      tip: Org repositories? Set Resource owner to the org. The org may need to approve the token.
 token: { kind: minted, max_lifetime: 3600 }
 access:
   read:

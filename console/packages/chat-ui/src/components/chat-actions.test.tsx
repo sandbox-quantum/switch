@@ -1,6 +1,6 @@
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
+import type { ChatsStore } from '@switch-console/switch-client/stores/chats-store';
 import { describe, it, expect, vi } from 'vitest';
-import type { ChatSummary } from '../contracts/chats';
-import type { ChatsStore } from '../stores/chats-store';
 import { stubChatHost } from '../testing';
 import { chatActions, confirmLeaveChat, type ChatRemovalContext } from './chat-actions';
 
@@ -128,5 +128,17 @@ describe('chat-actions', () => {
     expect(archive).toHaveBeenCalledWith(serverId, 'test-room');
     expect(isOpenChat).toHaveBeenCalledWith('test-room');
     expect(leaveOpenChat).not.toHaveBeenCalled();
+  });
+
+  it('offers no Leave room on a direct chat with the viewer’s own agent, and keeps it elsewhere', () => {
+    const host = stubChatHost({
+      chats: { userId: 'me', archived: new Map() } as unknown as ChatsStore,
+    });
+    const keys = (chat: ChatSummary) =>
+      chatActions(serverId, chat, mockContext, host).map((action) => action.key);
+
+    expect(keys({ ...mockChat, ownsAgent: true })).toEqual(['rename', 'archive', 'delete']);
+    expect(keys({ ...mockChat, ownsAgent: false })).toContain('leave');
+    expect(keys({ ...mockChat, channelType: 'group', ownsAgent: true })).toContain('leave');
   });
 });

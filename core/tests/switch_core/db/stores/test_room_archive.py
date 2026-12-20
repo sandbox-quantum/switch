@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.db.models import Agent, ApiKey, Client, Room, User
 from switch_core.db.stores.room_store import RoomStore
 
@@ -105,11 +106,15 @@ class TestArchivedFilteringInListing:
             await session.commit()
 
             # Both rooms are public, so visibility does not filter them.
-            default = await store.list_readable(session, "user-1", is_admin=False)
+            default = await store.list_readable(
+                session, Principal("user-1", is_admin=False, is_operator=False)
+            )
             assert {r.id for r in default} == {active.id}
 
             with_archived = await store.list_readable(
-                session, "user-1", is_admin=False, include_archived=True
+                session,
+                Principal("user-1", is_admin=False, is_operator=False),
+                include_archived=True,
             )
             assert {r.id for r in with_archived} == {active.id, archived.id}
 
@@ -123,11 +128,15 @@ class TestArchivedFilteringInListing:
             await store.set_archived(session, archived.id, True)
             await session.commit()
 
-            default = await store.list_readable(session, "admin-1", is_admin=True)
+            default = await store.list_readable(
+                session, Principal("admin-1", is_admin=True, is_operator=True)
+            )
             assert {r.id for r in default} == {active.id}
 
             with_archived = await store.list_readable(
-                session, "admin-1", is_admin=True, include_archived=True
+                session,
+                Principal("admin-1", is_admin=True, is_operator=True),
+                include_archived=True,
             )
             assert {r.id for r in with_archived} == {active.id, archived.id}
 

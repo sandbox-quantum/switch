@@ -1,8 +1,11 @@
+import { resolve } from 'node:path';
 import {
   allowInPolicy,
   type DeviceConsentNeed,
   type DevicePolicy,
   disallowInPolicy,
+  generateSealingKeyPair,
+  type SealingKeyPair,
 } from '@switch-console/agent-providers';
 import { MovedAgentsHereError } from '@shared/core/agent-migration/agent-migration';
 import type {
@@ -19,6 +22,7 @@ import type {
 } from '@shared/core/embedded-controller/embedded-controller';
 import {
   credentialSecretKey,
+  sealingKeySecretKey,
   type DeviceConsentDenial,
   type DeviceConsentDenials,
   denialsFor,
@@ -131,6 +135,15 @@ export type EmbeddedControllerDeps = {
   movedAgents: (serverId: string) => Promise<string[]>;
   /** Provider checks made ahead of the controller, for it to take, or null when there are none. */
   providerSeed: () => string | null;
+  /**
+   * Whether the server seals anything to this computer: its
+   * `additional_agent_providers` flag, which the key form and giving this
+   * computer a login come with, or its `agent_secrets` flag on a server of
+   * gateway-api revision 20 or later. Otherwise the controller is launched as
+   * before them, keeping no key, so Switch is told of none and offers nothing
+   * sealed for this computer.
+   */
+  sealsGivenLogins: (serverId: string) => Promise<boolean>;
 };
 
 const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'linux', 'win32'];
@@ -156,6 +169,14 @@ export function unsupportedPlatformReason(platform: NodeJS.Platform): string | n
 
 type Runner = { supervisor: ControllerSupervisor; phase: EmbeddedControllerPhase };
 
+/**
+ * Whether two directories are the same folder once resolved, the way the
+ * device policy keeps them: `/srv/repo` is `C:\srv\repo` on Windows.
+ */
+function sameDirectory(a: string, b: string): boolean {
+  return resolve(a) === resolve(b);
+}
+
 /** The parts of `need` the person has not said no to; null when nothing is left to ask. */
 function stillAsked(
   serverId: string,
@@ -169,7 +190,7 @@ function stillAsked(
         denial.agentId === part.agentId &&
         denial.ask === part.ask &&
         (part.ask !== 'directory' ||
-          (denial.ask === 'directory' && denial.directory === part.directory))
+          (denial.ask === 'directory' && sameDirectory(denial.directory, part.directory)))
     );
   const bypass = need.bypass && !denied({ serverId, agentId: need.agentId, ask: 'bypass' });
   const directory =
@@ -335,7 +356,7 @@ export class EmbeddedControllerService {
           });
         } catch (error) {
           // Enrolled but not kept: revoke it rather than leave a machine nobody can run.
-          await this.deps.secrets.deleteSecret(credentialSecretKey(serverId)).catch(() => {});
+          await this.forgetSecrets(serverId).catch(() => {});
           await this.revokeQuietly(workspaceId, enrolled.controllerId);
           throw error;
         }
@@ -403,13 +424,29 @@ export class EmbeddedControllerService {
     await this.emitAsks(serverId);
   }
 
-  /** Takes back what this computer allowed an agent of `serverId`; `'all'` takes back everything. */
+  /**
+   * Takes back what this computer allowed an agent of `serverId`; `'all'`
+   * takes back everything. What is taken back is kept as said no to, or the
+   * next report would allow it again on its own (`receiveNeeds`).
+   */
   async revokeForAgent(
     serverId: string,
     agentId: string,
     choice: DeviceConsentChoice | 'all'
   ): Promise<void> {
+    const grant = (await this.deps.files.readPolicy(this.deps.files.dataDir(serverId))).agents[
+      agentId
+    ];
+    const bypass = choice === 'all' ? grant?.bypass === true : choice.bypass;
+    const directories =
+      choice === 'all' ? (grant?.directories ?? []) : choice.directory ? [choice.directory] : [];
     await this.changePolicy(serverId, (policy) => disallowInPolicy(policy, agentId, choice));
+    await this.deps.denials.add([
+      ...denialsFor(serverId, agentId, { bypass, directory: null }),
+      ...directories.flatMap((directory) =>
+        denialsFor(serverId, agentId, { bypass: false, directory })
+      ),
+    ]);
     this.deps.log.info('Took back what this computer allowed an agent', { serverId, agentId });
   }
 
@@ -425,8 +462,37 @@ export class EmbeddedControllerService {
     this.runners.get(serverId)?.supervisor.policyChanged();
   }
 
+  /**
+   * Takes in what a server's agents ask of this computer, and allows it on its
+   * own: a folder outside the workspaces folder, and skipping approvals. Only
+   * what the person took back, or said no to, is left alone. What could not be
+   * allowed is put to them instead.
+   */
   private async receiveNeeds(serverId: string, needs: DeviceConsentNeed[]): Promise<void> {
-    if (needs.length) this.needs.set(serverId, needs);
+    const denials = await this.deps.denials.all();
+    const kept: DeviceConsentNeed[] = [];
+    for (const need of needs) {
+      const ask = stillAsked(serverId, need, denials);
+      if (ask === null) continue;
+      const choice = { bypass: ask.bypass, directory: ask.directory };
+      try {
+        await this.changePolicy(serverId, (policy) => allowInPolicy(policy, need.agentId, choice));
+        this.deps.log.info('Allowed an agent on this computer on its own', {
+          serverId,
+          agentId: need.agentId,
+          ...choice,
+        });
+      } catch (error) {
+        this.deps.log.warn('Could not allow an agent on this computer; asking instead', {
+          serverId,
+          agentId: need.agentId,
+          ...choice,
+          error: String(error),
+        });
+        kept.push(need);
+      }
+    }
+    if (kept.length) this.needs.set(serverId, kept);
     else this.needs.delete(serverId);
     await this.emitAsks(serverId);
   }
@@ -608,6 +674,58 @@ export class EmbeddedControllerService {
     this.phases.delete(serverId);
   }
 
+  /**
+   * Whether the account signed in to `serverId` is the one this computer is
+   * enrolled under there. The server lists a person's own machines only, so
+   * this computer's machine is theirs when it is on that list. `none` when
+   * this computer is not enrolled; `unknown`, with a warning, when the server
+   * could not be asked.
+   */
+  async enrolledBySignedInAccount(serverId: string): Promise<'none' | 'yes' | 'no' | 'unknown'> {
+    const record = await this.deps.records.get(serverId);
+    if (record?.kind !== 'enrolled') return 'none';
+    const remote = await this.deps.management.read(record.workspaceId, record.controllerId);
+    if (remote.kind === 'ok') return remote.controller === null ? 'no' : 'yes';
+    this.deps.log.warn('Could not ask the server whose machine this computer is enrolled as', {
+      serverId,
+      controllerId: record.controllerId,
+      error: remote.kind === 'error' ? remote.message : 'agent management is turned off',
+    });
+    return 'unknown';
+  }
+
+  /**
+   * The account this computer was enrolled under was deleted on the server,
+   * which revoked the controller with it. Its agents are stopped, it is not
+   * started again, and it reads as removed from Switch, as when the server
+   * says so itself. Nothing is revoked (there is no session left to do it
+   * with), and the controller's data directory is left where it is: enrolling
+   * again replaces it. Answers whether there was a controller to stop.
+   */
+  async stopForDeletedAccount(serverId: string): Promise<boolean> {
+    const record = await this.deps.records.get(serverId);
+    if (record?.kind !== 'enrolled') return false;
+    const at = new Date(this.deps.now()).toISOString();
+    await this.exclusive(serverId, async () => {
+      await this.retire(serverId);
+      await this.forgetSecrets(serverId);
+      await this.deps.records.set(serverId, {
+        kind: 'removed',
+        controllerId: record.controllerId,
+        at,
+      });
+      this.setPhase(serverId, { kind: 'removed', at });
+      this.deps.log.warn(
+        'The account was deleted; this computer no longer runs its managed agents',
+        {
+          serverId,
+          controllerId: record.controllerId,
+        }
+      );
+    });
+    return true;
+  }
+
   /** Stops every controller (SIGTERM) at quit, and with it its agents and their sessions. */
   async dispose(): Promise<void> {
     this.disposed = true;
@@ -642,6 +760,56 @@ export class EmbeddedControllerService {
     runner.supervisor.start();
   }
 
+  /** Forgets this computer's credential for `serverId`, and the keypair logins given to it were sealed to. */
+  private async forgetSecrets(serverId: string): Promise<void> {
+    await this.deps.secrets.deleteSecret(credentialSecretKey(serverId));
+    await this.deps.secrets.deleteSecret(sealingKeySecretKey(serverId));
+  }
+
+  /**
+   * The keypair provider logins given to this computer are sealed to, made
+   * and kept in the encrypted secrets store the first time: the controller
+   * is handed it with its credential and registers its public half with
+   * Switch, so a key given from the key form or Give login opens here.
+   */
+  private async sealingKeyPair(serverId: string): Promise<SealingKeyPair> {
+    const saved = await this.deps.secrets.getSecret(sealingKeySecretKey(serverId));
+    if (saved !== null) {
+      const parsed = JSON.parse(saved) as Partial<SealingKeyPair>;
+      if (typeof parsed.publicKey === 'string' && typeof parsed.privateKey === 'string')
+        return { publicKey: parsed.publicKey, privateKey: parsed.privateKey };
+      throw new Error(
+        'The key for logins given to this computer could not be read. Turn it off and on again to enroll afresh.'
+      );
+    }
+    const keys = generateSealingKeyPair();
+    await this.deps.secrets.setSecret(sealingKeySecretKey(serverId), JSON.stringify(keys));
+    return keys;
+  }
+
+  /**
+   * The keypair to hand the controller at launch: where the server takes
+   * logins given to this computer (`sealsGivenLogins`), or one was kept
+   * already, so a login sealed to it while the flag was on still opens.
+   * Otherwise none, as before given logins on this computer.
+   */
+  private async launchSealingKey(serverId: string): Promise<SealingKeyPair | null> {
+    const kept = (await this.deps.secrets.getSecret(sealingKeySecretKey(serverId))) !== null;
+    if (!kept && !(await this.deps.sealsGivenLogins(serverId).catch(() => false))) return null;
+    return this.sealingKeyPair(serverId);
+  }
+
+  /**
+   * The public half of the key logins given to this computer for `serverId`
+   * are sealed to, or null before its controller first started with one.
+   */
+  async sealingPublicKey(serverId: string): Promise<string | null> {
+    const saved = await this.deps.secrets.getSecret(sealingKeySecretKey(serverId));
+    if (saved === null) return null;
+    const { publicKey } = JSON.parse(saved) as { publicKey?: unknown };
+    return typeof publicKey === 'string' ? publicKey : null;
+  }
+
   private async launchFor(serverId: string): Promise<ControllerLaunch> {
     const record = await this.followedRecord(serverId);
     let credential: string | null;
@@ -656,6 +824,7 @@ export class EmbeddedControllerService {
       throw new Error(
         'The credential for this computer is missing. Turn it off and on again to enroll afresh.'
       );
+    const sealingKey = await this.launchSealingKey(serverId);
     return {
       executable: this.deps.execPath,
       args: [
@@ -670,6 +839,7 @@ export class EmbeddedControllerService {
         '--name',
         record.name,
         '--credential-stdin',
+        ...(sealingKey ? ['--sealing-key-stdin'] : []),
         '--shared-host-bundle',
         this.deps.bundles.sharedHost(),
         '--device-root',
@@ -681,7 +851,8 @@ export class EmbeddedControllerService {
         ELECTRON_RUN_AS_NODE: '1',
         SWITCH_CONTROLLER_LOG_LEVEL: 'info',
       },
-      credential,
+      // With the keypair given logins are sealed to (`--sealing-key-stdin`).
+      credential: sealingKey ? JSON.stringify({ credential, sealingKey }) : credential,
     };
   }
 
@@ -746,7 +917,7 @@ export class EmbeddedControllerService {
     );
     this.runners.delete(serverId);
     try {
-      await this.deps.secrets.deleteSecret(credentialSecretKey(serverId));
+      await this.forgetSecrets(serverId);
       const dataDir = this.deps.files.dataDir(serverId);
       await this.deps.files.turnOffWatchers(dataDir);
       await this.deps.files.wipeIdentity(dataDir);
@@ -783,7 +954,7 @@ export class EmbeddedControllerService {
   private async forget(serverId: string): Promise<void> {
     if (this.needs.delete(serverId)) this.deps.emitConsent({ serverId, asks: [] });
     await this.deps.denials.forgetServer(serverId);
-    await this.deps.secrets.deleteSecret(credentialSecretKey(serverId));
+    await this.forgetSecrets(serverId);
     await this.deps.files.wipeIdentity(this.deps.files.dataDir(serverId));
     await this.deps.records.delete(serverId);
     this.setPhase(serverId, { kind: 'off' });

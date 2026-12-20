@@ -1,3 +1,4 @@
+import { Card } from '@switch-console/chat-ui/components/detail-card';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { PageHeader } from '@switch-console/chat-ui/primitives/page-header';
 import { ToggleGroup, ToggleGroupItem } from '@switch-console/chat-ui/primitives/toggle-group';
@@ -8,11 +9,10 @@ import React, { useCallback, useState } from 'react';
 import { useAgentInstallationStatuses } from '@renderer/lib/stores/use-agent-installation-statuses';
 import { recheckThisComputer } from '@renderer/lib/stores/use-this-computer-report';
 import { SearchInput } from '@renderer/lib/ui/search-input';
-import { settingsServer } from '../pages/settings-server';
 import { CliAgentsList, type AgentFilter } from './CliAgentsList';
+import { DevicesProviders } from './devices-providers';
 
 export const AgentsSettingsPage = observer(function AgentsSettingsPage() {
-  const { server } = settingsServer();
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<AgentFilter>('all');
@@ -38,43 +38,46 @@ export const AgentsSettingsPage = observer(function AgentsSettingsPage() {
     <>
       <PageHeader
         sticky
-        title="Agent providers"
-        description={`Configure the providers available for creating agents on ${server?.name ?? 'this Switch server'}.`}
-      >
-        {/* <DefaultAgentSelector /> */}
-        <div className="flex items-center justify-between gap-2">
-          <ToggleGroup
-            multiple={false}
-            value={[filter]}
-            onValueChange={([value]) => {
-              if (value) setFilter(value as AgentFilter);
-            }}
-          >
-            <ToggleGroupItem value="all">All</ToggleGroupItem>
-            <ToggleGroupItem value="installed">Installed</ToggleGroupItem>
-            <ToggleGroupItem value="uninstalled">Not installed</ToggleGroupItem>
-          </ToggleGroup>
-          <div className="flex items-center gap-2">
-            <SearchInput
-              placeholder="Search agents…"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              containerClassName="w-56"
-            />
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={() => void handleRefresh()}
-              disabled={refreshing}
-              aria-label="Refresh agent detection"
+        title="AI providers"
+        description="The AI providers on this computer and on your other devices, for your agents: install, sign in and check them here."
+      />
+      <div className="flex flex-col gap-4 pb-6">
+        <DevicesProviders group="cloud" />
+        <Card title="This computer">
+          {/* The filter and search are this computer's: only its list can be installed from here. */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <ToggleGroup
+              multiple={false}
+              value={[filter]}
+              onValueChange={([value]) => {
+                if (value) setFilter(value as AgentFilter);
+              }}
             >
-              <RefreshCw className={refreshing ? 'animate-spin' : ''} />
-            </Button>
+              <ToggleGroupItem value="all">All</ToggleGroupItem>
+              <ToggleGroupItem value="installed">Installed</ToggleGroupItem>
+              <ToggleGroupItem value="uninstalled">Not installed</ToggleGroupItem>
+            </ToggleGroup>
+            <div className="flex items-center gap-2">
+              <SearchInput
+                placeholder="Search providers…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                containerClassName="w-56"
+              />
+              <Button
+                variant="outline"
+                size="icon"
+                onClick={() => void handleRefresh()}
+                disabled={refreshing}
+                aria-label="Check this computer’s providers again"
+              >
+                <RefreshCw className={refreshing ? 'animate-spin' : ''} />
+              </Button>
+            </div>
           </div>
-        </div>
-      </PageHeader>
-      <div className="flex flex-col gap-3">
-        <CliAgentsList searchQuery={searchQuery} filter={filter} onFilterChange={setFilter} />
+          <CliAgentsList searchQuery={searchQuery} filter={filter} onFilterChange={setFilter} />
+        </Card>
+        <DevicesProviders group="others" />
       </div>
     </>
   );

@@ -7,6 +7,7 @@ const ready: HomeStateInputs = {
   unreachable: false,
   signedIn: true,
   aiConnected: true,
+  startKnown: true,
   suggestionsReady: true,
 };
 
@@ -33,6 +34,15 @@ describe('homeState', () => {
 
   it('offers to connect AI without waiting for suggestions it will not show', () => {
     expect(homeState({ ...ready, aiConnected: false, suggestionsReady: false })).toBe('connectAi');
+  });
+
+  it('waits to know whether a provider is ready here before offering connect or start', () => {
+    expect(homeState({ ...ready, aiConnected: false, startKnown: false })).toBe('loading');
+    expect(homeState({ ...ready, aiConnected: false, startKnown: true })).toBe('connectAi');
+  });
+
+  it('does not wait on that once switch-buddy can chat', () => {
+    expect(homeState({ ...ready, startKnown: false })).toBe('askBuddy');
   });
 });
 

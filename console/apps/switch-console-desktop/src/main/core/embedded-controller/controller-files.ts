@@ -36,7 +36,10 @@ const WORKSPACE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
  * `serverWorkspacesDir` names it.
  */
 export function serverWorkspacesDir(home: string, server: string): string {
-  return join(home, '.switch', 'agents', new URL(server).host.replace(/[^A-Za-z0-9._-]+/g, '-'));
+  const segment = new URL(server).host.replace(/[^A-Za-z0-9._-]+/g, '-');
+  if (!SAFE_ID.test(segment) || segment.includes('..'))
+    throw new Error(`The server address '${server}' cannot name a folder.`);
+  return join(home, '.switch', 'agents', segment);
 }
 
 /**
@@ -57,6 +60,15 @@ export function controllerDataDir(base: string, serverId: string): string {
 /** The encrypted app secret holding a server's controller credential. */
 export function credentialSecretKey(serverId: string): string {
   return `agent-controller:${serverId}:credential`;
+}
+
+/**
+ * Where the keypair provider logins given to this computer are sealed to is
+ * kept, beside the credential: Console keeps it across the controller's
+ * starts, and hands it over with the credential on stdin.
+ */
+export function sealingKeySecretKey(serverId: string): string {
+  return `agent-controller:${serverId}:sealing-key`;
 }
 
 const recordSchema = z.discriminatedUnion('kind', [

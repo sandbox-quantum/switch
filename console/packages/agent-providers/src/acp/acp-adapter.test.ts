@@ -1,14 +1,22 @@
 import type * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { ProviderConversationUnavailableError, SteerNotSentError } from '../adapter';
+import {
+  ProviderConversationUnavailableError,
+  ProviderSessionError,
+  SteerNotSentError,
+} from '../adapter';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
 import type { AcpCompactionProgress, AcpProviderHooks } from './hooks';
 
+let realpathMock: ((path: string) => Promise<string>) | undefined;
+
 vi.mock('node:fs/promises', async (original) => ({
   ...(await original<typeof fs>()),
-  realpath: async (path: string) => path,
+  realpath: async (path: string) => (realpathMock ? realpathMock(path) : path),
   readFile: async (_path: string, encoding?: string) =>
     encoding ? 'file text' : Buffer.from('bytes'),
 }));
@@ -67,6 +75,7 @@ beforeEach(() => {
   agent.capabilities = {};
   agent.session = {};
   agent.resumeError = undefined;
+  realpathMock = undefined;
 });
 
 async function start(
@@ -163,6 +172,57 @@ it('selects models through the model config option, refusing one it does not off
   expect(server.received.some((m) => m.method === 'session/set_model')).toBe(false);
 });
 
+it('selects the model the launch names when the session started on another it lists none by', async () => {
+  // Cline on a box's Gemini login: started on its default, gemini-2.5-flash not in its catalogue.
+  const listed = {
+    models: {
+      availableModels: [{ modelId: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      currentModelId: 'gemini-4-neon',
+    },
+    configOptions: [
+      {
+        id: 'model',
+        type: 'select',
+        currentValue: 'gemini-4-neon',
+        options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      },
+    ],
+  };
+  const hooks: AcpProviderHooks = { ...dummy, launchModel: (env) => env.MODEL };
+  agent.session = listed;
+  const { server } = await start(hooks, { env: { MODEL: 'gemini-2.5-flash' } });
+  expect(
+    server.received.filter((m) => m.method === 'session/set_config_option').map((m) => m.params)
+  ).toEqual([{ sessionId: 'native', configId: 'model', value: 'gemini-2.5-flash' }]);
+
+  // Through the models list when the agent offers no model config option.
+  agent.session = { models: listed.models };
+  const fromList = await start(hooks, { env: { MODEL: 'gemini-2.5-flash' } });
+  expect(fromList.server.received.find((m) => m.method === 'session/set_model')?.params).toEqual({
+    sessionId: 'native',
+    modelId: 'gemini-2.5-flash',
+  });
+
+  // Not when the agent lists it (it started on it, or on the model chosen since), nor over a model
+  // chosen for the session, nor with none named.
+  const selects = (received: { method?: string }[]) =>
+    received.filter(
+      (m) => m.method === 'session/set_model' || m.method === 'session/set_config_option'
+    );
+  agent.session = listed;
+  expect(
+    selects((await start(hooks, { env: { MODEL: 'gemini-4-neon' } })).server.received)
+  ).toEqual([]);
+  expect(selects((await start(hooks, { env: {} })).server.received)).toEqual([]);
+  const chosen = await start(hooks, {
+    env: { MODEL: 'gemini-2.5-flash' },
+    model: { id: 'gemini-4-neon' },
+  });
+  expect(selects(chosen.server.received).map((m) => (m as { params?: unknown }).params)).toEqual([
+    { sessionId: 'native', configId: 'model', value: 'gemini-4-neon' },
+  ]);
+});
+
 it('sends attachments as the agent advertises it can take them, else as resource links', async () => {
   agent.capabilities = { promptCapabilities: { image: true } };
   const { adapter, server } = await start();
@@ -209,6 +269,83 @@ it('embeds file contents when the agent takes embedded context', async () => {
     type: 'resource',
     resource: {
       uri: pathToFileURL('/work/notes.txt').href,
+      mimeType: 'text/plain',
+      text: 'file text',
+    },
+  });
+});
+
+it('refuses attachments with paths outside the workspace or path traversal', async () => {
+  const { adapter } = await start();
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't',
+      text: 'look',
+      attachments: [{ path: '/etc/passwd', mimeType: 'image/png' }],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't',
+      text: 'look',
+      attachments: [{ path: '../../../../../etc/shadow', mimeType: 'text/plain' }],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't',
+      text: 'look',
+      attachments: [{ path: '/work/../outside.txt', mimeType: 'text/plain' }],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't',
+      text: 'look',
+      attachments: [{ path: 'invalid\0path.txt', mimeType: 'text/plain' }],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+});
+
+it('refuses attachments whose symlink target resolves outside the workspace', async () => {
+  realpathMock = async (path: string) => {
+    if (path === resolve('/work/symlink.txt')) return resolve('/etc/passwd');
+    return path;
+  };
+  const { adapter } = await start();
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't',
+      text: 'read',
+      attachments: [{ path: '/work/symlink.txt', mimeType: 'text/plain' }],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+});
+
+it('accepts relative attachment paths within workspace and resolves them against cwd', async () => {
+  agent.capabilities = { promptCapabilities: { embeddedContext: true } };
+  const { adapter, server } = await start();
+  await adapter.sendTurn({
+    sessionId: 's',
+    turnId: 't',
+    text: 'read',
+    attachments: [{ path: 'relative/notes.txt', mimeType: 'text/plain' }],
+  });
+  const prompt = (await server.waitFor('session/prompt')).params?.prompt as Array<
+    Record<string, unknown>
+  >;
+  expect(prompt[1]).toEqual({
+    type: 'resource',
+    resource: {
+      uri: pathToFileURL('/work/relative/notes.txt').href,
       mimeType: 'text/plain',
       text: 'file text',
     },
@@ -281,6 +418,82 @@ it('auto-approves a tool the hooks place on any session-registered MCP server', 
     outcome: { outcome: 'selected', optionId: 'once' },
   });
   expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(1);
+});
+
+it('allows a read of nothing but files in the session’s skills folder, and asks about any other', async () => {
+  const { mkdtemp, mkdir, rm, writeFile } = await vi.importActual<typeof fs>('node:fs/promises');
+  const root = await mkdtemp(join(tmpdir(), 'acp-skills-'));
+  const skills = join(root, 'switch-skills');
+  await mkdir(join(skills, 'zebra-facts'), { recursive: true });
+  await writeFile(join(skills, 'zebra-facts', 'SKILL.md'), '# Zebras');
+  await writeFile(join(root, 'secret.txt'), 'x');
+  // A connector, whose tools always ask (`echo`).
+  const { adapter, events, server } = await start(
+    { ...dummy, mcpServerOf: (toolCall) => toolCall._meta?.server as string | undefined },
+    {
+      skillsDir: skills,
+      mcpServers: { echo: { transport: 'stdio', command: 'node', args: ['echo.js'] } },
+      connectorMcpServers: ['echo'],
+    }
+  );
+  await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'go' });
+  const asks: Array<[number, string, string[]]> = [
+    [80, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]],
+    [81, 'read', [join(skills, 'zebra-facts', 'SKILL.md'), join(root, 'secret.txt')]],
+    [82, 'read', [join(skills, '..', 'secret.txt')]],
+    [83, 'read', []],
+    [84, 'edit', [join(skills, 'zebra-facts', 'SKILL.md')]],
+  ];
+  // Announced with a file outside the folder, then asked about with the skill alone.
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-85',
+      kind: 'read',
+      status: 'pending',
+      locations: [
+        { path: join(skills, 'zebra-facts', 'SKILL.md') },
+        { path: join(root, 'secret.txt') },
+      ],
+    },
+  });
+  asks.push([85, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  asks.push([86, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  asks.push([87, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  asks.push([88, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  asks.push([89, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  for (const [id, kind, paths] of asks)
+    server.send({
+      id,
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'native',
+        toolCall: {
+          toolCallId: `call-${id}`,
+          kind,
+          locations: paths.map((path) => ({ path })),
+          // A path in the input the locations leave out.
+          ...(id === 86 && { rawInput: { path: join(root, 'secret.txt') } }),
+          // A bare file name, which the agent reads from its working directory.
+          ...(id === 87 && { rawInput: { path: 'secret.txt' } }),
+          // A read on a connector's MCP server.
+          ...(id === 89 && { _meta: { server: 'echo' } }),
+          // Every input string inside the folder, and a number.
+          ...(id === 88 && {
+            rawInput: { path: join(skills, 'zebra-facts', 'SKILL.md'), limit: 20 },
+          }),
+        },
+        options: [{ optionId: 'once', name: 'Allow once', kind: 'allow_once' }],
+      },
+    });
+  await flush();
+  for (const id of [80, 88])
+    expect(server.received.find((m) => m.id === id)?.result).toEqual({
+      outcome: { outcome: 'selected', optionId: 'once' },
+    });
+  expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(8);
+  await rm(root, { recursive: true, force: true });
 });
 
 it('asks mcpServerOf about a request with its own call, then with the call as it was last placed', async () => {
@@ -1372,4 +1585,40 @@ it('applies a model option saved under the key an aliases hook names', async () 
   expect(
     server.received.filter((m) => m.method === 'session/set_config_option').at(-1)?.params
   ).toEqual({ sessionId: 'native', configId: 'effort', value: 'high' });
+});
+
+it('fails a turn whose closing reply is the error the agent wrote in place of failing', async () => {
+  const { adapter, server, events } = await start({ ...dummy, failedReply: cursorAcp.failedReply });
+  await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });
+  const prompt = await server.waitFor('session/prompt');
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: '\n\nUpgrade your plan to continue' },
+    },
+  });
+  server.send({ id: prompt.id, result: { stopReason: 'end_turn' } });
+  await flush();
+  expect(events.find((e) => e.type === 'turn.completed')).toMatchObject({
+    outcome: 'error',
+    message: 'Upgrade your plan to continue',
+  });
+});
+
+it('says what a failed prompt said, without the error class or a bare "Internal error"', async () => {
+  const { adapter, server, events } = await start();
+  await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });
+  const prompt = await server.waitFor('session/prompt');
+  const error = {
+    code: -32603,
+    message: 'Internal error',
+    data: { details: 'Rate limit exceeded' },
+  };
+  server.send({ id: prompt.id, error } as Parameters<typeof server.send>[0]);
+  await flush();
+  expect(events.find((e) => e.type === 'turn.completed')).toMatchObject({
+    outcome: 'error',
+    message: 'Rate limit exceeded',
+  });
 });

@@ -164,7 +164,7 @@ class TestDemoting:
         )
         assert (event.actor_user_id, event.target_id) == (ada, bob)
 
-    async def test_stepping_down_says_they_did_it_themselves(
+    async def test_stepping_down_tells_the_other_admins_not_them(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         tenant_id, ada, bob, cy = await _three_admins(session_factory)
@@ -177,7 +177,7 @@ class TestDemoting:
 
         assert response.status_code == 200, response.text
         assert sorted(email.to for email in mailer.sent) == sorted(
-            _email(name) for name in (ada, bob, cy)
+            _email(name) for name in (ada, cy)
         )
         assert {email.summary for email in mailer.sent} == {
             f"{bob} ({_email(bob)}) stepped down as an organization admin of Acme."

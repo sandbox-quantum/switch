@@ -41,7 +41,7 @@ _TENANT_ZERO_ID = "00000000-0000-0000-0000-000000000000"
 async def test_the_connectors_go_their_keys_are_retired_and_their_agent_is_named(
     postgres_url: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    engine = await _fixture_engine(postgres_url)
+    engine = await _fixture_engine(postgres_url, _PRE_MIGRATION_REVISION)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade_to(_PRE_MIGRATION_REVISION))
@@ -237,7 +237,7 @@ async def _schema(engine: AsyncEngine) -> dict[str, list[tuple[object, ...]]]:
 async def test_the_downgrade_lands_on_the_schema_the_revision_below_built(
     postgres_url: str,
 ) -> None:
-    engine = await _fixture_engine(postgres_url)
+    engine = await _fixture_engine(postgres_url, _PRE_MIGRATION_REVISION)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade_to(_PRE_MIGRATION_REVISION))

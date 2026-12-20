@@ -77,6 +77,7 @@ const SLACK: RemoteBridge = {
   homeUrl: null,
   channelCreationSupported: true,
   canCreateChannels: true,
+  channelCreationBlocker: null,
   directorySearchSupported: true,
   directorySearchHint: 'Your name or handle',
   attention: null,
@@ -211,6 +212,7 @@ async function render(confirm?: AccountLinkTarget): Promise<HTMLElement> {
             workspaceId="ws-1"
             bridgeId="b-slack"
             {...(confirm ? { confirm } : {})}
+            offerBuddy={false}
             onSuccess={onSuccess}
             onClose={onClose}
           />
@@ -333,7 +335,7 @@ describe('linking an account on a server that wants proof', () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
-  it('shows the link confirmed once it turns up, then finishes', async () => {
+  it('shows the link confirmed once it turns up, and stays until Done', async () => {
     claimReturns(PENDING_RESULT);
     const el = await render();
     await claimAda(el);
@@ -343,10 +345,14 @@ describe('linking an account on a server that wants proof', () => {
     await act(async () => client.invalidateQueries({ queryKey: myIdentitiesQueryKey('ws-1') }));
     await settle();
 
-    expect(el.textContent).toContain('Linked to @ada.');
-    await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledWith({ identity: LINKED }), {
-      timeout: 3000,
-    });
+    expect(el.textContent).toContain('Linked @ada to your Switch account.');
+    expect(el.textContent).toContain('Your Slack account is linked');
+    // The person confirmed in Slack, and may come back long after.
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(button(el, 'Close')).toBeUndefined();
+    await click(button(el, 'Done'));
+    expect(onSuccess).toHaveBeenCalledWith({ identity: LINKED });
     // Counted once, for the link this screen watched become confirmed.
     expect(reportIdentityConfirmed).toHaveBeenCalledTimes(1);
     expect(reportIdentityConfirmed).toHaveBeenCalledWith({
@@ -388,7 +394,7 @@ describe('linking an account on a server that wants proof', () => {
     listMyIdentities.mockResolvedValueOnce([]).mockResolvedValue([LINKED]);
     await act(async () => client.invalidateQueries({ queryKey: myIdentitiesQueryKey('ws-1') }));
 
-    await vi.waitFor(() => expect(el.textContent).toContain('Linked to @ada.'));
+    await vi.waitFor(() => expect(el.textContent).toContain('Linked @ada to your Switch account.'));
     expect(el.textContent).not.toContain('was cancelled');
   });
 
@@ -449,9 +455,12 @@ describe('linking an account on a server that wants proof', () => {
 
     listMyIdentities.mockResolvedValue([LINKED]);
 
-    await vi.waitFor(() => expect(el.textContent).toContain('Linked to @ada.'), {
-      timeout: 6000,
-    });
+    await vi.waitFor(
+      () => expect(el.textContent).toContain('Linked @ada to your Switch account.'),
+      {
+        timeout: 6000,
+      }
+    );
   });
 });
 
@@ -528,8 +537,9 @@ describe('opening straight on a link that needs its code', () => {
     issueIdentityLinkCode.mockResolvedValue({ kind: 'issued', code: CODE });
     const el = await render({ identityId: 'eu-1', externalUsername: 'ada', kind: 'unverified' });
 
-    await vi.waitFor(() => expect(el.textContent).toContain('@ada is confirmed.'));
-    await vi.waitFor(() => expect(onSuccess).toHaveBeenCalled(), { timeout: 3000 });
+    await vi.waitFor(() => expect(el.textContent).toContain('@ada is confirmed as yours.'));
+    await click(button(el, 'Done'));
+    expect(onSuccess).toHaveBeenCalled();
     expect(reportIdentityConfirmed).not.toHaveBeenCalled();
   });
 

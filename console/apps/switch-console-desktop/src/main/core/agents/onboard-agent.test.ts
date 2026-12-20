@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { h } = vi.hoisted(() => ({
   h: {
     trackEvent: vi.fn(),
+    trackEventAt: vi.fn(),
     emit: vi.fn(),
     importAgentConfig: vi.fn(async (_params: Record<string, unknown>) => true),
     validDirectory: true,
@@ -29,7 +30,19 @@ const { h } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@main/core/telemetry/telemetry-service', () => ({ trackEvent: h.trackEvent }));
+vi.mock('@main/core/telemetry/telemetry-service', () => ({
+  trackEvent: h.trackEvent,
+  trackEventAt: h.trackEventAt,
+}));
+vi.mock('@main/core/switch-servers/server-kind', () => ({
+  serverKindById: vi.fn(async () => 'cloud'),
+}));
+
+/** The `agent_created` a failure reported, once the read of its server has settled. */
+async function reportedCreate(): Promise<unknown[]> {
+  await vi.waitFor(() => expect(h.trackEventAt).toHaveBeenCalled());
+  return h.trackEventAt.mock.calls[0]!;
+}
 vi.mock('@main/core/locations/path-utils', () => ({
   checkIsValidDirectory: () => h.validDirectory,
 }));
@@ -124,10 +137,7 @@ describe('where an onboarded agent is said to have come from', () => {
 
     await onboardAgent(params());
 
-    expect(h.trackEvent).toHaveBeenCalledWith(
-      'agent_created',
-      expect.objectContaining({ entry_point: 'sidebar' })
-    );
+    expect((await reportedCreate())[1]).toMatchObject({ entry_point: 'sidebar' });
   });
 });
 
@@ -138,6 +148,7 @@ describe('what a failed onboarding reports', () => {
     await onboardAgent(params());
 
     expect(h.trackEvent).not.toHaveBeenCalled();
+    expect(h.trackEventAt).not.toHaveBeenCalled();
   });
 
   it('reports a directory that is not a Switch agent', async () => {
@@ -145,13 +156,19 @@ describe('what a failed onboarding reports', () => {
 
     await onboardAgent(params());
 
-    expect(h.trackEvent).toHaveBeenCalledWith('agent_created', {
-      agent_type: 'claude',
-      location: 'local',
-      outcome: 'failure',
-      failure_reason: 'not_configured',
-      entry_point: 'sidebar',
-    });
+    expect(await reportedCreate()).toEqual([
+      'agent_created',
+      {
+        agent_type: 'claude',
+        location: 'local',
+        outcome: 'failure',
+        failure_reason: 'not_configured',
+        entry_point: 'sidebar',
+        server_kind: 'cloud',
+      },
+      expect.any(Number),
+      { serverId: 'srv-1' },
+    ]);
   });
 
   it('reports a server this app is not signed in to as unauthenticated', async () => {
@@ -159,10 +176,7 @@ describe('what a failed onboarding reports', () => {
 
     await onboardAgent(params());
 
-    expect(h.trackEvent).toHaveBeenCalledWith(
-      'agent_created',
-      expect.objectContaining({ failure_reason: 'unauthenticated' })
-    );
+    expect((await reportedCreate())[1]).toMatchObject({ failure_reason: 'unauthenticated' });
   });
 
   it('reports an identity the chosen server does not have', async () => {
@@ -170,10 +184,10 @@ describe('what a failed onboarding reports', () => {
 
     await onboardAgent(params());
 
-    expect(h.trackEvent).toHaveBeenCalledWith(
-      'agent_created',
-      expect.objectContaining({ outcome: 'failure', failure_reason: 'agent_not_on_server' })
-    );
+    expect((await reportedCreate())[1]).toMatchObject({
+      outcome: 'failure',
+      failure_reason: 'agent_not_on_server',
+    });
   });
 
   it('describes a remote onboarding as remote', async () => {
@@ -181,10 +195,7 @@ describe('what a failed onboarding reports', () => {
 
     await onboardAgent(params({ sshHost: 'build-box' }));
 
-    expect(h.trackEvent).toHaveBeenCalledWith(
-      'agent_created',
-      expect.objectContaining({ location: 'remote' })
-    );
+    expect((await reportedCreate())[1]).toMatchObject({ location: 'remote' });
   });
 
   it('never puts the directory in the payload', async () => {
@@ -192,7 +203,8 @@ describe('what a failed onboarding reports', () => {
 
     await onboardAgent(params({ dir: '/Users/someone/secret-project' }));
 
-    expect(JSON.stringify(h.trackEvent.mock.calls)).not.toContain('secret-project');
+    await reportedCreate();
+    expect(JSON.stringify(h.trackEventAt.mock.calls)).not.toContain('secret-project');
   });
 });
 

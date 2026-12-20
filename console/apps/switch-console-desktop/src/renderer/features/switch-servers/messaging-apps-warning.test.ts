@@ -20,6 +20,7 @@ function bridge(id: string, displayName: string): RemoteBridge {
     homeUrl: null,
     channelCreationSupported: true,
     canCreateChannels: true,
+    channelCreationBlocker: null,
     directorySearchSupported: true,
     directorySearchHint: 'Your name or handle',
     attention: null,
@@ -192,8 +193,17 @@ describe('what is said instead, where the link step is withheld', () => {
 
     expect(note).toContain('Telegram louis');
     // Be seen first, link second — the part that cannot be guessed.
-    expect(note).toContain('Say hello to the bot in a private chat');
+    expect(note).toContain('Send Switch a direct message');
     expect(note).toContain('link your account');
+  });
+
+  it('uses no one app’s words, since Google Chat has no bot, private chat or group', () => {
+    const note = identityLinkOrderingNote({
+      displayName: 'Google Chat',
+      directorySearchSupported: false,
+    });
+
+    expect(note).not.toMatch(/\bbot\b|private chat|group/);
   });
 
   it('never contradicts the decision not to offer the step', () => {

@@ -97,7 +97,6 @@ def _names(registry: MetricsRegistry) -> dict[str, list]:
     return out
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_hosted_box_report_leaves_counts_only(
     harness: Harness, registry: MetricsRegistry
 ) -> None:
@@ -163,7 +162,6 @@ async def test_a_laptop_report_is_never_counted(
     assert not [name for name in names if name.startswith("switch.hosted.")]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_since_start_counts_must_be_bounded_ints(harness: Harness) -> None:
     owner = await add_member(harness.session_factory, "lin")
     async with harness.client() as client:
@@ -173,7 +171,7 @@ async def test_since_start_counts_must_be_bounded_ints(harness: Harness) -> None
         await ensure_connected(client, laptop)
         for bad in ("12", -1, 1_000_001, 1.5, True):
             body = status_report(2)
-            body["machine"]["guard_stops"] = bad
+            body["machine"]["valve_parks"] = bad
             refused = await client.put(
                 f"/v1/management/controllers/{laptop.controller_id}/status",
                 json=body,
@@ -181,8 +179,9 @@ async def test_since_start_counts_must_be_bounded_ints(harness: Harness) -> None
             )
             assert refused.status_code in (400, 422), (bad, refused.text)
         body = status_report(3)
-        body["machine"]["guard_stops"] = 4
         body["machine"]["valve_parks"] = 0
+        # What a box made before the memory guard went still sends: ignored.
+        body["machine"]["guard_stops"] = "12"
         accepted = await client.put(
             f"/v1/management/controllers/{laptop.controller_id}/status",
             json=body,
@@ -191,7 +190,6 @@ async def test_since_start_counts_must_be_bounded_ints(harness: Harness) -> None
         assert accepted.status_code == 200, accepted.text
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_operators_evictions_are_counted(
     harness: Harness, registry: MetricsRegistry
 ) -> None:

@@ -9,6 +9,7 @@ from switch_core.bridges.resource.service import ResourceService
 from switch_core.db.models import User
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.gateway.auth import (
+    caller_principal,
     get_current_user,
     get_tenant_is_admin,
     readable_room_ids,
@@ -38,7 +39,7 @@ async def get_room_link_graph(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomGraphResponse:
     readable = await room_store.list_readable(
-        session, user.id, is_admin=is_admin, include_archived=True
+        session, caller_principal(user, is_admin), include_archived=True
     )
     payload = await resource_service.get_room_link_graph(session, readable)
     return RoomGraphResponse(**payload)
@@ -55,7 +56,9 @@ async def list_linked_rooms(
 ) -> list[LinkedRoomDetail]:
     await require_room_access(session, room_store, room_id, user, "read", is_admin)
     rows = await resource_service.list_linked_rooms_for_room(session, room_id)
-    readable = await readable_room_ids(session, room_store, user, is_admin)
+    readable = await readable_room_ids(
+        session, room_store, caller_principal(user, is_admin)
+    )
     return [
         LinkedRoomDetail(**row) for row in rows if row["target_room_id"] in readable
     ]
@@ -72,7 +75,9 @@ async def list_inbound_linked_rooms(
 ) -> list[InboundLinkedRoomDetail]:
     await require_room_access(session, room_store, room_id, user, "read", is_admin)
     rows = await resource_service.list_inbound_linked_rooms(session, room_id)
-    readable = await readable_room_ids(session, room_store, user, is_admin)
+    readable = await readable_room_ids(
+        session, room_store, caller_principal(user, is_admin)
+    )
     return [
         InboundLinkedRoomDetail(**row)
         for row in rows

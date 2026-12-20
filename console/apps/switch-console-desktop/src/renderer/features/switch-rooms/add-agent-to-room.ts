@@ -3,8 +3,8 @@ import {
   mayAddToRoom as sharedMayAddToRoom,
   type AddAgentToRoomApi,
 } from '@switch-console/chat-ui/model/add-agent-to-room';
+import { isConsoleGroupChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
 import { forgetBuddyChat } from '@renderer/features/switch-buddy/buddy-chat';
-import { isConsoleGroupChatSummary } from '@renderer/features/switch-servers/room-filters';
 
 export type { AddAgentToRoomApi };
 

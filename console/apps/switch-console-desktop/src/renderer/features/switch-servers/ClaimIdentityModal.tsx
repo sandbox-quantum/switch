@@ -6,7 +6,7 @@ import {
   DialogTitle,
 } from '@switch-console/chat-ui/primitives/dialog';
 import { useQuery } from '@tanstack/react-query';
-import { Info } from 'lucide-react';
+import { Info, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
@@ -37,6 +37,10 @@ type ClaimIdentityModalArgs = {
   /** The code the claim behind `confirm` came back with, shown rather than
    * replaced by a new one (which would send the account a second prompt). */
   confirmCode?: LinkCode | null;
+  /** Whether to offer chatting with switch-buddy in the app once linked.
+   * False where the next step is that hand-off itself (switch-buddy's own
+   * setup cards). */
+  offerBuddy: boolean;
 };
 
 type Props = BaseModalProps<{ identity: LinkedIdentity }> & ClaimIdentityModalArgs;
@@ -63,6 +67,7 @@ export const ClaimIdentityModal = observer(function ClaimIdentityModal({
   bridgeId,
   confirm,
   confirmCode,
+  offerBuddy,
   onSuccess,
   onClose,
 }: Props) {
@@ -75,6 +80,7 @@ export const ClaimIdentityModal = observer(function ClaimIdentityModal({
     target: AccountLinkTarget;
     code: LinkCode | null;
   } | null>(confirm ? { target: confirm, code: confirmCode ?? null } : null);
+  const [linked, setLinked] = useState<LinkedIdentity | null>(null);
 
   const bridgesQuery = useQuery({
     queryKey: ['remote-bridges', workspaceId],
@@ -97,8 +103,28 @@ export const ClaimIdentityModal = observer(function ClaimIdentityModal({
   if (waiting !== null) {
     return (
       <>
-        <DialogHeader showCloseButton={false}>
-          <DialogTitle>Confirm your {platform} account</DialogTitle>
+        <DialogHeader
+          showCloseButton={false}
+          actions={
+            // Once linked, closing reports the link as Done does: the
+            // confirmation may offer switch-buddy in place of Done.
+            linked !== null && (
+              <button
+                type="button"
+                aria-label="Close"
+                className="bg-transparent p-0 text-foreground-tertiary-muted hover:bg-transparent hover:text-foreground-tertiary"
+                onClick={() => onSuccess({ identity: linked })}
+              >
+                <X className="size-4" />
+              </button>
+            )
+          }
+        >
+          <DialogTitle>
+            {linked !== null
+              ? `Your ${platform} account is linked`
+              : `Confirm your ${platform} account`}
+          </DialogTitle>
         </DialogHeader>
         <DialogContentArea className="pt-0">
           <AccountLinkConfirmation
@@ -109,20 +135,26 @@ export const ClaimIdentityModal = observer(function ClaimIdentityModal({
             bridgeDisplayName={bridgeDisplayName}
             target={waiting.target}
             initialCode={waiting.code}
-            onConfirmed={(identity) => onSuccess({ identity })}
+            doneLabel="Done"
+            offerBuddyOn={offerBuddy ? selectedBridge : null}
+            onConfirmed={setLinked}
+            onDone={(identity) => onSuccess({ identity })}
             // Back to the search when it was reached from there — the likeliest
             // reason to cancel is having picked the wrong account.
             onCancelled={() => (confirm ? onClose() : setWaiting(null))}
             onStartAgain={() => setWaiting(null)}
           />
         </DialogContentArea>
-        <DialogFooter>
-          {/* Closing is not cancelling: a pending link waits, and the app's row
-              on the server page offers a new code for it. */}
-          <Button variant="outline" onClick={onClose} disabled={hasActiveCloseGuard}>
-            Close
-          </Button>
-        </DialogFooter>
+        {/* Once linked, the confirmation's own button and the corner are the way out. */}
+        {linked === null && (
+          <DialogFooter>
+            {/* Closing is not cancelling: a pending link waits, and the app's row
+                on the server page offers a new code for it. */}
+            <Button variant="outline" onClick={onClose} disabled={hasActiveCloseGuard}>
+              Close
+            </Button>
+          </DialogFooter>
+        )}
       </>
     );
   }

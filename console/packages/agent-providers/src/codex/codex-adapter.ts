@@ -24,6 +24,7 @@ import type {
   RequestType,
   SessionStatus,
   TokenUsage,
+  TurnErrorKind,
   TurnOutcome,
   UsageLimit,
   UserInputAnswers,
@@ -67,6 +68,7 @@ import {
   type CodexThreadOpenResponse,
   type CodexThreadStatusChangedNotification,
   type CodexToolRequestUserInputParams,
+  type CodexTurnError,
   type CodexTurnNotification,
   type CodexTurnStartResponse,
   type CodexTurnSteerResponse,
@@ -77,7 +79,11 @@ const PROVIDER = 'codex';
 const CLIENT_NAME = 'switch-console';
 const CLIENT_VERSION = '0.1.0';
 
-export const CODEX_SIGN_IN_REQUIRED = 'Sign in on the execution machine with codex login.';
+export const CODEX_SIGN_IN_REQUIRED = 'Run codex login on this device to sign in.';
+
+/** A ChatGPT sign-in whose plan offers no Codex model. */
+export const CODEX_PLAN_WITHOUT_CODEX =
+  "This ChatGPT plan can't use Codex: it offers no Codex models. Sign in with a plan that includes Codex, or with an API key.";
 
 /**
  * Signed out with no auth.json on the machine: Codex reads a keyring login as
@@ -130,6 +136,12 @@ interface CodexSessionState {
   effort?: string;
   /** A warning about the session's setup to say again once its first turn is running. */
   firstTurnNotice?: string;
+  /**
+   * The model the agent was given that this sign-in can't use, which the
+   * session runs another in place of (`usableModelFor`): asking for it again
+   * on a turn keeps the stand-in, while any other model is taken as asked.
+   */
+  refusedModel?: string;
   compaction?: { resolve: () => void; reject: (error: Error) => void };
   activeNativeTurnId?: string;
   /** Caller turn ids handed to `turn/start` but not yet bound to a native id. */
@@ -247,16 +259,21 @@ async function configuredModel(codexHome: string | undefined): Promise<string | 
 }
 
 /**
- * The model a thread left on its default should run: the configuration's when
- * the signed-in account can use it, otherwise the account's own default, with
- * why. A configuration written for another account (or an API key) names a
- * model this sign-in is refused, and every turn would fail on it.
+ * The model a thread should run: the one chosen for the agent, or else the
+ * configuration's, when the signed-in account can use it; otherwise the
+ * account's own default, with why. A model chosen for another kind of sign-in
+ * (an API-only model with a ChatGPT plan, say), or a configuration written for
+ * another account, names a model this sign-in is refused, and every turn
+ * would fail on it. With no model named at all, the account's default is run
+ * too: Codex's built-in default is not on every plan (a Free plan's catalog
+ * leaves it out). A ChatGPT sign-in whose catalog is empty has no Codex
+ * model at all, and is refused.
  */
-async function defaultModelFor(
+async function usableModelFor(
   client: StdioJsonRpcClient,
-  configured: string | null
-): Promise<{ model: string; warning: string } | null> {
-  if (configured === null) return null;
+  wanted: { model: string; from: 'agent' | 'configuration' } | null,
+  chatgpt: boolean
+): Promise<{ model: string; warning: string | null } | { refused: string } | null> {
   const offered: { model: string; isDefault?: boolean }[] = [];
   let cursor: string | null = null;
   do {
@@ -265,11 +282,20 @@ async function defaultModelFor(
     offered.push(...page.data);
     cursor = page.nextCursor;
   } while (cursor);
-  if (offered.length === 0 || offered.some((each) => each.model === configured)) return null;
+  if (offered.length === 0) return chatgpt ? { refused: CODEX_PLAN_WITHOUT_CODEX } : null;
+  if (wanted === null) {
+    const accountDefault = offered.find((each) => each.isDefault);
+    return accountDefault ? { model: accountDefault.model, warning: null } : null;
+  }
+  if (offered.some((each) => each.model === wanted.model)) return null;
   const fallback = offered.find((each) => each.isDefault) ?? offered[0]!;
+  const named =
+    wanted.from === 'agent'
+      ? 'the model chosen for this agent'
+      : 'the model its configuration names';
   return {
     model: fallback.model,
-    warning: `This Codex sign-in cannot use ${configured}, the model its configuration names, so this session runs ${fallback.model}. Pick a model in the agent's settings to choose another.`,
+    warning: `This Codex sign-in cannot use ${wanted.model}, ${named}, so this session runs ${fallback.model}. Pick a model in the agent's settings to choose another.`,
   };
 }
 
@@ -312,12 +338,58 @@ function turnOutcomeOf(status: CodexTurnNotification['turn']['status']): TurnOut
 }
 
 /**
- * A failed turn Codex classifies as the account's usage limit. Codex gives
- * the reset time only in the message's own words.
+ * A failed turn Codex classifies as the account's usage limit. Codex files
+ * quota, billing and plan errors under `usageLimitExceeded` too, each with
+ * wording of its own; only the usage limit's begins "You’ve hit your usage
+ * limit" (codex-rs `protocol/src/error.rs`). Codex gives the reset time only
+ * in the message's own words.
  */
 export function codexUsageLimit(turn: CodexTurnNotification['turn']): UsageLimit | null {
-  if (turn.status !== 'failed') return null;
-  return turn.error?.codexErrorInfo === 'usageLimitExceeded' ? { resetsAt: null } : null;
+  if (turn.status !== 'failed' || turn.error?.codexErrorInfo !== 'usageLimitExceeded') return null;
+  return /^You[’']ve hit your usage limit/.test(turn.error.message) ? { resetsAt: null } : null;
+}
+
+/**
+ * The kind of failure Codex's own `codexErrorInfo` names (codex-rs
+ * `app-server-protocol` v2 `CodexErrorInfo`), so the room is told without
+ * reading the message. Null for a variant that says nothing a person can act
+ * on, or that the message says better.
+ */
+export function codexErrorKind(info: CodexTurnError['codexErrorInfo']): TurnErrorKind | null {
+  if (typeof info === 'string') {
+    switch (info) {
+      case 'contextWindowExceeded':
+        return 'too_large';
+      case 'rateLimitExceeded':
+      case 'flexUnavailable':
+        return 'rate_limited';
+      case 'serverOverloaded':
+      case 'policyCapacityUnavailable':
+        return 'overloaded';
+      case 'unauthorized':
+        return 'auth';
+      default:
+        return null;
+    }
+  }
+  if (!info || typeof info !== 'object') return null;
+  const [variant, body] = Object.entries(info)[0] ?? [];
+  const status =
+    body &&
+    typeof body === 'object' &&
+    'httpStatusCode' in body &&
+    typeof body.httpStatusCode === 'number'
+      ? body.httpStatusCode
+      : null;
+  if (variant === 'responseTooManyFailedAttempts')
+    return status === 429 ? 'rate_limited' : status !== null && status >= 500 ? 'overloaded' : null;
+  if (variant === 'httpConnectionFailed' || variant === 'responseStreamConnectionFailed') {
+    if (status === null) return 'network';
+    if (status === 429) return 'rate_limited';
+    if (status === 401) return 'auth';
+    if (status >= 500) return 'overloaded';
+  }
+  return null;
 }
 
 /**
@@ -502,22 +574,30 @@ export class CodexAdapter implements ProviderAdapter {
 
       const configured = await configuredSandbox(input.env.CODEX_HOME);
       const sandbox = sandboxFor(input.runtimeMode, configured);
-      const fallback = input.model?.id
-        ? null
-        : await defaultModelFor(client, await configuredModel(input.env.CODEX_HOME)).catch(
-            (error: unknown) => {
-              // The session still starts on whatever the configuration names, as it always did.
-              this.logger.warn('Could not check the configured model against this sign-in', {
-                sessionId: input.sessionId,
-                error: String(error),
-              });
-              return null;
-            }
-          );
+      const configuredName = input.model?.id ? null : await configuredModel(input.env.CODEX_HOME);
+      const wanted = input.model?.id
+        ? { model: input.model.id, from: 'agent' as const }
+        : configuredName
+          ? { model: configuredName, from: 'configuration' as const }
+          : null;
+      const chatgpt = z.object({ type: z.literal('chatgpt') }).safeParse(account.account).success;
+      const usable = await usableModelFor(client, wanted, chatgpt).catch((error: unknown) => {
+        // The session still starts on the model it was given, as it always did.
+        this.logger.warn('Could not check the model against this sign-in', {
+          sessionId: input.sessionId,
+          error: String(error),
+        });
+        return null;
+      });
+      if (usable && 'refused' in usable) throw new Error(usable.refused);
+      const fallback = usable;
       if (fallback) {
         state.model = fallback.model;
-        modelWarning = fallback.warning;
-        state.firstTurnNotice = fallback.warning;
+        if (fallback.warning !== null) {
+          if (wanted?.from === 'agent') state.refusedModel = wanted.model;
+          modelWarning = fallback.warning;
+          state.firstTurnNotice = fallback.warning;
+        }
       }
       if (sandbox !== configured)
         sandboxWarning = `Auto mode runs Codex in the ${sandbox} sandbox instead of the configured ${configured}: unsandboxed, nothing would reach its automatic review.`;
@@ -526,10 +606,10 @@ export class CodexAdapter implements ProviderAdapter {
         ...(mode.approvalPolicy ? { approvalPolicy: mode.approvalPolicy } : {}),
         ...(sandbox ? { sandbox } : {}),
         approvalsReviewer: mode.approvalsReviewer,
-        ...(input.model?.id
-          ? { model: input.model.id }
-          : fallback
-            ? { model: fallback.model }
+        ...(fallback
+          ? { model: fallback.model }
+          : input.model?.id
+            ? { model: input.model.id }
             : {}),
         ...(input.systemContext ? { developerInstructions: input.systemContext } : {}),
       };
@@ -574,7 +654,7 @@ export class CodexAdapter implements ProviderAdapter {
 
   async sendTurn(input: ProviderSendTurnInput): Promise<ProviderTurnStartResult> {
     const state = this.requireSession(input.sessionId);
-    if (input.model?.id) {
+    if (input.model?.id && input.model.id !== state.refusedModel) {
       state.model = input.model.id;
       state.effort = input.model.options?.effort;
     }
@@ -587,7 +667,7 @@ export class CodexAdapter implements ProviderAdapter {
     )
       throw new SteerNotSentError('The authorized turn is no longer running.');
     if (active) {
-      const steered = await this.trySteer(state, active, codexInput);
+      const steered = await this.trySteer(state, active, codexInput, !input.expectedTurnId);
       if (steered) {
         return { turnId: input.turnId, steeredInto: state.turnIdByNative.get(steered) ?? steered };
       }
@@ -865,10 +945,15 @@ export class CodexAdapter implements ProviderAdapter {
       throw new Error('Codex did not take the API key handed over from the OS keyring.');
   }
 
+  /**
+   * `warn` says the message goes on as a new turn here when Codex refuses;
+   * for a steer the host asked for, the host queues it and says so itself.
+   */
   private async trySteer(
     state: CodexSessionState,
     activeTurnId: string,
-    input: CodexUserInput[]
+    input: CodexUserInput[],
+    warn: boolean
   ): Promise<string | null> {
     try {
       const response = await state.client.request<CodexTurnSteerResponse>(
@@ -882,10 +967,11 @@ export class CodexAdapter implements ProviderAdapter {
         sessionId: state.sessionId,
         error: cause.message,
       });
-      this.emit(state, {
-        type: 'runtime.warning',
-        message: `Codex could not steer the running turn (${cause.message}); the message was queued as a new turn.`,
-      });
+      if (warn)
+        this.emit(state, {
+          type: 'runtime.warning',
+          message: `Codex could not steer the running turn (${cause.message}); the message was queued as a new turn.`,
+        });
       return null;
     }
   }
@@ -992,12 +1078,17 @@ export class CodexAdapter implements ProviderAdapter {
       state.deltaBuffers.clear();
       if (!turnId) return;
       const usageLimit = codexUsageLimit(payload.turn);
+      const errorKind =
+        payload.turn.status === 'failed'
+          ? codexErrorKind(payload.turn.error?.codexErrorInfo)
+          : null;
       this.emit(state, {
         type: 'turn.completed',
         turnId,
         outcome,
         ...(message ? { message } : {}),
         ...(usageLimit ? { usageLimit } : {}),
+        ...(errorKind ? { errorKind } : {}),
         usage: this.takeUsage(state),
         raw: { source: CODEX_SERVER_NOTIFICATIONS.turnCompleted, payload },
       });

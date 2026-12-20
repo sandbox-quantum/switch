@@ -1,5 +1,5 @@
+import { activityWhen, agoLabel, sinceLabel } from '@switch-console/chat-ui/model/server-times';
 import { describe, expect, it } from 'vitest';
-import { activityWhen, agoLabel, sinceLabel } from './server-times';
 
 const NOW = new Date(2026, 9, 14, 15, 30); // a Wednesday
 

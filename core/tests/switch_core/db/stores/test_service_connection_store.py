@@ -90,8 +90,11 @@ async def _grant(
         tool_mode="allow",
         tools=[],
         resources={"installation_id": 7, "repository_ids": [70]},
+        chosen_resources={},
         account_id=account_id,
         created_by=owner_id,
+        destructive_mode="off",
+        allowed_destructive_tools=[],
     )
 
 
@@ -207,8 +210,11 @@ class TestGrants:
                 tool_mode="deny",
                 tools=[],
                 resources={"installation_id": 7, "repository_ids": [70, 71]},
+                chosen_resources={},
                 account_id="1001",
                 created_by=owner.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             assert replaced.id == first.id
             assert replaced.access == "write"
@@ -272,8 +278,11 @@ class TestGrants:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id="ex-1",
                 created_by=ada.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
         grants = (
@@ -462,6 +471,9 @@ class TestTenantIsolation:
                     tool_mode="allow",
                     tools=[],
                     resources={},
+                    chosen_resources={},
                     account_id="1001",
                     created_by=user_b,
+                    destructive_mode="off",
+                    allowed_destructive_tools=[],
                 )

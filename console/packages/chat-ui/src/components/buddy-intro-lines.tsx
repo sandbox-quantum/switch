@@ -29,7 +29,9 @@ export function BuddyIntroLines({ firstName, here }: { firstName: string | null;
 
 export function IntroBubbles({ children }: { children: ReactNode }) {
   return (
-    <div className="mx-auto flex w-fit max-w-[540px] flex-col items-start gap-3">{children}</div>
+    <div className="relative mx-auto flex w-fit max-w-[540px] flex-col items-start gap-3">
+      {children}
+    </div>
   );
 }
 

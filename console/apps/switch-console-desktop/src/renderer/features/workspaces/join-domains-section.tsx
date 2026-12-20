@@ -49,7 +49,7 @@ export function JoinDomainsSection({ workspaceId }: { workspaceId: string }) {
     return (
       <section className="flex items-center gap-2 text-xs text-foreground-muted">
         <Spinner className="size-3" />
-        Loading e-mail domains…
+        Loading email domains…
       </section>
     );
   }
@@ -57,7 +57,7 @@ export function JoinDomainsSection({ workspaceId }: { workspaceId: string }) {
     return (
       <section>
         <p role="alert" className="text-xs text-destructive">
-          {failureText(query.error, 'Could not load the e-mail domains.')}{' '}
+          {failureText(query.error, 'Could not load the email domains.')}{' '}
           <button type="button" className="underline" onClick={() => void query.refetch()}>
             Try again
           </button>
@@ -71,7 +71,7 @@ export function JoinDomainsSection({ workspaceId }: { workspaceId: string }) {
 
   return (
     <section className="flex flex-col gap-2" data-testid="join-domains-section">
-      <h3 className="text-sm font-medium">Joining by e-mail domain</h3>
+      <h3 className="text-sm font-medium">Joining by email domain</h3>
       {data.domains.length > 0 && (
         <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
           {data.domains.map((domain) => (

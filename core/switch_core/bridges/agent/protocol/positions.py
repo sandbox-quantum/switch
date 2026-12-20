@@ -55,13 +55,19 @@ def merged(current: Position, reported: Position) -> Position:
     return out
 
 
-def parse(raw: Any) -> Position:
+#: The longest room id a position key may name.
+MAX_ROOM_ID_CHARS = 200
+
+
+def parse(raw: Any, *, max_entries: int) -> Position:
     """Parse a position sent by a client, raising ValueError if it is invalid.
 
     A position is a JSON object, or a string holding one, that maps each source
     to a non-negative integer. A source must be the own-events key `s` or a
     room key `r:<room_id>`. An unknown key is refused rather than stored, so a client
     that misspells a key gets an error instead of an entry that never moves.
+    One with more than `max_entries` sources, or naming a room id longer than
+    `MAX_ROOM_ID_CHARS`, is refused before any of it is used.
     """
     if isinstance(raw, str):
         try:
@@ -70,6 +76,11 @@ def parse(raw: Any) -> Position:
             raise ValueError("a position is a JSON object") from exc
     if not isinstance(raw, dict):
         raise ValueError("a position is an object of source to sequence number")
+    if len(raw) > max_entries:
+        raise ValueError(
+            f"a position holds at most {max_entries} sources, and this one has "
+            f"{len(raw)}"
+        )
     position: Position = {}
     for source, seq in raw.items():
         if not isinstance(source, str) or not (
@@ -77,6 +88,11 @@ def parse(raw: Any) -> Position:
             or (source.startswith(_ROOM_PREFIX) and room_of(source))
         ):
             raise ValueError(f"unknown position source {source!r}")
+        room = room_of(source)
+        if room is not None and len(room) > MAX_ROOM_ID_CHARS:
+            raise ValueError(
+                f"a room id in a position is at most {MAX_ROOM_ID_CHARS} characters"
+            )
         if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
             raise ValueError(f"position {source!r} must be a non-negative integer")
         position[source] = seq

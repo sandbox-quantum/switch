@@ -11,9 +11,15 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  ENVIRONMENT_CREDENTIAL,
+  systemdEnvironment,
+  systemdExecCommand,
+} from '@switch-console/agent-providers';
 import { z } from 'zod';
+import { chooseDataDir, enrolledDataDirs } from './data-dirs';
 import { ConfigurationError } from './errors';
-import { defaultDataDir } from './paths';
+import { defaultDataDir, deviceRoot } from './paths';
 import { CURRENT, pointCurrent, readCurrent } from './releases';
 import { CommandFailure, type CommandRunner } from './secrets';
 import { installPrefix, isNewer } from './update';
@@ -165,8 +171,9 @@ export function unitCredentialsPath(
 
 /** The home directory `path` is under, where agents cannot reach; null when it is under none. */
 export function homeRootOf(path: string, homes: string[]): string | null {
+  const resolved = resolve(path);
   for (const home of [...HOME_ROOTS, ...homes])
-    if (path === home || isWithin(home, path)) return home;
+    if (resolved === resolve(home) || isWithin(home, resolved)) return home;
   return null;
 }
 
@@ -246,8 +253,8 @@ export function agentUnitTemplate(
     'Environment=SWITCH_HOST_SHARED_GROUP=1',
     `Environment=HOME=${root}/home`,
     `Environment=PATH=${tools.path}`,
-    `EnvironmentFile=-${config.dataDir}/units/%i/environment`,
     `LoadCredential=relay:${config.dataDir}/units/%i/relay.json`,
+    `LoadCredential=${ENVIRONMENT_CREDENTIAL}:${config.dataDir}/units/%i/${ENVIRONMENT_CREDENTIAL}`,
     `WorkingDirectory=${root}`,
     // Some systemd versions run a `+` command inside the unit's mount
     // namespace, where the directory is at `root`; others outside it.
@@ -260,7 +267,7 @@ export function agentUnitTemplate(
     'RestartSec=3',
     `TemporaryFileSystem=${config.agentsDir}:ro`,
     `BindPaths=${onMachine}:${root}`,
-    `InaccessiblePaths=-${config.dataDir}`,
+    `InaccessiblePaths=-${deviceRoot(config.dataDir)}`,
     'ProtectSystem=strict',
     'ProtectHome=yes',
     'PrivateTmp=yes',
@@ -323,7 +330,6 @@ export function controllerSystemUnit(
   config: SeparateUsersConfig,
   run: { cli: string; envFile: string | null; path: string }
 ): string {
-  const quote = (value: string) => `"${value.replace(/(["\\])/g, '\\$1').replace(/%/g, '%%')}"`;
   const args = [
     config.node,
     run.cli,
@@ -347,8 +353,8 @@ export function controllerSystemUnit(
     '[Service]',
     `User=${config.user}`,
     `SupplementaryGroups=${separateUserNames(config.uid).group}`,
-    `ExecStart=${args.map(quote).join(' ')}`,
-    `Environment=${quote(`PATH=${run.path}`)}`,
+    `ExecStart=${systemdExecCommand(args)}`,
+    `Environment=${systemdEnvironment(`PATH=${run.path}`)}`,
     'Restart=on-failure',
     'RestartSec=5',
     'RestartPreventExitStatus=2 3 4 5 6',
@@ -457,6 +463,8 @@ export type SetupInput = {
   user: string;
   /** The controller's data directory; the user's default one when null. */
   dataDir: string | null;
+  /** The `--workspace` naming the controller in it, as for any other command. */
+  workspace: string | undefined;
   agentsDir: string | null;
   agentUsers: number;
   node: string;
@@ -510,9 +518,15 @@ export async function installSeparateUsers(
   }
   if (input.envFile && !isAbsolute(input.envFile))
     throw new ConfigurationError(`--env-file must be an absolute path, not ${input.envFile}.`);
-  const dataDir = resolve(
+  const base = resolve(
     input.dataDir ?? defaultDataDir({ platform: process.platform, env: {}, home: account.home })
   );
+  const dataDir = chooseDataDir(base, await enrolledDataDirs(base), input.workspace);
+  const existing = await readSetup(account.uid);
+  if (existing && resolve(existing.dataDir) !== dataDir)
+    throw new ConfigurationError(
+      `Agents already run as users of their own for the controller in ${existing.dataDir}, and ${account.name} can have only one such setup. Remove it first (sudo switch-agent-controller uninstall-service --separate-users --user ${account.name}), or set this one up for another user.`
+    );
   await assertEnrolled(dataDir, account);
   await assertNoUserService(dataDir, account);
 

@@ -20,6 +20,10 @@ export type ManagedAgentView = {
   machine: ManagedMachine | null;
   desiredState: 'running' | 'stopped';
   revision: number;
+  /** Whether the signed-in user owns and may edit this managed agent; undefined from older servers. */
+  canEdit?: boolean;
+  /** Whether the agent's controller advertises isolated multi-file skill delivery (`skills.isolated`). */
+  controllerSupportsSkills?: boolean;
   /**
    * The template that created it, as the server's record of that run has it:
    * null for an agent no template run the server vouches for created, and
@@ -74,6 +78,13 @@ export function isCloudMachine(machine: Pick<ManagedMachine, 'kind'>): boolean {
 /** `MachineProvider.problem` for a provider whose CLI the machine did not find. */
 export const PROVIDER_NOT_INSTALLED = 'not installed';
 
+/**
+ * `MachineProvider.problem` for a login kept where the machine's check can't
+ * read it (an OS keychain): it may well work, and a Recheck tries it with one
+ * request, but it is not shown as signed in until then.
+ */
+export const LOGIN_NOT_CONFIRMED = 'login not confirmed';
+
 export type MachineProvider = {
   /** The Switch definition provider id (`claude`, `codex`, …). */
   provider: string;
@@ -85,6 +96,11 @@ export type MachineProvider = {
   detail: string | null;
   /** False when signing in with the provider's login command would not make it ready. */
   loginHelps: boolean;
+  /**
+   * The model provider whose box model login it runs on, as the machine
+   * reported (its `box_model_login`), working or not; absent where none.
+   */
+  boxModelLogin?: string;
 };
 
 /**
@@ -128,9 +144,25 @@ export type OwnedMachine = ManagedMachine & {
   providers: MachineProvider[];
   /**
    * It can be given a provider login sealed to its key: its controller
-   * registered one. Never this computer, whose controller keeps none.
+   * registered one.
    */
   acceptsLogins: boolean;
+  /**
+   * Its controller signs a provider in through a browser on the machine (the
+   * server's `browser_sign_in`); null from a server too old to say.
+   */
+  browserSignIn: boolean | null;
+  /**
+   * It is a Switch Cloud box whose controller takes box model logins (the
+   * server's `model_logins`); null, or absent, from a server too old to say.
+   */
+  modelLogins?: boolean | null;
+  /**
+   * It is a Switch Cloud box whose controller runs Antigravity on a Vertex AI
+   * login (the server's `antigravity_vertex`); null, or absent, from a server
+   * too old to say.
+   */
+  antigravityVertex?: boolean | null;
   /** The owner's Switch Cloud machine, offered as "Switch Cloud" rather than by name. */
   cloud: boolean;
   /**

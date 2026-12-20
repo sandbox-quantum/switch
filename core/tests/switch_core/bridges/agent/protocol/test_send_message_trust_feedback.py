@@ -30,6 +30,7 @@ from switch_core.trust.client import (
     TrustCheckResult,
     TrustFinding,
 )
+from switch_core.trust.identity import TrustAgent
 from switch_core.ui_spec import UI_CONTENT_KEY, UISpecError, parse_ui_spec
 
 _FINDING = (TrustFinding(category="secrets", detector_name="s", severity="high"),)
@@ -45,7 +46,13 @@ def _bound_workspace() -> Iterator[None]:
 
 class _ContentTrustClient:
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: TrustAgent | None,
     ) -> TrustCheckResult:
         if "forbidden" in content:
             return TrustCheckResult("blocked", "p", "policy", _FINDING)
@@ -68,10 +75,13 @@ class _FakeClient:
     def __init__(self) -> None:
         self.sent: list[str] = []
         self.extra: list[Any] = []
-        self.agent = SimpleNamespace(name="helper")
+        self.agent = SimpleNamespace(id="agent-1", name="helper", display_name=None)
         self.limits: SendLimits | None = None
 
-    def admit_message(self, authored: str | None) -> None:
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         if self.limits is not None:
             self.limits.admit("helper-client", authored, actor="agent")
 
@@ -105,7 +115,7 @@ def _build(
     svc.require_room_poster = _require  # type: ignore[assignment]
     svc.require_room_member = _require  # type: ignore[assignment]
     svc.client_lifecycle = SimpleNamespace(  # type: ignore[assignment]
-        get_by_agent_id=lambda agent_id: client
+        get_tenant_agent=lambda agent_id, tenant_id: client
     )
     svc.trust_client = _ContentTrustClient()  # type: ignore[assignment]
     svc._post_trust_alert_notice = _alert_notice  # type: ignore[method-assign]
@@ -118,11 +128,21 @@ class _CountingTrustClient(_ContentTrustClient):
         self.checked: list[str] = []
 
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: TrustAgent | None,
     ) -> TrustCheckResult:
         self.checked.append(content)
         return await super().check(
-            tenant_id=tenant_id, role=role, content=content, room_id=room_id
+            tenant_id=tenant_id,
+            role=role,
+            content=content,
+            room_id=room_id,
+            agent=agent,
         )
 
 

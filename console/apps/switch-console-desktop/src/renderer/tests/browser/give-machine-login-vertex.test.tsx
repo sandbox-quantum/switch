@@ -1,8 +1,8 @@
 /**
  * Giving a machine a Claude login through Google Vertex AI: a service account
- * key, pasted or picked, which the form recommends, or this computer's own
- * Google sign-in, which it warns gives the machine all of the user's Google
- * Cloud access.
+ * key, pasted or picked, which the form recommends, or the user's own Google
+ * sign-in, read from this computer, which it warns gives the machine all of
+ * their Google Cloud access.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
@@ -22,18 +22,31 @@ vi.hoisted(() => {
 });
 
 vi.mock('@renderer/lib/ipc', () => ({
-  rpc: { managedAgents: { giveMachineLogin, machineLoginOutcome, machineSealingKey } },
+  rpc: {
+    featureFlags: { get: async () => ({ success: false }) },
+    managedAgents: {
+      giveMachineLogin,
+      machineLoginOutcome,
+      machineSealingKey,
+      localClaudeUsesVertex: async () => false,
+    },
+  },
   events: { on: () => () => {}, emit: () => {} },
 }));
 
-import { providerLoginKinds } from '@switch-console/chat-ui/model/provider-catalogue';
+import {
+  providerLoginKinds,
+  supportWithFlag,
+} from '@switch-console/chat-ui/model/provider-catalogue';
 import { GiveMachineLogin } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
+import { providerSupport } from '@shared/core/providers/agent-provider-registry';
 import '@renderer/index.css';
 
 const KEY = JSON.stringify({
   type: 'service_account',
   client_email: 'a@b.iam.gserviceaccount.com',
+  private_key: 'not-a-real-key',
 });
 
 const FINGERPRINT = '6668 7aad f862 bd77 6c8f c18b 8e9f 8e20';
@@ -45,6 +58,7 @@ const MACHINE: OwnedMachine = {
   state: 'online',
   providers: [],
   acceptsLogins: true,
+  browserSignIn: true,
   cloud: true,
   workspacesDir: null,
   os: null,
@@ -83,6 +97,7 @@ async function render(): Promise<HTMLElement> {
           machine={MACHINE}
           provider="claude"
           onClose={() => {}}
+          ready={async () => {}}
         />
       </QueryClientProvider>
     )
@@ -132,19 +147,27 @@ async function chooseVertex(el: HTMLElement): Promise<void> {
 
 describe('giving a machine a Claude login through Vertex AI', () => {
   it('offers Vertex AI as a third Claude login', () => {
-    expect(providerLoginKinds('claude', true).map((kind) => kind.label)).toEqual([
+    // Amazon Bedrock follows only where the server's additional_agent_providers is on.
+    expect(
+      providerLoginKinds(supportWithFlag(providerSupport('claude'), false), true).map(
+        (kind) => kind.label
+      )
+    ).toEqual(['Setup token', 'API key', 'Vertex AI']);
+    expect(providerLoginKinds(providerSupport('claude'), true).map((kind) => kind.label)).toEqual([
       'Setup token',
       'API key',
       'Vertex AI',
+      'Amazon Bedrock',
     ]);
-    expect(providerLoginKinds('codex', true).map((kind) => kind.value)).not.toContain('vertex');
+    expect(
+      providerLoginKinds(providerSupport('codex'), true).map((kind) => kind.value)
+    ).not.toContain('vertex');
   });
 
   it('offers Vertex AI to Antigravity beside this computer’s sign-in', () => {
-    expect(providerLoginKinds('antigravity', true).map((kind) => kind.label)).toEqual([
-      "This computer's sign-in",
-      'Vertex AI',
-    ]);
+    expect(
+      providerLoginKinds(providerSupport('antigravity'), true).map((kind) => kind.label)
+    ).toEqual(["This computer's sign-in", 'Vertex AI']);
   });
 
   it('recommends a service account key, and sends a pasted one with the project and region', async () => {
@@ -158,12 +181,12 @@ describe('giving a machine a Claude login through Vertex AI', () => {
     expect(el.textContent).not.toContain('all of your Google Cloud access');
     expect(byLabel<HTMLInputElement>(el, 'Google Cloud project').value).toBe('');
     expect(byLabel<HTMLInputElement>(el, 'Region').value).toBe('global');
-    expect(button(el, 'Give login').disabled).toBe(true);
+    expect(button(el, 'Sign in').disabled).toBe(true);
 
     await type(byLabel<HTMLTextAreaElement>(el, 'Service account key'), KEY);
     await type(byLabel<HTMLInputElement>(el, 'Google Cloud project'), 'acme-ai');
     await type(byLabel<HTMLInputElement>(el, 'Region'), 'us-east5');
-    await click(button(el, 'Give login'));
+    await click(button(el, 'Sign in'));
 
     expect(giveMachineLogin).toHaveBeenCalledWith({
       serverId: 'server-1',
@@ -197,26 +220,26 @@ describe('giving a machine a Claude login through Vertex AI', () => {
     });
     expect(el.textContent).toContain('Read vertex-sa.json');
     await type(byLabel<HTMLInputElement>(el, 'Google Cloud project'), 'acme-ai');
-    await click(button(el, 'Give login'));
+    await click(button(el, 'Sign in'));
     expect(giveMachineLogin.mock.calls[0]![0].login.credentials).toEqual({
       from: 'key',
       json: KEY,
     });
   });
 
-  it("warns that this computer's Google sign-in gives all of the user's access, and sends it", async () => {
+  it("warns that the user's own Google sign-in, read from this computer, gives all of their access, and sends it", async () => {
     const el = await render();
     await chooseVertex(el);
-    await click(byLabel(el, "This computer's Google sign-in"));
+    await click(byLabel(el, 'Your Google Cloud sign-in'));
 
     expect(el.querySelector('[role="note"]')?.textContent).toContain(
       'This gives cloud-box all of your Google Cloud access'
     );
     expect(el.querySelector('[aria-label="Service account key"]')).toBeNull();
     await type(byLabel<HTMLInputElement>(el, 'Google Cloud project'), 'acme-ai');
-    expect(button(el, 'Give login').disabled).toBe(false);
+    expect(button(el, 'Sign in').disabled).toBe(false);
 
-    await click(button(el, 'Give login'));
+    await click(button(el, 'Sign in'));
     expect(giveMachineLogin.mock.calls[0]![0].login).toEqual({
       source: 'vertex',
       project: 'acme-ai',
@@ -233,9 +256,9 @@ describe('giving a machine a Claude login through Vertex AI', () => {
     );
     const el = await render();
     await chooseVertex(el);
-    await click(byLabel(el, "This computer's Google sign-in"));
+    await click(byLabel(el, 'Your Google Cloud sign-in'));
     await type(byLabel<HTMLInputElement>(el, 'Google Cloud project'), 'acme-ai');
-    await click(button(el, 'Give login'));
+    await click(button(el, 'Sign in'));
 
     expect(el.querySelector('[role="alert"]')?.textContent).toContain(
       'Run `gcloud auth application-default login` on this computer first.'
@@ -246,12 +269,12 @@ describe('giving a machine a Claude login through Vertex AI', () => {
   it('needs a project and a region', async () => {
     const el = await render();
     await chooseVertex(el);
-    await click(byLabel(el, "This computer's Google sign-in"));
+    await click(byLabel(el, 'Your Google Cloud sign-in'));
     expect(byLabel<HTMLInputElement>(el, 'Google Cloud project').placeholder).toBe(
       'my-gcp-project'
     );
-    expect(button(el, 'Give login').disabled).toBe(true);
+    expect(button(el, 'Sign in').disabled).toBe(true);
     await type(byLabel<HTMLInputElement>(el, 'Google Cloud project'), ' ');
-    expect(button(el, 'Give login').disabled).toBe(true);
+    expect(button(el, 'Sign in').disabled).toBe(true);
   });
 });

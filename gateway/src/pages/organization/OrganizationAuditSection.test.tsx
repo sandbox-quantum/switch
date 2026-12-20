@@ -1,6 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ORGANIZATION_AUDIT_PAGE, type OrganizationAuditEvent } from "../../data/api";
+import {
+  ORGANIZATION_AUDIT_PAGE,
+  type OrganizationAuditEvent,
+} from "@switch-console/switch-client/contracts/workspace";
 import { answerFetch } from "../../test/answerFetch";
 import OrganizationAuditSection from "./OrganizationAuditSection";
 
@@ -157,10 +160,39 @@ describe("OrganizationAuditSection", () => {
     render(<OrganizationAuditSection organizationName="Acme" membersFromDirectory={true} />);
 
     const demoted = within(await screen.findByTestId("row-e1"));
-    expect(demoted.getByText("Demoted to Viewer from WorkOS")).toBeTruthy();
-    expect(demoted.getByText("Org Admin → Viewer")).toBeTruthy();
+    expect(demoted.getByText("Demoted to Member from WorkOS")).toBeTruthy();
+    expect(demoted.getByText("Admin → Member")).toBeTruthy();
     // A workspace's roles are Switch Rooms' own, whoever keeps the members.
     const inWorkspace = within(screen.getByTestId("row-e2"));
     expect(inWorkspace.getByText("Core · Workspace admin → Member")).toBeTruthy();
+  });
+
+  it("shows On or Off when agent instruction sharing changes", async () => {
+    answerFetch({
+      [EVENTS]: [
+        200,
+        [
+          event("on", {
+            action: "organization.guardrails_instructions_sharing_changed",
+            target_type: "organization",
+            target_name: "Acme",
+            details: { share_agent_instructions: true },
+          }),
+          event("off", {
+            action: "organization.guardrails_instructions_sharing_changed",
+            target_type: "organization",
+            target_name: "Acme",
+            details: { share_agent_instructions: false },
+          }),
+        ],
+      ],
+    });
+    render(<OrganizationAuditSection organizationName="Acme" membersFromDirectory={false} />);
+
+    const onRow = within(await screen.findByTestId("row-on"));
+    expect(onRow.getByText("Agent instruction sharing changed")).toBeTruthy();
+    expect(onRow.getByText("On")).toBeTruthy();
+    const offRow = within(screen.getByTestId("row-off"));
+    expect(offRow.getByText("Off")).toBeTruthy();
   });
 });

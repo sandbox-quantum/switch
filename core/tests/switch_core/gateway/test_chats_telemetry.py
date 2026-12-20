@@ -157,8 +157,8 @@ async def test_archiving_an_archived_room_reports_nothing_more(
     agent = await chats.agent("helper", owner=chats.alice)
     room_id = await chats.new_chat(chats.alice, agent, "c1")
 
-    await chats.room_service.set_room_archived(room_id, True)
-    await chats.room_service.set_room_archived(room_id, True)
+    await chats.room_service.set_room_archived(room_id, True, acting_user_id=None)
+    await chats.room_service.set_room_archived(room_id, True, acting_user_id=None)
 
     assert len(sink.events("room_archived")) == 1
 

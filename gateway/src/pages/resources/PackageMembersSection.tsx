@@ -1,4 +1,4 @@
-import AddIcon from "@mui/icons-material/Add";
+import { Plus } from "lucide-react";
 import {
   Alert,
   Button,
@@ -13,22 +13,16 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import SearchablePickerDialog, {
   type PickerOption,
 } from "../../components/SearchablePickerDialog";
-import {
-  addDocumentToPackage,
-  addReferenceToPackage,
-  loadDocuments,
-  loadPackageDocuments,
-  loadPackageReferences,
-  loadReferences,
-  removeDocumentFromPackage,
-  removeReferenceFromPackage,
-  type PackageMemberRemoveResult,
-} from "../../data/api";
+import type { PackageMemberRemoveResult } from "@switch-console/switch-client/contracts/resources";
+import { resourcesClient } from "../../data/clients";
 import { LockedMark, OpensMark } from "../../components/RowAccess";
 import { REQUESTS_AT_ONCE, settleAtMost } from "../../data/inBatches";
 import { useLoad } from "../workspace/useLoad";
 import { privateRoomsLabel } from "./privateRooms";
 import { referenceTypeLabel } from "./ReferencesTab";
+
+const listDocuments = () => resourcesClient.documents();
+const listReferences = () => resourcesClient.references();
 
 interface Props {
   packageId: string;
@@ -71,8 +65,8 @@ async function addEach(ids: string[], add: (id: string) => Promise<unknown>, ref
 }
 
 export default function PackageMembersSection({ packageId, canMutate }: Props) {
-  const loadRefs = useCallback(() => loadPackageReferences(packageId), [packageId]);
-  const loadDocs = useCallback(() => loadPackageDocuments(packageId), [packageId]);
+  const loadRefs = useCallback(() => resourcesClient.packageReferences(packageId), [packageId]);
+  const loadDocs = useCallback(() => resourcesClient.packageDocuments(packageId), [packageId]);
   const refs = useLoad(loadRefs);
   const docs = useLoad(loadDocs);
   const [picker, setPicker] = useState<MemberKind | null>(null);
@@ -87,8 +81,8 @@ export default function PackageMembersSection({ packageId, canMutate }: Props) {
     setRemoveWarning(null);
     const result =
       removing.kind === "reference"
-        ? await removeReferenceFromPackage(packageId, removing.id)
-        : await removeDocumentFromPackage(packageId, removing.id);
+        ? await resourcesClient.removeReferenceFromPackage(packageId, removing.id)
+        : await resourcesClient.removeDocumentFromPackage(packageId, removing.id);
     setRemoveWarning(lostVisibilityWarning(result));
     void (removing.kind === "reference" ? refs.refetch() : docs.refetch());
   };
@@ -126,14 +120,14 @@ export default function PackageMembersSection({ packageId, canMutate }: Props) {
         <ReferencePicker
           memberIds={refIds}
           onClose={() => setPicker(null)}
-          onSubmit={(ids) => addEach(ids, (rid) => addReferenceToPackage(packageId, rid), refs.refetch)}
+          onSubmit={(ids) => addEach(ids, (rid) => resourcesClient.addReferenceToPackage(packageId, rid), refs.refetch)}
         />
       )}
       {picker === "document" && (
         <DocumentPicker
           memberIds={docIds}
           onClose={() => setPicker(null)}
-          onSubmit={(ids) => addEach(ids, (did) => addDocumentToPackage(packageId, did), docs.refetch)}
+          onSubmit={(ids) => addEach(ids, (did) => resourcesClient.addDocumentToPackage(packageId, did), docs.refetch)}
         />
       )}
 
@@ -186,7 +180,7 @@ function MemberList<T extends Member>({
           Couldn't load the package's {title.toLowerCase()}: {error}
         </Alert>
       ) : data.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           No {title.toLowerCase()} in this package.
         </Typography>
       ) : (
@@ -200,24 +194,25 @@ function MemberList<T extends Member>({
             <Stack
               key={member.id}
               direction="row"
-              alignItems="center"
               spacing={1}
+              // A private item is listed to whoever may read the package,
+              // but its own page would refuse them: no link.
+              onClick={member.can_read ? () => navigate(`/resources/${kind}s/${member.id}`) : undefined}
+              data-testid={`package-${kind}-${member.id}`}
               sx={{
+                alignItems: "center",
                 px: 1,
                 py: 0.5,
                 borderRadius: 1,
+
                 ...(member.can_read && {
                   cursor: "pointer",
                   "&:hover": { backgroundColor: "action.hover" },
                 }),
               }}
-              // A private item is listed to whoever may read the package,
-              // but its own page would refuse them: no link.
-              onClick={member.can_read ? () => navigate(`/resources/${kind}s/${member.id}`) : undefined}
-              data-testid={`package-${kind}-${member.id}`}
             >
               {leading?.(member)}
-              <Typography variant="body2" color={member.can_read ? undefined : "text.secondary"}>
+              <Typography variant="body2" sx={{ color: member.can_read ? undefined : "text.secondary" }}>
                 {member.name || "(unnamed)"}
               </Typography>
               {!member.can_read && <LockedMark />}
@@ -243,7 +238,7 @@ function MemberList<T extends Member>({
         <Button
           size="small"
           variant="outlined"
-          startIcon={<AddIcon />}
+          startIcon={<Plus size="1em" />}
           onClick={onAdd}
           sx={{ alignSelf: "flex-start" }}
         >
@@ -266,7 +261,7 @@ function ReferencePicker({
   onClose: () => void;
   onSubmit: (ids: string[]) => Promise<void>;
 }) {
-  const { data, error, loading } = useLoad(loadReferences);
+  const { data, error, loading } = useLoad(listReferences);
   const options = useMemo<PickerOption[]>(
     () =>
       (data ?? [])
@@ -302,7 +297,7 @@ function DocumentPicker({
   onClose: () => void;
   onSubmit: (ids: string[]) => Promise<void>;
 }) {
-  const { data, error, loading } = useLoad(loadDocuments);
+  const { data, error, loading } = useLoad(listDocuments);
   const options = useMemo<PickerOption[]>(
     () =>
       (data ?? [])

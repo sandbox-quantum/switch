@@ -1,4 +1,4 @@
-import type { LucideIcon } from 'lucide-react';
+import { Loader2, type LucideIcon } from 'lucide-react';
 import { cn } from '../model/cn';
 import { ToggleGroup, ToggleGroupItem } from './toggle-group';
 
@@ -16,6 +16,7 @@ import { ToggleGroup, ToggleGroupItem } from './toggle-group';
 export function SegmentedControl<T extends string>({
   value,
   onChange,
+  onReselect,
   options,
   ariaLabel,
   className,
@@ -23,6 +24,8 @@ export function SegmentedControl<T extends string>({
 }: {
   value: T;
   onChange: (value: T) => void;
+  /** Called when the already-active option is clicked again. */
+  onReselect?: (value: T) => void;
   /** An option `disabled` is shown and can't be chosen; the caller says why beside it. */
   options: readonly {
     value: T;
@@ -31,6 +34,8 @@ export function SegmentedControl<T extends string>({
     disabled?: boolean;
     /** A small dot after the label: something behind this option wants a look. */
     dot?: boolean;
+    /** A spinner in place of the icon: this option was chosen and is being applied. */
+    busy?: boolean;
   }[];
   ariaLabel: string;
   className?: string;
@@ -48,6 +53,10 @@ export function SegmentedControl<T extends string>({
       multiple={false}
       value={[value]}
       onValueChange={([next]) => {
+        if (next === undefined) {
+          onReselect?.(value);
+          return;
+        }
         const option = options.find((o) => o.value === next);
         if (option) onChange(option.value);
       }}
@@ -73,7 +82,11 @@ export function SegmentedControl<T extends string>({
               'rounded-[6px] px-2.5 text-[var(--fg-dim)] aria-pressed:bg-[var(--menu-pill)] aria-pressed:text-[var(--fg-name)] aria-pressed:shadow-none data-pressed:bg-[var(--menu-pill)] data-[state=on]:bg-[var(--menu-pill)] data-[state=on]:shadow-none'
           )}
         >
-          {option.icon && <option.icon className="size-3.5" />}
+          {option.busy ? (
+            <Loader2 data-testid="segment-busy" aria-hidden className="size-3.5 animate-spin" />
+          ) : (
+            option.icon && <option.icon className="size-3.5" />
+          )}
           {option.label}
           {option.dot && (
             <span

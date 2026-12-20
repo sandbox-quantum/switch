@@ -31,8 +31,7 @@ export function isWebContentUrl(url: string): boolean {
 /**
  * The schemes Console hands to the OS: the web, plus the messaging apps a
  * room's channel opens in (links built from a room's bridge). Other schemes
- * (file:, javascript:, …) stay blocked. Telegram needs no entry: its links are
- * ordinary https `t.me` URLs.
+ * (file:, javascript:, …) stay blocked.
  */
 const EXTERNAL_PROTOCOLS: ReadonlySet<string> = new Set([
   'http:',
@@ -40,6 +39,8 @@ const EXTERNAL_PROTOCOLS: ReadonlySet<string> = new Set([
   'slack:',
   'mattermost:',
   'discord:',
+  'msteams:',
+  'tg:',
 ]);
 
 /** Whether Console may ask the OS to open `url` at all. */

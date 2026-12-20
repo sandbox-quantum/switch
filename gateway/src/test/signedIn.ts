@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import type { Session } from "../data/api";
+import type { Session } from "@switch-console/switch-client/contracts/workspace";
 import { useAuth } from "../data/AuthContext";
 import { capabilitiesOf } from "../data/capabilities";
 import { ALL_OFF, type FeatureFlags } from "../data/featureFlags";
@@ -37,6 +37,7 @@ export function signedInAs(role: "admin" | "member", features: FeatureFlags = AL
         administers: role === "admin",
         can_delete: false,
         can_manage_data_protection: false,
+        members_from_directory: false,
       } as never,
       features,
     ),

@@ -1,26 +1,20 @@
-import { format, isToday, isYesterday } from 'date-fns';
-import { CornerUpLeft, Loader2, RotateCw, X } from 'lucide-react';
-import { observer } from 'mobx-react-lite';
-import { Fragment, type ReactNode, useState } from 'react';
-import type { ChatApproval } from '../contracts/activity';
-import type { ChatAgent, ChatKickoff, ChatMessage } from '../contracts/chats';
+import type { ChatApproval } from '@switch-console/switch-client/contracts/activity';
+import type {
+  ChatAgent,
+  ChatKickoff,
+  ChatMessage,
+  ChatSecretRequest,
+} from '@switch-console/switch-client/contracts/chats';
 import {
-  chatAgentNaming,
+  awaitingAgentStart,
+  DEVICE_UPDATE_REASON,
+  interruptedLabel,
   isSessionStartingNotice,
   liveSessionStartingNotices,
   turnEndNotice,
-} from '../contracts/chats';
-import { AgentAvatar, BridgePlatformLabel, useChatHost } from '../host';
-import {
-  foldTurnEndNotices,
-  placeRequests,
-  placeTurns,
-  splitTurn,
-  type TurnActivity,
-} from '../model/activity-join';
-import { agentInitials } from '../model/agent-avatar';
-import { messageAnchorId, threadChip } from '../model/chat-threads';
-import { cn } from '../model/cn';
+} from '@switch-console/switch-client/contracts/chats';
+import type { ChatCardAnswer } from '@switch-console/switch-client/contracts/ui-spec';
+import { placeActivity } from '@switch-console/switch-client/model/activity-placement';
 import {
   agentTargets,
   type MentionPerson,
@@ -28,28 +22,47 @@ import {
   mentionTokens,
   personTargets,
   tokensFromSpans,
-} from '../model/mentions';
+} from '@switch-console/switch-client/model/mentions';
+import { hiddenStopRows } from '@switch-console/switch-client/model/stop-rows';
+import type { AgentActivity } from '@switch-console/switch-client/stores/chat-activity-store';
+import type {
+  ChatTimeline,
+  PendingSend,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
+import { format, isToday, isYesterday } from 'date-fns';
+import { CornerUpLeft, Loader2, RotateCw, X } from 'lucide-react';
+import { observer } from 'mobx-react-lite';
+import { Fragment, type ReactNode, useEffect, useState } from 'react';
+import { AgentAvatar, BridgePlatformLabel, useChatHost } from '../host';
+import { agentInitials } from '../model/agent-avatar';
+import { chatAgentNaming } from '../model/agent-naming';
+import { buddyPresetChatForName } from '../model/buddy-welcome-message';
+import { messageAnchorId, threadChip } from '../model/chat-threads';
+import { cn } from '../model/cn';
 import { messageText } from '../model/message-text';
 import { personColour } from '../model/person-colour';
-import { hiddenStopRows } from '../model/stop-rows';
 import { readsAsSwitchBuddy } from '../model/switch-buddy';
 import { Button } from '../primitives/button';
-import type { AgentActivity } from '../stores/chat-activity-store';
-import type { ChatTimeline, PendingSend } from '../stores/chat-timeline-store';
 import { ChatMarkdown } from '../ui/chat-markdown';
-import { FailedIcon, WorkLogRow } from '../ui/work-log';
+import { WorkLogRow } from '../ui/work-log';
+import { AgentChangeButtons } from './agent-change-buttons';
+import { BuddyPresetMessage } from './buddy-preset-message';
 import {
   AgentRow,
   ChatActivityBlock,
   ChatRequests,
   type RowAgent,
-  turnEndLabel,
+  InterruptedBar,
+  TurnEndRow,
   turnShown,
 } from './chat-activity-block';
 import { requestAsker } from './chat-approval-card';
 import { ChatAttachments } from './chat-attachments';
-import { type ChatEntrance, Entrance } from './chat-entrance';
+import { type ChatEntrance, Entrance, useEntranceHeld } from './chat-entrance';
 import { MentionMark } from './mention-mark';
+import { MessageCard } from './message-card';
+import { SecretRequestCard, type SecretRequestAnswer } from './secret-request-card';
+import { TypedMessage } from './typed-message';
 
 /**
  * An agent as a row names it (`chatAgentNaming`). One the chat does not list
@@ -90,6 +103,68 @@ function Separator({ children, className }: { children: ReactNode; className?: s
       <span className="h-px flex-1 bg-border" />
       {children}
       <span className="h-px flex-1 bg-border" />
+    </div>
+  );
+}
+
+/**
+ * Switch's notices about an agent's secret request, drawn from what they carry
+ * rather than their text, which is written for the agent and the platforms:
+ * the request as a card, answerable by its owner where the app can seal
+ * (`ChatHost.AnswerSecretRequest`), and the answer folded into that card. An
+ * answer whose request is not loaded is a line saying who answered.
+ */
+function SecretRequestRow({
+  id,
+  className,
+  serverId,
+  message,
+  request,
+  agent,
+  answer,
+  folded,
+}: {
+  id: string;
+  className: string;
+  serverId: string;
+  message: ChatMessage;
+  request: ChatSecretRequest & { agentId: string };
+  agent: ChatAgent | null;
+  answer: SecretRequestAnswer | null;
+  folded: boolean;
+}) {
+  const { AnswerSecretRequest } = useChatHost();
+  const asker = requestAsker(agent, request.agentId);
+  if (request.state !== 'asked') {
+    if (folded) return null;
+    const owner = asker.ownedByViewer ? 'You' : (asker.ownerName ?? 'Its owner');
+    return (
+      <p id={id} className={cn('text-center text-xs text-foreground-muted', className)}>
+        {owner} {request.state === 'granted' ? 'gave' : 'declined'} the secret {asker.name} asked
+        for
+      </p>
+    );
+  }
+  return (
+    <div id={id} className={className}>
+      {AnswerSecretRequest && asker.ownedByViewer ? (
+        <AnswerSecretRequest
+          serverId={serverId}
+          agentId={request.agentId}
+          requestId={request.requestId}
+          askedAt={message.sentAt}
+          expiresAt={request.expiresAt}
+          answer={answer}
+          asker={asker}
+        />
+      ) : (
+        <SecretRequestCard
+          asker={asker}
+          answer={answer}
+          expiresAt={request.expiresAt}
+          state={{ kind: 'notice' }}
+        />
+      )}
     </div>
   );
 }
@@ -198,6 +273,10 @@ type Props = {
   onReply: (message: ChatMessage) => void;
   /** Which first messages slide in, as the chat opens from a hand-off. */
   entrance: ChatEntrance;
+  /** When true, interactive prompt buttons follow the composer's disabled state. */
+  disabled?: boolean;
+  /** A direct chat with its agent, where every message is for it. */
+  direct: boolean;
 };
 
 /**
@@ -213,8 +292,42 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   activities,
   onReply,
   entrance,
+  disabled = false,
+  direct,
 }: Props) {
-  const { isOwnBuddy } = useChatHost();
+  const { chats, isOwnBuddy, sent } = useChatHost();
+  const held = useEntranceHeld();
+  const chat = chats.chat?.(timeline.roomId);
+  // Preset cards always render the current app's wording so existing users get
+  // updated UI automatically, while the stored server message keeps the wording
+  // from when the chat was created.
+  const preset =
+    chat?.channelType === 'direct' && chat.bridgeType === null
+      ? buddyPresetChatForName(chat.name)
+      : null;
+  // Any pending entry (sending, failed, or uncertain) locks the prompt button
+  // so a timed-out send that reached the server is retried via the pending
+  // bubble's Retry rather than posted again under a fresh request id.
+  const pendingByBody = new Map(timeline.pending.map((send) => [send.body, send]));
+  const pendingPrompts = new Set(pendingByBody.keys());
+  const sendPresetPrompt = (body: string, threadRootId: string | null = null) => {
+    if (disabled) return;
+    const existing = pendingByBody.get(body);
+    if (existing) {
+      if (existing.state === 'failed') timeline.retry(existing.requestId);
+      return;
+    }
+    timeline.send({
+      body,
+      threadRootId,
+      mentionAgentIds: [],
+      mentionUserIds: [],
+      mentionSpans: [],
+      files: [],
+      requestId: crypto.randomUUID(),
+    });
+    sent(serverId, timeline.roomId, body);
+  };
   // Your first message is chosen as the chat is first drawn: the one waiting
   // to be sent then, or already sent. It does not slide in again when the
   // server takes a waiting one and it is drawn as sent.
@@ -225,70 +338,17 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         null)
       : null
   );
-  const turnsByMessage = new Map<string, { activity: AgentActivity; turn: TurnActivity }[]>();
-  /** Each turn's work log, in parts by the message each shows under (`splitTurn`). */
-  const blocksByAnchor = new Map<
-    string,
-    { activity: AgentActivity; turn: TurnActivity; withReasoning: boolean; last: boolean }[]
-  >();
-  /** Requests shown after the agent's text that led up to them rather than with their turn. */
-  const requestsByAnchor = new Map<
-    string,
-    { activity: AgentActivity; requests: ChatApproval[] }[]
-  >();
-  /** Each turn's requests that stay in its work log, by `agentId:turnId`. */
-  const blockRequests = new Map<string, ChatApproval[]>();
-  /** Turn-end notices shown on their turn's status row, by message id → `agentId:turnId`. */
-  const foldedNotices = new Map<string, string>();
-  const boundTurns = new Map(activities.map((activity) => [activity, activity.turns()]));
-  for (const [activity, bound] of boundTurns) {
-    for (const [messageId, turn] of bound) {
-      const list = turnsByMessage.get(messageId) ?? [];
-      list.push({ activity, turn });
-      turnsByMessage.set(messageId, list);
-    }
-    for (const [anchorId, turns] of placeTurns(timeline.messages, activity.agentId, bound)) {
-      for (const turn of turns) {
-        const parts = splitTurn(timeline.messages, activity.agentId, bound, anchorId, turn);
-        // The part that carries the turn's state, and the requests placed with it.
-        const blockAnchor = parts[parts.length - 1].anchorId;
-        parts.forEach((part, index) =>
-          blocksByAnchor.set(part.anchorId, [
-            ...(blocksByAnchor.get(part.anchorId) ?? []),
-            {
-              activity,
-              turn: part.turn,
-              withReasoning: part.reasoning,
-              last: index === parts.length - 1,
-            },
-          ])
-        );
-        for (const [requestAnchor, requests] of placeRequests(
-          timeline.messages,
-          activity.agentId,
-          bound,
-          anchorId,
-          turn
-        )) {
-          if (requestAnchor === blockAnchor)
-            blockRequests.set(`${activity.agentId}:${turn.turnId}`, requests);
-          else
-            requestsByAnchor.set(requestAnchor, [
-              ...(requestsByAnchor.get(requestAnchor) ?? []),
-              { activity, requests },
-            ]);
-        }
-      }
-    }
-    for (const [noticeId, turnId] of foldTurnEndNotices(timeline.messages, activity.agentId, bound))
-      foldedNotices.set(noticeId, `${activity.agentId}:${turnId}`);
-  }
+  const { turnsByMessage, blocksByAnchor, requestsByAnchor, blockRequests, foldedNotices } =
+    placeActivity(timeline.messages, activities);
   const endReasons = new Map(
     timeline.messages.flatMap((message) => {
       const turnKey = foldedNotices.get(message.messageId);
       return turnKey ? [[turnKey, turnEndNotice(message)?.reason ?? null] as const] : [];
     })
   );
+  // A stopped reply carries its device-update notice as its last row.
+  const interruptedTails = interruptedReplies(timeline.messages);
+  const carriedNotices = new Set(interruptedTails.values());
   const agentOf = (agentId: string | null) => agents.find((agent) => agent.id === agentId) ?? null;
   const find = (messageId: string) => timeline.byId(messageId);
   const turnAgents = new Map(
@@ -298,6 +358,20 @@ export const ChatTimelineView = observer(function ChatTimelineView({
     ])
   );
   const liveNotices = liveSessionStartingNotices(timeline.messages, turnAgents);
+  const awaiting =
+    liveNotices.size === 0
+      ? awaitingAgentStart({
+          messages: timeline.messages,
+          pending: timeline.pending,
+          agents,
+          direct,
+          turnAgents,
+          workingAgents: new Set(
+            activities.filter((activity) => activity.working).map((activity) => activity.agentId)
+          ),
+          now: Date.now(),
+        })
+      : null;
   // A kickoff's one-line headline ("Kickoff from …") says what its request
   // row already shows, so the request alone stands for both.
   const kickoffHeadlines = new Set(
@@ -306,6 +380,41 @@ export const ChatTimelineView = observer(function ChatTimelineView({
     )
   );
   const stopRows = hiddenStopRows(timeline.messages);
+  /** The state each agent change notice is in, by notice, from Switch's latest answer to it. */
+  const agentChangeStates = new Map(
+    timeline.messages.flatMap((message) =>
+      message.agentChangeSettled
+        ? [[message.agentChangeSettled.noticeId, message.agentChangeSettled] as const]
+        : []
+    )
+  );
+  /** Switch's answers under each notice that moved nothing on (a refusal), by notice. */
+  const agentChangeAnswers = new Map<string, number>();
+  for (const message of timeline.messages)
+    if (message.sender.kind === 'system' && message.threadRootId && !message.agentChangeSettled)
+      agentChangeAnswers.set(
+        message.threadRootId,
+        (agentChangeAnswers.get(message.threadRootId) ?? 0) + 1
+      );
+  /** How each secret request was answered, by request, from Switch's word to the agent. */
+  const secretAnswers = new Map<string, SecretRequestAnswer>();
+  /** The secret requests whose notice is loaded, which then says how each was answered. */
+  const secretAsks = new Set<string>();
+  for (const { secretRequest, sentAt } of timeline.messages)
+    if (secretRequest?.state === 'asked') secretAsks.add(secretRequest.requestId);
+    else if (secretRequest)
+      secretAnswers.set(secretRequest.requestId, { state: secretRequest.state, at: sentAt });
+  /**
+   * Each card's answer, by card, from the first press posted under it: the
+   * press reaches the timeline before the card's own read says it is answered.
+   */
+  const cardPresses = new Map<string, ChatCardAnswer>();
+  for (const message of timeline.messages)
+    if (message.uiPress && !cardPresses.has(message.uiPress.cardId))
+      cardPresses.set(message.uiPress.cardId, {
+        by: message.sender.name,
+        label: message.uiPress.label,
+      });
   // Open requests whose turn shows under no loaded message still need an answer.
   const shownRequests = new Set(
     [...blocksByAnchor.values()].flatMap((blocks) =>
@@ -372,10 +481,18 @@ export const ChatTimelineView = observer(function ChatTimelineView({
           </Button>
         </div>
       )}
-      {timeline.messages.map((message) => {
+      {timeline.messages.map((message, index) => {
         const notice = isSessionStartingNotice(message);
         if (notice && !liveNotices.has(message.messageId)) return null;
-        if (foldedNotices.has(message.messageId) || stopRows.has(message.messageId)) return null;
+        // A device update's notice is drawn on the stopped reply, or as a row of its own without one.
+        if (
+          (foldedNotices.has(message.messageId) && !isDeviceUpdateNotice(message)) ||
+          carriedNotices.has(message.messageId) ||
+          stopRows.has(message.messageId)
+        )
+          return null;
+        if (held && (message.messageId === enteringId || message.messageId === enteringOwnId))
+          return null;
         if (message.sender.kind === 'system' && kickoffHeadlines.has(message.messageId))
           return null;
         const ended = turnEndNotice(message);
@@ -407,23 +524,23 @@ export const ChatTimelineView = observer(function ChatTimelineView({
           <Fragment key={message.messageId}>
             {separator}
             {notice ? (
+              <SessionStartingRow
+                id={messageAnchorId(message.messageId)}
+                className={spacing(head)}
+                agent={agentLabel}
+                serverId={serverId}
+                head={head}
+                named={agents.length > 1}
+              />
+            ) : ended?.reason === DEVICE_UPDATE_REASON ? (
               <AgentRow
                 id={messageAnchorId(message.messageId)}
                 className={spacing(head)}
                 agent={agentLabel}
                 serverId={serverId}
                 head={head}
-                role="status"
               >
-                <WorkLogRow
-                  icon={<Loader2 aria-hidden className="size-3.5 animate-spin" />}
-                  label={
-                    agents.length > 1
-                      ? `${agentLabel.name} is starting a session…`
-                      : 'Starting a session…'
-                  }
-                  active
-                />
+                <InterruptedBar />
               </AgentRow>
             ) : ended ? (
               <AgentRow
@@ -434,17 +551,15 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                 head={head}
                 role="status"
               >
-                <WorkLogRow
-                  icon={<FailedIcon />}
-                  label={turnEndLabel(
+                <TurnEndRow
+                  label={
                     ended.outcome === 'interrupted'
-                      ? 'Stopped'
+                      ? interruptedLabel(ended.reason)
                       : ended.outcome === 'failed'
                         ? 'The turn ended with an error'
-                        : 'Finished without replying',
-                    ended.reason
-                  )}
-                  title={ended.reason ?? undefined}
+                        : 'Finished without replying'
+                  }
+                  reason={ended.outcome === 'interrupted' ? null : ended.reason}
                   tone={ended.outcome === 'completed' ? 'passive' : 'failed'}
                 />
               </AgentRow>
@@ -508,9 +623,47 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                 >
                   <div className="flex flex-col gap-1">
                     {chip && <ThreadChipButton chip={chip} />}
-                    <div className="text-sm leading-relaxed">
-                      <ChatMarkdown>{messageText(message)}</ChatMarkdown>
-                    </div>
+                    {index === 0 &&
+                    !timeline.hasMore &&
+                    preset !== null &&
+                    message.sender.agentId !== null &&
+                    isOwnBuddy(serverId, message.sender.agentId) ? (
+                      <BuddyPresetMessage
+                        presetKey={preset.key}
+                        agentName={agent?.name ?? message.sender.name}
+                        image={preset.image}
+                        disabled={disabled}
+                        pendingPrompts={pendingPrompts}
+                        onSendPrompt={sendPresetPrompt}
+                      />
+                    ) : (
+                      <div className="text-sm leading-relaxed">
+                        {entrance.typed && message.messageId === enteringId ? (
+                          <TypedMessage text={messageText(message)} />
+                        ) : (
+                          <ChatMarkdown
+                            className={
+                              interruptedTails.has(message.messageId)
+                                ? // Its last line is muted, so a stopped reply never reads as complete.
+                                  '[&>*:last-child:not(ul,ol)]:text-foreground-passive [&>:is(ul,ol):last-child>li:last-child]:text-foreground-passive'
+                                : undefined
+                            }
+                          >
+                            {messageText(message)}
+                          </ChatMarkdown>
+                        )}
+                        {interruptedTails.has(message.messageId) && <InterruptedBar />}
+                      </div>
+                    )}
+                    {message.ui && (
+                      <MessageCard
+                        spec={message.ui}
+                        answer={message.uiAnswer ?? cardPresses.get(message.messageId) ?? null}
+                        press={timeline.cardPresses.get(message.messageId) ?? null}
+                        disabled={disabled}
+                        onPress={(button) => timeline.press(message.messageId, button.id)}
+                      />
+                    )}
                     <ChatAttachments
                       serverId={serverId}
                       roomId={timeline.roomId}
@@ -519,10 +672,46 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   </div>
                 </AgentRow>
               </Entrance>
+            ) : message.secretRequest?.agentId ? (
+              <SecretRequestRow
+                id={messageAnchorId(message.messageId)}
+                className={spacing()}
+                serverId={serverId}
+                message={message}
+                request={{ ...message.secretRequest, agentId: message.secretRequest.agentId }}
+                agent={agentOf(message.secretRequest.agentId)}
+                answer={secretAnswers.get(message.secretRequest.requestId) ?? null}
+                folded={secretAsks.has(message.secretRequest.requestId)}
+              />
+            ) : message.body.includes('\n') || message.agentChange ? (
+              // Multi-line / list system notices (such as held-change confirmations)
+              // render left-aligned in a subtle card so bullets and wrapped lines
+              // align cleanly instead of detaching under text-center.
+              <div
+                id={messageAnchorId(message.messageId)}
+                data-testid="structured-system-notice"
+                className={cn(
+                  'rounded-xl border border-border bg-background-1 px-4 py-3 text-left text-xs leading-relaxed text-foreground-muted',
+                  spacing()
+                )}
+              >
+                <ChatMarkdown>
+                  {message.agentChange
+                    ? (agentChangeStates.get(message.messageId)?.text ?? message.agentChange.text)
+                    : message.body}
+                </ChatMarkdown>
+                {message.agentChange && (
+                  <AgentChangeButtons
+                    change={message.agentChange}
+                    state={agentChangeStates.get(message.messageId) ?? null}
+                    answers={agentChangeAnswers.get(message.messageId) ?? 0}
+                    disabled={disabled}
+                    onSend={(body) => sendPresetPrompt(body, message.messageId)}
+                  />
+                )}
+              </div>
             ) : (
-              // Switch's own lines (notices, kickoff headlines) are written in
-              // the same Markdown as messages: drawn as text, `**name**` read
-              // as asterisks.
+              // Short one-line system notices stay centered.
               <div
                 id={messageAnchorId(message.messageId)}
                 className={cn('text-center text-xs text-foreground-muted', spacing())}
@@ -575,14 +764,76 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         if (!requests.length) return null;
         return requestsRow(`requests:${activity.agentId}`, activity, requests);
       })}
-      {timeline.pending.map((send) => (
-        <Entrance key={send.requestId} play={send.requestId === enteringOwnId} order={0}>
-          <PendingBubble timeline={timeline} send={send} find={find} className={spacing()} />
-        </Entrance>
-      ))}
+      {timeline.pending.map((send) =>
+        held && send.requestId === enteringOwnId ? null : (
+          <Entrance key={send.requestId} play={send.requestId === enteringOwnId} order={0}>
+            <PendingBubble timeline={timeline} send={send} find={find} className={spacing()} />
+          </Entrance>
+        )
+      )}
+      {awaiting &&
+        !held &&
+        (() => {
+          const agent = agentOf(awaiting.agentId);
+          const head = startsBlock(awaiting.agentId);
+          return (
+            <Until at={awaiting.expiresAt}>
+              <SessionStartingRow
+                className={spacing(head)}
+                agent={rowAgent(
+                  agent,
+                  awaiting.agentId,
+                  agent?.name ?? awaiting.agentId,
+                  serverId,
+                  isOwnBuddy
+                )}
+                serverId={serverId}
+                head={head}
+                named={false}
+              />
+            </Until>
+          );
+        })()}
     </div>
   );
 });
+
+function SessionStartingRow({
+  agent,
+  named,
+  ...props
+}: {
+  id?: string;
+  className: string;
+  agent: RowAgent;
+  serverId: string;
+  head: boolean;
+  /** Whether to say which agent, in a chat with several. */
+  named: boolean;
+}) {
+  return (
+    <AgentRow {...props} agent={agent} role="status">
+      <WorkLogRow
+        icon={<Loader2 aria-hidden className="size-3.5 animate-spin" />}
+        label={named ? `${agent.name} is starting a session…` : 'Starting a session…'}
+        active
+      />
+    </AgentRow>
+  );
+}
+
+/** `children` until the time `at`, in epoch milliseconds. */
+function Until({ at, children }: { at: number; children: ReactNode }) {
+  const [over, setOver] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setOver(true), Math.max(0, at - Date.now()));
+    return () => {
+      clearTimeout(timer);
+      setOver(false);
+    };
+  }, [at]);
+  return over ? null : children;
+}
 
 const PendingBubble = observer(function PendingBubble({
   timeline,
@@ -728,4 +979,32 @@ function KickoffRow({
       )}
     </div>
   );
+}
+
+/** A notice that a device update stopped the agent's reply. */
+function isDeviceUpdateNotice(message: ChatMessage): boolean {
+  return turnEndNotice(message)?.reason === DEVICE_UPDATE_REASON;
+}
+
+/**
+ * The replies a device update stopped, each to the notice that says so: for
+ * each notice, the same agent's latest message before it, with no person's
+ * message between (other agents' replies may be). A notice with no such
+ * reply (the agent had posted nothing yet) is left out, and shows as a row of
+ * its own.
+ */
+export function interruptedReplies(messages: readonly ChatMessage[]): Map<string, string> {
+  const tails = new Map<string, string>();
+  messages.forEach((message, at) => {
+    if (!isDeviceUpdateNotice(message)) return;
+    for (let back = at - 1; back >= 0; back -= 1) {
+      const before = messages[back];
+      if (before.sender.kind !== 'agent') return;
+      if (before.sender.agentId !== message.sender.agentId) continue;
+      if (turnEndNotice(before) !== null || tails.has(before.messageId)) return;
+      tails.set(before.messageId, message.messageId);
+      return;
+    }
+  });
+  return tails;
 }

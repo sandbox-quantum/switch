@@ -1,18 +1,20 @@
 from collections.abc import Collection
 
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import delete, func, literal, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.db.id_lists import any_of
 from switch_core.db.models import (
     Agent,
+    LegacySkill,
     Model,
-    Skill,
     Tool,
     agent_skills,
     require_tenant_id,
     room_agents,
     room_skills,
 )
+from switch_core.db.stores.skill_store import SkillStore
 
 
 class AgentStore:
@@ -34,10 +36,12 @@ class AgentStore:
     async def get_many(
         self, session: AsyncSession, agent_ids: Collection[str]
     ) -> list[Agent]:
-        """`get` for many agents in one query; an id with no agent is left out."""
+        """`get` for many agents in one query; an id with no agent is left out.
+        The ids go as one array, as in every list of ids here that grows with
+        a workspace: one bind parameter each stops at 32,767 (`id_lists`)."""
         if not agent_ids:
             return []
-        result = await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))
+        result = await session.execute(select(Agent).where(any_of(Agent.id, agent_ids)))
         return list(result.scalars().all())
 
     async def get_by_name(self, session: AsyncSession, name: str) -> Agent | None:
@@ -85,11 +89,14 @@ class AgentStore:
     async def get_by_client_ids(
         self, session: AsyncSession, client_ids: list[str]
     ) -> list[Agent]:
-        """`get_by_client_id` for many clients in one query."""
+        """`get_by_client_id` for many clients in one query. Core reads every
+        agent client of a workspace this way as it starts, so the ids go as
+        one array: with one bind parameter each, a workspace of more than
+        32,767 clients failed the read and Core never came up."""
         if not client_ids:
             return []
         result = await session.execute(
-            select(Agent).where(Agent.client_id.in_(client_ids))
+            select(Agent).where(any_of(Agent.client_id, client_ids))
         )
         return list(result.scalars().all())
 
@@ -124,6 +131,22 @@ class AgentStore:
 
     async def get_all(self, session: AsyncSession) -> list[Agent]:
         result = await session.execute(select(Agent))
+        return list(result.scalars().all())
+
+    async def page(
+        self, session: AsyncSession, *, after: tuple[str, str] | None, limit: int
+    ) -> list[Agent]:
+        """`get_all` by name, past `after` (an agent's name and id): `limit`
+        agents and one more, so the caller knows whether a page follows."""
+        stmt = select(Agent)
+        if after is not None:
+            stmt = stmt.where(
+                tuple_(Agent.name, Agent.id)
+                > tuple_(literal(after[0]), literal(after[1]))
+            )
+        result = await session.execute(
+            stmt.order_by(Agent.name, Agent.id).limit(limit + 1)
+        )
         return list(result.scalars().all())
 
     async def count(self, session: AsyncSession) -> int:
@@ -185,7 +208,7 @@ class AgentStore:
         if not parent_agent_ids:
             return []
         result = await session.execute(
-            select(Agent).where(Agent.parent_agent_id.in_(parent_agent_ids))
+            select(Agent).where(any_of(Agent.parent_agent_id, parent_agent_ids))
         )
         return list(result.scalars().all())
 
@@ -209,11 +232,14 @@ class AgentStore:
         `ClientStore.delete` owns both, and `delete_agent` calls it in this
         same transaction.
         """
-        agent = await session.get(Agent, agent_id)
+        # Locked first, for the reason `ClientStore.delete` locks the client:
+        # a room membership being added waits on it, so none lands between
+        # clearing `room_agents` and deleting the row.
+        agent = await session.get(Agent, agent_id, with_for_update=True)
         if not agent:
             return
-        owned_skills = select(Skill.id).where(
-            Skill.owner_agent_id == agent_id, Skill.visibility == "private"
+        owned_skills = select(LegacySkill.id).where(
+            LegacySkill.owner_agent_id == agent_id, LegacySkill.visibility == "private"
         )
         await session.execute(
             delete(agent_skills).where(
@@ -226,12 +252,15 @@ class AgentStore:
         await session.execute(
             delete(room_skills).where(room_skills.c.skill_id.in_(owned_skills))
         )
-        await session.execute(delete(Skill).where(Skill.id.in_(owned_skills)))
         await session.execute(
-            update(Skill)
-            .where(Skill.owner_agent_id == agent_id)
+            delete(LegacySkill).where(LegacySkill.id.in_(owned_skills))
+        )
+        await session.execute(
+            update(LegacySkill)
+            .where(LegacySkill.owner_agent_id == agent_id)
             .values(owner_agent_id=None)
         )
+        await SkillStore().detach_all_from_agent(session, agent_id)
         await session.execute(delete(Tool).where(Tool.agent_id == agent_id))
         await session.execute(delete(Model).where(Model.agent_id == agent_id))
         await session.execute(
@@ -259,7 +288,7 @@ class AgentStore:
             return {}
         result = await session.execute(
             select(Tool.agent_id, func.count())
-            .where(Tool.agent_id.in_(agent_ids))
+            .where(any_of(Tool.agent_id, agent_ids))
             .group_by(Tool.agent_id)
         )
         return {agent_id: count for agent_id, count in result.all()}
@@ -292,7 +321,7 @@ class AgentStore:
             return {}
         result = await session.execute(
             select(Model.agent_id, func.count())
-            .where(Model.agent_id.in_(agent_ids))
+            .where(any_of(Model.agent_id, agent_ids))
             .group_by(Model.agent_id)
         )
         return {agent_id: count for agent_id, count in result.all()}

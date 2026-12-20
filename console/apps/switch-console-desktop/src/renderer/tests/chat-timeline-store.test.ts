@@ -1,10 +1,10 @@
-import type { ChatMessage } from '@switch-console/chat-ui/contracts/chats';
-import { configureFailures } from '@switch-console/chat-ui/model/failures';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
+import { configureFailures } from '@switch-console/switch-client/model/failures';
 import {
   ChatTimeline,
   type ChatFile,
   type TimelineApi,
-} from '@switch-console/chat-ui/stores/chat-timeline-store';
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 import { isObservableArray } from 'mobx';
 import { describe, expect, it, vi } from 'vitest';
 import { consoleFailures } from '@renderer/features/chats/chat-errors';
@@ -32,6 +32,12 @@ function message(seq: number, extra: Partial<ChatMessage> = {}): ChatMessage {
     threadReplyCount: 0,
     threadLastReplySeq: null,
     kickoff: null,
+    agentChange: null,
+    agentChangeSettled: null,
+    secretRequest: null,
+    ui: null,
+    uiAnswer: null,
+    uiPress: null,
     ...extra,
   };
 }
@@ -71,6 +77,7 @@ function api(overrides: Partial<TimelineApi> = {}) {
       calls.send.push(input);
       return [message(10, { clientTxn: `${input.requestId}:0` })];
     },
+    press: async () => [],
     newId: () => `id-${++id}`,
     ...overrides,
   };
@@ -221,6 +228,36 @@ describe('ChatTimeline', () => {
     await vi.waitFor(() => expect(timeline.accessLost).toBe(true));
     expect(timeline.messages).toHaveLength(0);
     expect(timeline.pending).toHaveLength(0);
+  });
+
+  it('drops everything when a send finds the chat gone or out of sight', async () => {
+    const { value } = api({
+      send: async () => {
+        throw apiError('ROOM_NOT_FOUND', 'Room not found.');
+      },
+    });
+    const timeline = new ChatTimeline('room-1', value);
+    timeline.apply(message(1));
+    timeline.send(input());
+    await vi.waitFor(() => expect(timeline.accessLost).toBe(true));
+    expect(timeline.messages).toHaveLength(0);
+    expect(timeline.pending).toHaveLength(0);
+  });
+
+  it('says a chat it may not see is not there, not that they are outside it', async () => {
+    const { value } = api({
+      messages: async () => {
+        throw apiError('ROOM_NOT_FOUND', 'Room not found.');
+      },
+    });
+    const timeline = new ChatTimeline('room-1', value);
+    await timeline.load();
+    expect(timeline.notFound).toBe(true);
+    expect(timeline.notMember).toBe(false);
+    expect(timeline.loadError).toBeNull();
+
+    timeline.restore();
+    expect(timeline.notFound).toBe(false);
   });
 
   it('says a non-member cannot read the room', async () => {

@@ -59,6 +59,7 @@ from switch_core.visibility.audit_log import (
     record_operator_request,
     record_operator_result,
 )
+from switch_core.visibility.box_identity import box_keyed_id as box_keyed_id_of
 from switch_core.visibility.box_provision import open_provision_machines
 from switch_core.visibility.cluster_report import ClusterNode, latest_cluster_report
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind, is_keyed_id
@@ -228,9 +229,7 @@ class OperatorActions:
             return None
         found = None
         for machine in await self._live_machines():
-            if hmac.compare_digest(
-                self.key.keyed_id(KeyedIdKind.BOX, machine.id), box_keyed_id
-            ):
+            if hmac.compare_digest(box_keyed_id_of(self.key, machine), box_keyed_id):
                 found = machine
         return found
 
@@ -331,8 +330,7 @@ class OperatorActions:
         if kind == "drain":
             return await self._open_drains()
         by_box = {
-            self.key.keyed_id(KeyedIdKind.BOX, m.id): m.id
-            for m in await self._live_machines()
+            box_keyed_id_of(self.key, m): m.id for m in await self._live_machines()
         }
         out = []
         for event, step, expires in await self._open([kind]):
@@ -638,9 +636,7 @@ class OperatorActions:
                 await _lock(session, CREATE_LOCK)
                 machines = await self._live_machines()
                 on_node = self._boxes_on(machines, node.name)
-                on_node_keyed = {
-                    self.key.keyed_id(KeyedIdKind.BOX, m.id) for m in on_node
-                }
+                on_node_keyed = {box_keyed_id_of(self.key, m) for m in on_node}
                 for event, _step, _expires in await self._open(list(ACTIONS)):
                     if KIND_OF.get(event.action) == "drain":
                         raise ActionRefused(
@@ -726,8 +722,8 @@ class OperatorActions:
                     raise ActionRefused(409, "This action has ended.")
                 expires = datetime.fromisoformat((event.details or {})["expires_at"])
                 if expires <= self.now():
-                    await session.commit()
                     await self._expire(action_id, done_steps.get("last"))
+                    await session.commit()
                     raise ActionRefused(409, "This action has expired.")
                 reached = done_steps["seen"]
                 if step == "claimed" and "claimed" in reached and state != "failed":
@@ -745,35 +741,39 @@ class OperatorActions:
                         409, f"Only {steps[-1]} can finish this action."
                     )
                 await self._check_counts(session, kind, action_id, step, state, counts)
+                request = await load_operator_request(
+                    self.session_factory, action_id, self.key
+                )
+                if request is None:
+                    raise ActionRefused(404, "Not found")
+                numbers = {"moved": counts[0], "total": counts[1]} if counts else {}
+                if state == "running":
+                    await record_operator_progress(
+                        self.session_factory, request, step=step, extra=numbers or None
+                    )
+                elif state == "done":
+                    await record_operator_progress(
+                        self.session_factory, request, step=step, extra=numbers or None
+                    )
+                    await record_operator_result(
+                        self.session_factory, request, result="done"
+                    )
+                else:
+                    # A drain's failure names the step it reached, and its counts
+                    # where it has them.
+                    reached_extra: dict[str, str | int] = {}
+                    if kind == "drain":
+                        if done_steps.get("last"):
+                            reached_extra["reached"] = done_steps["last"]
+                        reached_extra.update(numbers)
+                    await record_operator_result(
+                        self.session_factory,
+                        request,
+                        result="failed",
+                        step=step,
+                        extra=reached_extra or None,
+                    )
                 await session.commit()
-        request = await load_operator_request(self.session_factory, action_id, self.key)
-        if request is None:
-            raise ActionRefused(404, "Not found")
-        numbers = {"moved": counts[0], "total": counts[1]} if counts else {}
-        if state == "running":
-            await record_operator_progress(
-                self.session_factory, request, step=step, extra=numbers or None
-            )
-        elif state == "done":
-            await record_operator_progress(
-                self.session_factory, request, step=step, extra=numbers or None
-            )
-            await record_operator_result(self.session_factory, request, result="done")
-        else:
-            # A drain's failure names the step it reached, and its counts
-            # where it has them.
-            reached_extra: dict[str, str | int] = {}
-            if kind == "drain":
-                if done_steps.get("last"):
-                    reached_extra["reached"] = done_steps["last"]
-                reached_extra.update(numbers)
-            await record_operator_result(
-                self.session_factory,
-                request,
-                result="failed",
-                step=step,
-                extra=reached_extra or None,
-            )
 
     @staticmethod
     def _check_order(

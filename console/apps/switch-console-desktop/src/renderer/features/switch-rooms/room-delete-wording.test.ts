@@ -1,4 +1,3 @@
-import { describe, expect, it } from 'vitest';
 import {
   channelCleanupText,
   channelKeptText,
@@ -6,7 +5,8 @@ import {
   channelOnDeleteText,
   isRetirable,
   retireChannelLabel,
-} from './room-delete-wording';
+} from '@switch-console/chat-ui/model/room-delete-wording';
+import { describe, expect, it } from 'vitest';
 
 describe('isRetirable', () => {
   it('offers the choice only where retiring does something', () => {

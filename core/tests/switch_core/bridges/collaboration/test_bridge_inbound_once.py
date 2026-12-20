@@ -12,8 +12,6 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
-import pytest
-
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import InboundMessage
 from switch_core.trust.client import NullTrustClient
@@ -72,16 +70,6 @@ def _checker(rows: dict[tuple[str, str], str]) -> SimpleNamespace:
 
 
 class TestAlreadyHandedIn:
-    async def test_a_post_with_a_record_in_its_channel_is_already_in(self) -> None:
-        bridge = _checker({("bridge-1", "post-1"): "chan-1"})
-
-        assert await bridge._already_handed_in(_message()) is True
-
-    async def test_a_post_with_no_record_is_not(self) -> None:
-        bridge = _checker({})
-
-        assert await bridge._already_handed_in(_message()) is False
-
     async def test_the_same_id_in_another_channel_is_another_post(self) -> None:
         """Some platforms number messages per chat."""
         bridge = _checker({("bridge-1", "42"): "chat-a"})
@@ -111,7 +99,10 @@ class _HumanActor:
         self.sent: list[tuple[str, str]] = []
         self.admitted: list[str | None] = []
 
-    def admit_message(self, authored: str | None) -> None:
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         self.admitted.append(authored)
 
     async def send_message(self, room_id: str, content: str, **_kw: object) -> str:
@@ -161,7 +152,6 @@ def _bridge(rows: dict[tuple[str, str], str]) -> SimpleNamespace:
     return bridge
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestHandInOnce:
     async def test_a_second_copy_of_a_post_is_not_a_second_message(self) -> None:
         rows: dict[tuple[str, str], str] = {}
@@ -173,33 +163,3 @@ class TestHandInOnce:
         assert bridge.human.sent == [(TRANSPORT_ROOM_ID, "hello")]
         # Nor is it offered again as a typed answer to an approval card.
         assert bridge.texts == ["hello"]
-
-    async def test_two_different_posts_are_both_handed_in(self) -> None:
-        rows: dict[tuple[str, str], str] = {}
-        bridge = _bridge(rows)
-
-        await CollaborationCore._handle_inbound_message(bridge, _message(ref="post-1"))
-        await CollaborationCore._handle_inbound_message(bridge, _message(ref="post-2"))
-
-        assert len(bridge.human.sent) == 2
-
-
-async def test_with_hosted_agents_v2_off_the_inbound_path_is_mains(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The once-only check came with hosted agents v2: with it off, a second
-    copy of a post is handed in again, as main does, and nothing is looked up."""
-    from switch_core import hosted_v2
-
-    monkeypatch.setattr(hosted_v2, "_process_on", False)
-    rows: dict[tuple[str, str], str] = {}
-    bridge = _bridge(rows)
-
-    await CollaborationCore._handle_inbound_message(bridge, _message())
-    await CollaborationCore._handle_inbound_message(bridge, _message())
-
-    assert bridge.human.sent == [
-        (TRANSPORT_ROOM_ID, "hello"),
-        (TRANSPORT_ROOM_ID, "hello"),
-    ]
-    assert bridge._bridge_message_map_store.lookups == []

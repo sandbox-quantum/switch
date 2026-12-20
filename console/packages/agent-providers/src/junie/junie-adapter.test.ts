@@ -1,8 +1,9 @@
 import type * as fs from 'node:fs/promises';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkAcpSignIn } from '../acp/acp-adapter';
 import type { AcpConfigOption } from '../acp/protocol';
-import type { ProviderSessionStartInput } from '../adapter';
+import { type ProviderSessionStartInput, SteerNotSentError } from '../adapter';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
 
@@ -95,6 +96,7 @@ const {
   junieSessionReport,
   junieSubagent,
   readinessFromAuthStatus,
+  withJunieHome,
 } = await import('./junie-adapter');
 
 beforeEach(() => {
@@ -139,14 +141,57 @@ const configSet = (server: FakeAppServer, configId: string) =>
   )?.params;
 
 describe('sessions', () => {
-  it('runs junie in ACP mode without update checks, on the environment it was given', async () => {
+  it('runs junie in ACP mode without update checks, with its home in the home it was given', async () => {
     const { server } = await setup();
     expect(spawned.at(-1)).toEqual({
       command: 'junie',
       args: ['--acp=true', '--skip-update-check'],
-      env: { HOME: '/home/dev' },
+      env:
+        process.platform === 'win32'
+          ? { HOME: '/home/dev' }
+          : { HOME: '/home/dev', JUNIE_HOME: join('/home/dev', '.junie') },
     });
     expect(server.received.some((m) => m.method === 'authenticate')).toBe(false);
+  });
+
+  it('points junie at the session skills folder', async () => {
+    const launch = await junieAcp.launch({
+      binaryPath: 'junie',
+      cwd: '/work',
+      env: {},
+      skillsDir: '/session/skills',
+    });
+    expect(launch.args).toEqual([
+      '--acp=true',
+      '--skip-update-check',
+      '--skill-location',
+      '/session/skills',
+    ]);
+  });
+
+  it('keeps a JUNIE_HOME the session was given', async () => {
+    await setup({ env: { HOME: '/home/dev', JUNIE_HOME: '/srv/junie' } });
+    expect(spawned.at(-1)?.env).toEqual({ HOME: '/home/dev', JUNIE_HOME: '/srv/junie' });
+  });
+
+  it("points Junie's home at the session's home rather than the user database's", () => {
+    expect(withJunieHome({ HOME: '/agents/a1/home', PATH: '/bin' }, 'linux')).toEqual({
+      HOME: '/agents/a1/home',
+      PATH: '/bin',
+      JUNIE_HOME: join('/agents/a1/home', '.junie'),
+    });
+    expect(withJunieHome({ HOME: '/agents/a1/home', JUNIE_HOME: ' ' }, 'darwin')).toEqual({
+      HOME: '/agents/a1/home',
+      JUNIE_HOME: join('/agents/a1/home', '.junie'),
+    });
+    expect(withJunieHome({ HOME: '/h', JUNIE_HOME: '/kept' }, 'linux')).toEqual({
+      HOME: '/h',
+      JUNIE_HOME: '/kept',
+    });
+    expect(withJunieHome({ PATH: '/bin' }, 'linux')).toEqual({ PATH: '/bin' });
+    expect(withJunieHome({ HOME: 'C:\\Users\\dev' }, 'win32')).toEqual({
+      HOME: 'C:\\Users\\dev',
+    });
   });
 
   it.each([
@@ -405,6 +450,46 @@ describe('sessions', () => {
       junieSubagent({ toolCallId: 'x', title: 'Delegate', _meta: { junie: { subagent: true } } })
     ).toBe(true);
     expect(junieSubagent({ toolCallId: 'y', kind: 'think', title: 'Thinking' })).toBe(false);
+  });
+});
+
+describe('messages sent while Junie works', () => {
+  it("steers them into the running turn through Junie's _session/steering", async () => {
+    const { adapter, server } = await setup();
+    expect(adapter.capabilities.steering).toBe(true);
+    await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'run sleep 15, then 2+2' });
+    await server.waitFor('session/prompt');
+    server.reply('_session/steering', { outcome: 'injected' });
+    expect(
+      await adapter.sendTurn({
+        sessionId: 's',
+        turnId: 't2',
+        text: 'also say banana',
+        expectedTurnId: 't1',
+      })
+    ).toEqual({ turnId: 't2', steeredInto: 't1' });
+    expect(server.received.find((m) => m.method === '_session/steering')?.params).toEqual({
+      sessionId: 'native',
+      prompt: [{ type: 'text', text: 'also say banana' }],
+    });
+    expect(server.received.filter((m) => m.method === 'session/prompt')).toHaveLength(1);
+  });
+
+  it('leaves a message to queue when this Junie refuses the steer', async () => {
+    const { adapter, server } = await setup();
+    await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });
+    await server.waitFor('session/prompt');
+    server.on('message', (message: { id?: number; method?: string }) => {
+      if (message.method !== '_session/steering' || message.id === undefined) return;
+      server.send({ id: message.id, error: { code: -32601, message: 'Method not found' } });
+    });
+    await expect(
+      adapter.sendTurn({ sessionId: 's', turnId: 't2', text: 'now', expectedTurnId: 't1' })
+    ).rejects.toBeInstanceOf(SteerNotSentError);
+    expect(await adapter.sendTurn({ sessionId: 's', turnId: 't3', text: 'later' })).toEqual({
+      turnId: 't3',
+    });
+    expect(server.received.filter((m) => m.method === 'session/prompt')).toHaveLength(1);
   });
 });
 

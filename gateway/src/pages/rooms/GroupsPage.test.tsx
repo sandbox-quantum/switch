@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RoomGroupDetail, RoomSummary } from "../../data/api";
-import * as api from "../../data/api";
+import type { RoomGroupDetail, RoomSummary } from "@switch-console/switch-client/contracts/rooms";
+import { roomGroupsClient, roomsClient } from "../../data/clients";
 import { ALL_OFF } from "../../data/featureFlags";
 import { useAuth } from "../../data/AuthContext";
 import * as hooks from "../../data/hooks";
@@ -17,10 +17,11 @@ vi.mock("../../data/hooks", () => ({
   useRoomGroups: vi.fn(),
 }));
 
-vi.mock("../../data/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../data/api")>();
-  return { ...actual, loadRooms: vi.fn(), deleteRoomGroup: vi.fn() };
-});
+vi.mock("../../data/clients", () => ({
+  roomsClient: { list: vi.fn() },
+  roomGroupsClient: { delete: vi.fn() },
+  roomSettingsClient: {},
+}));
 
 function authState(canAdminTenant: boolean) {
   return {
@@ -37,6 +38,7 @@ function authState(canAdminTenant: boolean) {
       inOrganization: false,
       canDeleteWorkspace: false,
       canManageDataProtection: false,
+      membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: null,
       features: ALL_OFF,
@@ -50,7 +52,7 @@ function authState(canAdminTenant: boolean) {
     login: vi.fn(async () => {}),
     signUp: vi.fn(async () => {}),
     logout: vi.fn(async () => {}),
-    logoutEverywhere: vi.fn(async () => {}),
+    finishSignOut: vi.fn(),
     switchTo: vi.fn(async () => {}),
   };
 }
@@ -83,7 +85,7 @@ function room(id: string, name: string, groupId: string | null, canWrite: boolea
 function renderAs(isAdmin: boolean, rooms: RoomSummary[] = []) {
   vi.mocked(useAuth).mockReturnValue(authState(isAdmin));
   vi.mocked(hooks.useRoomGroups).mockReturnValue(queryResult([group]));
-  vi.mocked(api.loadRooms).mockResolvedValue(rooms);
+  vi.mocked(roomsClient.list).mockResolvedValue(rooms);
   render(
     <MemoryRouter>
       <GroupsPage />
@@ -109,7 +111,7 @@ describe("GroupsPage", () => {
     expect(screen.queryByLabelText("Delete Customers")).toBeNull();
   });
 
-  it("lets only an admin add rooms, and anyone take out a room they may write to", async () => {
+  it("lets only an admin add rooms, any they can see, and a writer take theirs out", async () => {
     const rooms = [
       room("r1", "planning", "g1", true),
       room("r2", "leadership", "g1", false),
@@ -123,12 +125,15 @@ describe("GroupsPage", () => {
     expect(screen.queryByRole("button", { name: /add rooms/i })).toBeNull();
     cleanup();
 
+    // An admin files any room they can see, which is every room listed to
+    // them, whether or not they may change it, and takes any of them out.
     renderAs(true, rooms);
     fireEvent.click(screen.getByText("Customers"));
     await screen.findByRole("button", { name: "Remove planning from group" });
+    expect(screen.getByRole("button", { name: "Remove leadership from group" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Add rooms" }));
     await screen.findByText("retro");
-    expect(screen.queryByText("board")).toBeNull();
+    expect(screen.getByText("board")).toBeTruthy();
   });
 
   it("counts a member's own rooms in each group, as their Rooms list shows them", async () => {
@@ -149,20 +154,20 @@ describe("GroupsPage", () => {
   });
 
   it("keeps the delete dialog open with the server's reason when deleting fails", async () => {
-    vi.mocked(api.deleteRoomGroup).mockRejectedValue(new Error("Group not found"));
+    vi.mocked(roomGroupsClient.delete).mockRejectedValue(new Error("Group not found"));
     renderAs(true);
     fireEvent.click(screen.getByLabelText("Delete Customers"));
     const dialog = await screen.findByRole("dialog", { name: "Delete Customers?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete group" }));
 
-    await waitFor(() => expect(api.deleteRoomGroup).toHaveBeenCalledWith("g1"));
+    await waitFor(() => expect(roomGroupsClient.delete).toHaveBeenCalledWith("g1"));
     expect((await within(dialog).findByRole("alert")).textContent).toContain("Group not found");
   });
 
   it("says when the groups could not be loaded, rather than that there are none", () => {
     vi.mocked(useAuth).mockReturnValue(authState(true));
     vi.mocked(hooks.useRoomGroups).mockReturnValue({ ...queryResult(null), error: "Failed to fetch data" });
-    vi.mocked(api.loadRooms).mockResolvedValue([]);
+    vi.mocked(roomsClient.list).mockResolvedValue([]);
     render(
       <MemoryRouter>
         <GroupsPage />
@@ -173,7 +178,7 @@ describe("GroupsPage", () => {
   });
 
   it("says when the rooms could not be loaded", async () => {
-    vi.mocked(api.loadRooms).mockRejectedValue(new Error("Service unavailable"));
+    vi.mocked(roomsClient.list).mockRejectedValue(new Error("Service unavailable"));
     vi.mocked(useAuth).mockReturnValue(authState(true));
     vi.mocked(hooks.useRoomGroups).mockReturnValue(queryResult([group]));
     render(

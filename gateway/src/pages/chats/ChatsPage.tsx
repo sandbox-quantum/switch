@@ -1,5 +1,4 @@
-import ChatBubbleOutlineOutlined from "@mui/icons-material/ChatBubbleOutlineOutlined";
-import { Alert, Button, Snackbar, Stack, Typography } from "@mui/material";
+import { Alert, Box, Button, CircularProgress, Snackbar, Stack, Typography } from "@mui/material";
 import {
   AgentProfileHeader,
   type AgentLine,
@@ -14,30 +13,35 @@ import { ChatRow, RoomRow, UnsavedChatRow } from "@switch-console/chat-ui/compon
 import { ChatHeaderControls, ChatHeaderTitle } from "@switch-console/chat-ui/components/chat-header";
 import { chatActions, ChatActionItems, type ChatRemovalContext } from "@switch-console/chat-ui/components/chat-actions";
 import { MessagingAppBanner } from "@switch-console/chat-ui/components/messaging-app-banner";
-import { MoveAgentModal, type MoveAgentMachine } from "@switch-console/chat-ui/components/move-agent-modal";
 import { NewRoomRow } from "@switch-console/chat-ui/components/new-room-row";
-import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
+import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
+import {
+  type MachineRest,
+  agentRestState,
+} from "@switch-console/chat-ui/model/cloud-machine-state";
 import { isBuddy } from "@switch-console/chat-ui/model/buddy";
-import { buddySetupCardsEnabled } from "@switch-console/chat-ui/model/buddy-setup-step";
-import { AgentAvatar, useChatHost, useOptionalChatHost } from "@switch-console/chat-ui/host";
+import { isBuddyWelcomeChatName } from "@switch-console/chat-ui/model/buddy-welcome-message";
+import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
+import { AgentAvatar, BridgeIcon, useChatHost, useOptionalChatHost } from "@switch-console/chat-ui/host";
 import {
   agentConversations,
   byLatestDirectChat,
   isConsoleDirectChatSummary,
+  isConsoleGroupChatSummary,
 } from "@switch-console/chat-ui/model/agent-conversations";
-import { inAppRooms } from "@switch-console/chat-ui/model/room-apps";
 import {
   byActivity,
   holdingOpenRoom,
   roomActivityAt,
 } from "@switch-console/chat-ui/model/room-order";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
-import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
+import { SearchInput } from "@switch-console/chat-ui/primitives/search-input";
 import { SegmentedControl } from "@switch-console/chat-ui/primitives/segmented-control";
 import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
-import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
-import { useQuery } from "@tanstack/react-query";
-import { Laptop, Plug, Settings, UserRound } from "lucide-react";
+import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
+import type { ChatsStore } from "@switch-console/switch-client/stores/chats-store";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { DoorOpen, KeyRound, Laptop, MessageCircle, Plug, Settings, Sparkles, UserRound } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -48,28 +52,43 @@ import {
   useParams,
   useSearchParams,
 } from "react-router";
-import {
-  type AgentListEntry,
-  type RoomSummary,
-  fetchAgent,
-  fetchRoom,
-  loadAgents,
-  loadRooms,
-  loadRoomsWithArchived,
-} from "../../data/api";
-import { closeUnlessBusy } from "../../components/closeUnlessBusy";
+import type { AgentListEntry } from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
+import type { RoomSummary } from "@switch-console/switch-client/contracts/rooms";
+import { roomsClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { useAuth } from "../../data/AuthContext";
-import type { RoomsNotice } from "../rooms/RoomDetailPage";
-import { agentsClient, useManagedAgent } from "../../data/useManagedAgent";
+import { chatsScope, forgetChatsLocation, rememberChatsLocation } from "../../data/chatsLanding";
+import { linkTargetFor } from "../../data/channelLinks";
+import type { RoomsNotice } from "../rooms/roomsListPath";
+import { managementClient } from "../../data/clients";
+import { useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
+import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
+import { AgentPlacementDialog } from "./AgentPlacementDialog";
 import { NewRoomDialog } from "./NewRoomDialog";
-import { RoomChat } from "./RoomChat";
-import { WebBuddySetupCards } from "./WebBuddySetupCards";
+import { RoomChat, type RoomTab, RoomTabsNav, WebRoomRoster } from "./RoomChat";
+import { ALL_ROOMS, filterRooms, heldPlace, IN_SWITCH, type RoomPlace, roomApps } from "./roomFilter";
+import { RoomConfigurationTab, RoomResourcesTab } from "./RoomSettingsTabs";
+import { useWorkspaceBridges, WebBuddySetupCards } from "./WebBuddySetupCards";
 import { useWebChats } from "./WebChatHost";
 import { webChatsClient, webFailures } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
-import { fetchHostedMachines } from "../get-started/onboarding";
+import { devicePath } from "../devices/webDevices";
+import { agentRest, useCloudRests } from "../devices/cloudRests";
+import { useBuddyPending } from "../get-started/buddyPresence";
+import {
+  PENDING_BUDDY_PARAM,
+  PENDING_BUDDY_PATH,
+  PENDING_BUDDY_VALUE,
+  PendingBuddyPane,
+  PendingBuddyRow,
+  useFreshOwnManagedAgents,
+} from "./PendingBuddy";
+import { AgentSecretsView } from "./AgentSecretsView";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
-import type { Machine } from "@switch-console/chat-ui/client/agents-client";
+import AgentSkillsSection from "../agents/AgentSkillsSection";
+
+const listAgentEntries = () => agentDirectory.listEntries();
 
 const serverId = WEB_SERVER_ID;
 
@@ -80,62 +99,15 @@ function agentLabel(agent: Pick<AgentListEntry, "name" | "display_name">): strin
 const agentPath = (agentId: string, query = "") =>
   `/chats/agents/${encodeURIComponent(agentId)}${query}`;
 
-function adaptMachineForMove(
-  machine: Machine,
-  provider: string,
-  currentMachineId: string | null,
-): MoveAgentMachine | null {
-  if (machine.id === currentMachineId || machine.state === 'revoked') return null;
-  const online = machine.state === 'online';
-  const reported = machine.status?.providers.find((p) => p.provider === provider);
-  let selectable = false;
-  let tone: 'ok' | 'warning' | 'problem' | 'idle' = 'idle';
-  let line = '';
-  if (!online) {
-    tone = 'idle';
-    line = 'Offline. Bring it online to move agents here.';
-  } else if (!reported) {
-    tone = 'warning';
-    line = `${provider} isn't installed here.`;
-  } else if (reported.auth === 'ok') {
-    selectable = true;
-    tone = 'ok';
-    line = `Ready: ${provider} signed in`;
-  } else if (!reported.installed) {
-    tone = 'warning';
-    line = `${provider} isn't installed here.`;
-  } else if (reported.auth === 'expired' || reported.auth === 'missing') {
-    tone = 'warning';
-    line = `${provider} ${reported.auth === 'expired' ? 'sign-in has expired' : "isn't signed in"} here. Sign in first.`;
-  } else {
-    selectable = true;
-    tone = 'warning';
-    line = `${provider}: ${reported.auth_problem ?? 'not checked yet'}`;
-  }
-  return {
-    id: machine.id,
-    name: machine.name,
-    kind: machine.kind,
-    state: machine.state,
-    thisComputer: false,
-    selectable,
-    selectabilityTone: tone,
-    selectabilityLine: line,
-    namesake: null,
-  };
-}
-
 /**
- * The agents the Chats page lists, as Console's sidebar does: the person's
- * own and any they have a chat with, by their newest direct chat.
+ * The agents the Chats page lists: the person's own and nobody else's, by
+ * their newest direct chat. An admin can see every agent in the workspace,
+ * and another person's agent can be in a chat with them; neither is listed.
  */
 function listedAgents(agents: AgentListEntry[], chats: ChatsStore, userId: string | null) {
-  const inChats = new Set(
-    [...chats.chats.values()].flatMap((chat) => chat.agents.map((each) => each.id)),
-  );
   return byLatestDirectChat(
     agents
-      .filter((agent) => agent.owner_id === userId || inChats.has(agent.id))
+      .filter((agent) => agent.owner_id === userId)
       .map((agent) => ({ ...agent, agentId: agent.id })),
     chats.userId === null ? null : chats.chats.values(),
   );
@@ -144,30 +116,51 @@ function listedAgents(agents: AgentListEntry[], chats: ChatsStore, userId: strin
 const AgentList = observer(function AgentList({
   agents,
   selected,
+  pendingBuddy,
 }: {
   agents: AgentListEntry[];
   selected: string | null;
+  /**
+   * The person's switch-buddy while it is not set up yet, listed first; null
+   * when there is none to show. `holding` while it is not yet known whether
+   * there is, so the list does not first say it is empty.
+   */
+  pendingBuddy: { name: string; active: boolean } | "holding" | null;
 }) {
   const { chats } = useChatHost();
   const navigate = useNavigate();
   const listed = listedAgents(agents, chats, useAuth().user?.id ?? null);
+  const restOf = useCloudRests();
   const unread = (agentId: string) =>
     chats.chatsOfAgent(agentId).reduce((sum, chat) => sum + chats.unread(chat.roomId), 0);
   return (
     <div className="flex flex-col gap-[2px]" aria-label="Your agents">
-      {listed.length === 0 && (
+      {pendingBuddy !== null && pendingBuddy !== "holding" && (
+        <PendingBuddyRow
+          name={pendingBuddy.name}
+          active={pendingBuddy.active}
+          onOpen={() => navigate(PENDING_BUDDY_PATH)}
+        />
+      )}
+      {listed.length === 0 && pendingBuddy === null && (
         <p className="px-[9px] py-2 text-xs text-foreground-muted">No agents yet.</p>
       )}
       {listed.map((agent) => {
         const count = unread(agent.id);
-        const statusDotColor =
-          agent.status === "online"
+        const rest = agentRest(agent, restOf);
+        const resting = rest === null ? null : agentRestState(rest, "device");
+        const statusDotColor = resting
+          ? resting.tone === "warning"
+            ? "bg-foreground-warning"
+            : "bg-[var(--fg-passive)]"
+          : agent.status === "online"
             ? "bg-foreground-success"
             : agent.status === "offline"
               ? "bg-[var(--fg-passive)]"
               : "bg-foreground-muted";
-        const statusLabel =
-          agent.status === "online"
+        const statusLabel = resting
+          ? resting.label
+          : agent.status === "online"
             ? "Online"
             : agent.status === "offline"
               ? "Offline"
@@ -220,6 +213,7 @@ type ListedRoom = {
 
 const roomPath = (roomId: string) => `/chats/rooms/${encodeURIComponent(roomId)}`;
 const TAB_KEY = "gateway.chats.tab";
+const ROOM_PLACE_KEY = "gateway.chats.roomPlace";
 type Tab = "agents" | "rooms";
 
 /**
@@ -242,39 +236,35 @@ function listedRoom(room: RoomSummary): ListedRoom {
   };
 }
 
-/** The person's archived rooms on no messaging app, as Console's Rooms page lists them under Archived. */
+/** The person's archived rooms, as Console's Rooms page lists them under Archived. */
 function useArchivedRooms(chats: ChatsStore) {
   const rooms = useQuery({
     queryKey: ["chat-rooms", "archived"],
-    queryFn: loadRoomsWithArchived,
+    queryFn: () => roomsClient.list({ includeArchived: true }),
     ...KEEP_FRESH,
   });
-  const archived = inAppRooms(
-    (rooms.data ?? []).filter(
+  const archived = (rooms.data ?? [])
+    .filter(
       (room) =>
         room.archived &&
         (room.viewer_is_member || chats.archived.has(room.id)) &&
         !(room.is_console_chat && room.channel_type === "direct"),
     )
-    .map(listedRoom),
-  );
+    .map(listedRoom);
   return { archived, error: rooms.error ? `Your archived rooms could not be listed: ${rooms.error.message}` : null };
 }
 
 /**
- * The rooms the Chats page lists, as Console's sidebar does: the person's
- * rooms on no messaging app but their 1-1 chats with agents (those are under
- * each agent), and the group chats they are in.
+ * The rooms the Chats page lists: every room the person can see, in Switch
+ * or on a messaging app, but their 1-1 chats with agents (those are under
+ * each agent).
  */
 function useListedRooms(chats: ChatsStore): ListedRoom[] | null {
-  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: loadRooms, ...KEEP_FRESH });
+  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: () => roomsClient.list({ includeArchived: false }), ...KEEP_FRESH });
   if (!rooms.data) return null;
   const listed: ListedRoom[] = rooms.data
     .filter(
-      (room) =>
-        !room.archived &&
-        (room.viewer_is_member || chats.chat(room.id) !== undefined) &&
-        !(room.is_console_chat && room.channel_type === "direct"),
+      (room) => !room.archived && !(room.is_console_chat && room.channel_type === "direct"),
     )
     .map(listedRoom);
   const ids = new Set(listed.map((room) => room.id));
@@ -289,7 +279,7 @@ function useListedRooms(chats: ChatsStore): ListedRoom[] | null {
       lastMessageAt: chat.lastMessage?.sentAt ?? null,
     });
   }
-  return inAppRooms(listed);
+  return listed;
 }
 
 /** Where the open room sat in the list when it was opened, kept while it stays open (see `holdingOpenRoom`). */
@@ -311,7 +301,54 @@ function useHeldPlace(openId: string | null) {
   };
 }
 
-/** Where to connect a messaging app, New Room, then the rooms on none: unread first, then the most recently active. */
+/**
+ * Narrows the room list: by name, and by where the conversation is once the
+ * rooms are in more than one place.
+ */
+function RoomFilter({
+  text,
+  onText,
+  place,
+  onPlace,
+  rooms,
+}: {
+  text: string;
+  onText: (text: string) => void;
+  place: RoomPlace;
+  onPlace: (place: RoomPlace) => void;
+  rooms: readonly ListedRoom[];
+}) {
+  const { bridgePlatformLabel } = useChatHost();
+  const apps = roomApps(rooms);
+  const places: { value: RoomPlace; label: string }[] = [
+    { value: ALL_ROOMS, label: "All" },
+    ...(rooms.some((room) => room.bridgeType === null) ? [{ value: IN_SWITCH, label: "Switch" }] : []),
+    ...apps.map((app) => ({ value: app, label: bridgePlatformLabel(app) })),
+  ];
+  return (
+    <div className="flex flex-col gap-1.5 px-[3px] pt-1 pb-1.5">
+      <SearchInput
+        aria-label="Filter rooms by name"
+        placeholder="Filter rooms"
+        value={text}
+        onChange={(event) => onText(event.target.value)}
+        className="h-[28px] text-[13px]"
+      />
+      {places.length > 2 && (
+        <SegmentedControl
+          value={place}
+          onChange={onPlace}
+          options={places}
+          ariaLabel="Show rooms in Switch or on a messaging app"
+          className="flex-wrap"
+          quiet
+        />
+      )}
+    </div>
+  );
+}
+
+/** Where to connect a messaging app, New Room, the filter, then the rooms: unread first, then the most recently active. */
 const RoomList = observer(function RoomList({
   rooms: listed,
   selected,
@@ -321,7 +358,16 @@ const RoomList = observer(function RoomList({
 }) {
   const { chats } = useChatHost();
   const navigate = useNavigate();
-  const ordered = byActivity(listed, (room) => ({
+  const { canAdminTenant } = useAuth();
+  const bridges = useWorkspaceBridges();
+  const [text, setText] = useState("");
+  const [remembered, setRemembered] = useState<RoomPlace | null>(() => localStorage.getItem(ROOM_PLACE_KEY));
+  const shownPlace = heldPlace(listed, remembered);
+  const choosePlace = (next: RoomPlace) => {
+    setRemembered(next);
+    localStorage.setItem(ROOM_PLACE_KEY, next);
+  };
+  const ordered = byActivity(filterRooms(listed, text, shownPlace), (room) => ({
     name: room.name,
     activityAt: roomActivityAt(chats.chat(room.id), room),
     unread: chats.unread(room.id) > 0,
@@ -341,11 +387,22 @@ const RoomList = observer(function RoomList({
   }, [params, setParams]);
   return (
     <div className="flex flex-col gap-[2px]" aria-label="Your rooms">
-      <MessagingAppBanner onConnect={() => navigate("/settings/messaging-apps")} />
+      <MessagingAppBanner
+        canConnect={canAdminTenant}
+        connections={
+          bridges.data?.map((bridge) => ({ type: bridge.bridge_type, status: bridge.status })) ?? null
+        }
+        onOpen={() => navigate("/settings/messaging-apps")}
+      />
       <NewRoomRow onCreate={() => setCreating(true)} />
       <NewRoomDialog open={creating} onClose={() => setCreating(false)} />
+      {listed.length > 0 && (
+        <RoomFilter text={text} onText={setText} place={shownPlace} onPlace={choosePlace} rooms={listed} />
+      )}
       {rooms.length === 0 && (
-        <p className="px-[9px] py-2 text-xs text-foreground-muted">No rooms here yet.</p>
+        <p className="px-[9px] py-2 text-xs text-foreground-muted">
+          {listed.length === 0 ? "No rooms here yet." : "No rooms match the filter."}
+        </p>
       )}
       {rooms.map((room) => (
         <RoomRow
@@ -356,7 +413,7 @@ const RoomList = observer(function RoomList({
           onOpen={() => navigate(roomPath(room.id))}
         />
       ))}
-      {/* An archived room opens on its page, where it is unarchived. */}
+      {/* An archived room opens on its Configuration tab, where it is unarchived. */}
       <ArchivedFold count={archived.archived.length} error={archived.error}>
         {archived.archived.map((room) => (
           <RoomRow
@@ -364,7 +421,7 @@ const RoomList = observer(function RoomList({
             roomId={room.id}
             room={room}
             isActive={false}
-            onOpen={() => navigate(`/rooms/${encodeURIComponent(room.id)}/manage`)}
+            onOpen={() => navigate(`${roomPath(room.id)}?tab=configuration`)}
           />
         ))}
       </ArchivedFold>
@@ -375,33 +432,43 @@ const RoomList = observer(function RoomList({
 /** A room opened from the Rooms list: its conversation when it is one of the person's chats. */
 const RoomPane = observer(function RoomPane({ roomId }: { roomId: string }) {
   const { chats } = useChatHost();
-  if (chats.chat(roomId)) return <RoomChat key={roomId} serverId={serverId} roomId={roomId} />;
+  const chat = chats.chat(roomId);
+  if (chat && isConsoleGroupChatSummary(chat))
+    return <RoomChat key={roomId} serverId={serverId} roomId={roomId} />;
+  if (chat) return <OtherRoom key={roomId} roomId={roomId} />;
   if (chats.userId === null && !chats.listError)
     return (
-      <Typography color="text.secondary" sx={{ m: "auto" }}>
+      <Typography sx={{ color: "text.secondary", m: "auto" }}>
         Loading the room…
       </Typography>
     );
-  return <NotYourChat roomId={roomId} />;
+  return <OtherRoom key={roomId} roomId={roomId} />;
 });
 
-/** Where an agent runs, or whose it is when it runs on no device Switch knows of. */
-function agentLine(agent: AgentListEntry, userId: string | null): AgentLine {
-  const status = agent.status === "offline" ? "Offline" : null;
+/** Where the person's own agent runs, or whose agent it is; `rest` is why its device rests (`agentRest`). */
+function agentLine(agent: AgentListEntry, userId: string | null, rest: MachineRest | null): AgentLine {
+  const status = rest !== null ? agentRestState(rest, "device").label : agent.status === "offline" ? "Offline" : null;
+  const own = agent.owner_id === userId;
+  const owner = agent.owner_name === null ? "Shared agent" : `Owned by ${agent.owner_name}`;
   if (agent.device)
     return {
       icon: Laptop,
-      text: agent.device.name,
+      text: own ? agent.device.name : owner,
       status,
       title: `Runs on ${agent.device.owner_name}'s ${agent.device.name}`,
     };
-  const own = agent.owner_id === userId;
   return {
     icon: UserRound,
-    text: own ? "Your agent" : (agent.owner_name ?? "Shared agent"),
+    text: own ? "Your agent" : owner,
     status,
     title: own ? "You own this agent." : `Owned by ${agent.owner_name ?? "someone else"}`,
   };
+}
+
+/** The rooms the person owns or is in themselves, as the server's room list says. */
+function useYourRoomIds(): ReadonlySet<string> {
+  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: () => roomsClient.list({ includeArchived: false }), ...KEEP_FRESH });
+  return new Set((rooms.data ?? []).filter((room) => room.viewer_is_member).map((room) => room.id));
 }
 
 /** The rooms an agent is in, as its page on the server lists them. */
@@ -409,7 +476,7 @@ function useAgentRooms(agentId: string) {
   return useQuery({
     queryKey: ["chat-agent-rooms", agentId],
     queryFn: async () => {
-      const detail = await fetchAgent(agentId);
+      const detail = await agentDirectory.get(agentId);
       if (detail === null) throw new Error("The agent's rooms could not be read.");
       return detail.rooms.map((room) => ({
         roomId: room.room_id,
@@ -422,15 +489,91 @@ function useAgentRooms(agentId: string) {
 }
 
 /**
- * A room that is not one of the person's chats: named, and pointed at its
- * own page. Whoever manages a room on no messaging app may join its
- * conversation from here, as they could from Console.
+ * A room whose conversation is not read here (one on a messaging app, or one
+ * that is not the person's chat), in the layout of a room that is: the same
+ * tabs, with where the conversation is in place of the messages.
  */
-function NotYourChat({ roomId }: { roomId: string }) {
+function OtherRoom({ roomId }: { roomId: string }) {
+  const host = useChatHost();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = (searchParams.get("tab") as RoomTab) || "chat";
+  const room = useQuery({
+    queryKey: ["chat-room", roomId],
+    queryFn: () => roomsClient.get(roomId),
+    retry: (failures, caught) => !(caught instanceof ApiError && caught.status === 404) && failures < 3,
+  });
+  // Not read yet, or not a room to see: there is nothing to put tabs on.
+  if (!room.data) return <NotYourChat roomId={roomId} named />;
+  const bridgeType = room.data.bridge_id ? (room.data.bridge_type ?? null) : null;
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <header className="flex items-center gap-3 border-b border-border px-4 py-2.5">
+        {bridgeType && host.hasBridgeIcon(bridgeType) ? (
+          <span className="shrink-0">
+            <BridgeIcon bridgeType={bridgeType} size={16} />
+          </span>
+        ) : (
+          <DoorOpen aria-hidden className="size-4 shrink-0 text-foreground-muted" />
+        )}
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <h1 className="min-w-0 truncate text-sm font-semibold text-foreground">{room.data.name}</h1>
+          <span className="shrink-0 rounded-md bg-background-2 px-1.5 py-0.5 text-xs text-foreground-muted">
+            {bridgeType ? host.bridgePlatformLabel(bridgeType) : "Room"}
+          </span>
+        </div>
+        <RoomTabsNav
+          tab={tab}
+          onTabChange={(next) =>
+            setSearchParams((params) => {
+              params.set("tab", next);
+              return params;
+            })
+          }
+        />
+      </header>
+      <div className="flex min-h-0 flex-1">
+        {tab === "chat" && (
+          <>
+            {bridgeType !== null && (
+              <WebRoomRoster serverId={serverId} roomId={roomId} bridgeType={bridgeType} chat={null} />
+            )}
+            <div className="relative flex min-w-0 flex-1 flex-col">
+              <NotYourChat roomId={roomId} named={false} />
+            </div>
+          </>
+        )}
+        {tab === "resources" && (
+          <div className="min-h-0 min-w-0 flex-1">
+            <RoomResourcesTab roomId={roomId} />
+          </div>
+        )}
+        {tab === "configuration" && (
+          <div className="min-h-0 min-w-0 flex-1">
+            <RoomConfigurationTab serverId={serverId} roomId={roomId} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Where the conversation of a room that is not one of the person's chats is:
+ * its messaging app, with the way there. Whoever manages a room on no messaging app may join its
+ * conversation from here, as they could from Console. A room the server
+ * answers 404 for is one they may not see at all, or one that is gone, so it
+ * is not found rather than named as someone else's.
+ */
+function NotYourChat({ roomId, named }: { roomId: string; named: boolean }) {
   const host = useChatHost();
   const { chats } = host;
   const userId = useAuth().user?.id ?? null;
-  const room = useQuery({ queryKey: ["chat-room", roomId], queryFn: () => fetchRoom(roomId) });
+  const room = useQuery({
+    queryKey: ["chat-room", roomId],
+    queryFn: () => roomsClient.get(roomId),
+    // A room that isn't there, or isn't one to see, stays that way: asking again only delays saying so.
+    retry: (failures, caught) => !(caught instanceof ApiError && caught.status === 404) && failures < 3,
+  });
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const joinable =
@@ -438,6 +581,25 @@ function NotYourChat({ roomId }: { roomId: string }) {
   // A room on a messaging app is talked in there, as Console opens it there.
   const app = room.data?.bridge_id ? host.bridgePlatformLabel(room.data.bridge_type ?? null) : null;
   const channelUrl = room.data?.external_channel_url ?? null;
+  const channelLinks = channelUrl ? webPageChannelLinks(channelUrl) : null;
+  // Until the server answers, it isn't known whether the room is someone else's or not there at all.
+  if (room.isPending) {
+    return (
+      <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", p: 4 }}>
+        <Spinner className="size-5" aria-label="Loading the room" />
+      </Stack>
+    );
+  }
+  if (room.error instanceof ApiError && room.error.status === 404) {
+    return (
+      <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1.5, p: 4 }}>
+        <Typography sx={{ fontWeight: 600 }}>Room not found</Typography>
+        <Typography sx={{ color: "text.secondary", maxWidth: 420, textAlign: "center" }}>
+          {mayBeInAnotherWorkspace(404)}
+        </Typography>
+      </Stack>
+    );
+  }
   const join = async () => {
     setJoining(true);
     setError(null);
@@ -454,11 +616,11 @@ function NotYourChat({ roomId }: { roomId: string }) {
   };
   return (
     <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1.5, p: 4 }}>
-      {room.data?.name && <Typography variant="h6">{room.data.name}</Typography>}
+      {named && room.data?.name && <Typography variant="h6">{room.data.name}</Typography>}
       <Typography sx={{ fontWeight: 600 }}>
         {app ? `This room's conversation is on ${app}` : "This room isn't one of your chats"}
       </Typography>
-      <Typography color="text.secondary" sx={{ maxWidth: 420, textAlign: "center" }}>
+      <Typography sx={{ color: "text.secondary", maxWidth: 420, textAlign: "center" }}>
         {app
           ? `Its people and agents talk in its ${app} channel. Open it there to read and join in.`
           : joinable
@@ -472,14 +634,16 @@ function NotYourChat({ roomId }: { roomId: string }) {
             Join the conversation
           </Button>
         )}
-        {app && channelUrl && (
-          <Button variant="contained" href={channelUrl} target="_blank" rel="noopener noreferrer">
+        {app && channelLinks && (
+          <Button variant="contained" {...linkTargetFor(channelLinks.primary)}>
             Open in {app}
           </Button>
         )}
-        <Button component={RouterLink} to={`/rooms/${encodeURIComponent(roomId)}/manage`}>
-          Open the room's page
-        </Button>
+        {app && channelLinks?.browser && (
+          <Button href={channelLinks.browser} target="_blank" rel="noopener noreferrer">
+            Open in browser
+          </Button>
+        )}
       </Stack>
     </Stack>
   );
@@ -487,7 +651,7 @@ function NotYourChat({ roomId }: { roomId: string }) {
 
 /** The buddy's Welcome chat, where its chat-app tiles are drawn: the direct chat named so, on no messaging app. */
 function isWelcomeChat(chat: ChatSummary | undefined): boolean {
-  return chat !== undefined && chat.name === "Welcome" && chat.bridgeType === null;
+  return chat !== undefined && isBuddyWelcomeChatName(chat.name) && chat.bridgeType === null;
 }
 
 const DirectChatHeader = observer(function DirectChatHeader({
@@ -524,34 +688,32 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const [params, setParams] = useSearchParams();
   const { user, capabilities } = useAuth();
   const userId = user?.id ?? null;
-  const setupCards = buddySetupCardsEnabled(capabilities.features);
   const agentId = agent.id;
   const agentRooms = useAgentRooms(agentId);
-  const managedAgent = useManagedAgent(agent.owner_id === userId ? agentId : null);
+  const yourRoomIds = useYourRoomIds();
+  const own = agent.owner_id === userId;
+  const skillsOn = capabilities.features.skills;
+  const secretsOn = capabilities.features.agent_secrets;
+  const managedAgent = useManagedAgent(own ? agentId : null);
+  // Someone else's agent Switch runs, for whoever may manage it (the platform
+  // operator) or delete it (a workspace admin too): both see the workspace's
+  // managed agents, and an admin is offered deleting it and nothing else.
+  const runForOwner = useWorkspaceManagedAgent(
+    !own && (agent.can_manage || agent.can_delete) && capabilities.features.agent_management
+      ? agentId
+      : null,
+  );
+  const managementError = managedAgent.error ?? runForOwner.error;
   const [updating, setUpdating] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
-  const [moveModalOpen, setMoveModalOpen] = useState(false);
+  const [placementOpen, setPlacementOpen] = useState(false);
+  const restOf = useCloudRests();
   const [creatingRoom, setCreatingRoom] = useState(false);
-  const [moving, setMoving] = useState(false);
-  const [moveError, setMoveError] = useState<string | null>(null);
-  const machinesQuery = useQuery({
-    queryKey: ['devices'],
-    queryFn: async () => agentsClient.listMachines(),
-    enabled: moveModalOpen && managedAgent.data !== null,
-  });
-  // As on New agent: where Switch runs agents on Switch Cloud, there is no other device to move one to.
-  const hosted = useQuery({ queryKey: ["hosted-machines"], queryFn: fetchHostedMachines });
-  const onSwitchCloud = hosted.data !== undefined && (hosted.data.available || hosted.data.machines.length > 0);
-  const openMove =
-    hosted.isPending || onSwitchCloud
-      ? null
-      : () => {
-          setMoveError(null);
-          setMoveModalOpen(true);
-        };
+  const openPlacement = managedAgent.data?.controller_id ? () => setPlacementOpen(true) : null;
   const { direct, rooms } = agentConversations(
     chats.chatsOfAgent(agentId),
-    agentRooms.data ?? [],
+    // Only the rooms the person is in themselves, not every room the agent is in.
+    (agentRooms.data ?? []).filter((room) => chats.chat(room.roomId) !== undefined || yourRoomIds.has(room.roomId)),
     chats.removed,
     (roomId) => roomActivityAt(chats.chat(roomId), null),
   );
@@ -566,6 +728,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
       ? chosen
       : (direct[0]?.roomId ?? null);
   const listed = chats.userId !== null;
+  const shownChat = shownRoom ? chats.chat(shownRoom) : undefined;
   const open = (id: string) => setParams({ chat: id });
   const newChat = () => open(web.directChats.start(serverId, agentId));
 
@@ -620,10 +783,10 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           name={agentLabel(agent)}
           iconUrl={agent.icon_url ?? null}
           serverId={serverId}
-          line={agentLine(agent, userId)}
+          line={agentLine(agent, userId, agentRest(agent, restOf))}
           onOpenLine={
             agent.device
-              ? () => navigate(`/settings/devices?device=${encodeURIComponent(agent.device!.id)}`)
+              ? () => navigate(devicePath(agent.device!.id))
               : null
           }
         >
@@ -638,21 +801,43 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   : setParams({ section: "settings" })
               }
             />
-            {capabilities.features.service_connections && (
+            <ProfileButton
+              label="Connectors"
+              icon={Plug}
+              pressed={section === "connectors"}
+              onClick={() =>
+                section === "connectors"
+                  ? setParams(chosen ? { chat: chosen } : shownRoom ? { room: shownRoom } : {})
+                  : setParams({ section: "connectors" })
+              }
+            />
+            {secretsOn && own && managedAgent.data && (
               <ProfileButton
-                label="Connectors"
-                icon={Plug}
-                pressed={section === "connectors"}
+                label="Secrets"
+                icon={KeyRound}
+                pressed={section === "secrets"}
                 onClick={() =>
-                  section === "connectors"
+                  section === "secrets"
                     ? setParams(chosen ? { chat: chosen } : shownRoom ? { room: shownRoom } : {})
-                    : setParams({ section: "connectors" })
+                    : setParams({ section: "secrets" })
                 }
               />
             )}
-            {managedAgent.error && (
+            {skillsOn && own && managedAgent.data && (
+              <ProfileButton
+                label="Skills"
+                icon={Sparkles}
+                pressed={section === "skills"}
+                onClick={() =>
+                  section === "skills"
+                    ? setParams(chosen ? { chat: chosen } : shownRoom ? { room: shownRoom } : {})
+                    : setParams({ section: "skills" })
+                }
+              />
+            )}
+            {managementError && (
               <Alert severity="error" sx={{ mx: 2, mt: 2 }}>
-                Could not read agent management status: {managedAgent.error.message}
+                Could not read agent management status: {managementError.message}
               </Alert>
             )}
             {toggleError && (
@@ -668,7 +853,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   setUpdating(true);
                   setToggleError(null);
                   try {
-                    await agentsClient.updateManagedAgent(agentId, {
+                    await managementClient.updateManagedAgent(agentId, {
                       desired_state:
                         managedAgent.data!.desired_state === "running" ? "stopped" : "running",
                     });
@@ -680,7 +865,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                     setUpdating(false);
                   }
                 }}
-                onMove={openMove}
+                onMove={openPlacement}
               />
             )}
           </div>
@@ -735,16 +920,49 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           <AgentSettingsView
             agentId={agentId}
             managedAgent={managedAgent.data ?? null}
+            runForOwner={runForOwner.data ?? null}
             onManagedChanged={managedAgent.refetch}
-            onMove={openMove}
+            onChangePlacement={openPlacement}
           />
         ) : section === "connectors" ? (
           <AgentConnectorsView agentId={agentId} />
+        ) : section === "secrets" && secretsOn && own && managedAgent.data ? (
+          <AgentSecretsView
+            key={agentId}
+            managedAgent={managedAgent.data}
+            chatOf={(chatRoomId) => {
+              const chat = chats.chat(chatRoomId);
+              if (!chat) return null;
+              const open = isConsoleGroupChatSummary(chat) ? "room" : "chat";
+              return { title: chat.name, open: () => setParams({ [open]: chatRoomId }) };
+            }}
+          />
+        ) : section === "skills" &&
+          skillsOn &&
+          own &&
+          (managedAgent.isLoading || managedAgent.data) ? (
+          <Box sx={{ p: 3, maxWidth: 840, width: "100%", mx: "auto", overflow: "auto" }}>
+            <Typography variant="h6" sx={{ mb: 2 }}>
+              Skills
+            </Typography>
+            {managedAgent.data ? (
+              <AgentSkillsSection
+                key={agentId}
+                agentId={agentId}
+                agentName={agent.display_name || agent.name}
+                managedAgent={managedAgent.data}
+              />
+            ) : (
+              <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
+                <CircularProgress size={24} />
+              </Box>
+            )}
+          </Box>
         ) : shownRoom ? (
-          chats.chat(shownRoom) ? (
+          shownChat && isConsoleGroupChatSummary(shownChat) ? (
             <RoomChat key={shownRoom} serverId={serverId} roomId={shownRoom} />
-          ) : listed ? (
-            <NotYourChat roomId={shownRoom} />
+          ) : shownChat || listed ? (
+            <NotYourChat roomId={shownRoom} named />
           ) : null
         ) : roomId ? (
           chats.chat(roomId) ? (
@@ -755,7 +973,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                 serverId={serverId}
                 roomId={roomId}
                 afterMessages={
-                  setupCards && isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
+                  isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
                     <WebBuddySetupCards
                       serverId={serverId}
                       roomId={roomId}
@@ -772,7 +990,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
               serverId={serverId}
               roomId={roomId}
               afterMessages={
-                setupCards && isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
+                isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
                   <WebBuddySetupCards
                     serverId={serverId}
                     roomId={roomId}
@@ -785,7 +1003,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           )
         ) : listed ? (
           <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1 }}>
-            <Typography color="text.secondary">No chat open</Typography>
+            <Typography sx={{ color: "text.secondary" }}>No chat open</Typography>
             <Button variant="contained" onClick={newChat}>
               Start a chat
             </Button>
@@ -793,63 +1011,16 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
         ) : null}
       </div>
       <NewRoomDialog open={creatingRoom} onClose={() => setCreatingRoom(false)} agentId={agentId} />
-      <Dialog open={moveModalOpen} onOpenChange={closeUnlessBusy(moving, () => setMoveModalOpen(false))}>
-        <DialogContent>
-          {managedAgent.data && (
-            <MoveAgentModal
-              agentName={agentLabel(agent)}
-              currentMachineName={managedAgent.data.controller_name}
-              workingDirectory={managedAgent.data.definition.directory}
-              machines={
-                machinesQuery.data
-                  ? machinesQuery.data
-                      .map((m) =>
-                        adaptMachineForMove(
-                          m,
-                          managedAgent.data!.definition.provider,
-                          managedAgent.data!.controller_id,
-                        ),
-                      )
-                      .filter((m): m is MoveAgentMachine => m !== null)
-                      .sort(
-                        (a, b) =>
-                          Number(b.selectable) - Number(a.selectable) ||
-                          a.name.localeCompare(b.name),
-                      )
-                  : null
-              }
-              machinesError={
-                machinesQuery.error ? String(machinesQuery.error) : null
-              }
-              moving={moving}
-              moveError={moveError}
-              onMove={async (machineId: string) => {
-                setMoving(true);
-                setMoveError(null);
-                try {
-                  await agentsClient.updateManagedAgent(agentId, {
-                    controller_id: machineId,
-                  });
-                  await managedAgent.refetch();
-                  setMoveModalOpen(false);
-                } catch (err) {
-                  let message = err instanceof Error ? err.message : String(err);
-                  try {
-                    const parsed = JSON.parse(message);
-                    message = parsed.detail ?? message;
-                  } catch {
-                    // Not JSON, use as-is
-                  }
-                  setMoveError(message);
-                } finally {
-                  setMoving(false);
-                }
-              }}
-              onClose={() => setMoveModalOpen(false)}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
+      {managedAgent.data && (
+        <AgentPlacementDialog
+          open={placementOpen}
+          agentId={agentId}
+          agentName={agentLabel(agent)}
+          managed={managedAgent.data}
+          onClose={() => setPlacementOpen(false)}
+          onSaved={managedAgent.refetch}
+        />
+      )}
     </div>
   );
 });
@@ -859,7 +1030,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
  * agent's page, or said not to be one of the person's chats.
  */
 const ChatByRoom = observer(function ChatByRoom({ roomId }: { roomId: string }) {
-  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents });
+  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: listAgentEntries });
   const { chats } = useChatHost();
   if (roomId === "agents" || roomId === "rooms") return <Navigate replace to="/chats" />;
   const chat = chats.chat(roomId);
@@ -868,7 +1039,7 @@ const ChatByRoom = observer(function ChatByRoom({ roomId }: { roomId: string }) 
     if (!agent) return <ChatPanel key={roomId} serverId={serverId} roomId={roomId} />;
     if (!agents.data)
       return (
-        <Typography color="text.secondary" sx={{ m: "auto" }}>
+        <Typography sx={{ color: "text.secondary", m: "auto" }}>
           Loading the chat…
         </Typography>
       );
@@ -879,11 +1050,11 @@ const ChatByRoom = observer(function ChatByRoom({ roomId }: { roomId: string }) 
   }
   if (chats.userId === null && !chats.listError)
     return (
-      <Typography color="text.secondary" sx={{ m: "auto" }}>
+      <Typography sx={{ color: "text.secondary", m: "auto" }}>
         Loading the chat…
       </Typography>
     );
-  return <NotYourChat roomId={roomId} />;
+  return <NotYourChat roomId={roomId} named />;
 });
 
 const Chats = observer(function Chats() {
@@ -906,9 +1077,11 @@ const Chats = observer(function Chats() {
   }, [location.state, location.pathname, location.search, navigate]);
   const roomId = inRooms ? null : (linkedRoomId ?? null);
   const shownRoom = inRooms ? (linkedRoomId ?? null) : null;
-  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents, ...KEEP_FRESH });
+  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: listAgentEntries, ...KEEP_FRESH });
   const { chats } = useChatHost();
-  const userId = useAuth().user?.id ?? null;
+  const { user, session } = useAuth();
+  const userId = user?.id ?? null;
+  const scope = chatsScope(user?.id, session?.tenant?.id);
   const rooms = useListedRooms(chats);
   const [tab, setTab] = useState<Tab>(() => {
     const urlTab = params.get("tab");
@@ -933,11 +1106,77 @@ const Chats = observer(function Chats() {
       setTab("agents");
     }
   }, [shownRoom, agentId, params]);
+  useEffect(() => {
+    localStorage.setItem(TAB_KEY, tab);
+  }, [tab]);
   const agent = agents.data?.find((each) => each.id === agentId) ?? null;
+  const queryClient = useQueryClient();
+  const presence = useBuddyPending();
+  useFreshOwnManagedAgents(KEEP_FRESH, agents.data?.map((each) => each.id));
+  // An agent the list has not read yet but a chat names (switch-buddy's
+  // Welcome chat, say), or the person's buddy once it exists, is listed
+  // without waiting for the next read.
+  const known = agents.data ? new Set(agents.data.map((each) => each.id)) : null;
+  const unlisted =
+    known === null
+      ? ""
+      : [
+          ...new Set([
+            ...[...chats.chats.values()].flatMap((each) => each.agents.map((one) => one.id)),
+            ...(presence.buddy ? [presence.buddy.agent_id] : []),
+          ]),
+        ]
+          .filter((id) => !known.has(id))
+          .sort()
+          .join("\n");
+  const askedToList = useRef("");
+  useEffect(() => {
+    if (unlisted === "" || unlisted === askedToList.current) return;
+    askedToList.current = unlisted;
+    void queryClient.invalidateQueries({ queryKey: ["chat-agents"] });
+  }, [unlisted, queryClient]);
+  const listed = agents.data ? listedAgents(agents.data, chats, userId) : null;
+  const nothingOpen = !agentId && !roomId && !shownRoom;
+  // The person's switch-buddy while it is not set up yet: listed first, its pane at `?buddy=setup`.
+  const pendingName = presence.state === "pending" ? presence.expectedName : null;
+  const buddyAsked = nothingOpen && params.get(PENDING_BUDDY_PARAM) === PENDING_BUDDY_VALUE;
+  const buddyListedId =
+    presence.state === "ready" && presence.buddy && known?.has(presence.buddy.agent_id)
+      ? presence.buddy.agent_id
+      : null;
+  // Asked for the pending buddy: kept while it is pending, being read, or made but not listed yet.
+  const holdingBuddy =
+    buddyAsked &&
+    (presence.state === "pending" ||
+      presence.state === "loading" ||
+      (presence.state === "ready" && buddyListedId === null));
+  // Once it exists and is listed, the address moves onto the real buddy.
+  const movingToBuddy = buddyAsked && buddyListedId !== null;
+  useEffect(() => {
+    if (movingToBuddy && buddyListedId) navigate(agentPath(buddyListedId), { replace: true });
+  }, [movingToBuddy, buddyListedId, navigate]);
+  // With no agent to list, the pending buddy's pane is what the Agents list opens on.
+  const pendingByDefault =
+    pendingName !== null && tab === "agents" && nothingOpen && listed !== null && listed.length === 0;
+  // The Chats rail item comes back here, unless the agent here is gone.
+  const agentGone = agentId !== undefined && agents.data !== undefined && agent === null;
+  useEffect(() => {
+    if (scope === null) return;
+    if (agentGone) forgetChatsLocation(scope);
+    else rememberChatsLocation(scope, location.pathname, location.search);
+  }, [scope, agentGone, location.pathname, location.search]);
+  // With nothing open, the Agents list opens its first agent, which opens its latest chat.
+  const firstAgentId =
+    tab === "agents" && nothingOpen && !holdingBuddy && !movingToBuddy && listed && chats.userId !== null
+      ? (listed[0]?.id ?? null)
+      : null;
+  useEffect(() => {
+    if (firstAgentId) navigate(`/chats/agents/${encodeURIComponent(firstAgentId)}`, { replace: true });
+  }, [firstAgentId, navigate]);
   const listedCount =
     tab === "agents"
-      ? agents.data
-        ? listedAgents(agents.data, chats, userId).length
+      ? listed
+        ? listed.length + (pendingName !== null ? 1 : 0)
         : null
       : (rooms?.length ?? null);
   // While the agents show, a dot on Rooms says a room has something new.
@@ -947,6 +1186,9 @@ const Chats = observer(function Chats() {
   if (shownRoom) main = <RoomPane roomId={shownRoom} />;
   else if (roomId) main = <ChatByRoom roomId={roomId} />;
   else if (agent) main = <AgentPage key={agent.id} agent={agent} />;
+  else if (pendingName !== null && (buddyAsked || pendingByDefault))
+    main = <PendingBuddyPane name={pendingName} />;
+  else if (holdingBuddy || movingToBuddy) main = null;
   else if (agents.error)
     main = (
       <Typography color="error" sx={{ m: "auto" }}>
@@ -955,16 +1197,17 @@ const Chats = observer(function Chats() {
     );
   else if (agents.data && agentId)
     main = (
-      <Typography color="text.secondary" sx={{ m: "auto" }}>
+      <Typography sx={{ color: "text.secondary", m: "auto" }}>
         There's no agent here, or you can't see it.
       </Typography>
     );
-  else if (agents.data) {
-    const some = tab === "agents" ? listedAgents(agents.data, chats, userId).length > 0 : true;
+  else if (listed && tab === "agents" && listed.length === 0 && presence.state === "loading") main = null;
+  else if (listed) {
+    const some = tab === "agents" ? listed.length > 0 : true;
     main = (
       <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1, p: 4 }}>
-        <ChatBubbleOutlineOutlined sx={{ fontSize: 40, opacity: 0.4 }} />
-        <Typography color="text.secondary">
+        <MessageCircle size={40} style={{ opacity: 0.4 }} />
+        <Typography sx={{ color: "text.secondary" }}>
           {tab === "rooms"
             ? "Pick a room."
             : some
@@ -986,10 +1229,7 @@ const Chats = observer(function Chats() {
         <div className="flex items-center justify-between px-[9px] pt-4 pb-1.5">
           <SegmentedControl
             value={tab}
-            onChange={(next) => {
-              setTab(next);
-              localStorage.setItem(TAB_KEY, next);
-            }}
+            onChange={setTab}
             options={[
               { value: "agents", label: "Agents" },
               { value: "rooms", label: "Rooms", dot: roomsUnread && tab !== "rooms" },
@@ -997,10 +1237,26 @@ const Chats = observer(function Chats() {
             ariaLabel="Show agents or rooms"
             quiet
           />
-          <span className="text-[11.5px] text-foreground-passive tabular-nums">{listedCount}</span>
+          <span
+            className="text-[11.5px] text-foreground-passive tabular-nums"
+          >
+            {listedCount}
+          </span>
         </div>
         {tab === "agents"
-          ? agents.data && <AgentList agents={agents.data} selected={agent?.id ?? null} />
+          ? agents.data && (
+              <AgentList
+                agents={agents.data}
+                selected={agent?.id ?? null}
+                pendingBuddy={
+                  pendingName !== null
+                    ? { name: pendingName, active: buddyAsked || pendingByDefault }
+                    : presence.state === "loading"
+                      ? "holding"
+                      : null
+                }
+              />
+            )
           : rooms && <RoomList rooms={rooms} selected={shownRoom} />}
       </div>
       {main}
@@ -1019,7 +1275,7 @@ export default function ChatsPage() {
   const web = useWebChats();
   if (!host || !web)
     return (
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
         Loading your chats…
       </Typography>
     );

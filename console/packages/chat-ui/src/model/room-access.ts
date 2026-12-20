@@ -2,8 +2,8 @@ import type { NewRoomChannel, RoomAccess } from '../contracts/switch-servers';
 
 /**
  * The room's access as people read it: who may see it. Changing a room in
- * Switch is its owner's and admins' and adding to it is for whoever takes
- * part, whichever it is.
+ * Switch is its owner's (or the platform operator's) and adding to it is for
+ * whoever takes part, whichever it is.
  */
 export const ACCESS_LABELS: Record<RoomAccess, string> = {
   public: 'Public',
@@ -13,9 +13,9 @@ export const ACCESS_LABELS: Record<RoomAccess, string> = {
 /** What each access setting means, in full: shown under the choice and on
  * hover, in the same words as the gateway's room pages. */
 export const ACCESS_HELPERS: Record<RoomAccess, string> = {
-  public: 'Everyone in the workspace can see it. Only its owner and admins can change it.',
+  public: 'Everyone in the workspace can see it. Only its owner can change it.',
   private:
-    'Private rooms can only be seen by the people and agents in them, the room’s owner, and workspace and organization admins. Only the room’s owner and admins can change it.',
+    'Private rooms can only be seen by the people and agents in them. Only the room’s owner can change it.',
 };
 
 /** The access settings in the order they are offered, most open first. */

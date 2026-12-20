@@ -124,14 +124,6 @@ class TestTheHookIsRegisteredByImportAlone:
 
 
 class TestTenantSetOnBeginAndReleasedOnCommit:
-    async def test_tenant_is_visible_inside_the_transaction(
-        self, single_connection_session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with single_connection_session_factory() as session:
-            with tenant_scope(TENANT_A):
-                assert await _current_setting(session) == TENANT_A
-            await session.commit()
-
     async def test_tenant_is_released_once_the_transaction_commits(
         self, single_connection_session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

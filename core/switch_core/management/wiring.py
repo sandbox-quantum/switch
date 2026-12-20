@@ -26,9 +26,12 @@ from functools import partial
 from fastapi import Depends, FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.agent_replies import set_reply_observer
+from switch_core.box_cluster import require_box_cluster_here
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.operations.agent_management import (
     enable_agent_management,
+    management_port,
 )
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.controller_presence import ControllerPresence
@@ -43,8 +46,11 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
-from switch_core.gateway.cloud_controllers import set_cloud_enrollment
-from switch_core.hosted_v2 import hosted_v2_on
+from switch_core.gateway.cloud_controllers import (
+    PendingFirstReplies,
+    set_cloud_enrollment,
+    set_pending_replies,
+)
 from switch_core.management.agent_operations import ManagementAgentOperations
 from switch_core.management.auth import ManagementAuthenticator
 from switch_core.management.bindings import load_bindings
@@ -54,6 +60,7 @@ from switch_core.management.dependencies import (
     init_management_dependencies,
     require_management_workspace,
 )
+from switch_core.management.gateway_routes import box_router as gateway_box_router
 from switch_core.management.gateway_routes import router as gateway_router
 from switch_core.management.notifier import ControllerNotifier
 from switch_core.management.organization_devices import (
@@ -63,7 +70,10 @@ from switch_core.management.service import ManagementService, ManagementSettings
 from switch_core.management.signals import ControllerSignals
 from switch_core.process_lease import ProcessLease
 from switch_core.providers.hosted import load_hosted_settings, tenant_allowed
+from switch_core.quotas import UNLIMITED, CreationQuotas
 from switch_core.signals import SignalBus
+from switch_core.skill_delivery import set_skills_change_notifier
+from switch_core.telemetry import TelemetryService
 from switch_core.user_changes import UserChangePublisher
 
 logger = logging.getLogger(__name__)
@@ -100,11 +110,13 @@ class Management:
         mount_gateway_routes(gateway_app)
         protocol.set_agent_removal_listener(self.agent_removed)
         protocol.set_agent_rename_listener(self.agent_renamed)
+        set_skills_change_notifier(self.service)
         enable_agent_management(
             self.agent_operations,
             self.authenticator.workspace_allowed,
             self.authenticator.workspace_restricted,
         )
+        protocol.management_port = management_port
 
     async def agent_removed(self, tenant_id: str, agent_id: str) -> None:
         async with tenant_session(self.session_factory, tenant_id) as session:
@@ -149,6 +161,7 @@ def build_management(
     controller_release: ControllerRelease | None,
     session_factory: async_sessionmaker[AsyncSession],
     wait_limit_seconds: int = 600,
+    quotas: CreationQuotas = UNLIMITED,
     presence: ControllerPresence,
     auth_cache: ControllerAuthCache,
     clock: Callable[[], datetime],
@@ -157,6 +170,7 @@ def build_management(
     user_changes: UserChangePublisher,
     workspace_allowed: Callable[[str], bool] = lambda _tenant_id: True,
     workspace_restricted: bool = False,
+    telemetry: TelemetryService | None,
 ) -> Management:
     process_id = lease.process_id
     if signal_bus.process_id != process_id:
@@ -200,6 +214,7 @@ def build_management(
             feature_flags=feature_flags,
             controller_release=controller_release,
             wait_limit_seconds=wait_limit_seconds,
+            quotas=quotas,
         ),
         signals=signals,
         user_changes=user_changes,
@@ -208,12 +223,19 @@ def build_management(
         operations=operations,
         api_keys=ApiKeyStore(),
         agents=AgentStore(),
+        rooms=RoomStore(),
         processes=processes,
         presence=presence,
         clock=clock,
+        telemetry=telemetry,
+        session_factory=session_factory,
     )
     # Switch Cloud machines that run the controller enroll with codes it mints.
     set_cloud_enrollment(service)
+    # A box start's first reply is timed from an agent's next message.
+    pending_replies = PendingFirstReplies(session_factory)
+    set_pending_replies(pending_replies)
+    set_reply_observer(pending_replies.observe)
     authenticator = ManagementAuthenticator(
         session_factory=session_factory,
         controllers=controllers,
@@ -250,19 +272,29 @@ def mount_gateway_routes(gateway_app: FastAPI) -> None:
         prefix=GATEWAY_PREFIX,
         dependencies=[Depends(require_management_workspace)],
     )
+    gateway_app.include_router(
+        gateway_box_router,
+        prefix=GATEWAY_PREFIX,
+        # The gate first: without a box cluster, absent before anything else.
+        dependencies=[
+            Depends(require_box_cluster_here),
+            Depends(require_management_workspace),
+        ],
+    )
     gateway_app.include_router(organization_devices_router)
 
 
-def _management_tenant_ids(path: str | None, hosted_v2: bool) -> list[str] | None:
+def _management_tenant_ids(path: str | None, boxes: bool) -> list[str] | None:
     """The workspaces agent management serves, from the hosted config's
     `management_tenant_ids`, or None for every workspace. It belongs to hosted
-    agents v2, so with v2 off it has no effect: said once at start, so an
-    operator who set it isn't left expecting a restriction."""
-    settings = load_hosted_settings(path, v2=hosted_v2)
+    agents, so without a box cluster it has no effect: said once at start, so
+    an operator who set it isn't left expecting a restriction."""
+    settings = load_hosted_settings(path)
     tenant_ids = None if settings is None else settings.management_tenant_ids
-    if tenant_ids is not None and not hosted_v2:
+    if tenant_ids is not None and not boxes:
         logger.warning(
-            "management_tenant_ids is set but hosted agents v2 is off; it has no effect"
+            "management_tenant_ids is set but no box cluster is configured; it has "
+            "no effect"
         )
         return None
     return tenant_ids
@@ -275,13 +307,16 @@ def create_management(
     signal_bus: SignalBus,
     lease: ProcessLease,
     user_changes: UserChangePublisher,
+    *,
+    box_cluster: bool,
+    telemetry: TelemetryService | None,
 ) -> Management:
     if config.controller_token_secret is None:
         raise RuntimeError(
             "CONTROLLER_TOKEN_SECRET is not set; the config validator should have refused this"
         )
     tenant_ids = _management_tenant_ids(
-        config.hosted_controller_config_path, hosted_v2_on(config)
+        config.hosted_controller_config_path, box_cluster
     )
     return build_management(
         token_secret=config.controller_token_secret,
@@ -292,6 +327,7 @@ def create_management(
         controller_release=config.controller_release,
         session_factory=session_factory,
         wait_limit_seconds=config.hosted_wait_limit_minutes * 60,
+        quotas=CreationQuotas.from_config(config),
         presence=presence,
         # The agent API-key cache's bound: the longest a controller revoked
         # by any path that does not go through `ControllerPresence` could go
@@ -307,4 +343,5 @@ def create_management(
         user_changes=user_changes,
         workspace_allowed=partial(tenant_allowed, tenant_ids),
         workspace_restricted=tenant_ids is not None,
+        telemetry=telemetry,
     )

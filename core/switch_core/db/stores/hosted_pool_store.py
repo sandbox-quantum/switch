@@ -1,4 +1,4 @@
-"""The hosted agents v2 warm pool's rows (`hosted_pool_boxes`) and the box
+"""The warm pool's rows (`hosted_pool_boxes`) and the box
 operator's last report (`hosted_operator_reports`).
 
 Every function takes the caller's session and opens none: the callers are
@@ -38,7 +38,7 @@ REAPABLE: frozenset[str] = frozenset(
     {"image", "age", "size", "make_failed", "failed_before_owner"}
 )
 # The capabilities an operator may report; any other word is ignored.
-CAPABILITIES: frozenset[str] = frozenset({"box_keyed_names", "pool", "bind"})
+CAPABILITIES: frozenset[str] = frozenset({"box_keyed_names", "pool", "bind", "update"})
 # How long a waiting box may be claimed after it came up.
 FRESH_FOR = timedelta(hours=24)
 OPERATOR_ROW = "operator"
@@ -199,12 +199,15 @@ async def record_operator(
     now: datetime,
     boxes_live: int | None = None,
     box_ceiling: int | None = None,
+    rollout: dict | None = None,
 ) -> None:
-    """Keep the operator's last report: its revision, its capabilities, and
-    its live boxes and ceiling (None from an operator that doesn't send
-    them)."""
+    """Keep the operator's last report: its revision, its capabilities, its
+    live boxes and ceiling, and its update rollout summary (None from an
+    operator that doesn't send them), with when its target image was first
+    reported."""
     row = await session.get(HostedOperatorReport, OPERATOR_ROW, populate_existing=True)
     words = sorted(known_capabilities(list(capabilities)))
+    target = (rollout or {}).get("image")
     if row is None:
         session.add(
             HostedOperatorReport(
@@ -214,14 +217,23 @@ async def record_operator(
                 seen_at=now,
                 boxes_live=boxes_live,
                 box_ceiling=box_ceiling,
+                rollout=rollout,
+                rollout_target_since=None if target is None else now,
             )
         )
     else:
+        if target is None:
+            row.rollout_target_since = None
+        elif (row.rollout or {}).get(
+            "image"
+        ) != target or row.rollout_target_since is None:
+            row.rollout_target_since = now
         row.template_revision = template_revision
         row.capabilities = words
         row.seen_at = now
         row.boxes_live = boxes_live
         row.box_ceiling = box_ceiling
+        row.rollout = rollout
     await session.flush()
 
 

@@ -1,15 +1,30 @@
-import { useState } from 'react';
-import type { ChatActivityItem } from '../contracts/activity';
-import type { ToolDetail } from '../contracts/reasoning';
-import type { ToolState } from '../model/activity-join';
-import { cn } from '../model/cn';
+import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
+import type { ToolDetail } from '@switch-console/switch-client/contracts/reasoning';
 import {
+  toolDuration,
+  toolStartedAt,
+  type ToolState,
+} from '@switch-console/switch-client/model/activity-join';
+import {
+  customConnectorSlug,
   presentTool,
   shortPath,
   type ToolDetailView,
   type ToolPresentation,
-} from '../model/tool-presentation';
-import { ToolKindIcon, WorkLogDetails, WorkLogNote, WorkLogPre, WorkLogRow } from '../ui/work-log';
+} from '@switch-console/switch-client/model/tool-presentation';
+import { useState } from 'react';
+import { useChatHost } from '../host';
+import { cn } from '../model/cn';
+import {
+  DoneMark,
+  LiveElapsed,
+  RunningIcon,
+  ToolKindIcon,
+  WorkLogDetails,
+  WorkLogNote,
+  WorkLogPre,
+  WorkLogRow,
+} from '../ui/work-log';
 
 function Label({ presentation }: { presentation: ToolPresentation }) {
   const { verb, subject, code, kind } = presentation;
@@ -117,32 +132,40 @@ function Details({ view }: { view: ToolDetailView }) {
 }
 
 /**
- * One tool call as a work-log line. Running shimmers, failed is tinted red
- * and says so, done carries no mark at all. It opens only when the session
- * host gave it something to show.
+ * One tool call as a work-log line. Running spins in place of its icon,
+ * shimmers and counts the seconds; done carries a check and how long it took;
+ * failed is tinted red and says so. It opens only when the session host gave
+ * it something to show.
  */
 export function ToolRow({
   item,
   state,
   detail,
+  serverId,
 }: {
   item: ChatActivityItem;
   state: ToolState;
   detail: ToolDetail | null;
+  serverId: string;
 }) {
   const [open, setOpen] = useState(false);
-  const presentation = presentTool(item, detail);
+  const connectorName = useChatHost().useConnectorName(serverId, customConnectorSlug(item, detail));
+  const presentation = presentTool(item, detail, connectorName);
   const { details, truncated } = presentation;
   const failed = state === 'failed';
   return (
     <WorkLogRow
-      icon={<ToolKindIcon kind={presentation.kind} />}
+      icon={state === 'running' ? <RunningIcon /> : <ToolKindIcon kind={presentation.kind} />}
       label={<Label presentation={presentation} />}
       title={presentation.subject ?? undefined}
       tone={failed ? 'failed' : state === 'declined' ? 'passive' : 'default'}
       active={state === 'running'}
       trailing={
-        failed ? (
+        state === 'running' ? (
+          <LiveElapsed since={toolStartedAt(item)} />
+        ) : state === 'done' ? (
+          <DoneMark duration={toolDuration(item)} />
+        ) : failed ? (
           <span className="shrink-0 text-xs text-foreground-destructive">Failed</span>
         ) : state === 'declined' ? (
           <span className="shrink-0 text-xs text-foreground-passive">Declined</span>

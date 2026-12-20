@@ -33,6 +33,10 @@ from switch_core.bridges.agent.operations.callctx import (
     CallContext,
     CallerSession,
     call_context,
+    switch_url_of,
+)
+from switch_core.bridges.agent.operations.workspace_invites import (
+    InvitationLimitReached,
 )
 from switch_core.bridges.agent.protocol.agent_connections import (
     MAX_ID_LENGTH,
@@ -42,11 +46,12 @@ from switch_core.bridges.agent.protocol.agent_core import (
     AgentClientNotRunning,
     AgentCore,
 )
+from switch_core.bridges.collaboration.error_kind import classify_bridge_error
 from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.budgets import BudgetExceeded
 from switch_core.db.models import Agent
+from switch_core.delivery.fan_out import ReachRefused
 from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
-from switch_core.hosted_v2 import process_hosted_v2
 from switch_core.observability.catalogue import (
     BRIDGE_CALL_DURATION,
     BRIDGE_ERRORS,
@@ -78,9 +83,9 @@ def refusal_status(exc: Exception) -> int | None:
         return 404
     if isinstance(exc, BadArgumentsError):
         return 400
-    if isinstance(exc, BudgetExceeded | SendRateLimited):
+    if isinstance(exc, BudgetExceeded | SendRateLimited | InvitationLimitReached):
         return 429
-    if isinstance(exc, MessageTooLong):
+    if isinstance(exc, MessageTooLong | ReachRefused):
         return 422
     if isinstance(exc, GuardrailBlockedError):
         return 422
@@ -88,9 +93,8 @@ def refusal_status(exc: Exception) -> int | None:
         return 403
     if isinstance(exc, AgentClientNotRunning):
         # Core has only just started: the agent's host sends the post again,
-        # as for any 503, rather than taking it as refused. With hosted
-        # agents v2 off, upstream's 400, as for any ValueError below.
-        return 503 if process_hosted_v2() else 400
+        # as for any 503, rather than taking it as refused.
+        return 503
     if isinstance(exc, MembershipFixed):
         # As the room routes answer it: nothing is wrong with the request, the
         # room is a direct or group conversation.
@@ -129,6 +133,7 @@ async def call_operation(
     connection_id: str | None,
     session: CallerSession | None,
     client_txn_id: str | None = None,
+    switch_url: str | None = None,
 ) -> Any:
     """Run one operation on behalf of an agent.
 
@@ -178,16 +183,23 @@ async def call_operation(
             session_key=connection_id,
             session=session,
             client_txn_id=client_txn_id,
+            switch_url=switch_url,
         )
     ):
         try:
             result = fn(**call_args)
             if inspect.isawaitable(result):
                 result = await result
-        except Exception:
+        except Exception as exc:
             metrics().increment(
                 BRIDGE_ERRORS,
-                {"bridge": "agent", "platform": "switch", "direction": "inbound"},
+                {
+                    "bridge": "agent",
+                    "platform": "switch",
+                    "bridge_name": "switch",
+                    "direction": "inbound",
+                    "kind": classify_bridge_error(exc, None),
+                },
             )
             raise
     metrics().observe(
@@ -229,10 +241,8 @@ def checked_reply_key(value: str | None) -> str | None:
 
 
 def reply_key(value: str | None) -> str | None:
-    """The host's reply key for this call's room post. With hosted agents v2
-    off the header is ignored, as before v2: no 400 for one out of shape, and
-    no `sent_under` lookup."""
-    return checked_reply_key(value) if process_hosted_v2() else None
+    """The host's reply key for this call's room post."""
+    return checked_reply_key(value)
 
 
 SESSION_SELECTOR_HEADERS = (
@@ -388,8 +398,7 @@ async def post_operation(
 
     `X-Switch-Client-Txn-Id`, when sent, is the host's key for the room post
     this call makes (`reply:…`): asked again under it, after an answer
-    lost to a Switch restart, the post is the one already made. With hosted
-    agents v2 off it is ignored, as before v2 (`reply_key`).
+    lost to a Switch restart, the post is the one already made (`reply_key`).
     """
     key = reply_key(client_txn_id)
     caller: CallerSession | None
@@ -417,6 +426,7 @@ async def post_operation(
             connection_id=session_key,
             session=caller,
             client_txn_id=key,
+            switch_url=switch_url_of(request.url.scheme, request.url.netloc),
         )
     except Exception as exc:
         status = refusal_status(exc)

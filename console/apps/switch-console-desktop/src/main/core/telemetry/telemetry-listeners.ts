@@ -3,9 +3,10 @@ import { getAgentById } from '@main/core/agents/getAgentById';
 import { getSession } from '@main/core/sessions/operations/getSession';
 import { type SessionRemovedBy, sessionHooks } from '@main/core/sessions/session-hooks';
 import { sessionService } from '@main/core/sessions/session-service';
+import { serverKindById } from '@main/core/switch-servers/server-kind';
 import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
 import { agentTypeOf } from './agent-type';
-import type { TelemetryLocationKind } from './events';
+import type { TelemetryLocationKind, TelemetryServerKind } from './events';
 import { entryPointOf, startSourceOf } from './narrow';
 import { locationKindOf } from './shape';
 import { trackBackgroundEvent, trackEvent } from './telemetry-service';
@@ -15,7 +16,22 @@ type SessionShape = {
   location: TelemetryLocationKind;
 };
 
-const UNKNOWN_SESSION: SessionShape = { agent_type: 'unknown', location: 'unknown' };
+/**
+ * A live session's shape, plus what ending it will need to say about its
+ * server. Resolved once, while the agent that answers it still exists, so an
+ * end reported later — possibly after the agent is gone — still knows.
+ */
+type LiveSession = {
+  shape: SessionShape;
+  server_kind: TelemetryServerKind;
+  serverId: string | null;
+};
+
+const UNKNOWN_SESSION: LiveSession = {
+  shape: { agent_type: 'unknown', location: 'unknown' },
+  server_kind: 'unknown',
+  serverId: null,
+};
 
 /**
  * How many ended sessions to remember. Only enough to recognise a second ending
@@ -28,7 +44,7 @@ const ENDED_SESSION_MEMORY = 256;
  * What each live session is, remembered when it starts so its end can be
  * reported without a database read on a path that must stay cheap.
  */
-const liveSessions = new Map<string, SessionShape>();
+const liveSessions = new Map<string, LiveSession>();
 
 /**
  * Sessions that have already reported an end. A session whose agent crashed for
@@ -51,7 +67,7 @@ function rememberEnded(sessionId: string): void {
  * in no session, so a pass running while nobody is there does not start one.
  */
 function endSession(sessionId: string, removedBy: SessionRemovedBy) {
-  const shape = liveSessions.get(sessionId) ?? UNKNOWN_SESSION;
+  const live = liveSessions.get(sessionId) ?? UNKNOWN_SESSION;
   // Forget it either way. A second ending reports nothing, but it must still
   // clear the entry, or a session that ends twice stays in the map for good.
   liveSessions.delete(sessionId);
@@ -59,7 +75,11 @@ function endSession(sessionId: string, removedBy: SessionRemovedBy) {
   if (endedSessions.has(sessionId)) return;
   rememberEnded(sessionId);
   const report = removedBy === 'app' ? trackBackgroundEvent : trackEvent;
-  report('session_ended', { ...shape, outcome: 'normal' });
+  report(
+    'session_ended',
+    { ...live.shape, server_kind: live.server_kind, outcome: 'normal' },
+    { serverId: live.serverId }
+  );
 }
 
 /**
@@ -86,11 +106,14 @@ async function rememberSession(sessionId: string, locationId: string): Promise<v
     agent_type: agentTypeOf(session.providerId),
     location: await locationKindOf(locationId),
   };
+  const agent = await getAgentById(session.agentId);
+  const serverId = agent?.serverId ?? null;
+  const server_kind = await serverKindById(serverId);
 
   // Checked again after the reads, for the same reason as in the created
   // handler: the session may have ended while they were in flight.
   if (endedSessions.has(sessionId)) return;
-  liveSessions.set(sessionId, shape);
+  liveSessions.set(sessionId, { shape, server_kind, serverId });
 }
 
 /**
@@ -116,12 +139,17 @@ export function registerTelemetryListeners(): void {
       trackEvent('subagent_adopted', shape);
       return;
     }
-    trackEvent('agent_created', {
-      ...shape,
-      outcome: 'success',
-      failure_reason: 'none',
-      entry_point: entryPointOf(entryPoint),
-    });
+    trackEvent(
+      'agent_created',
+      {
+        ...shape,
+        outcome: 'success',
+        failure_reason: 'none',
+        entry_point: entryPointOf(entryPoint),
+        server_kind: await serverKindById(agent.serverId ?? null),
+      },
+      { serverId: agent.serverId ?? null }
+    );
   });
 
   sessionService.on('session:created', async (session, params) => {
@@ -130,6 +158,9 @@ export function registerTelemetryListeners(): void {
       agent_type: agentTypeOf(session.providerId),
       location: agent ? await locationKindOf(agent.locationId) : 'unknown',
     };
+    // Read with the shape, before the check below that no end overtook it.
+    const serverId = agent?.serverId ?? null;
+    const serverKind = await serverKindById(serverId);
 
     // A session is created with its agent already running, so one that dies
     // immediately can be reported as ended while this handler is still working
@@ -137,27 +168,32 @@ export function registerTelemetryListeners(): void {
     // end, and would put back an entry nothing will ever remove.
     if (endedSessions.has(session.id)) return;
 
-    liveSessions.set(session.id, shape);
+    liveSessions.set(session.id, { shape, server_kind: serverKind, serverId });
     const startSource = startSourceOf(params.startSource);
     if (startSource === 'adopted') {
       trackEvent('session_discovered', shape);
       return;
     }
-    trackEvent('session_started', {
-      ...shape,
-      outcome: 'success',
-      failure_reason: 'none',
-      entry_point: entryPointOf(params.entryPoint),
-      start_source: startSource,
-      // The same test `createSession` itself applies, so the reported flag and
-      // the prompt the session actually launched with cannot disagree.
-      has_initial_prompt: (params.initialPrompt?.trim().length ?? 0) > 0,
-      // Declared by whoever asked for the session. Not read back from the
-      // poller: its record of the intended room is consumed during the launch,
-      // before this hook runs, so asking here answers no for every session that
-      // actually started.
-      connected_to_room: params.connectedToRoom === true,
-    });
+    trackEvent(
+      'session_started',
+      {
+        ...shape,
+        server_kind: serverKind,
+        outcome: 'success',
+        failure_reason: 'none',
+        entry_point: entryPointOf(params.entryPoint),
+        start_source: startSource,
+        // The same test `createSession` itself applies, so the reported flag and
+        // the prompt the session actually launched with cannot disagree.
+        has_initial_prompt: (params.initialPrompt?.trim().length ?? 0) > 0,
+        // Declared by whoever asked for the session. Not read back from the
+        // poller: its record of the intended room is consumed during the launch,
+        // before this hook runs, so asking here answers no for every session that
+        // actually started.
+        connected_to_room: params.connectedToRoom === true,
+      },
+      { serverId }
+    );
   });
 
   sessionService.on('session:runtime-ready', async (sessionId, result) => {

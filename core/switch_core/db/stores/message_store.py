@@ -7,6 +7,7 @@ from sqlalchemy import (
     and_,
     bindparam,
     delete,
+    exists,
     func,
     or_,
     select,
@@ -20,6 +21,7 @@ from switch_core.db.id_lists import any_of
 from switch_core.db.models import Message, MessageAttachment, Room, require_tenant_id
 from switch_core.db.notify_ddl import SET_WRITER_ANNOUNCES
 from switch_core.db.raw import RawStatement
+from switch_core.messages.recorded_types import ROOM_STATE_TYPES
 from switch_core.messages.row import text_field
 from switch_core.transport.content import edited_content
 
@@ -292,13 +294,20 @@ class MessageStore:
         )
 
     async def delete_room_messages(
-        self, session: AsyncSession, room_id: str, *, limit: int
+        self,
+        session: AsyncSession,
+        room_id: str,
+        *,
+        limit: int,
+        sent_before: datetime | None = None,
     ) -> DeletedMessages:
         """Delete up to `limit` of the oldest messages in `room_id`, with their
-        attachments, leaving the room itself. See `_delete_where`."""
-        return await self._delete_where(
-            session, Message.room_id == room_id, limit=limit
-        )
+        attachments, leaving the room itself. When `sent_before` is given, only
+        messages sent before that timestamp are deleted. See `_delete_where`."""
+        condition = Message.room_id == room_id
+        if sent_before is not None:
+            condition = condition & (Message.sent_at < sent_before)
+        return await self._delete_where(session, condition, limit=limit)
 
     async def replace_body(
         self, session: AsyncSession, message: Message, body: str, *, edited_at_ms: int
@@ -334,7 +343,7 @@ class MessageStore:
         The bytes behind the attachments are not touched: a blob may be quoted
         by a message that is kept. The result names them, and
         `RetentionStore.delete_unreferenced_media` finds the ones nothing
-        points at any more.
+        points at any more, on its walk through the tenant's files.
         """
         rows = (
             await session.execute(
@@ -502,7 +511,10 @@ class MessageStore:
         with no ties, whereas two rows can share a timestamp — so a caller that
         asks for the newest N gets the same N every time.
         """
-        query = select(Message).where(Message.room_id == room_id)
+        query = select(Message).where(
+            Message.room_id == room_id,
+            Message.event_type.not_in(ROOM_STATE_TYPES),
+        )
         if since is not None:
             query = query.where(Message.sent_at >= since)
         if before is not None:
@@ -529,6 +541,7 @@ class MessageStore:
                     Message.thread_root_event_id == thread_root_event_id,
                     Message.transport_event_id == thread_root_event_id,
                 ),
+                Message.event_type.not_in(ROOM_STATE_TYPES),
                 *_before(before_seq),
             )
             .order_by(Message.seq.desc())
@@ -552,6 +565,7 @@ class MessageStore:
             .where(
                 Message.room_id == room_id,
                 Message.thread_root_event_id.is_(None),
+                Message.event_type.not_in(ROOM_STATE_TYPES),
                 *_before(before_seq),
             )
             .order_by(Message.seq.desc())
@@ -606,6 +620,22 @@ class MessageStore:
             .order_by(MessageAttachment.position)
         )
         return list(result.scalars().all())
+
+    async def has_attachment(
+        self, session: AsyncSession, room_id: str, uri: str
+    ) -> bool:
+        """Whether a message in `room_id` carries `uri`."""
+        return bool(
+            await session.scalar(
+                select(
+                    exists().where(
+                        MessageAttachment.uri == uri,
+                        MessageAttachment.message_id == Message.id,
+                        Message.room_id == room_id,
+                    )
+                )
+            )
+        )
 
 
 # The two statements a message's number costs, run by asyncpg directly

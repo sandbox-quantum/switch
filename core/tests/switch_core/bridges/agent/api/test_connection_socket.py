@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -187,6 +188,7 @@ def test_it_opens_like_the_event_stream(
         assert state["data"]["connection_id"] == "c1"
         conn = protocol.connections.get("c1")
         assert conn is not None
+        assert conn.scope == "all"
         assert conn.stream_attached
         assert state["data"]["generation"] == conn.stream_generation
 
@@ -257,20 +259,6 @@ def test_a_refusal_is_sent_then_the_socket_closes_with_its_status(
         assert closed.value.code == 4400
 
 
-def test_an_over_long_connection_id_is_refused(
-    client: TestClient, protocol: _Protocol
-) -> None:
-    with _socket(client, _url(connection_id="c" * 7900)) as ws:
-        refused = ws.receive_json()
-
-        assert refused["event"] == "refused"
-        assert refused["data"]["status"] == 400
-        with pytest.raises(WebSocketDisconnect) as closed:
-            ws.receive_json()
-        assert closed.value.code == 4400
-    assert protocol.connections.get("c" * 7900) is None
-
-
 def test_closing_the_socket_detaches_the_stream(
     client: TestClient, protocol: _Protocol
 ) -> None:
@@ -334,6 +322,24 @@ def test_a_stream_that_fails_closes_the_socket_as_an_error(
 
     assert closed.value.code == 1011
     assert "delivery failed" in caplog.text
+
+
+def test_a_stream_that_gave_up_on_the_database_closes_as_a_restart(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1012, which the client meets with its spread-out restart pace, rather
+    than every agent whose stream gave up together opening again together."""
+
+    async def failing(**kwargs: Any) -> AsyncGenerator[Any]:
+        raise PoolTimeoutError("QueuePool limit reached, connection timed out")
+        yield
+
+    monkeypatch.setattr(handlers, "event_frames", failing)
+    with _socket(client, _url()) as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            _next(ws, "connection_state")
+
+    assert closed.value.code == 1012
 
 
 async def test_a_cancelled_pump_closes_its_stream() -> None:

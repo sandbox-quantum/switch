@@ -29,8 +29,8 @@ It exits non-zero if any journey fails. Output goes to
 
 1. `run.sh` starts its own Postgres and Mattermost (Compose project
    `switch-e2e`, removed afterwards), applies migrations, and starts
-   switch-core with the `follow_the_conversation` flag on. The follow-up window
-   is set to 20 seconds so the "too late" journey doesn't take 5 minutes.
+   switch-core. The follow-up window is set to 20 seconds so the "too late"
+   journey doesn't take 5 minutes.
 2. `harness.py setup` registers three test agents:
    - `helper` and `reviewer`, which anyone may instruct
    - `private-bot`, which only its owner may instruct

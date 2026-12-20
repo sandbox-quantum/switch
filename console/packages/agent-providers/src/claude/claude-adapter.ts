@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { getSessionMessages, query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type {
   CanUseTool,
@@ -11,6 +11,7 @@ import type {
   PermissionResult,
   PermissionUpdate,
   Query,
+  SDKAssistantMessageError,
   SDKMessage,
   SDKResultMessage,
   SDKUserMessage,
@@ -42,6 +43,7 @@ import {
 import type {
   ApprovalDecision,
   ApprovalOption,
+  BackgroundTask,
   ItemStatus,
   ProviderItem,
   ProviderRuntimeEvent,
@@ -51,11 +53,13 @@ import type {
   UserInputAnswers,
   UserInputQuestion,
 } from '../events';
+import { withinDirectory } from '../host/device-policy';
 import { spawnProvider, stopProvider } from '../provider-process';
 import { CumulativeUsage, mergeUsage } from '../usage';
 import { historyFromClaudeMessages } from './claude-history';
 import {
   approvalContent,
+  claudeErrorKind,
   claudeMcpLaunch,
   isRecord,
   itemTypeForTool,
@@ -68,6 +72,7 @@ import {
   resultHitUsageLimit,
   resultMessageText,
   textFromToolResultContent,
+  toolDescription,
   toolNameForItem,
   toolTitle,
   truncate,
@@ -192,6 +197,16 @@ interface ActiveTurn {
   rateLimitText: string | null;
   /** The limit the CLI last reported as rejected in this turn. */
   rejectedLimit: UsageLimit | null;
+  /** The error type the CLI last flagged on one of this turn's messages. */
+  flaggedError: SDKAssistantMessageError | null;
+  /** Tokens written by this turn's messages that have finished streaming. */
+  outputTokensDone: number;
+  /**
+   * The message streaming now: the count the API last gave for it, or, until
+   * it gives one, an estimate from the characters streamed so far.
+   */
+  outputTokensStreaming: number;
+  charactersStreaming: number;
 }
 
 interface TextBlockState {
@@ -201,6 +216,10 @@ interface TextBlockState {
 
 interface SessionState {
   sessionId: string;
+  /** The working directory, symbolic links resolved: a relative attachment path is read from it. */
+  cwd: string;
+  /** Where an attachment may be read from, symbolic links resolved: the working directory and the host's staging directory. */
+  attachmentRoots: string[];
   nativeSessionId: string;
   query: Query;
   drained: Promise<void>;
@@ -242,6 +261,11 @@ interface SessionState {
 
 /** Task types that are agents doing work, rather than shells or tool calls. */
 const SUBAGENT_TASK_TYPES = new Set(['local_agent', 'remote_agent', 'local_workflow']);
+
+function backgroundKind(taskType: string): BackgroundTask['kind'] {
+  if (SUBAGENT_TASK_TYPES.has(taskType)) return 'subagent';
+  return taskType === 'local_bash' ? 'shell' : 'other';
+}
 
 function isSubagentTask(task: {
   task_type?: string;
@@ -441,6 +465,35 @@ function sessionSettings(
   };
 }
 
+/** A path runs through a symbolic link whose target does not exist, so where it leads cannot be told. */
+class DanglingLinkError extends Error {}
+
+/**
+ * `path` with every symbolic link resolved, as far as it exists: the real path
+ * of its nearest existing ancestor, with the missing rest joined on. A link
+ * whose target is missing is refused rather than taken for a missing file,
+ * since its target could be created anywhere.
+ */
+async function realpathOfNearest(path: string): Promise<string> {
+  const missing: string[] = [];
+  let current = path;
+  for (;;) {
+    try {
+      return join(await realpath(current), ...missing.reverse());
+    } catch (error) {
+      const parent = dirname(current);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === current) throw error;
+      const entry = await lstat(current).catch((statError: NodeJS.ErrnoException) => {
+        if (statError.code === 'ENOENT') return null;
+        throw statError;
+      });
+      if (entry) throw new DanglingLinkError(`${current} is a symbolic link to nothing.`);
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
 export class ClaudeAdapter implements ProviderAdapter {
   readonly provider = PROVIDER;
 
@@ -505,6 +558,14 @@ export class ClaudeAdapter implements ProviderAdapter {
       throw new ProviderSessionError(PROVIDER, input.sessionId, 'Session already started.');
     }
 
+    const cwd = await realpathOfNearest(resolve(input.cwd));
+    const attachmentRoots = [cwd];
+    if (input.attachmentRoot)
+      attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
+    for (const pluginDir of input.pluginDirs ?? []) {
+      attachmentRoots.push(await realpathOfNearest(resolve(pluginDir)));
+    }
+
     const prompt = new PromptQueue();
     const { mcpServers, env } = claudeMcpLaunch(input.mcpServers, input.env);
     const permissionMode = PERMISSION_MODE_BY_RUNTIME_MODE[input.runtimeMode];
@@ -549,6 +610,9 @@ export class ClaudeAdapter implements ProviderAdapter {
       ...(effort ? { effort } : {}),
       ...(input.resume ? { resume: nativeSessionId } : { sessionId: nativeSessionId }),
       ...(Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
+      ...(input.pluginDirs?.length
+        ? { plugins: input.pluginDirs.map((path) => ({ type: 'local' as const, path })) }
+        : {}),
       // Never recorded: the agent's instructions can change between launches
       // of the same conversation, and a recorded prompt is replayed as-is on
       // every resume (recent Claude Code CLIs record one even with an append),
@@ -572,6 +636,8 @@ export class ClaudeAdapter implements ProviderAdapter {
 
     const session: SessionState = {
       sessionId: input.sessionId,
+      cwd,
+      attachmentRoots,
       nativeSessionId,
       query: running,
       drained: Promise.resolve(),
@@ -627,10 +693,13 @@ export class ClaudeAdapter implements ProviderAdapter {
    */
   async sendTurn(input: ProviderSendTurnInput): Promise<ProviderTurnStartResult> {
     const session = this.requireSession(input.sessionId);
+    for (const attachment of input.attachments ?? []) {
+      await this.resolveAttachmentPath(session, attachment.path);
+    }
     if (input.model) await this.applyModel(session, input.model);
 
     const uuid = randomUUID();
-    const text = await this.composeText(input);
+    const text = await this.composeText(session, input);
     const message: SDKUserMessage = {
       type: 'user',
       message: { role: 'user', content: text },
@@ -651,6 +720,10 @@ export class ClaudeAdapter implements ProviderAdapter {
         usageLimitNotice: null,
         rateLimitText: null,
         rejectedLimit: null,
+        flaggedError: null,
+        outputTokensDone: 0,
+        outputTokensStreaming: 0,
+        charactersStreaming: 0,
       };
       this.emit(session, { type: 'session.state.changed', status: 'running' });
       this.emit(session, { type: 'turn.started', turnId: input.turnId });
@@ -791,7 +864,41 @@ export class ClaudeAdapter implements ProviderAdapter {
     return session;
   }
 
+  private async resolveAttachmentPath(
+    session: SessionState,
+    attachmentPath: string
+  ): Promise<string> {
+    if (!attachmentPath || typeof attachmentPath !== 'string' || attachmentPath.includes('\0')) {
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Invalid attachment path: ${String(attachmentPath)}`
+      );
+    }
+    let real: string;
+    try {
+      real = await realpathOfNearest(resolve(session.cwd, attachmentPath));
+    } catch (error) {
+      if (!(error instanceof DanglingLinkError)) throw error;
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' leads through a symbolic link to nothing.`,
+        { cause: error }
+      );
+    }
+    if (!session.attachmentRoots.some((root) => withinDirectory(root, real))) {
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' is outside the session workspace and its staged attachments.`
+      );
+    }
+    return real;
+  }
+
   private async composeText(
+    session: SessionState,
     input: ProviderSendTurnInput
   ): Promise<SDKUserMessage['message']['content']> {
     if (!input.attachments?.length) return input.text;
@@ -799,6 +906,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       { type: 'text', text: input.text },
     ];
     for (const attachment of input.attachments) {
+      const path = await this.resolveAttachmentPath(session, attachment.path);
       if (
         attachment.mimeType === 'image/png' ||
         attachment.mimeType === 'image/jpeg' ||
@@ -809,13 +917,13 @@ export class ClaudeAdapter implements ProviderAdapter {
           source: {
             type: 'base64',
             media_type: attachment.mimeType,
-            data: (await readFile(attachment.path)).toString('base64'),
+            data: (await readFile(path)).toString('base64'),
           },
         });
       else
         content.push({
           type: 'text',
-          text: `Attached file (${attachment.mimeType}): ${attachment.path}`,
+          text: `Attached file (${attachment.mimeType}): ${path}`,
         });
     }
     return content;
@@ -907,6 +1015,17 @@ export class ClaudeAdapter implements ProviderAdapter {
             type: 'session.state.changed',
             status: session.turn ? 'running' : 'ready',
           });
+        } else if (message.subtype === 'background_tasks_changed') {
+          this.emit(session, {
+            type: 'session.background',
+            tasks: message.tasks
+              .filter((task) => !task.ambient)
+              .map((task) => ({
+                taskId: task.task_id,
+                description: task.description,
+                kind: backgroundKind(task.task_type),
+              })),
+          });
         }
         return;
       case 'stream_event':
@@ -917,6 +1036,7 @@ export class ClaudeAdapter implements ProviderAdapter {
         if (turn && message.parent_tool_use_id === null) {
           turn.usageLimitNotice = usageLimitNotice(message) ?? turn.usageLimitNotice;
           turn.rateLimitText = rateLimitErrorText(message) ?? turn.rateLimitText;
+          turn.flaggedError = message.error ?? turn.flaggedError;
         }
         this.handleAssistantMessage(session, message.message, message.parent_tool_use_id);
         return;
@@ -1038,7 +1158,20 @@ export class ClaudeAdapter implements ProviderAdapter {
       const id = event.message.id;
       session.streamMessageId = typeof id === 'string' ? id : null;
       session.textBlocks.clear();
+      this.countOutputTokens(session, { start: true });
       return;
+    }
+    if (event.type === 'message_delta' && isRecord(event.usage)) {
+      const exact = event.usage.output_tokens;
+      if (typeof exact === 'number') this.countOutputTokens(session, { exact });
+      return;
+    }
+    if (event.type === 'content_block_delta' && isRecord(event.delta)) {
+      const delta = event.delta;
+      const written = [delta.text, delta.thinking, delta.partial_json].find(
+        (value): value is string => typeof value === 'string'
+      );
+      if (written) this.countOutputTokens(session, { characters: written.length });
     }
     const index = typeof event.index === 'number' ? event.index : null;
     if (index === null || session.streamMessageId === null) return;
@@ -1089,6 +1222,38 @@ export class ClaudeAdapter implements ProviderAdapter {
         },
       });
     }
+  }
+
+  /**
+   * Keeps the running turn's count of tokens written, and reports it. A
+   * message's exact count arrives only as it ends, so until then it is
+   * estimated at four characters a token from what has streamed.
+   */
+  private countOutputTokens(
+    session: SessionState,
+    change: { start: true } | { exact: number } | { characters: number }
+  ): void {
+    const turn = session.turn;
+    if (!turn) return;
+    if ('start' in change) {
+      turn.outputTokensDone += turn.outputTokensStreaming;
+      turn.outputTokensStreaming = 0;
+      turn.charactersStreaming = 0;
+      return;
+    }
+    if ('exact' in change) {
+      turn.outputTokensStreaming = change.exact;
+      turn.charactersStreaming = -1;
+    } else {
+      if (turn.charactersStreaming < 0) return;
+      turn.charactersStreaming += change.characters;
+      turn.outputTokensStreaming = Math.ceil(turn.charactersStreaming / 4);
+    }
+    this.emit(session, {
+      type: 'turn.progress',
+      turnId: turn.turnId,
+      outputTokens: turn.outputTokensDone + turn.outputTokensStreaming,
+    });
   }
 
   private handleAssistantMessage(
@@ -1144,8 +1309,11 @@ export class ClaudeAdapter implements ProviderAdapter {
         status: 'in_progress',
         title: toolTitle(name, toolInput),
         toolName: toolNameForItem(name, toolInput),
+        tool: name,
         payload: toolInput,
       };
+      const description = toolDescription(name, toolInput);
+      if (description) item.description = description;
       session.toolItems.set(id, item);
       this.emit(session, {
         type: 'item.started',
@@ -1248,6 +1416,13 @@ export class ClaudeAdapter implements ProviderAdapter {
       ? { resetsAt: turn.rejectedLimit?.resetsAt ?? null }
       : null;
     const message = (limited ? notice : null) ?? turnStatusMessage(result, outcome);
+    const errorKind =
+      outcome === 'error' && !limited
+        ? claudeErrorKind(
+            turn.flaggedError,
+            result.subtype === 'success' ? (result.api_error_status ?? null) : null
+          )
+        : null;
     if (outcome === 'error') {
       this.emit(session, { type: 'runtime.error', message: message ?? 'Claude turn failed.' });
     }
@@ -1257,6 +1432,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       outcome,
       ...(message ? { message } : {}),
       ...(usageLimit ? { usageLimit } : {}),
+      ...(errorKind ? { errorKind } : {}),
       usage: this.takeUsage(session),
       raw: { source: 'claude', payload: result },
     });

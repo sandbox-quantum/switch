@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+from types import SimpleNamespace
 from urllib.error import HTTPError
 
 import pytest
@@ -386,7 +387,9 @@ def test_the_start_line_names_the_ceiling_default_size_and_sizes(tmp_path, monke
         "KUBERNETES_SERVICE_HOST": "10.0.0.1",
     }.items():
         monkeypatch.setenv(key, str(value))
-    monkeypatch.setattr(bom, "OperatorKubeApi", lambda *a, **k: object())
+    monkeypatch.setattr(
+        bom, "OperatorKubeApi", lambda *a, **k: SimpleNamespace(_call=lambda *c: None)
+    )
     monkeypatch.setattr(bom, "OperatorCoreApi", lambda *a, **k: object())
     monkeypatch.setattr(bom, "run", lambda *a, **k: None)
     with caplog.at_level(logging.INFO):
@@ -395,3 +398,64 @@ def test_the_start_line_names_the_ceiling_default_size_and_sizes(tmp_path, monke
         r.getMessage() for r in caplog.records if r.getMessage().startswith("Box operator on:")
     ]
     assert line == "Box operator on: ceiling=45 default_size=pro sizes=earlier,max,pro"
+
+
+def test_the_image_update_patch_is_sent_as_a_json_merge_patch(tmp_path, monkeypatch):  # type: ignore[no-untyped-def]
+    # The API server refuses a PATCH sent as plain JSON (415), so the image update would never apply.
+    token = tmp_path / "t"
+    token.write_text("kube-token")
+    api = main.OperatorKubeApi("https://kube.example.invalid", token, None)  # type: ignore[arg-type]
+    seen = []
+
+    class Answer(io.BytesIO):
+        status = 200
+
+        def __enter__(self):  # type: ignore[no-untyped-def]
+            return self
+
+        def __exit__(self, *exc):  # type: ignore[no-untyped-def]
+            return False
+
+    class Opener:
+        def open(self, req, timeout):  # type: ignore[no-untyped-def]
+            seen.append((req.get_method(), req.get_header("Content-type")))
+            return Answer(b"{}")
+
+    monkeypatch.setattr(main, "opener", lambda ctx: Opener())
+    api._call("PATCH", "/apis/apps/v1/namespaces/x/statefulsets/box", {"spec": {}})
+    api._call("PUT", "/api/v1/namespaces/x/configmaps/y", {"data": {}})
+    api._call("GET", "/apis/apps/v1/namespaces/x/statefulsets/box")
+    assert seen == [
+        ("PATCH", "application/merge-patch+json"),
+        ("PUT", "application/json"),
+        ("GET", "application/json"),
+    ]
+
+
+def test_the_volumes_left_for_a_namespace_are_named_with_their_phase_and_policy():
+    api, calls = kube_with(
+        [
+            {
+                "items": [
+                    {
+                        "metadata": {"name": "pvc-2"},
+                        "spec": {
+                            "claimRef": {"namespace": NS, "name": "data-agents"},
+                            "persistentVolumeReclaimPolicy": "Retain",
+                        },
+                        "status": {"phase": "Released"},
+                    },
+                    {
+                        "metadata": {"name": "pvc-other"},
+                        "spec": {"claimRef": {"namespace": NS + "x"}},
+                        "status": {"phase": "Bound"},
+                    },
+                    {"metadata": {"name": "pvc-1"}, "spec": {"claimRef": {"namespace": NS}}},
+                ]
+            }
+        ]
+    )
+    assert api.volumes_left(NS) == ["pvc-1 (unknown, unknown)", "pvc-2 (Released, Retain)"]
+    assert calls == [("GET", "/api/v1/persistentvolumes", None)]
+    with pytest.raises(ValueError):
+        api.volumes_left("kube-system")

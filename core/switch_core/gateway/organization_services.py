@@ -22,9 +22,7 @@ one does, or the process stops part way: the periodic upkeep
 off in its workspace on each pass, within five minutes, and retries what the
 vendor has not revoked yet. Grants are kept.
 
-`org_admin` only, acting on the bound workspace's organization. Mounted only
-with both `service_connections` and `organization_connector_apps` on, the
-flag the rest of the organization's say in services ships under.
+`org_admin` only, acting on the bound workspace's organization.
 """
 
 from __future__ import annotations
@@ -41,7 +39,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.connections.broker import ServiceBroker, get_service_broker
-from switch_core.connections.loader import CATALOG
+from switch_core.connections.loader import app_owner
 from switch_core.db.audit import (
     OrganizationAuditAction,
     record_organization_audit_event,
@@ -52,6 +50,7 @@ from switch_core.db.models import (
     ServiceTokenIssuance,
     Tenant,
     User,
+    require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.organization_service_store import (
@@ -85,15 +84,17 @@ SETTINGS = OrganizationServiceStore()
 WORKSPACES = WorkspaceServiceStore()
 
 
-def _services() -> list[str]:
+def _services(broker: ServiceBroker) -> list[str]:
     return [
-        entry.definition.slug for entry in CATALOG.values() if entry.definition.enabled
+        entry.definition.slug
+        for entry in broker.catalog.values()
+        if broker.is_enabled(entry.definition.slug)
     ]
 
 
-def _definition_name(service: str) -> str:
-    entry = CATALOG.get(service)
-    if entry is None or not entry.definition.enabled:
+def _definition_name(broker: ServiceBroker, service: str) -> str:
+    entry = broker.catalog.get(service)
+    if entry is None or not broker.is_enabled(service):
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
     return entry.definition.name
 
@@ -128,18 +129,19 @@ async def _reach(
     broker: ServiceBroker,
     workspaces: list[Tenant],
     settings: dict[str, OrganizationSetting],
-) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+) -> tuple[dict[str, int], dict[str, int], dict[str, int], set[str]]:
     """For each service: in how many of the workspaces it is on, in how many
     their admin set it themselves, and how many people, each once, have it
-    connected across them, counted as the workspace's own page counts them.
+    connected across them, counted as the workspace's own page counts them;
+    and the services anyone across them has a connection to, working or not.
     A workspace's rows are readable only bound to it, so each is read on its
     own short session, a few at a time, after the request's has let its
     connection go."""
-    services = _services()
+    services = _services(broker)
 
     async def visit(
         workspace: Tenant,
-    ) -> tuple[dict[str, tuple[ServiceSwitch, bool]], list[tuple[str, str]]]:
+    ) -> tuple[dict[str, tuple[ServiceSwitch, bool]], list[tuple[str, str]], set[str]]:
         async with tenant_session(session_factory, workspace.id) as session:
             switches = await WORKSPACES.switches_under(session, services, settings)
             connections = list(
@@ -159,12 +161,14 @@ async def _reach(
                 if broker.connection_status(standings[connection.service], connection)
                 == "active"
             ]
-            return switches, connected
+            return switches, connected, set(standings)
 
     on: dict[str, int] = {}
     own: dict[str, int] = {}
     people: dict[str, set[str]] = {}
-    for switches, connected in await _each_workspace(workspaces, visit):
+    held: set[str] = set()
+    for switches, connected, holding in await _each_workspace(workspaces, visit):
+        held |= holding
         for service, user_id in connected:
             people.setdefault(service, set()).add(user_id)
         for service, (switch, set_here) in switches.items():
@@ -172,7 +176,12 @@ async def _reach(
                 on[service] = on.get(service, 0) + 1
             if set_here:
                 own[service] = own.get(service, 0) + 1
-    return on, own, {service: len(users) for service, users in people.items()}
+    return (
+        on,
+        own,
+        {service: len(users) for service, users in people.items()},
+        held,
+    )
 
 
 async def _each_workspace[T](
@@ -200,7 +209,6 @@ async def _withdraw(
     now off, queue what was issued for it and revoke. A workspace that fails
     is logged and named; the upkeep finishes it. The warnings, once each, of
     what could not be taken back yet."""
-    issued_for_it = (ServiceTokenIssuance.service == service,)
 
     async def visit(workspace: Tenant) -> tuple[str | None, bool]:
         try:
@@ -211,6 +219,10 @@ async def _withdraw(
                 if switch.enabled:
                     await session.commit()
                     return None, True
+                issued_for_it = (
+                    ServiceTokenIssuance.tenant_id == require_tenant_id(),
+                    ServiceTokenIssuance.service == service,
+                )
                 await broker.queue_revocation(session, *issued_for_it)
                 await session.commit()
                 return await broker.revoke_withdrawn(session, issued_for_it), True
@@ -235,7 +247,7 @@ async def _withdraw(
     ]
     if failed:
         warnings.append(
-            f"Switch couldn't withdraw {_definition_name(service)} in "
+            f"Switch couldn't withdraw {_definition_name(broker, service)} in "
             f"{', '.join(failed)} yet. It finishes within five minutes; until "
             "then, access already given to agents there may keep working."
         )
@@ -326,16 +338,24 @@ async def list_organization_services(
     workspaces = await organization_workspaces(
         session_factory, user.id, organization_id
     )
-    on, own, connected = await _reach(
+    on, own, connected, held = await _reach(
         session_factory,
         broker,
         workspaces,
         {service: _setting_of(row) for service, row in settings.items()},
     )
     services = []
-    for entry in CATALOG.values():
+    for entry in broker.catalog.values():
         definition = entry.definition
-        if not definition.enabled:
+        if not broker.is_enabled(definition.slug):
+            continue
+        # One others replace is listed only while it still has something to
+        # manage: a member connected to it, or the organization's setting.
+        if (
+            definition.replaced_by
+            and definition.slug not in settings
+            and definition.slug not in held
+        ):
             continue
         setting = settings.get(definition.slug)
         updated_at: datetime | None = None if setting is None else setting.updated_at
@@ -362,6 +382,12 @@ async def list_organization_services(
                 # setting does not reach them.
                 "workspaces_set_own": own.get(definition.slug, 0),
                 "connected_members": connected.get(definition.slug, 0),
+                # The connector whose app it signs in through (`shares_app`),
+                # which is the one an organization sets up for it.
+                "app_slug": app_owner(definition),
+                # The connectors that replace it, each set on its own: its
+                # setting reaches only connections made to it before them.
+                "replaced_by": list(definition.replaced_by),
             }
         )
     return {"workspaces": len(workspaces), "services": services}
@@ -387,7 +413,7 @@ async def set_organization_service(
     """Set `service` on or off for the organization's workspaces, locked or
     not. Where that leaves it off, what was issued for it is withdrawn."""
     organization_id = await _admin_of(session, user_store, organization_store, user)
-    _definition_name(service)
+    _definition_name(broker, service)
     row = (await SETTINGS.list_settings(session, organization_id)).get(service)
     previous = None if row is None else _setting_of(row)
     setting = OrganizationSetting(enabled=body.enabled, locked=body.locked)
@@ -420,7 +446,7 @@ async def clear_organization_service(
     its own switch, or its default. Where that leaves it off, what was issued
     for it is withdrawn."""
     organization_id = await _admin_of(session, user_store, organization_store, user)
-    name = _definition_name(service)
+    name = _definition_name(broker, service)
     row = (await SETTINGS.list_settings(session, organization_id)).get(service)
     if row is None:
         raise HTTPException(

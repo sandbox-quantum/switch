@@ -3,7 +3,11 @@ import {
   type RosterPerson,
   RoomRoster,
 } from '@switch-console/chat-ui/components/room-roster';
-import { chatAgentNaming } from '@switch-console/chat-ui/contracts/chats';
+import {
+  canAddToChat,
+  isConsoleGroupChatSummary,
+} from '@switch-console/chat-ui/model/agent-conversations';
+import { chatAgentNaming } from '@switch-console/chat-ui/model/agent-naming';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   Dialog,
@@ -22,7 +26,6 @@ import { opensAsConsoleChat } from '@renderer/features/chats/console-chat-redire
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
 import { isOwnBuddy } from '@renderer/features/switch-buddy/own-buddies';
-import { isConsoleGroupChatSummary } from '@renderer/features/switch-servers/room-filters';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
@@ -171,11 +174,17 @@ export const RoomSidePanel = observer(function RoomSidePanel({ roomId }: { roomI
   };
 
   let controls = NO_CONTROLS;
-  if (consoleChat && chat && serverId && isConsoleGroupChatSummary(chat) && chat.canManage) {
+  if (consoleChat && chat && serverId && isConsoleGroupChatSummary(chat) && canAddToChat(chat)) {
     controls = {
       ...NO_CONTROLS,
-      // Adding to a chat makes it a group, which the server offers only with group chats on.
+      // Anyone in the chat may add to it. Adding makes it a group, which the
+      // server offers only with group chats on.
       addAgents: groupChats ? () => setAdding('agents') : null,
+    };
+  }
+  if (consoleChat && chat && serverId && isConsoleGroupChatSummary(chat) && chat.canManage) {
+    controls = {
+      ...controls,
       removeAgent: (agentId) => async () => {
         await rpc.chats.removeAgent({ serverId, roomId, agentId });
         chatsStore.dropAgent(roomId, agentId);

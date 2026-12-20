@@ -1,4 +1,4 @@
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
+import { Trash2 } from "lucide-react";
 import {
   Alert,
   Button,
@@ -15,7 +15,7 @@ import {
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { deleteWorkspace } from "../../data/api";
+import { workspaceClient } from "../../data/clients";
 
 interface Props {
   tenantId: string;
@@ -43,7 +43,7 @@ export default function DeleteWorkspaceSection({ tenantId, tenantName }: Props) 
     setSubmitting(true);
     setError(null);
     try {
-      await deleteWorkspace(tenantId, typed);
+      await workspaceClient.deleteWorkspace(tenantId, typed);
       await refresh();
       navigate("/");
     } catch (e) {
@@ -60,7 +60,7 @@ export default function DeleteWorkspaceSection({ tenantId, tenantName }: Props) 
       <Button
         variant="outlined"
         color="error"
-        startIcon={<DeleteOutline />}
+        startIcon={<Trash2 size="1em" />}
         onClick={() => setOpen(true)}
         sx={{ alignSelf: "flex-start" }}
       >

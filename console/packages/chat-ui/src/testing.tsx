@@ -1,7 +1,7 @@
+import type { AgentActivities } from '@switch-console/switch-client/stores/chat-activity-store';
+import type { ChatsStore } from '@switch-console/switch-client/stores/chats-store';
 import { createElement, type ReactNode } from 'react';
 import { type ChatHost, ChatHostProvider } from './host';
-import type { AgentActivities } from './stores/chat-activity-store';
-import type { ChatsStore } from './stores/chats-store';
 
 /**
  * A host for drawing chat components in tests: no stores behind it unless a
@@ -21,12 +21,14 @@ export function stubChatHost(overrides: Partial<ChatHost> = {}): ChatHost {
     saveAttachment: async () => {},
     openLink: () => {},
     isOwnBuddy: () => false,
+    useAskBuddy: () => null,
     isModalOpen: () => false,
     toast: () => {},
     bridgePlatformLabel: (bridgeType) => bridgeType ?? 'messaging app',
     hasBridgeIcon: () => false,
     useChatPeople: () => ({ members: [], known: [] }),
     useGroupChats: () => true,
+    useConnectorName: () => null,
     useDarkMode: () => false,
     useAgentAccent: () => null,
     AgentAvatar: ({ name, iconUrl, size }) =>

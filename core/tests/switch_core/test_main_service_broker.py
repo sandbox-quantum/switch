@@ -43,7 +43,6 @@ async def test_every_google_app_offers_the_profile_the_server_chose(
         keyring=TEST_KEYRING,
         public_url=config.gateway_public_url,
         server_name="switch.local",
-        redirects={},
     )
     async with httpx.AsyncClient() as http:
         apps = build_connector_apps(
@@ -79,6 +78,7 @@ async def test_every_google_app_offers_the_profile_the_server_chose(
             client_id="organization-client",
             client_secret="example-secret",
             authentication=None,
+            pinned_choices={},
         ),
     )
     assert organization_adapter is not None

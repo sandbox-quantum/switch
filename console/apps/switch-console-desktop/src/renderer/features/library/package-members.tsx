@@ -1,3 +1,8 @@
+import {
+  LOCKED_ROW_HINT,
+  LockedMark,
+  OpensMark,
+} from '@switch-console/chat-ui/components/row-access';
 import { Alert, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
@@ -17,7 +22,6 @@ import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import type { LibraryItem, PackageMemberKind } from '@shared/core/switch-servers/library';
 import { KIND_TEXT, libraryItemOpens, removalText, type Viewer } from './library-model';
 import { invalidateLibrary, libraryItemsKey } from './library-queries';
-import { LOCKED_ROW_HINT, LockedMark, OpensMark } from './row-access';
 
 export const packageMembersKey = (
   workspaceId: string,

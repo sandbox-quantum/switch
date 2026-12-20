@@ -12,10 +12,15 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from slack_sdk.errors import SlackApiError
 
-from switch_core.bridges.collaboration.adapter import MessagePartlySent
+from switch_core.bridges.collaboration.adapter import (
+    MessagePartlySent,
+    OutboundAttachment,
+    PlatformThrottled,
+)
 from switch_core.bridges.collaboration.slack import adapter as slack_adapter
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
@@ -35,6 +40,7 @@ class _StubWebClient:
         self.attempts: list[dict[str, Any]] = []
         self.posted: list[dict[str, Any]] = []
         self.updates: list[dict[str, Any]] = []
+        self.uploads: list[dict[str, Any]] = []
 
     async def chat_postMessage(self, **kwargs: Any) -> FakeResponse:
         self.attempts.append(kwargs)
@@ -48,6 +54,34 @@ class _StubWebClient:
             raise SlackApiError("refused", response)
         self.posted.append(kwargs)
         return FakeResponse({"ok": True, "ts": f"{len(self.posted)}.0"})
+
+    async def files_upload_v2(self, **kwargs: Any) -> FakeResponse:
+        self.attempts.append(kwargs)
+        refusal = self._script.pop(0) if self._script else None
+        if refusal is not None:
+            assert isinstance(refusal, FakeResponse)
+            raise SlackApiError("refused", refusal)
+        self.uploads.append(kwargs)
+        return FakeResponse({"ok": True, "files": []})
+
+    async def files_getUploadURLExternal(self, **kwargs: Any) -> FakeResponse:
+        self.attempts.append(kwargs)
+        refusal = self._script.pop(0) if self._script else None
+        if refusal is not None:
+            assert isinstance(refusal, FakeResponse)
+            raise SlackApiError("refused", refusal)
+        return FakeResponse(
+            {
+                "ok": True,
+                "upload_url": f"https://files.slack.test/{kwargs['filename']}",
+                "file_id": f"F-{kwargs['filename']}",
+            }
+        )
+
+    async def files_completeUploadExternal(self, **kwargs: Any) -> FakeResponse:
+        self.attempts.append(kwargs)
+        self.uploads.append(kwargs)
+        return FakeResponse({"ok": True, "files": []})
 
     async def chat_update(self, **kwargs: Any) -> FakeResponse:
         self.attempts.append(kwargs)
@@ -69,9 +103,12 @@ def _adapter(client: _StubWebClient) -> SlackAdapter:
     )
     adapter.set_tenant_id("tenant-1")
     adapter._web_client = client  # type: ignore[assignment]
+    adapter._upload_http = lambda: httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200))
+    )
 
     async def rendering(name: str) -> Any:
-        return SimpleNamespace(field_label=name, icon_url=None)
+        return SimpleNamespace(field_label=name, body_label=name, icon_url=None)
 
     adapter.agent_rendering = rendering  # type: ignore[method-assign]
     return adapter
@@ -141,11 +178,32 @@ async def test_a_rate_limit_that_does_not_lift_is_a_refusal(
 ) -> None:
     client = _StubWebClient([_rate_limited("2")] * 3)
 
-    with pytest.raises(SlackApiError):
+    with pytest.raises(SlackApiError) as raised:
         await _adapter(client).send_message("C1", "scout", "the answer")
 
     assert len(client.attempts) == 3
     assert slept == [2.0, 2.0]
+    # Nothing of it was posted, so the relay may post it again later, after
+    # the wait Slack last asked for.
+    assert isinstance(raised.value, PlatformThrottled)
+    assert raised.value.retry_after == 2.0
+    assert raised.value.response["error"] == "ratelimited"
+    assert SlackAdapter.classify_refusal(raised.value) == "transient"
+
+
+async def test_a_rate_limit_that_does_not_lift_part_way_is_a_partial_send(
+    slept: list[float],
+) -> None:
+    """Not one to post again later: the parts already in the channel would
+    be posted a second time."""
+    client = _StubWebClient([None, *[_rate_limited("2")] * 3])
+    text = _long_text(lines=1000, width=100)
+
+    with pytest.raises(MessagePartlySent) as raised:
+        await _adapter(client).send_message("C1", "scout", text)
+
+    assert not isinstance(raised.value, PlatformThrottled)
+    assert raised.value.first_ref == "C1:1.0"
 
 
 async def test_an_archived_channel_takes_nothing_and_is_not_retried(
@@ -228,3 +286,65 @@ async def test_an_edit_waits_out_a_rate_limit(slept: list[float]) -> None:
 
     assert slept == [4.0]
     assert client.updates == [{"channel": "C1", "ts": "5.0", "text": "edited"}]
+
+
+async def test_a_file_upload_waits_out_a_rate_limit(slept: list[float]) -> None:
+    client = _StubWebClient([_rate_limited("4")])
+
+    await _adapter(client).send_attachment(
+        "C1", "scout", "plan.pdf", "application/pdf", b"bytes"
+    )
+
+    assert slept == [4.0]
+    assert [call["filename"] for call in client.uploads] == ["plan.pdf"]
+    assert client.posted == []
+
+
+async def test_a_file_slack_keeps_throttling_is_handed_back_not_swapped_for_a_notice(
+    slept: list[float],
+) -> None:
+    client = _StubWebClient([_rate_limited("2")] * 3)
+
+    with pytest.raises(PlatformThrottled) as raised:
+        await _adapter(client).send_attachment(
+            "C1", "scout", "plan.pdf", "application/pdf", b"bytes"
+        )
+
+    assert raised.value.retry_after == 2.0
+    # No upload and no "couldn't be uploaded" notice: it is posted later.
+    assert client.uploads == []
+    assert client.posted == []
+
+
+async def test_several_files_slack_keeps_throttling_are_handed_back(
+    slept: list[float],
+) -> None:
+    # Each file's upload URL is refused on every attempt.
+    client = _StubWebClient([_rate_limited("2")] * 6)
+    files = [
+        OutboundAttachment(filename=name, mimetype="text/plain", data=b"x")
+        for name in ("a.txt", "b.txt")
+    ]
+
+    with pytest.raises(PlatformThrottled):
+        await _adapter(client).send_attachments("C1", "scout", files)
+
+    assert client.uploads == []
+    assert client.posted == []
+
+
+async def test_several_files_wait_out_a_rate_limit_and_go_as_one_post(
+    slept: list[float],
+) -> None:
+    client = _StubWebClient([_rate_limited("3")])
+    files = [
+        OutboundAttachment(filename=name, mimetype="text/plain", data=b"x")
+        for name in ("a.txt", "b.txt")
+    ]
+
+    await _adapter(client).send_attachments("C1", "scout", files)
+
+    assert slept == [3.0]
+    # Only the refused upload URL was asked again; both files went in one post.
+    assert len(client.uploads) == 1
+    assert sorted(f["title"] for f in client.uploads[0]["files"]) == ["a.txt", "b.txt"]

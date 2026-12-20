@@ -111,6 +111,7 @@ export const LocalSetupProgress = observer(function LocalSetupProgress({
       }
     >
       <SetupChecklist
+        showTitle
         title="Setting things up…"
         stages={SETUP_STAGES.map((label, index) => ({
           label,

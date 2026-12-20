@@ -7,6 +7,10 @@
  * SSE events) into these; `raw` keeps the native payload for debugging only.
  */
 
+import type { BackgroundTask } from '@switch-console/shared/session-v1';
+
+export type { BackgroundTask };
+
 export type ProviderKind = 'opencode' | 'claude' | 'codex' | 'antigravity' | (string & {});
 
 export type SessionStatus = 'starting' | 'ready' | 'running' | 'stopped' | 'error';
@@ -21,6 +25,19 @@ export type TurnOutcome = 'completed' | 'interrupted' | 'error';
 export interface UsageLimit {
   resetsAt: number | null;
 }
+
+/**
+ * Why a turn failed, as Switch's usage telemetry counts it. Only this word
+ * goes to Switch, never the provider's message, which can quote the person's
+ * files or prompt back.
+ */
+export type TurnErrorKind =
+  | 'rate_limited'
+  | 'auth'
+  | 'overloaded'
+  | 'too_large'
+  | 'network'
+  | 'other';
 
 /**
  * What an item in a turn represents, independent of how the vendor names it.
@@ -54,6 +71,18 @@ export interface ProviderItem {
   nativeChildId?: string;
   /** Vendor-specific structured payload preserved verbatim. */
   payload?: Record<string, unknown>;
+  /**
+   * What a tool call is for, in the agent's own words, where the agent said
+   * ("Run the unit tests"). Never the command itself: this is what a person
+   * watching the turn is shown in place of it.
+   */
+  description?: string;
+  /**
+   * The raw name of the tool a call invoked, as the agent called it ("Bash",
+   * "Task", "mcp__switch__post_message"). Unlike `toolName`, never replaced by
+   * a subagent's or server's display name.
+   */
+  tool?: string;
 }
 
 /** Why a provider is blocked waiting for a decision. */
@@ -111,6 +140,13 @@ export type ProviderRuntimeEvent = EventBase &
     | { type: 'session.state.changed'; status: SessionStatus; message?: string }
     | { type: 'session.exited'; reason: string }
     | { type: 'turn.started'; turnId: string }
+    /** Tokens the agent has written so far in a running turn, as it streams. */
+    | { type: 'turn.progress'; turnId: string; outputTokens: number }
+    /**
+     * Every piece of work the agent has running in the background, whole, each
+     * time the set changes: subagents, shell commands. Empty once none is left.
+     */
+    | { type: 'session.background'; tasks: BackgroundTask[] }
     /**
      * `usage` is what the turn spent, one entry per model. Empty when the
      * provider reports nothing — not a claim that the turn was free.
@@ -122,7 +158,18 @@ export type ProviderRuntimeEvent = EventBase &
         message?: string;
         /** Set when the turn failed because the provider's usage limit was reached. */
         usageLimit?: UsageLimit;
+        /**
+         * Why a failed turn failed, when the provider said so by an error type
+         * or status. Left out otherwise, and the host reads the message.
+         */
+        errorKind?: TurnErrorKind;
         usage: TokenUsage[];
+        /**
+         * Messages steered into the turn that the provider never read because
+         * the turn was stopped or failed first. Left out when there were none,
+         * or when the provider can't tell.
+         */
+        unreadSteered?: number;
       }
     | { type: 'item.started'; turnId: string; item: ProviderItem }
     | { type: 'item.updated'; turnId: string; item: ProviderItem }

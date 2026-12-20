@@ -12,7 +12,7 @@ error object.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -81,10 +81,15 @@ class MessageTransport(Protocol):
         progress: DeliveryProgress,
         *,
         row_types: frozenset[str] | None = None,
+        rooms_at_once: int = 1,
     ) -> None:
         """Deliver inbound events to the registered handlers until closed,
         starting each room where `progress` says and recording through it how
-        far the client got. With `row_types`, only events of those types."""
+        far the client got. With `row_types`, only events of those types.
+        Each room's events are handed over in order, one at a time; up to
+        `rooms_at_once` rooms are handed over at once. A handler that raises
+        `DeliveryDeferred` is handed its event again later, before the room's
+        later ones."""
         ...
 
     def held_back_released(self, room_id: str) -> None:
@@ -99,17 +104,26 @@ class MessageTransport(Protocol):
 
     # ── Outbound ──────────────────────────────────────────────────────────────
 
-    def admit_message(self, authored: str | None) -> None:
-        """Let this connection's participant send one message, of which they
-        wrote `authored` (None for files alone), or raise why not:
-        `MessageTooLong`, or `SendRateLimited` once their allowance is spent
-        (`send_limits.py`).
+    def admit_message(self, authored: str | None, room_id: str) -> None:
+        """Let this connection's participant send one message into `room_id`
+        (its transport id), of which they wrote `authored` (None for files
+        alone), or raise why not: `MessageTooLong`, or `SendRateLimited` once
+        their allowance, or the room's or the workspace's ceiling, is spent
+        (`send_limits.py`, `send_ceilings.py`).
 
         Called once per message where it enters Switch, before Switch Trust
         reads it or a file of it is stored, so a refused message costs
         neither. Every metered send is admitted first: the send holds the
         rows to the length limit again and takes nothing more from the
         allowance."""
+        ...
+
+    async def admit_media(self, sizes: Sequence[int]) -> None:
+        """Let this connection's participant store one post's files, of
+        `sizes` bytes, or raise why not: `MediaPostTooLarge`,
+        `WorkspaceMediaFull` or `MediaRateLimited` (`media_limits.py`).
+        Called once per post with files, after `admit_message` and before
+        any of its files is stored."""
         ...
 
     async def send_message(

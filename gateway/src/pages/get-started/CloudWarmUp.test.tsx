@@ -1,31 +1,50 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
   current: {
     user: { id: "me" },
     session: { tenant: { id: "t1" } },
-    capabilities: { features: { gateway_onboarding: true, agent_management: true, switch_buddy: true } as Record<string, boolean> },
+    capabilities: { features: { hosted_agents: true, agent_management: true } as Record<string, boolean> },
   },
 }));
 vi.mock("../../data/AuthContext", () => ({ useAuth: () => auth.current }));
 
-const management = vi.hoisted(() => ({ fetchManagedAgents: vi.fn() }));
-vi.mock("../../data/management", () => management);
+const managementClient = vi.hoisted(() => ({
+  managedAgents: vi.fn(),
+}));
+vi.mock("../../data/clients", () => ({ managementClient }));
+
 
 const onboarding = vi.hoisted(() => ({
   fetchHostedMachines: vi.fn(),
   ensureCloudMachine: vi.fn(),
   wakeCloudMachine: vi.fn(),
+  wakeOnReturn: vi.fn(),
 }));
 vi.mock("./onboarding", () => onboarding);
 
 const KEY = "switch.get-started.sent:me:t1";
 
+/** Every page the gate let through, in order. */
+const drawn: string[] = [];
+
 function Where() {
   const location = useLocation();
+  drawn.push(location.pathname);
   return <span data-testid="where">{location.pathname}</span>;
+}
+
+/** Links on, as the page under the gate would follow them. */
+function Moves() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button onClick={() => navigate("/")}>Home</button>
+      <button onClick={() => navigate("/chats/agents/a1")}>Chat</button>
+    </>
+  );
 }
 
 async function renderGateAt(path: string) {
@@ -38,6 +57,7 @@ async function renderGateAt(path: string) {
           element={
             <FirstVisitGate>
               <Where />
+              <Moves />
             </FirstVisitGate>
           }
         />
@@ -52,13 +72,14 @@ async function renderWarmUp() {
 }
 
 beforeEach(() => {
+  drawn.length = 0;
   vi.resetModules();
-  auth.current.capabilities.features.switch_buddy = true;
   localStorage.clear();
   onboarding.fetchHostedMachines.mockResolvedValue({ available: true, machines: [] });
   onboarding.ensureCloudMachine.mockResolvedValue({ machine_id: "m-new" });
+  onboarding.wakeOnReturn.mockReset().mockResolvedValue(undefined);
   onboarding.wakeCloudMachine.mockResolvedValue(undefined);
-  management.fetchManagedAgents.mockResolvedValue([]);
+  managementClient.managedAgents.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -69,16 +90,29 @@ afterEach(() => {
 describe("FirstVisitGate", () => {
   it("takes someone with no agents straight to Get started, showing nothing before", async () => {
     let answer: (agents: unknown[]) => void = () => {};
-    management.fetchManagedAgents.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    managementClient.managedAgents.mockReturnValue(new Promise((resolve) => (answer = resolve)));
     await renderGateAt("/");
     expect(screen.queryByTestId("where")).toBeNull();
     answer([]);
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/get-started"));
     expect(localStorage.getItem(KEY)).not.toBeNull();
+    // Not even for the moment the router takes to move.
+    expect(drawn.every((path) => path === "/get-started")).toBe(true);
+  });
+
+  it("sends someone to Get started once, letting them leave it after", async () => {
+    await renderGateAt("/");
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/get-started"));
+    fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+    await act(async () => {});
+    expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1");
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+    await act(async () => {});
+    expect(screen.getByTestId("where").textContent).toBe("/");
   });
 
   it("shows the page asked for to someone who already has agents", async () => {
-    management.fetchManagedAgents.mockResolvedValue([{ agent_id: "a1" }]);
+    managementClient.managedAgents.mockResolvedValue([{ agent_id: "a1" }]);
     await renderGateAt("/rooms");
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/rooms"));
     expect(localStorage.getItem(KEY)).not.toBeNull();
@@ -91,19 +125,11 @@ describe("FirstVisitGate", () => {
     expect(localStorage.getItem(KEY)).toBeNull();
   });
 
-  it("sends nobody to Get started where the server offers no switch-buddy", async () => {
-    auth.current.capabilities.features.switch_buddy = false;
-    await renderGateAt("/rooms");
-    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/rooms"));
-    expect(management.fetchManagedAgents).not.toHaveBeenCalled();
-    expect(localStorage.getItem(KEY)).toBeNull();
-  });
-
   it("sends nobody twice", async () => {
     localStorage.setItem(KEY, "2026-01-01");
     await renderGateAt("/rooms");
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/rooms"));
-    expect(management.fetchManagedAgents).not.toHaveBeenCalled();
+    expect(managementClient.managedAgents).not.toHaveBeenCalled();
   });
 
   it("runs as a first visit again once the visit is forgotten (Start over)", async () => {
@@ -116,6 +142,54 @@ describe("FirstVisitGate", () => {
 });
 
 describe("CloudWarmUp", () => {
+  it("wakes the device when the person comes back, at most once a minute", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await renderWarmUp();
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(1);
+      fireEvent.focus(window);
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 60_000);
+      fireEvent.focus(window);
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("wakes the device for someone who never left the page, at a click or a key", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await renderWarmUp();
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 60_000);
+      fireEvent.pointerDown(document.body);
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(2);
+      vi.setSystemTime(Date.now() + 60_000);
+      fireEvent.keyDown(document.body);
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tries again soon after a wake that failed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      onboarding.wakeOnReturn.mockRejectedValueOnce(new Error("offline"));
+      await renderWarmUp();
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(warned).toHaveBeenCalled());
+      vi.setSystemTime(Date.now() + 15_000);
+      fireEvent.focus(window);
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(2);
+    } finally {
+      warned.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("starts a cloud device for someone who has none", async () => {
     await renderWarmUp();
     await waitFor(() => expect(onboarding.ensureCloudMachine).toHaveBeenCalledTimes(1));
@@ -129,14 +203,21 @@ describe("CloudWarmUp", () => {
     expect(onboarding.ensureCloudMachine).not.toHaveBeenCalled();
   });
 
+  it("claims back a device released while it had no agents", async () => {
+    const retained = { machine_id: "m1", desired_state: "retained" };
+    onboarding.fetchHostedMachines.mockResolvedValue({ available: true, machines: [retained] });
+    await renderWarmUp();
+    await waitFor(() => expect(onboarding.ensureCloudMachine).toHaveBeenCalledTimes(1));
+  });
+
   it("leaves the device of someone who already has agents as it is", async () => {
     onboarding.fetchHostedMachines.mockResolvedValue({
       available: true,
       machines: [{ machine_id: "m1", desired_state: "stopped" }],
     });
-    management.fetchManagedAgents.mockResolvedValue([{ agent_id: "a1" }]);
+    managementClient.managedAgents.mockResolvedValue([{ agent_id: "a1" }]);
     await renderWarmUp();
-    await waitFor(() => expect(management.fetchManagedAgents).toHaveBeenCalled());
+    await waitFor(() => expect(managementClient.managedAgents).toHaveBeenCalled());
     expect(onboarding.wakeCloudMachine).not.toHaveBeenCalled();
   });
 
@@ -145,7 +226,7 @@ describe("CloudWarmUp", () => {
     await renderWarmUp();
     await waitFor(() => expect(onboarding.fetchHostedMachines).toHaveBeenCalled());
     expect(onboarding.ensureCloudMachine).not.toHaveBeenCalled();
-    expect(management.fetchManagedAgents).not.toHaveBeenCalled();
+    expect(managementClient.managedAgents).not.toHaveBeenCalled();
   });
 
   it("does nothing when hosted machines are unavailable even if machines exist", async () => {
@@ -157,6 +238,6 @@ describe("CloudWarmUp", () => {
     await waitFor(() => expect(onboarding.fetchHostedMachines).toHaveBeenCalled());
     expect(onboarding.ensureCloudMachine).not.toHaveBeenCalled();
     expect(onboarding.wakeCloudMachine).not.toHaveBeenCalled();
-    expect(management.fetchManagedAgents).not.toHaveBeenCalled();
+    expect(managementClient.managedAgents).not.toHaveBeenCalled();
   });
 });

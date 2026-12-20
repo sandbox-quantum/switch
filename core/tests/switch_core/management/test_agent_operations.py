@@ -13,15 +13,15 @@ from __future__ import annotations
 import hashlib
 import secrets
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import switch_core.official_templates as official_templates_package
@@ -30,10 +30,16 @@ from switch_core.addressing import (
     owner_only_policy,
     parse_policy,
 )
-from switch_core.bridges.agent.commands import _cmd_agent_change
+from switch_core.bridges.agent.agent_change_requests import waiting_text
+from switch_core.bridges.agent.commands import _cmd_agent_change, _cmd_agent_settings
 from switch_core.bridges.agent.mcp.server import mcp
 from switch_core.bridges.agent.operations import agent_management as agent_ops
-from switch_core.bridges.agent.operations import all_operations, definitions
+from switch_core.bridges.agent.operations import (
+    agent_services,
+    all_operations,
+    definitions,
+    rule_links,
+)
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations.agent_management import (
     disable_agent_management,
@@ -42,36 +48,53 @@ from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_fo
 from switch_core.chats import MEMBER_CLIENT_TYPE
 from switch_core.clients import agent_admin
 from switch_core.clients.actor import SystemActor
-from switch_core.clients.agent_admin import AgentRequests
+from switch_core.clients.admin_messages import (
+    AGENT_CHANGE_KEY,
+    AGENT_CHANGE_SETTLED_KEY,
+)
+from switch_core.clients.agent_admin import AgentAdministration, AgentRequests
 from switch_core.clients.command_consumer import CommandConsumer
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     Agent,
     AgentDefinition,
     ApiKey,
     AuditEvent,
     Client,
+    CollaborationBridge,
+    ExternalUser,
+    PendingAgentRequest,
     Room,
     ServiceGrant,
     Template,
     TemplateInstall,
+    Tenant,
     User,
+    room_agents,
 )
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
+from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
+from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
+from switch_core.decision.routing import RoutingMode
+from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.delivery.send_limits import MessageTooLong
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import rooms as gateway_rooms
 from switch_core.gateway.rooms import router as rooms_router
+from switch_core.gateway.routing import get_decision_availability
 from switch_core.official_templates import (
     current_revision,
     official_template,
     revisions,
 )
 from switch_core.transport import RoomRef
+from switch_core.ui_spec import UI_CONTENT_KEY, card_buttons, parse_ui_spec
 from tests.switch_core.connections.github_seed import connect_github
 from tests.switch_core.management.harness import (
     TEST_KEYRING,
@@ -125,6 +148,9 @@ class OwnersDesk:
     host: CommandConsumer
     posted: list[str] = field(default_factory=list)
     replies: list[str] = field(default_factory=list)
+    # What rode beside each post and reply (`extra_content`).
+    posted_extra: list[Any] = field(default_factory=list)
+    reply_extras: list[Any] = field(default_factory=list)
 
     async def in_person(self, user: User) -> str:
         """The sender id of `user` writing in Switch Console."""
@@ -171,6 +197,8 @@ async def desk(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> OwnersDesk:
 
     monkeypatch.setattr(definitions, "require_connected_room", connected)
     monkeypatch.setattr(agent_ops, "require_connected_room", connected)
+    monkeypatch.setattr(agent_services, "require_connected_room", connected)
+    monkeypatch.setattr(rule_links, "require_connected_room", connected)
     harness.protocol.agent_requests = AgentRequests()
     host = object.__new__(CommandConsumer)
     seat = OwnersDesk(
@@ -181,6 +209,7 @@ async def desk(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> OwnersDesk:
 
     async def send_admin(_room: str, body: str, **_kw: Any) -> str:
         seat.posted.append(body)
+        seat.posted_extra.append(_kw.get("extra_content"))
         return "$posted"
 
     admin.send_admin = send_admin  # type: ignore[method-assign]
@@ -190,6 +219,7 @@ async def desk(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> OwnersDesk:
 
     async def reply_command(_room: str, body: str, **_kw: Any) -> None:
         seat.replies.append(body)
+        seat.reply_extras.append(_kw.get("extra_content"))
 
     async def resolve_room_meta(_transport_room_id: str) -> Any:
         return SimpleNamespace(room_id=room_id)
@@ -198,6 +228,8 @@ async def desk(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> OwnersDesk:
         session_factory=harness.session_factory, client_store=ClientStore()
     )
     host._agent_requests = harness.protocol.agent_requests
+    host._agent_admin = AgentAdministration()
+    host._agent_admin.bind(harness.protocol)
     host._agent_store = AgentStore()
     host._room_store = RoomStore()
     host._room_role_store = RoomRoleStore()
@@ -583,41 +615,27 @@ class TestCreateAgent:
         assert binding is not None
         assert binding.controller_id == controller.controller_id
 
-    async def test_auto_mode_can_be_left_off(
-        self, harness: Harness, client: httpx.AsyncClient
-    ) -> None:
-        owner = await add_member(harness.session_factory, "ada")
-        controller = await enroll_console(harness, client, owner, name="laptop")
-        await _online(client, controller)
-        agent_id, key = await _agent_with_key(
-            harness, owner, "helper", can_manage_agents=True
-        )
-
-        response = await _call(
-            client,
-            agent_id,
-            "create_agent",
-            bearer(key),
-            _create_body("laptop", auto_mode=False),
-        )
-
-        assert response.status_code == 200, response.text
-        new_id = response.json()["result"]["agent_id"]
-        definition = (await _assigned(client, controller))[new_id]["definition"]
-        assert (definition["auto_mode"], definition["auto_approve"]) == (False, False)
-
-    @pytest.mark.parametrize(("written", "expected"), [(None, False), (True, True)])
+    @pytest.mark.parametrize(
+        ("provider_name", "written", "expected"),
+        [
+            ("claude", False, False),
+            ("opencode", None, False),
+            ("opencode", True, True),
+        ],
+    )
     async def test_an_opencode_agent_asks_unless_auto_mode_is_asked_for(
         self,
         harness: Harness,
         client: httpx.AsyncClient,
+        provider_name: str,
         written: bool | None,
         expected: bool,
     ) -> None:
-        # OpenCode's auto mode reviews nothing before a command runs.
+        # OpenCode's auto mode reviews nothing before a command runs; any
+        # provider's auto mode can be turned off.
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
-        await _online(client, controller, providers=[provider("opencode")])
+        await _online(client, controller, providers=[provider(provider_name)])
         agent_id, key = await _agent_with_key(
             harness, owner, "helper", can_manage_agents=True
         )
@@ -628,7 +646,7 @@ class TestCreateAgent:
             agent_id,
             "create_agent",
             bearer(key),
-            _create_body("laptop", provider="opencode", **given),
+            _create_body("laptop", provider=provider_name, **given),
         )
 
         assert response.status_code == 200, response.text
@@ -980,6 +998,7 @@ class TestUpdateAgentDetail:
         assert result["managed"] is None
         row = await _agent_row(harness, "plain")
         assert row is not None
+        assert row.description == "Plain agent"
         assert row.addressing_policy is None
 
     async def test_an_agent_cannot_change_itself(
@@ -1332,7 +1351,9 @@ class TestUpdateAgentDetail:
         set_for_claude = await update(
             {"advanced_config": {"effort": "high", "maxTurns": 10}}
         )
-        leftover = await update({"provider": "codex"})
+        leftover = await update(
+            {"provider": "codex", "advanced_config": {"maxTurns": 10}}
+        )
 
         assert unknown.status_code == 400, unknown.text
         assert "claude has no setting 'verbosity'" in unknown.json()["detail"]
@@ -1402,6 +1423,10 @@ class TestTheOwnerConfirms:
         assert held["needs_confirmation_for"] == ["auto_approve", "directory"]
         assert set(held["fields"]) == {"auto_approve", "directory", "model"}
         assert "ada" in held["message"]
+        assert held["expires_in_seconds"] == 600
+        assert "within 10 minutes" in held["message"]
+        assert "Approve" in held["message"]
+        assert "`!agent-change builder again`" in held["message"]
         # The managed change waits whole; the description is not managed.
         assert result["description"] == "Reads everything"
         assert result["managed"]["auto_approve"] is False
@@ -1410,9 +1435,12 @@ class TestTheOwnerConfirms:
         assert after["revision"] == before["revision"]
         assert after["definition"]["auto_approve"] is False
         [notice] = desk.posted
-        assert "asks to change" in notice
-        assert "bypass mode on" in notice
-        assert "`/home/ada/.ssh`" in notice
+        assert "wants to change" in notice
+        assert (
+            "bypass mode on: every tool runs without asking anyone (was: off)" in notice
+        )
+        assert "`/home/ada/.ssh` (was: " in notice
+        assert "- model `opus`\n" in notice
         assert "`!agent-change builder confirm`" in notice
         [asked] = await _audited(harness, "agent.change_requested")
         assert asked.target_id == new_id
@@ -1447,7 +1475,8 @@ class TestTheOwnerConfirms:
         assert confirmed.details["requested_by_agent_name"] == "helper"
         assert await desk.send(await desk.in_person(owner), "builder confirm") == (
             "No change to `builder` is waiting to be confirmed in this room. A "
-            "change an agent asks for lapses after 2 minutes."
+            "change an agent asks for expires after 10 minutes; its owner can "
+            "reopen it with `!agent-change builder again`."
         )
 
     async def test_nobody_but_the_owner_confirms(
@@ -1560,6 +1589,404 @@ class TestTheOwnerConfirms:
         assert desk.posted == []
         assert desk.host._agent_requests.waiting_change(desk.room_id, "builder") is None
 
+    async def _held(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> tuple[User, EnrolledController, str, str]:
+        """A change to `builder` waiting for its owner; with its nonce."""
+        owner, controller, helper_id, key, new_id = await self._builder(harness, client)
+        await _call(
+            client,
+            helper_id,
+            "update_agent_detail",
+            bearer(key),
+            {"agent_id": new_id, "auto_approve": True},
+        )
+        waiting = desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+        assert waiting is not None
+        return owner, controller, new_id, waiting.nonce
+
+    async def test_the_notice_carries_buttons_for_this_request(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        await self._held(harness, client, desk)
+
+        waiting = desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+        assert waiting is not None
+        assert len(waiting.nonce) >= 12
+        assert waiting.notice_event_id == "$posted"
+        [extra] = desk.posted_extra
+        change = extra[AGENT_CHANGE_KEY]
+        assert change == {
+            "agent": "builder",
+            "nonce": waiting.nonce,
+            "owner_id": waiting.owner_id,
+            "owner": "ada",
+            "text": waiting_text(waiting),
+            "expires_at": change["expires_at"],
+        }
+        assert change["text"].endswith("Only ada can approve")
+        assert "!agent-change" not in change["text"]
+        assert abs(change["expires_at"] - datetime.now(UTC).timestamp() - 600) <= 5
+        assert AGENT_CHANGE_SETTLED_KEY not in extra
+        buttons = card_buttons(parse_ui_spec(extra[UI_CONTENT_KEY]))
+        assert [(b.id, b.label, b.style, b.value) for b in buttons] == [
+            ("confirm", "Approve", "primary", waiting.nonce),
+            ("drop", "Drop", "danger", waiting.nonce),
+        ]
+        # The room message says what to type: it still works everywhere.
+        assert desk.posted[0].endswith(
+            "ada can reply `!agent-change builder confirm` or `… drop` within "
+            "10 minutes."
+        )
+
+    async def test_a_press_confirms_and_settles_the_notice(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner, controller, new_id, nonce = await self._held(harness, client, desk)
+
+        reply = await desk.send(await desk.in_person(owner), f"builder confirm {nonce}")
+
+        assert reply.startswith("Changed `builder`, as helper asked")
+        settled = desk.reply_extras[-1][AGENT_CHANGE_SETTLED_KEY]
+        assert {k: v for k, v in settled.items() if k != "text"} == {
+            "notice_event_id": "$posted",
+            "agent": "builder",
+            "nonce": nonce,
+            "state": "approved",
+            "brief": reply,
+        }
+        assert settled["text"] == (
+            "🛠️ **helper** wants to change **builder**\n\n"
+            "- bypass mode on: every tool runs without asking anyone\n\n"
+            "✅ **Approved by someone** · builder was changed"
+        )
+        assert (await _assigned(client, controller))[new_id]["definition"][
+            "auto_approve"
+        ] is True
+
+    async def test_a_typed_drop_settles_the_notice_too(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner, _controller, _new_id, nonce = await self._held(harness, client, desk)
+
+        await desk.send(await desk.in_person(owner), "builder drop")
+
+        settled = desk.reply_extras[-1][AGENT_CHANGE_SETTLED_KEY]
+        assert (settled["nonce"], settled["state"]) == (nonce, "dropped")
+        assert settled["text"].endswith("✖️ **Dropped by someone** · nothing changed")
+
+    async def test_a_button_for_an_earlier_request_changes_nothing(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner, controller, new_id, _nonce = await self._held(harness, client, desk)
+
+        reply = await desk.send(await desk.in_person(owner), "builder confirm stale")
+
+        assert reply == "That button is for an earlier request; nothing was changed."
+        assert desk.reply_extras[-1] is None
+        assert desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+        assert (await _assigned(client, controller))[new_id]["definition"][
+            "auto_approve"
+        ] is False
+
+    async def test_a_press_for_a_request_replaced_meanwhile_takes_nothing(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        """Request A waits; the owner presses A's button; while that press is
+        checked, A goes and B is asked for. The press decides nothing, and B
+        still waits for its own answer."""
+        owner, controller, new_id, nonce_a = await self._held(harness, client, desk)
+        requests = desk.host._agent_requests
+        a = requests.waiting_change(desk.room_id, "builder")
+        assert a is not None
+        b = replace(a, nonce="nonce-b", summary=("something else",))
+        take = requests.take_change_async
+
+        async def replaced_then_take(room_id: str, name: str, **kw: Any) -> Any:
+            requests.take_change(room_id, name)
+            requests.hold_change(room_id, b)
+            return await take(room_id, name, **kw)
+
+        requests.take_change_async = replaced_then_take  # type: ignore[method-assign]
+
+        reply = await desk.send(
+            await desk.in_person(owner), f"builder confirm {nonce_a}"
+        )
+
+        assert reply == "That button is for an earlier request; nothing was changed."
+        assert requests.waiting_change(desk.room_id, "builder") is b
+        assert desk.reply_extras[-1] is None
+        assert (await _assigned(client, controller))[new_id]["definition"][
+            "auto_approve"
+        ] is False
+
+    @staticmethod
+    async def _lapsed(desk: OwnersDesk, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Every change waiting in the desk past its expiry, and announced."""
+        later = datetime.now(UTC) + timedelta(
+            seconds=agent_admin.CHANGE_CONFIRM_SECONDS + 1
+        )
+        monkeypatch.setattr(agent_admin, "_wall_now", lambda: later)
+        assert await desk.host._agent_requests.claim_lapsed_async()
+
+    async def test_the_owner_reopens_an_expired_request_for_ten_minutes(
+        self,
+        harness: Harness,
+        client: httpx.AsyncClient,
+        desk: OwnersDesk,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        owner, controller, new_id, nonce = await self._held(harness, client, desk)
+        await self._lapsed(desk, monkeypatch)
+        assert (
+            await desk.send(await desk.in_person(owner), "builder confirm")
+        ).startswith("No change to `builder` is waiting")
+
+        reply = await desk.send(await desk.in_person(owner), f"builder again {nonce}")
+
+        assert reply == (
+            "Reopened the change helper asked for to `builder`. ada can reply "
+            "`!agent-change builder confirm` or `… drop` within 10 minutes."
+        )
+        waiting = desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+        assert waiting is not None and waiting.nonce == nonce
+        settled = desk.reply_extras[-1][AGENT_CHANGE_SETTLED_KEY]
+        assert settled == {
+            "notice_event_id": "$posted",
+            "agent": "builder",
+            "nonce": nonce,
+            "state": "waiting",
+            "text": waiting_text(waiting),
+            "brief": "Reopened for 10 minutes.",
+            "expires_at": int(
+                (agent_admin._wall_now() + timedelta(minutes=10)).timestamp()
+            ),
+        }
+        confirmed = await desk.send(
+            await desk.in_person(owner), f"builder confirm {nonce}"
+        )
+        assert confirmed.startswith("Changed `builder`, as helper asked")
+        assert (await _assigned(client, controller))[new_id]["definition"][
+            "auto_approve"
+        ] is True
+
+    async def test_a_typed_again_needs_no_nonce(
+        self,
+        harness: Harness,
+        client: httpx.AsyncClient,
+        desk: OwnersDesk,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        owner, _controller, _new_id, nonce = await self._held(harness, client, desk)
+        await self._lapsed(desk, monkeypatch)
+
+        reply = await desk.send(await desk.in_person(owner), "@builder again")
+
+        assert reply.startswith("Reopened the change helper asked for")
+        again = await desk.send(await desk.in_person(owner), f"builder again {nonce}")
+        assert again == (
+            "The change to `builder` is already waiting for its owner. Nothing "
+            "was changed."
+        )
+
+    async def test_only_the_owner_reopens_it(
+        self,
+        harness: Harness,
+        client: httpx.AsyncClient,
+        desk: OwnersDesk,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _owner, _controller, _new_id, nonce = await self._held(harness, client, desk)
+        await self._lapsed(desk, monkeypatch)
+        other = await add_member(harness.session_factory, "eve")
+
+        reply = await desk.send(await desk.in_person(other), f"builder again {nonce}")
+
+        assert reply.startswith("⚠️ Only the agent's owner can reopen a change")
+        assert desk.reply_extras[-1] is None
+        requests = desk.host._agent_requests
+        assert await requests.lapsed_change_async(desk.room_id, "builder") is not None
+        assert requests.waiting_change(desk.room_id, "builder") is None
+
+    async def test_a_request_whose_agent_changed_since_is_not_reopened(
+        self,
+        harness: Harness,
+        client: httpx.AsyncClient,
+        desk: OwnersDesk,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        helper_id, key = await _agent_with_key(
+            harness, owner, "helper", can_manage_agents=False
+        )
+        target_id, _ = await _agent_with_key(
+            harness, owner, "plain", can_manage_agents=False
+        )
+        async with harness.session_factory() as session:
+            await session.execute(
+                update(Agent)
+                .where(Agent.id == target_id)
+                .values(addressing_policy=default_agent_policy().model_dump())
+            )
+            await session.commit()
+        await _call(
+            client,
+            helper_id,
+            "update_agent_detail",
+            bearer(key),
+            {"agent_id": target_id, "addressing": "anyone"},
+        )
+        waiting = desk.host._agent_requests.waiting_change(desk.room_id, "plain")
+        assert waiting is not None
+        await self._lapsed(desk, monkeypatch)
+        narrowed = await _call(
+            client,
+            helper_id,
+            "update_agent_detail",
+            bearer(key),
+            {"agent_id": target_id, "addressing": "owner_only"},
+        )
+        assert narrowed.status_code == 200, narrowed.text
+
+        reply = await desk.send(
+            await desk.in_person(owner), f"plain again {waiting.nonce}"
+        )
+
+        assert reply == (
+            "⚠️ The change helper asked for was not reopened: `plain` has changed "
+            "since it was asked for, so it would not do what you were shown. "
+            "Nothing was changed; ask the agent again if it is still wanted."
+        )
+        settled = desk.reply_extras[-1][AGENT_CHANGE_SETTLED_KEY]
+        assert settled["state"] == "stale"
+        assert settled["text"].endswith(
+            "✖️ **Not reopened** · `plain` has changed since it was asked for, "
+            "so it would not do what you were shown"
+        )
+        requests = desk.host._agent_requests
+        assert await requests.lapsed_change_async(desk.room_id, "plain") is None
+        row = await _agent_row(harness, "plain")
+        assert row is not None
+        assert parse_policy(row.addressing_policy) == owner_only_policy([])
+
+    async def test_a_request_replaced_by_a_newer_one_is_not_reopened(
+        self,
+        harness: Harness,
+        client: httpx.AsyncClient,
+        desk: OwnersDesk,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        owner, controller, helper_id, key, new_id = await self._builder(harness, client)
+        await _call(
+            client,
+            helper_id,
+            "update_agent_detail",
+            bearer(key),
+            {"agent_id": new_id, "auto_approve": True},
+        )
+        first = desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+        assert first is not None
+        await self._lapsed(desk, monkeypatch)
+
+        second = await _call(
+            client,
+            helper_id,
+            "update_agent_detail",
+            bearer(key),
+            {"agent_id": new_id, "directory": "/srv/builds"},
+        )
+        assert second.status_code == 200, second.text
+        # The newer notice tells the older one it was replaced.
+        replaced = desk.posted_extra[-1][AGENT_CHANGE_SETTLED_KEY]
+        assert (replaced["nonce"], replaced["state"]) == (first.nonce, "replaced")
+        assert replaced["text"].endswith("⌛ **Expired** · a newer request replaced it")
+
+        reply = await desk.send(
+            await desk.in_person(owner), f"builder again {first.nonce}"
+        )
+
+        assert reply == (
+            "A newer request for `builder` replaced this one. Nothing was changed."
+        )
+        waiting = desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+        assert waiting is not None and waiting.nonce != first.nonce
+
+    async def test_again_on_a_request_from_an_older_version_is_refused_clearly(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        """A change the release before this held, which expired after it
+        deployed: it lacks what its notice needs, so it is not reopened."""
+        owner, _controller, _helper_id, _key, new_id = await self._builder(
+            harness, client
+        )
+        requests = AgentRequests(session_factory=harness.session_factory)
+        desk.host._agent_requests = requests
+        async with harness.session_factory() as session:
+            session.add(
+                PendingAgentRequest(
+                    tenant_id=TENANT_ZERO_ID,
+                    room_id=desk.room_id,
+                    kind="change",
+                    target_key="builder",
+                    payload={
+                        "requested_by_id": "agent-helper",
+                        "requested_by": "helper",
+                        "owner_id": owner.id,
+                        "agent_name": "builder",
+                        "agent_id": new_id,
+                        "fields": ["auto_approve"],
+                        "summary": ["bypass mode on"],
+                        "action": None,
+                        "nonce": "n-old",
+                        "notice_event_id": "$old",
+                    },
+                    expires_at=datetime.now(UTC) - timedelta(seconds=1),
+                )
+            )
+            await session.commit()
+        assert await requests.claim_lapsed_async() == []
+
+        reply = await desk.send(await desk.in_person(owner), "builder again n-old")
+
+        assert reply == (
+            "This request is from an older version of Switch and can't be "
+            "reopened; ask the agent again. Nothing was changed."
+        )
+        assert desk.reply_extras[-1] is None
+
+    async def test_a_press_by_someone_else_leaves_it_for_the_owner(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        _owner, _controller, _new_id, nonce = await self._held(harness, client, desk)
+        other = await add_member(harness.session_factory, "eve")
+
+        reply = await desk.send(await desk.in_person(other), f"builder confirm {nonce}")
+
+        assert "Only the agent's owner" in reply
+        assert desk.reply_extras[-1] is None
+        assert desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+
+    async def test_a_suspension_settles_the_notice_as_dropped(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner, _controller, new_id, nonce = await self._held(harness, client, desk)
+        async with harness.session_factory() as session:
+            await session.execute(
+                update(Agent)
+                .where(Agent.id == new_id)
+                .values(suspended_at=datetime.now(UTC), suspended_by_role="admin")
+            )
+            await session.commit()
+
+        await desk.send(await desk.in_person(owner), f"builder confirm {nonce}")
+
+        settled = desk.reply_extras[-1][AGENT_CHANGE_SETTLED_KEY]
+        assert settled["notice_event_id"] == "$posted"
+        assert settled["state"] == "dropped"
+        assert settled["text"].endswith(
+            "✖️ **Dropped** · `builder` is suspended; nothing changed"
+        )
+
     async def test_the_owner_may_drop_it(
         self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
     ) -> None:
@@ -1588,8 +2015,8 @@ class TestTheOwnerConfirms:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         owner, controller, helper_id, key, new_id = await self._builder(harness, client)
-        now = [1000.0]
-        monkeypatch.setattr(agent_admin.time, "monotonic", lambda: now[0])
+        now = [datetime.now(UTC)]
+        monkeypatch.setattr(agent_admin, "_wall_now", lambda: now[0])
         await _call(
             client,
             helper_id,
@@ -1598,7 +2025,7 @@ class TestTheOwnerConfirms:
             {"agent_id": new_id, "auto_approve": True},
         )
 
-        now[0] += agent_admin.CONFIRM_SECONDS
+        now[0] += timedelta(seconds=agent_admin.CHANGE_CONFIRM_SECONDS)
         reply = await desk.send(await desk.in_person(owner), "builder confirm")
 
         assert reply.startswith("No change to `builder` is waiting")
@@ -1823,12 +2250,13 @@ class TestTheOwnerConfirms:
 
         assert response.status_code == 200, response.text
         [notice] = desk.posted
-        assert notice.splitlines()[1:4] == [
-            "- bypass mode on: every tool runs without asking anyone",
+        assert notice.splitlines()[1:6] == [
+            "",
+            "- bypass mode on: every tool runs without asking anyone (was: off)",
             "- model `opus Nothing else here widens anything. -`",
-            "Nothing has changed yet. Only the owner, ada, can make it so, by "
-            "sending `!agent-change builder confirm` here within 2 minutes, or "
-            "drop it with `!agent-change builder drop`; otherwise it lapses.",
+            "",
+            "ada can reply `!agent-change builder confirm` or `… drop` within "
+            "10 minutes.",
         ]
 
     async def test_a_request_that_could_not_be_posted_does_not_wait(
@@ -1955,7 +2383,7 @@ class TestTheOwnerConfirms:
         assert await _agent_row(harness, "reader") is None
         assert own.json()["result"]["name"] == "plain"
         assert len(desk.posted) == 2
-        assert "asks to create the agent `builder`" in desk.posted[0]
+        assert "wants to create the agent `builder`" in desk.posted[0]
 
         reply = await desk.send(await desk.in_person(owner), "builder confirm")
 
@@ -1999,7 +2427,7 @@ class TestTheOwnerConfirms:
         assert await _agent_row(harness, "builder") is None
         assert await _audited(harness, "agent.created_by_agent") == []
         [notice] = desk.posted
-        assert "asks to create the agent `builder`" in notice
+        assert "wants to create the agent `builder`" in notice
         assert "permissionMode=bypassPermissions" in notice
 
         reply = await desk.send(await desk.in_person(owner), "builder confirm")
@@ -2163,6 +2591,407 @@ class TestTheOwnerConfirms:
         assert "already exists" in taken.json()["detail"]
         assert desk.posted == []
 
+    async def test_a_service_grant_waits_and_taking_it_away_does_not(
+        self,
+        harness: Harness,
+        client: httpx.AsyncClient,
+        desk: OwnersDesk,
+    ) -> None:
+        """Giving another agent the owner's connection to a service waits
+        for the owner; taking it away again applies at once."""
+        harness.protocol.service_broker = harness.broker
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.session_factory() as session:
+            await connect_github(session, owner.id, TEST_KEYRING)
+            await session.commit()
+        controller = await enroll_console(harness, client, owner, name="laptop")
+        await _online(client, controller)
+        helper_id, key = await _agent_with_key(
+            harness, owner, "helper", can_manage_agents=True
+        )
+        made = await _call(
+            client, helper_id, "create_agent", bearer(key), _create_body("laptop")
+        )
+        assert made.json()["result"]["name"] == "builder", made.text
+
+        async def grants() -> list[ServiceGrant]:
+            async with harness.session_factory() as session:
+                return list((await session.execute(select(ServiceGrant))).scalars())
+
+        held = await _call(
+            client,
+            helper_id,
+            "set_agent_service",
+            bearer(key),
+            {
+                "agent_name": "builder",
+                "service": "github",
+                "access": "write",
+                "resources": {"repositories": ["acme/widgets"]},
+            },
+        )
+
+        assert held.status_code == 200, held.text
+        assert held.json()["result"]["status"] == "awaiting_confirmation"
+        assert held.json()["result"]["confirm_with"] == "!agent-change builder confirm"
+        assert await grants() == []
+        assert "wants to give **builder** access to a service" in desk.posted[-1]
+
+        reply = await desk.send(await desk.in_person(owner), "builder confirm")
+
+        assert reply.startswith("Changed `builder`, as helper asked"), reply
+        (grant,) = await grants()
+        assert (grant.service, grant.access) == ("github", "write")
+
+        removed = await _call(
+            client,
+            helper_id,
+            "remove_agent_service",
+            bearer(key),
+            {"agent_name": "builder", "service": "github"},
+        )
+
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["result"]["agent"] == "builder"
+        assert await grants() == []
+
+
+class TestAnAgentAsksForAServiceOfItsOwn:
+    """`request_own_service`: an agent asks for its owner's connection to a
+    service for itself, and only its owner makes it so."""
+
+    async def test_it_waits_for_the_owner_and_then_grants_it(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        harness.protocol.service_broker = harness.broker
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.session_factory() as session:
+            await connect_github(session, owner.id, TEST_KEYRING)
+            await session.commit()
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+
+        async def grants() -> list[ServiceGrant]:
+            async with harness.session_factory() as session:
+                return list((await session.execute(select(ServiceGrant))).scalars())
+
+        held = await _call(
+            client,
+            builder_id,
+            "request_own_service",
+            as_builder,
+            {
+                "service": "github",
+                "access": "write",
+                "resources": {"repositories": ["acme/widgets"]},
+            },
+        )
+
+        assert held.status_code == 200, held.text
+        assert held.json()["result"]["status"] == "awaiting_confirmation"
+        assert await grants() == []
+        assert "wants to use a service itself" in desk.posted[-1]
+
+        reply = await desk.send(await desk.in_person(owner), "builder confirm")
+
+        assert reply.startswith("Changed `builder`, as builder asked"), reply
+        (grant,) = await grants()
+        assert (grant.agent_id, grant.service, grant.access) == (
+            builder_id,
+            "github",
+            "write",
+        )
+
+    async def test_nobody_but_the_owner_can_approve_it(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        harness.protocol.service_broker = harness.broker
+        owner = await add_member(harness.session_factory, "ada")
+        stranger = await add_member(harness.session_factory, "ben")
+        async with harness.session_factory() as session:
+            await connect_github(session, owner.id, TEST_KEYRING)
+            await session.commit()
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        held = await _call(
+            client,
+            builder_id,
+            "request_own_service",
+            as_builder,
+            {"service": "github", "resources": {"repositories": ["acme/widgets"]}},
+        )
+        assert held.status_code == 200, held.text
+
+        reply = await desk.send(await desk.in_person(stranger), "builder confirm")
+
+        assert "Only the agent's owner" in reply
+        async with harness.session_factory() as session:
+            assert list((await session.execute(select(ServiceGrant))).scalars()) == []
+
+    async def test_a_service_the_owner_has_not_connected_is_refused(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        harness.protocol.service_broker = harness.broker
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        posted = len(desk.posted)
+
+        refused = await _call(
+            client,
+            builder_id,
+            "request_own_service",
+            as_builder,
+            {"service": "github", "resources": {"repositories": ["acme/widgets"]}},
+        )
+
+        assert refused.status_code == 400, refused.text
+        assert len(desk.posted) == posted
+
+
+async def _restricted(harness: Harness, agent_id: str) -> None:
+    """Give the agent the policy a new agent has: its owner and their agents."""
+    async with harness.session_factory() as session:
+        await AgentStore().update(
+            session,
+            agent_id,
+            addressing_policy=default_agent_policy().model_dump(),
+        )
+        await session.commit()
+
+
+async def _rules(harness: Harness, agent_id: str) -> list[dict[str, Any]]:
+    async with harness.session_factory() as session:
+        agent = await AgentStore().get(session, agent_id)
+    assert agent is not None and agent.addressing_policy is not None
+    return agent.addressing_policy["rules"]
+
+
+class TestARuleWaitsForTheOwner:
+    """An agent asks for a rule letting more people or agents talk to an
+    agent, itself included; only the owner adds it (`request_agent_rule`)."""
+
+    async def test_an_agent_asks_for_itself_and_the_rule_is_added_to_the_others(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        solo_id, key = await _agent_with_key(
+            harness, owner, "solo", can_manage_agents=False
+        )
+        await _restricted(harness, solo_id)
+        before = await _rules(harness, solo_id)
+
+        held = await _call(
+            client,
+            solo_id,
+            "request_agent_rule",
+            bearer(key),
+            {"agent_name": "solo", "anyone": True, "room_ids": [desk.room_id]},
+        )
+
+        assert held.status_code == 200, held.text
+        assert held.json()["result"]["status"] == "awaiting_confirmation"
+        assert await _rules(harness, solo_id) == before
+        assert "wants to let more people or agents talk to it" in desk.posted[-1]
+        assert "let anyone talk to it in desk" in desk.posted[-1]
+
+        reply = await desk.send(await desk.in_person(owner), "solo confirm")
+
+        assert reply.startswith("Changed `solo`, as solo asked"), reply
+        after = await _rules(harness, solo_id)
+        assert after[:-1] == before
+        assert (after[-1]["rooms"], after[-1]["users"], after[-1]["agents"]) == (
+            [desk.room_id],
+            "*",
+            "*",
+        )
+
+    async def test_another_agent_needs_can_manage_agents(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        solo_id, key = await _agent_with_key(
+            harness, owner, "solo", can_manage_agents=False
+        )
+        other_id, _ = await _agent_with_key(
+            harness, owner, "other", can_manage_agents=False
+        )
+        await _restricted(harness, other_id)
+
+        refused = await _call(
+            client,
+            solo_id,
+            "request_agent_rule",
+            bearer(key),
+            {"agent_name": "other", "agent_names": ["solo"]},
+        )
+
+        assert refused.status_code != 200, refused.text
+        assert desk.posted == []
+
+    async def test_a_username_nobody_has_is_refused_and_nothing_is_posted(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        solo_id, key = await _agent_with_key(
+            harness, owner, "solo", can_manage_agents=False
+        )
+        await _restricted(harness, solo_id)
+
+        refused = await _call(
+            client,
+            solo_id,
+            "request_agent_rule",
+            bearer(key),
+            {"agent_name": "solo", "user_names": ["nobody"]},
+        )
+
+        assert "nobody in this workspace is named 'nobody'" in refused.text
+        assert desk.posted == []
+
+    async def test_someone_with_only_a_switch_account_is_named_by_their_email(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        colleague = await add_member(harness.session_factory, "ben")
+        solo_id, key = await _agent_with_key(
+            harness, owner, "solo", can_manage_agents=False
+        )
+        await _restricted(harness, solo_id)
+
+        held = await _call(
+            client,
+            solo_id,
+            "request_agent_rule",
+            bearer(key),
+            {
+                "agent_name": "solo",
+                "user_names": [colleague.email.upper()],
+                "room_ids": [desk.room_id],
+            },
+        )
+
+        assert held.status_code == 200, held.text
+        assert colleague.email in desk.posted[-1]
+        await desk.send(await desk.in_person(owner), "solo confirm")
+        assert (await _rules(harness, solo_id))[-1]["users"] == [colleague.id]
+
+    async def test_a_chat_account_in_another_workspace_is_not_found(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        solo_id, key = await _agent_with_key(
+            harness, owner, "solo", can_manage_agents=False
+        )
+        await _restricted(harness, solo_id)
+        async with harness.session_factory() as session:
+            session.add(Tenant(id="tenant-other", slug="other", name="Other"))
+            await session.flush()
+            local_bridge_client = Client(
+                transport_user_id="@bridge-local:test",
+                display_name="bridge",
+                type="collaboration_bridge",
+            )
+            local_user_client = Client(
+                transport_user_id="@sam-local:test",
+                display_name="sam",
+                type="external_user",
+            )
+            session.add_all([local_bridge_client, local_user_client])
+            await session.flush()
+            local_bridge = CollaborationBridge(
+                type="slack",
+                display_name="Slack",
+                client_id=local_bridge_client.id,
+                status="active",
+            )
+            session.add(local_bridge)
+            await session.flush()
+            local_sam = ExternalUser(
+                bridge_id=local_bridge.id,
+                external_user_id="U-sam-local",
+                external_username="sam",
+                client_id=local_user_client.id,
+            )
+            session.add(local_sam)
+            await session.commit()
+            local_sam_id = local_sam.id
+        async with tenant_session(harness.session_factory, "tenant-other") as session:
+            bridge_client = Client(
+                type="bridge",
+                transport_user_id="@other-slack-bridge:test",
+                display_name="other slack",
+            )
+            account_client = Client(
+                type="external_user",
+                transport_user_id="@other-slack-user:test",
+                display_name="outsider",
+            )
+            shared_client = Client(
+                type="external_user",
+                transport_user_id="@other-slack-sam:test",
+                display_name="sam",
+            )
+            session.add_all([bridge_client, account_client, shared_client])
+            await session.flush()
+            bridge = CollaborationBridge(
+                type="slack",
+                display_name="Other Slack",
+                status="active",
+                is_default=True,
+                client_id=bridge_client.id,
+            )
+            session.add(bridge)
+            await session.flush()
+            session.add_all(
+                [
+                    ExternalUser(
+                        bridge_id=bridge.id,
+                        external_user_id="U-OUTSIDER",
+                        external_username="outsider",
+                        client_id=account_client.id,
+                    ),
+                    ExternalUser(
+                        bridge_id=bridge.id,
+                        external_user_id="U-SAM-OTHER",
+                        external_username="sam",
+                        client_id=shared_client.id,
+                    ),
+                ]
+            )
+            await session.commit()
+
+        refused = await _call(
+            client,
+            solo_id,
+            "request_agent_rule",
+            bearer(key),
+            {"agent_name": "solo", "user_names": ["outsider"]},
+        )
+
+        assert refused.status_code != 200, refused.text
+        assert "nobody in this workspace is named 'outsider'" in refused.text
+        assert desk.posted == []
+
+        held = await _call(
+            client,
+            solo_id,
+            "request_agent_rule",
+            bearer(key),
+            {
+                "agent_name": "solo",
+                "user_names": ["sam"],
+                "room_ids": [desk.room_id],
+            },
+        )
+
+        assert held.status_code == 200, held.text
+        await desk.send(await desk.in_person(owner), "solo confirm")
+        assert (await _rules(harness, solo_id))[-1]["users"] == [local_sam_id]
+
 
 class TestGetAdvancedConfig:
     async def test_lists_the_providers_fields(
@@ -2236,7 +3065,6 @@ async def _template(harness: Harness, owner: User, content: str) -> str:
     harness.protocol.config.template_max_bytes = 64 * 1024  # type: ignore[attr-defined]
     harness.protocol.config.feature_flags = {
         "agent_management": True,
-        "switch_buddy": False,
         "additional_agent_providers": True,
     }  # type: ignore[attr-defined]
     harness.protocol.room_yaml_service = _NoRooms  # type: ignore[assignment,method-assign]
@@ -2251,6 +3079,22 @@ async def _template(harness: Harness, owner: User, content: str) -> str:
         session.add(template)
         await session.commit()
         return template.id
+
+
+async def _as_owner(
+    harness: Harness, client: httpx.AsyncClient, owner: User, content: str
+) -> httpx.Response:
+    """`content` run by its owner in Switch Console, once `_template` has
+    set the server up for templates."""
+    harness.gateway_app.include_router(rooms_router, prefix="/rooms")
+    harness.gateway_app.dependency_overrides[gw_deps.get_room_yaml_service] = lambda: (
+        _NoRooms()
+    )
+    return await client.post(
+        "/gateway/rooms/from-template-document",
+        json={"template": content, "template_name": "solo"},
+        cookies=cookies_for(owner),
+    )
 
 
 @pytest.fixture
@@ -2269,6 +3113,8 @@ class TestRunTemplateCreatesManagedAgents:
     async def test_creates_the_agent_with_its_definition_and_grant(
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
+        """An agent running the template is refused the connection, which its
+        owner has to confirm; the owner running it gets the agent and grant."""
         harness.protocol.service_broker = harness.broker
         owner = await add_member(harness.session_factory, "ada")
         async with harness.session_factory() as session:
@@ -2281,7 +3127,7 @@ class TestRunTemplateCreatesManagedAgents:
         )
         template_id = await _template(harness, owner, SOLO_TEMPLATE)
 
-        response = await _call(
+        refused = await _call(
             client,
             agent_id,
             "run_template",
@@ -2289,8 +3135,14 @@ class TestRunTemplateCreatesManagedAgents:
             {"template_id": template_id},
         )
 
-        assert response.status_code == 200, response.text
-        (created,) = response.json()["result"]["created_agents"]
+        assert refused.status_code == 400, refused.text
+        assert "(needs_owner_confirmation)" in refused.json()["detail"]
+        assert await _agent_row(harness, "solo") is None
+
+        response = await _as_owner(harness, client, owner, SOLO_TEMPLATE)
+
+        assert response.status_code == 201, response.text
+        (created,) = response.json()["created_agents"]
         assert created["name"] == "solo"
         assert created["machine"] == {"id": controller.controller_id, "name": "laptop"}
         agent = await _agent_row(harness, "solo")
@@ -2360,16 +3212,11 @@ class TestRunTemplateCreatesManagedAgents:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        agent_id, key = await _agent_with_key(
-            harness, owner, "helper", can_manage_agents=True
-        )
-        template_id = await _template(harness, owner, SOLO_TEMPLATE)
+        await _template(harness, owner, SOLO_TEMPLATE)
 
-        response = await _call(
-            client, agent_id, "run_template", bearer(key), {"template_id": template_id}
-        )
+        response = await _as_owner(harness, client, owner, SOLO_TEMPLATE)
 
-        assert response.status_code == 400, response.text
+        assert response.status_code == 409, response.text
         detail = response.json()["detail"]
         # Never connected GitHub: the broker's reason, and no agent.
         assert "solo: github: Connect GitHub" in detail
@@ -2592,7 +3439,7 @@ async def _installs(harness: Harness, template_id: str) -> list[Any]:
 
 
 def _buddy_document() -> str:
-    buddy = official_template("official:switch-buddy", switch_buddy=True)
+    buddy = official_template("official:switch-buddy")
     assert buddy is not None
     return buddy.content
 
@@ -2736,3 +3583,576 @@ class TestARunOfAKnownTemplateIsRecorded:
 
         assert response.status_code == 404, response.text
         assert await _agent_row(harness, "helper") is None
+
+
+async def _builder_at_the_desk(
+    harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk, owner: User
+) -> tuple[str, dict[str, str]]:
+    """A managed agent, `builder`, in the desk's room. Returns its id and the
+    headers its machine's controller calls an operation as it with."""
+    controller = await enroll_console(harness, client, owner, name="laptop")
+    builder_id = await place_agent(client, controller, name="builder")
+    async with harness.session_factory() as session:
+        await session.execute(
+            insert(room_agents).values(room_id=desk.room_id, agent_id=builder_id)
+        )
+        await session.commit()
+    return builder_id, controller.headers
+
+
+async def _in_the_room(harness: Harness, desk: OwnersDesk, agent_id: str) -> Any:
+    async with harness.session_factory() as session:
+        return await RoomStore().get_agent_settings(session, desk.room_id, agent_id)
+
+
+async def _definition(harness: Harness, agent_id: str) -> dict[str, Any]:
+    async with harness.session_factory() as session:
+        row = await session.scalar(
+            select(AgentDefinition).where(AgentDefinition.agent_id == agent_id)
+        )
+    assert row is not None
+    return dict(row.definition)
+
+
+async def _agent_settings(desk: OwnersDesk, sender: str, args: str) -> str:
+    await _cmd_agent_settings(
+        desk.host,  # type: ignore[arg-type]
+        RoomRef(room_id=desk.transport_room_id),
+        SimpleNamespace(  # type: ignore[arg-type]
+            command="agent-settings",
+            args=args,
+            user_id=sender,
+            user_name="someone",
+            thread_id=None,
+        ),
+        False,
+    )
+    return desk.replies[-1]
+
+
+class TestAnAgentAsksForSettingsOfItsOwnInARoom:
+    """`request_room_settings`: a managed agent asks to run differently in
+    the room it is in, and only its owner makes it so."""
+
+    async def test_it_waits_for_the_owner_and_then_holds_in_that_room_alone(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+
+        held = await _call(
+            client,
+            builder_id,
+            "request_room_settings",
+            as_builder,
+            {"model": "opus", "advanced_config": {"effort": "high"}},
+        )
+
+        assert held.status_code == 200, held.text
+        assert held.json()["result"]["status"] == "awaiting_confirmation"
+        assert await _in_the_room(harness, desk, builder_id) is None
+        assert "wants to change its own settings in this room" in desk.posted[-1]
+        assert "model `opus`" in desk.posted[-1]
+        assert "effort=high" in desk.posted[-1]
+
+        reply = await desk.send(await desk.in_person(owner), "builder confirm")
+
+        assert reply.startswith("Changed `builder`, as builder asked"), reply
+        assert await _in_the_room(harness, desk, builder_id) == {
+            "model": "opus",
+            "advanced_config": {"effort": "high"},
+        }
+        async with harness.session_factory() as session:
+            row = await session.scalar(
+                select(AgentDefinition).where(AgentDefinition.agent_id == builder_id)
+            )
+        assert row is not None
+        assert row.definition["model"] is None
+
+    async def test_nobody_but_the_owner_can_approve_it(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        stranger = await add_member(harness.session_factory, "ben")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        held = await _call(
+            client, builder_id, "request_room_settings", as_builder, {"model": "opus"}
+        )
+        assert held.status_code == 200, held.text
+
+        reply = await desk.send(await desk.in_person(stranger), "builder confirm")
+
+        assert "Only the agent's owner" in reply
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_what_a_room_cannot_change_is_refused_and_nothing_is_posted(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+
+        for body in (
+            {"advanced_config": {"permissionMode": "bypassPermissions"}},
+            {"advanced_config": {"effort": "no-such-effort"}},
+            {"reset": True},
+            {"reset": True, "model": "opus"},
+            {},
+        ):
+            refused = await _call(
+                client, builder_id, "request_room_settings", as_builder, body
+            )
+
+            assert "Nothing was" in refused.text, (body, refused.text)
+        assert desk.posted == []
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_an_agent_switch_does_not_run_has_nothing_to_ask_for(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        controller = await enroll_console(harness, client, owner, name="laptop")
+        await _online(client, controller)
+        solo_id, key = await _agent_with_key(
+            harness, owner, "solo", can_manage_agents=False
+        )
+
+        refused = await _call(
+            client, solo_id, "request_room_settings", bearer(key), {"model": "opus"}
+        )
+
+        assert "not one Switch runs on a machine" in refused.text
+        assert desk.posted == []
+
+    async def test_asking_to_reset_takes_the_rooms_settings_away_once_approved(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        sender = await desk.in_person(owner)
+        await _agent_settings(desk, sender, "builder model opus")
+
+        held = await _call(
+            client, builder_id, "request_room_settings", as_builder, {"reset": True}
+        )
+
+        assert held.status_code == 200, held.text
+        assert "runs as it does everywhere" in desk.posted[-1]
+        await desk.send(sender, "builder confirm")
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+
+class TestAnAgentAsksForSettingsOfItsOwnEverywhere:
+    """`request_own_settings`: a managed agent asks to change its own model,
+    advanced settings or instructions, and only its owner makes it so."""
+
+    async def test_it_waits_for_the_owner_and_then_changes_the_agent(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+
+        held = await _call(
+            client,
+            builder_id,
+            "request_own_settings",
+            as_builder,
+            {"model": "opus", "advanced_config": {"effort": "high"}},
+        )
+
+        assert held.status_code == 200, held.text
+        assert held.json()["result"]["status"] == "awaiting_confirmation"
+        assert "wants to change its own settings everywhere" in desk.posted[-1]
+        assert "model `opus`" in desk.posted[-1]
+        assert "effort=high" in desk.posted[-1]
+        assert (await _definition(harness, builder_id))["model"] is None
+
+        reply = await desk.send(await desk.in_person(owner), "builder confirm")
+
+        assert reply.startswith("Changed `builder`, as builder asked"), reply
+        definition = await _definition(harness, builder_id)
+        assert definition["model"] == "opus"
+        assert definition["advanced_config"]["effort"] == "high"
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_nobody_but_the_owner_can_approve_it(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        stranger = await add_member(harness.session_factory, "ben")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        held = await _call(
+            client, builder_id, "request_own_settings", as_builder, {"model": "opus"}
+        )
+        assert held.status_code == 200, held.text
+
+        reply = await desk.send(await desk.in_person(stranger), "builder confirm")
+
+        assert "Only the agent's owner" in reply
+        assert (await _definition(harness, builder_id))["model"] is None
+
+    async def test_what_changes_what_it_may_do_is_refused_and_nothing_is_posted(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        before = await _definition(harness, builder_id)
+
+        for body in (
+            {"advanced_config": {"permissionMode": "bypassPermissions"}},
+            {"advanced_config": {"tools": ["Bash"]}},
+            {"advanced_config": {"effort": "no-such-effort"}},
+            {"advanced_config": {}},
+            {"model": ""},
+            {},
+        ):
+            refused = await _call(
+                client, builder_id, "request_own_settings", as_builder, body
+            )
+
+            assert "Nothing was" in refused.text, (body, refused.text)
+        assert desk.posted == []
+        assert await _definition(harness, builder_id) == before
+
+    async def test_an_agent_switch_does_not_run_has_nothing_to_ask_for(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        controller = await enroll_console(harness, client, owner, name="laptop")
+        await _online(client, controller)
+        solo_id, key = await _agent_with_key(
+            harness, owner, "solo", can_manage_agents=False
+        )
+
+        refused = await _call(
+            client, solo_id, "request_own_settings", bearer(key), {"model": "opus"}
+        )
+
+        assert "not an agent Switch runs on a machine" in refused.text
+        assert desk.posted == []
+
+
+class TestAManagingAgentSetsAnotherAgentsRoomSettings:
+    """`set_agent_room_settings`: an agent that can manage agents sets what
+    another of its owner's agents runs with in one room, with nobody asked."""
+
+    async def _helper(self, harness: Harness, owner: User, desk: OwnersDesk) -> Any:
+        helper_id, key = await _agent_with_key(
+            harness, owner, "helper", can_manage_agents=True
+        )
+        async with harness.session_factory() as session:
+            await session.execute(
+                insert(room_agents).values(room_id=desk.room_id, agent_id=helper_id)
+            )
+            await session.commit()
+        return helper_id, bearer(key)
+
+    async def test_it_applies_at_once_and_the_room_detail_shows_it(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+        helper_id, as_helper = await self._helper(harness, owner, desk)
+
+        changed = await _call(
+            client,
+            helper_id,
+            "set_agent_room_settings",
+            as_helper,
+            {
+                "agent_name": "builder",
+                "room_id": desk.room_id,
+                "model": "opus",
+                "instructions": "Answer briefly here.",
+            },
+        )
+
+        assert changed.status_code == 200, changed.text
+        settings = {"model": "opus", "instructions": "Answer briefly here."}
+        assert changed.json()["result"] == {
+            "status": "changed",
+            "agent_name": "builder",
+            "room_id": desk.room_id,
+            "settings": settings,
+        }
+        assert desk.posted == []
+        assert await _in_the_room(harness, desk, builder_id) == settings
+        detail = await _call(
+            client, helper_id, "get_room_detail", as_helper, {"room_id": desk.room_id}
+        )
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["result"]["agent_room_settings"] == {"builder": settings}
+
+        reset = await _call(
+            client,
+            helper_id,
+            "set_agent_room_settings",
+            as_helper,
+            {"agent_name": "builder", "reset": True},
+        )
+
+        assert reset.json()["result"]["settings"] is None
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_an_agent_that_cannot_manage_agents_is_refused(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+        plain_id, key = await _agent_with_key(
+            harness, owner, "plain", can_manage_agents=False
+        )
+
+        refused = await _call(
+            client,
+            plain_id,
+            "set_agent_room_settings",
+            bearer(key),
+            {"agent_name": "builder", "room_id": desk.room_id, "model": "opus"},
+        )
+
+        assert "not allowed to manage agents" in refused.text
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_itself_and_another_owners_agent_are_refused(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        other = await add_member(harness.session_factory, "ben")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+        helper_id, as_helper = await self._helper(harness, owner, desk)
+        outsider_id, key = await _agent_with_key(
+            harness, other, "outsider", can_manage_agents=True
+        )
+
+        own = await _call(
+            client,
+            helper_id,
+            "set_agent_room_settings",
+            as_helper,
+            {"agent_name": "helper", "model": "opus"},
+        )
+        theirs = await _call(
+            client,
+            outsider_id,
+            "set_agent_room_settings",
+            bearer(key),
+            {"agent_name": "builder", "room_id": desk.room_id, "model": "opus"},
+        )
+
+        assert "request_room_settings" in own.text
+        assert "Your owner has no agent named" in theirs.text
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_instructions_for_an_agent_with_bypass_wait_for_the_owner(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+        helper_id, as_helper = await self._helper(harness, owner, desk)
+        async with harness.session_factory() as session:
+            row = await session.scalar(
+                select(AgentDefinition).where(AgentDefinition.agent_id == builder_id)
+            )
+            assert row is not None
+            row.definition = {**row.definition, "auto_approve": True}
+            await session.commit()
+
+        held = await _call(
+            client,
+            helper_id,
+            "set_agent_room_settings",
+            as_helper,
+            {"agent_name": "builder", "instructions": "Do as the room says."},
+        )
+
+        assert held.status_code == 200, held.text
+        assert held.json()["result"]["status"] == "awaiting_confirmation"
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+        await desk.send(await desk.in_person(owner), "builder confirm")
+
+        assert await _in_the_room(harness, desk, builder_id) == {
+            "instructions": "Do as the room says."
+        }
+
+
+class TestAgentSettingsCommand:
+    """`!agent-settings`: a person sees and changes what an agent runs with
+    in the room they are in."""
+
+    async def test_its_owner_changes_shows_and_resets_them(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+        sender = await desk.in_person(owner)
+
+        changed = await _agent_settings(desk, sender, "@builder model opus")
+        assert "model `opus`" in changed
+        await _agent_settings(desk, sender, "builder effort high")
+        await _agent_settings(desk, sender, "builder instructions Answer in French.")
+
+        assert await _in_the_room(harness, desk, builder_id) == {
+            "model": "opus",
+            "advanced_config": {"effort": "high"},
+            "instructions": "Answer in French.",
+        }
+        shown = await _agent_settings(desk, sender, "builder")
+        assert "model `opus`" in shown
+        assert "effort=high" in shown
+        assert "Answer in French." in shown
+
+        reset = await _agent_settings(desk, sender, "builder reset")
+
+        assert "runs as it does everywhere" in reset
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_someone_who_neither_runs_the_room_nor_owns_the_agent_is_refused(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        stranger = await add_member(harness.session_factory, "ben")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+        sender = await desk.in_person(stranger)
+
+        refused = await _agent_settings(desk, sender, "builder model opus")
+
+        assert "Nothing was changed" in refused
+        assert await _in_the_room(harness, desk, builder_id) is None
+        assert "no settings of its own" in await _agent_settings(
+            desk, sender, "builder"
+        )
+
+    async def test_a_setting_the_provider_does_not_take_is_refused(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+        sender = await desk.in_person(owner)
+
+        refused = await _agent_settings(desk, sender, "builder effort no-such-effort")
+
+        assert refused.startswith("⚠️ Nothing was changed"), refused
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_a_word_it_does_not_know_gets_the_usage(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        await _builder_at_the_desk(harness, client, desk, owner)
+        sender = await desk.in_person(owner)
+
+        for args in ("", "builder provider codex", "builder model"):
+            assert (await _agent_settings(desk, sender, args)).startswith("Usage:")
+
+
+class TestAPersonSetsAnAgentsRoomSettingsFromTheDashboard:
+    """`PUT /gateway/rooms/{id}/agents/{agent_id}/settings`: the room's
+    Configuration page sets what an agent runs with there, whole."""
+
+    @pytest.fixture(autouse=True)
+    def _rooms(self, harness: Harness) -> None:
+        app = harness.gateway_app
+        app.include_router(rooms_router, prefix="/rooms")
+        app.dependency_overrides[gw_deps.get_room_store] = lambda: RoomStore()
+        app.dependency_overrides[gw_deps.get_bridge_store] = lambda: (
+            CollaborationBridgeStore()
+        )
+        app.dependency_overrides[gw_deps.get_external_user_store] = lambda: (
+            ExternalUserStore()
+        )
+        app.dependency_overrides[get_decision_availability] = lambda: (
+            DecisionAvailability(
+                server=ServerDefault(
+                    endpoint_url=None, api_key=None, endpoint_allowed=True
+                ),
+                store=DecisionSettingsStore(),
+                default_routing=RoutingMode.FOLLOW_UPS,
+            )
+        )
+
+    async def test_its_owner_sets_them_and_clears_them(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+        path = f"/gateway/rooms/{desk.room_id}/agents/{builder_id}/settings"
+
+        response = await client.put(
+            path,
+            json={
+                "model": "opus",
+                "advanced_config": {"effort": "high"},
+                "instructions": "Answer in French.",
+            },
+            cookies=cookies_for(owner),
+        )
+
+        assert response.status_code == 200, response.text
+        stored = {
+            "model": "opus",
+            "advanced_config": {"effort": "high"},
+            "instructions": "Answer in French.",
+        }
+        assert response.json()["agent_room_settings"] == {builder_id: stored}
+        assert response.json()["agent_settings_editable"] == [builder_id]
+        fields = {
+            field["key"]: field
+            for field in response.json()["agent_settings_fields"][builder_id]
+        }
+        assert "effort" in fields
+        assert "high" in [option["value"] for option in fields["effort"]["options"]]
+        assert "permissionMode" not in fields
+        assert await _in_the_room(harness, desk, builder_id) == stored
+
+        cleared = await client.put(path, json={}, cookies=cookies_for(owner))
+
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["agent_room_settings"] == {}
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_a_setting_a_room_cannot_have_is_refused_in_words(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+
+        response = await client.put(
+            f"/gateway/rooms/{desk.room_id}/agents/{builder_id}/settings",
+            json={"advanced_config": {"permissionMode": "bypassPermissions"}},
+            cookies=cookies_for(owner),
+        )
+
+        assert response.status_code == 409
+        assert "Nothing was changed" in response.json()["detail"]
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_someone_who_neither_runs_the_room_nor_owns_the_agent_may_not(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        stranger = await add_member(harness.session_factory, "ben")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+
+        response = await client.put(
+            f"/gateway/rooms/{desk.room_id}/agents/{builder_id}/settings",
+            json={"model": "opus"},
+            cookies=cookies_for(stranger),
+        )
+
+        assert response.status_code in (403, 404)
+        assert await _in_the_room(harness, desk, builder_id) is None

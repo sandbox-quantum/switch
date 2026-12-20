@@ -1,7 +1,14 @@
+import type {
+  ChatAgent,
+  ChatAttachment,
+  ChatCommand,
+  ChatSummary,
+} from '@switch-console/switch-client/contracts/chats';
+import type { AgentActivities } from '@switch-console/switch-client/stores/chat-activity-store';
+import type { ChatsStore } from '@switch-console/switch-client/stores/chats-store';
 import { createContext, type ComponentType, type ReactNode, useContext } from 'react';
-import type { ChatAgent, ChatAttachment, ChatCommand, ChatSummary } from './contracts/chats';
-import type { AgentActivities } from './stores/chat-activity-store';
-import type { ChatsStore } from './stores/chats-store';
+import type { RequestAsker } from './components/chat-approval-card';
+import type { SecretRequestAnswer } from './components/secret-request-card';
 
 export type ChatPerson = { userId: string; name: string; email: string | null };
 
@@ -18,6 +25,21 @@ export type AgentAvatarProps = {
   iconUrl: string | null;
   serverId: string;
   size: number;
+};
+
+/**
+ * Switch's notice that an agent the viewer owns asked for a secret, drawn by
+ * an app that can answer one (`SecretRequestCard`).
+ */
+export type AnswerSecretRequestProps = {
+  serverId: string;
+  agentId: string;
+  requestId: string;
+  askedAt: string;
+  expiresAt: string | null;
+  /** How Switch's answer in the chat says it ended; null while none does. */
+  answer: SecretRequestAnswer | null;
+  asker: RequestAsker;
 };
 
 /**
@@ -58,6 +80,13 @@ export type ChatHost = {
    * as switch-buddy's is shown by its unique name.
    */
   isOwnBuddy: (serverId: string, agentId: string) => boolean;
+  /**
+   * How to ask the person's own switch-buddy on this server something: the
+   * returned function starts a new chat with it, `text` its first message, and
+   * opens that chat, saying itself (with a toast) when the chat cannot be
+   * made. Null while they have no switch-buddy there, so nothing offers it.
+   */
+  useAskBuddy: (serverId: string) => ((text: string) => void) | null;
   /** Whether a dialog is open over the chat, so typing should not go to its composer. */
   isModalOpen: () => boolean;
   toast: (toast: ChatToast) => void;
@@ -70,6 +99,11 @@ export type ChatHost = {
   ) => { members: ChatPerson[]; known: ChatPerson[] };
   /** Whether the server has group chats: mentioning people and several agents. */
   useGroupChats: (serverId: string) => boolean;
+  /**
+   * The display name of the custom connector `slug` (`custom-<8 hex>`, how its
+   * tools are named in a call), null while unknown or when `slug` is null.
+   */
+  useConnectorName: (serverId: string, slug: string | null) => string | null;
   useDarkMode: () => boolean;
   /** An agent's avatar colour, or null until it is known or when there is none. */
   useAgentAccent: (agent: ChatAgent | null, serverId: string) => string | null;
@@ -81,6 +115,8 @@ export type ChatHost = {
   rename: (chat: { roomId: string; currentName: string }) => Promise<string | null>;
   /** Reconnect the chat feed after it went offline. */
   reconnectFeed: (serverId: string) => Promise<void>;
+  /** Answers an agent's secret request in the chat; absent where the app cannot seal one. */
+  AnswerSecretRequest?: ComponentType<AnswerSecretRequestProps>;
   /** Restart an agent's session: only for local sessions the app can reach. */
   restartSession?: (sessionId: string) => Promise<void>;
   /** Navigate after a chat is removed: home, or to an agent's page. */

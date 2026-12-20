@@ -1,15 +1,40 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { codexHomeNotAbsolute } from '../codex/home';
+import { PROVIDER_RUNTIMES, providerRuntime } from '../providers/registry';
 import {
   executionEnvironment,
   prepareSharedConfig,
+  readSharedCredentials,
   sessionServiceGrants,
   servicesUnavailableNotice,
   sharedConfigSchema,
 } from './shared-config';
+
+// Whether each CLI's help names the option it would be given (`cliHasFlag`).
+let cliHasTheFlag = true;
+const cliAsked: string[][] = [];
+vi.mock('../cli-flag', () => ({
+  cliHasFlag: async (binaryPath: string, args: string[]) => {
+    cliAsked.push([binaryPath, ...args]);
+    return cliHasTheFlag;
+  },
+  cliVersionAtLeast: async () => cliHasTheFlag,
+  // A DeepSeek Harness version Switch verifies.
+  cliRun: async () => (cliHasTheFlag ? { stdout: '0.2.2-rc.5\n', stderr: '', ok: true } : null),
+}));
 
 const NO_SERVICES = { grants: [], unavailable: null };
 const NO_REDACTIONS = () => {};
@@ -90,6 +115,45 @@ it('inherits Path whatever its case on Windows', async () => {
   }
 });
 
+it('never inherits Switch or Electron variables whatever their case on Windows', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+  vi.stubEnv('switch_api_token', 'secret-token');
+  vi.stubEnv('SWITCH_API_ENDPOINT', 'https://switch.test');
+  vi.stubEnv('Switch_Agent_Id', 'agent-id');
+  vi.stubEnv('electron_run_as_node', '1');
+  vi.stubEnv('ELECTRON_NO_ATTACH_CONSOLE', '1');
+  vi.stubEnv('Electron_Custom', 'custom');
+  vi.stubEnv('Path', 'C:\\Windows\\System32');
+  try {
+    const env = await executionEnvironment(process.cwd(), {}, undefined, [
+      'PATH',
+      'switch_api_token',
+      'SWITCH_API_ENDPOINT',
+      'Switch_Agent_Id',
+      'electron_run_as_node',
+      'ELECTRON_NO_ATTACH_CONSOLE',
+      'Electron_Custom',
+    ]);
+    expect(env.switch_api_token).toBeUndefined();
+    expect(env.SWITCH_API_TOKEN).toBeUndefined();
+    expect(env.SWITCH_API_ENDPOINT).toBeUndefined();
+    expect(env.Switch_Agent_Id).toBeUndefined();
+    expect(env.SWITCH_AGENT_ID).toBeUndefined();
+    expect(env.electron_run_as_node).toBeUndefined();
+    expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+    expect(env.ELECTRON_NO_ATTACH_CONSOLE).toBeUndefined();
+    expect(env.Electron_Custom).toBeUndefined();
+    expect(env.ELECTRON_CUSTOM).toBeUndefined();
+    const key = Object.keys(env).find(
+      (name) => name.toUpperCase() === 'PATH' && env[name] === 'C:\\Windows\\System32'
+    );
+    expect(key).toBeDefined();
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  }
+});
+
 it('gives the provider the host’s own MCP server and no Switch identity', async () => {
   const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
   try {
@@ -150,7 +214,8 @@ it('gives the provider the host’s own MCP server and no Switch identity', asyn
       NO_SERVICES,
       null,
       {},
-      NO_REDACTIONS
+      NO_REDACTIONS,
+      {}
     );
     expect(prepared.input.mcpServers).toEqual({ switch: runtime });
     expect(prepared.input.env).toEqual({ CONFIGURED: 'yes' });
@@ -161,7 +226,78 @@ it('gives the provider the host’s own MCP server and no Switch identity', asyn
   }
 });
 
+it('reads the controller that opens secrets over the hub, and a file without one as before', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+  try {
+    const credentialsPath = join(root, 'credentials.json');
+    const config = {
+      session: { agentId: 'agent' },
+      execution: { credentialsPath },
+    } as unknown as Parameters<typeof readSharedCredentials>[0];
+    const env = {
+      SWITCH_API_ENDPOINT: 'http://127.0.0.1:4321',
+      SWITCH_API_TOKEN: 'swlr_placeholder',
+      SWITCH_AGENT_ID: 'agent',
+      SWITCH_AGENT_HUB: 'ws://127.0.0.1:4321/hub',
+    };
+    await writeFile(
+      credentialsPath,
+      JSON.stringify({ env: { ...env, SWITCH_CONTROLLER_ID: 'controller-1' } })
+    );
+    expect((await readSharedCredentials(config)).SWITCH_CONTROLLER_ID).toBe('controller-1');
+    await writeFile(credentialsPath, JSON.stringify({ env }));
+    expect(await readSharedCredentials(config)).toEqual(env);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 /** A Codex session's launch spec, taking its Codex home from `CODEX_HOME`. */
+describe("a session's secrets as environment variables", () => {
+  it('override a variable the agent configured', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    try {
+      const config = await codexHostConfig(root);
+      config.start.input.env.EXAMPLE_API_KEY = 'configured-value';
+      const prepared = await prepareSharedConfig(
+        root,
+        config,
+        CODEX_RUNTIME,
+        NO_SERVICES,
+        null,
+        {},
+        NO_REDACTIONS,
+        { EXAMPLE_API_KEY: 'example-secret-value' }
+      );
+      expect(prepared.input.env).toMatchObject({
+        CONFIGURED: 'yes',
+        EXAMPLE_API_KEY: 'example-secret-value',
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['SWITCH_API_TOKEN', [], /reserved for Switch/],
+    ['PATH', [], /reserved for Switch/],
+    ['EXAMPLE_INHERITED', ['example_inherited'], /inherited from the host/],
+  ])('never replace %s, which Switch or the host sets', async (name, inheritEnv, says) => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    try {
+      const config = await codexHostConfig(root);
+      config.execution!.inheritEnv = inheritEnv;
+      await expect(
+        prepareSharedConfig(root, config, CODEX_RUNTIME, NO_SERVICES, null, {}, NO_REDACTIONS, {
+          [name]: 'example-secret-value',
+        })
+      ).rejects.toThrow(says);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 async function codexHostConfig(root: string) {
   const credentialsPath = join(root, 'credentials.json');
   await writeFile(
@@ -233,11 +369,36 @@ it('gives Codex the Switch skill as instructions, like the other providers', asy
       NO_SERVICES,
       null,
       {},
-      NO_REDACTIONS
+      NO_REDACTIONS,
+      {}
     );
     expect(prepared.input.systemContext).toBe('Switch skill text');
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('replaces a link planted at provider-home before Codex writes its session home', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'shared-config-test-')));
+  const elsewhere = await mkdtemp(join(tmpdir(), 'shared-config-elsewhere-'));
+  try {
+    await symlink(elsewhere, join(root, 'provider-home'));
+    const prepared = await prepareSharedConfig(
+      root,
+      await codexHostConfig(root),
+      CODEX_RUNTIME,
+      NO_SERVICES,
+      null,
+      {},
+      NO_REDACTIONS,
+      {}
+    );
+    expect(prepared.input.env.CODEX_HOME!.startsWith(join(root, 'provider-home'))).toBe(true);
+    expect((await lstat(join(root, 'provider-home'))).isDirectory()).toBe(true);
+    expect(await readdir(elsewhere)).toEqual([]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(elsewhere, { recursive: true, force: true });
   }
 });
 
@@ -247,7 +408,7 @@ it('refuses to start a Codex session whose CODEX_HOME is relative', async () => 
     const config = await codexHostConfig(root);
     config.start.input.env.CODEX_HOME = 'codex-source';
     await expect(
-      prepareSharedConfig(root, config, CODEX_RUNTIME, NO_SERVICES, null, {}, NO_REDACTIONS)
+      prepareSharedConfig(root, config, CODEX_RUNTIME, NO_SERVICES, null, {}, NO_REDACTIONS, {})
     ).rejects.toThrow(codexHomeNotAbsolute('codex-source'));
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -270,7 +431,8 @@ it('hands a Codex session the keyring login of a home with no auth.json, with on
       NO_SERVICES,
       null,
       {},
-      redact
+      redact,
+      {}
     );
     const login = keyring.input.codexKeyringLogin;
     expect(login?.home).toBe(source);
@@ -293,7 +455,8 @@ it('hands a Codex session the keyring login of a home with no auth.json, with on
       NO_SERVICES,
       null,
       {},
-      NO_REDACTIONS
+      NO_REDACTIONS,
+      {}
     );
     expect(file.input.codexKeyringLogin).toBeUndefined();
   } finally {
@@ -382,16 +545,27 @@ describe('agent definitions in the launch spec', () => {
   });
 });
 
+/** The providers that load the session skills folder natively (`nativeSkillsDir`). */
+const NATIVE_SKILLS_DIR = PROVIDER_RUNTIMES.filter((runtime) => runtime.nativeSkillsDir).map(
+  (runtime) => runtime.id
+);
+
 describe('the skills of the agent’s service grants', () => {
   const GITHUB_SKILL = {
     name: 'github',
     content: '---\nname: github\ndescription: d\n---\n\n# GitHub\n\nUse gh.\n',
   };
+  // As the session writes it: under a name of Switch's own (`connectionSkill`).
+  const GITHUB_SKILL_FILE =
+    '---\nname: switch-github\ndescription: d\n---\n\n# GitHub\n\nUse gh.\n';
   const GITHUB_GRANT = {
     service: 'github',
     access: 'read' as const,
     tool_mode: 'allow' as const,
     tools: [],
+    listed_tools: null,
+    vendor_read_only: false,
+    withheld_tools: [],
     resources: {},
     skill: GITHUB_SKILL,
     mcp_servers: [],
@@ -403,7 +577,7 @@ describe('the skills of the agent’s service grants', () => {
     headers: { Authorization: 'Bearer per-session' },
   };
 
-  async function configFor(root: string, provider: 'claude' | 'opencode') {
+  async function configFor(root: string, provider: string) {
     const credentialsPath = join(root, 'credentials.json');
     await writeFile(
       credentialsPath,
@@ -459,32 +633,165 @@ describe('the skills of the agent’s service grants', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it('join the context, except for OpenCode, which loads them as files', async () => {
+  it('are written as skill files for every provider, not pasted into the context', async () => {
     const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    const grants = { grants: [GITHUB_GRANT], unavailable: null };
     try {
       const claude = await prepareSharedConfig(
         root,
         await configFor(root, 'claude'),
         runtime,
-        { grants: [GITHUB_GRANT], unavailable: null },
+        grants,
         null,
         {},
-        NO_REDACTIONS
+        NO_REDACTIONS,
+        {}
       );
-      expect(claude.input.systemContext).toBe('Switch skill text\n\n# GitHub\n\nUse gh.');
+      expect(claude.input.systemContext).toBe('Switch skill text');
+      const [pluginDir] = claude.input.pluginDirs ?? [];
+      expect(await readFile(join(pluginDir!, 'skills', 'switch-github', 'SKILL.md'), 'utf8')).toBe(
+        GITHUB_SKILL_FILE
+      );
+      const codex = await prepareSharedConfig(
+        root,
+        await codexHostConfig(root),
+        runtime,
+        grants,
+        null,
+        {},
+        NO_REDACTIONS,
+        {}
+      );
+      expect(codex.input.systemContext).toBe('Switch skill text');
+      expect(
+        await readFile(
+          join(codex.input.env.CODEX_HOME!, 'skills', 'switch-github', 'SKILL.md'),
+          'utf8'
+        )
+      ).toBe(GITHUB_SKILL_FILE);
       const opencode = await prepareSharedConfig(
         root,
         await configFor(root, 'opencode'),
         runtime,
-        { grants: [GITHUB_GRANT], unavailable: null },
+        grants,
         null,
         {},
-        NO_REDACTIONS
+        NO_REDACTIONS,
+        {}
       );
       expect(opencode.input.systemContext).toBe('Switch skill text');
+      // A provider with no skills folder of its own gets one of the session's,
+      // and the context says where each skill is.
+      const cursor = await prepareSharedConfig(
+        root,
+        await configFor(root, 'cursor'),
+        runtime,
+        grants,
+        null,
+        {},
+        NO_REDACTIONS,
+        {}
+      );
+      const skillFile = join(cursor.input.skillsDir!, 'switch-github', 'SKILL.md');
+      expect(await readFile(skillFile, 'utf8')).toBe(GITHUB_SKILL_FILE);
+      expect(cursor.input.systemContext).toContain(`(\`${skillFile}\`)`);
+      expect(cursor.input.systemContext).not.toContain('Use gh.');
+      // One that loads that folder as its own skills gets it with no index.
+      expect(NATIVE_SKILLS_DIR).toContain('pi');
+      expect(
+        NATIVE_SKILLS_DIR.filter((id) => providerRuntime(id).nativeSkillsLiveChecked).sort()
+      ).toEqual(['antigravity', 'copilot', 'deepseek-harness', 'pi']);
+      for (const provider of NATIVE_SKILLS_DIR) {
+        const native = await prepareSharedConfig(
+          root,
+          await configFor(root, provider),
+          runtime,
+          grants,
+          null,
+          {},
+          NO_REDACTIONS,
+          {}
+        );
+        expect(native.input.skillsDir!.startsWith(cursor.input.skillsDir!), provider).toBe(true);
+        expect(
+          await readFile(join(native.input.skillsDir!, 'switch-github', 'SKILL.md'), 'utf8'),
+          provider
+        ).toBe(GITHUB_SKILL_FILE);
+        expect(native.input.nativeSkillsDir, provider).toBe(true);
+        // The list comes too until native delivery is seen working live.
+        if (providerRuntime(provider).nativeSkillsLiveChecked)
+          expect(native.input.systemContext, provider).toBe('Switch skill text');
+        else expect(native.input.systemContext, provider).toContain('Available Switch skills');
+      }
+      // An older Pi, without `--skill`, is given the list and no flag.
+      cliHasTheFlag = false;
+      const olderPi = await prepareSharedConfig(
+        root,
+        await configFor(root, 'pi'),
+        runtime,
+        grants,
+        null,
+        {},
+        NO_REDACTIONS,
+        {}
+      );
+      cliHasTheFlag = true;
+      expect(olderPi.input.nativeSkillsDir).toBeUndefined();
+      // With no binary of its own, Antigravity's check asks the `agy` its launch runs.
+      expect(cliAsked).toContainEqual(['agy', 'acp', '--help']);
+      expect(olderPi.input.systemContext).toContain('Available Switch skills');
       // Without a service endpoint nothing is set up for GitHub.
       expect(claude.input.env.SWITCH_SERVICE_ENDPOINT).toBeUndefined();
       expect(claude.input.env.GIT_CONFIG_PARAMETERS).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('follow one rule for same-name skills: the repository’s first, then Switch’s, never a connection’s replaced', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    try {
+      // The agent starts in a subfolder of a repository with skills of its own.
+      const repo = join(root, 'repo');
+      const cwd = join(repo, 'packages', 'app');
+      await mkdir(join(repo, '.git'), { recursive: true });
+      await mkdir(cwd, { recursive: true });
+      for (const name of ['deploy', 'github']) {
+        await mkdir(join(repo, '.claude', 'skills', name), { recursive: true });
+        await writeFile(join(repo, '.claude', 'skills', name, 'SKILL.md'), '# Ours');
+      }
+      const home = join(root, 'home');
+      await mkdir(join(home, '.claude', 'skills', 'notes'), { recursive: true });
+      await writeFile(join(home, '.claude', 'skills', 'notes', 'SKILL.md'), '# Mine');
+      // What an interrupted removal of an earlier plugin left behind.
+      const leftover = join(root, 'provider-home', 'claude-skills-plugin', '.switch-removing-old');
+      await mkdir(leftover, { recursive: true });
+      const config = await configFor(root, 'claude');
+      config.start.input.cwd = cwd;
+      config.start.input.env.HOME = home;
+      config.execution!.skills = [
+        { name: 'deploy', content: '# Attached deploy' },
+        { name: 'notes', content: '# Attached notes' },
+      ];
+      const claude = await prepareSharedConfig(
+        root,
+        config,
+        runtime,
+        { grants: [GITHUB_GRANT], unavailable: null },
+        null,
+        {},
+        NO_REDACTIONS,
+        {}
+      );
+      const skills = join(claude.input.pluginDirs![0]!, 'skills');
+      expect((await readdir(skills)).sort()).toEqual(['notes', 'switch-github']);
+      expect(claude.input.systemContext).toContain(
+        `This repository has its own skill deploy (\`${join(repo, '.claude', 'skills', 'deploy', 'SKILL.md')}\`), so the Switch skill deploy isn't loaded.`
+      );
+      expect(claude.input.systemContext).toContain("Use Switch's, `switch-skills:notes`.");
+      expect(claude.input.systemContext).not.toContain(home);
+      expect(claude.input.systemContext).not.toContain('skill github');
+      await expect(lstat(leftover)).rejects.toThrow();
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -505,7 +812,8 @@ describe('the skills of the agent’s service grants', () => {
         NO_SERVICES,
         null,
         { example: vendor },
-        NO_REDACTIONS
+        NO_REDACTIONS,
+        {}
       );
       expect(prepared.input.mcpServers).toEqual({ example: vendor, switch: runtime });
       await expect(
@@ -518,7 +826,8 @@ describe('the skills of the agent’s service grants', () => {
           {
             switch: vendor,
           },
-          NO_REDACTIONS
+          NO_REDACTIONS,
+          {}
         )
       ).rejects.toThrow('which is taken');
     } finally {
@@ -541,7 +850,8 @@ describe('the skills of the agent’s service grants', () => {
         null,
         // A vendor MCP server and a vendor CLI, both served on loopback.
         { atlassian: served(4400), 'google-workspace': served(4401) },
-        NO_REDACTIONS
+        NO_REDACTIONS,
+        {}
       );
       expect(prepared.input.connectorMcpServers.sort()).toEqual(['atlassian', 'google-workspace']);
       expect(prepared.input.connectorMcpServers).not.toContain('switch');
@@ -557,7 +867,8 @@ describe('the skills of the agent’s service grants', () => {
         NO_SERVICES,
         null,
         {},
-        NO_REDACTIONS
+        NO_REDACTIONS,
+        {}
       );
       expect(none.input.connectorMcpServers).toEqual([]);
     } finally {
@@ -576,7 +887,8 @@ describe('the skills of the agent’s service grants', () => {
           { grants: [], unavailable: 'Switch refused (HTTP 503).' },
           null,
           {},
-          NO_REDACTIONS
+          NO_REDACTIONS,
+          {}
         );
         expect(prepared.input.systemContext).toBe(
           `Switch skill text\n\n${servicesUnavailableNotice('Switch refused (HTTP 503).')}`
@@ -604,7 +916,8 @@ describe('the skills of the agent’s service grants', () => {
           entrypoint: '/opt/switch/shared-host.mjs',
         },
         {},
-        NO_REDACTIONS
+        NO_REDACTIONS,
+        {}
       );
       // Git and gh ask the endpoint, which refuses, rather than this machine's sign-in.
       expect(prepared.input.env.SWITCH_SERVICE_ENDPOINT).toBe('http://127.0.0.1:5555');
@@ -638,7 +951,8 @@ describe('the skills of the agent’s service grants', () => {
             entrypoint: '/opt/switch/shared-host.mjs',
           },
           {},
-          NO_REDACTIONS
+          NO_REDACTIONS,
+          {}
         );
         const env = prepared.input.env;
         expect(env.SWITCH_SERVICE_ENDPOINT).toBe('http://127.0.0.1:5555');
@@ -654,6 +968,8 @@ describe('the skills of the agent’s service grants', () => {
           wrapper: join(root, 'bin'),
         });
         expect(env.PATH?.split(':')[0]).toBe(join(root, 'bin'));
+        // For a login shell's profile to put back what its own PATH drops.
+        expect(env.SWITCH_SESSION_PATH).toBe(env.PATH);
         expect(await readFile(join(root, 'bin', 'gh'), 'utf8')).toContain('--github-cli');
         // The helpers ask for GitHub's token; none is in the session's environment.
         expect(env.GH_TOKEN).toBeUndefined();
@@ -692,12 +1008,159 @@ describe('the skills of the agent’s service grants', () => {
       );
       expect(await sessionServiceGrants(config)).toEqual({
         grants: [],
-        unavailable: "Switch refused this agent's service grants (HTTP 503).",
+        unavailable:
+          "Couldn't reach the Switch server at https://switch.test to read this agent's service grants (HTTP 503 from something between this machine and Switch).",
       });
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP 503'));
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          "starts without its agent's service grants: Couldn't reach the Switch server at https://switch.test"
+        )
+      );
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn<typeof fetch>(
+          async () =>
+            new Response(
+              JSON.stringify({
+                error: { code: 'forbidden', message: 'Not this agent.', retryable: false },
+              }),
+              { status: 403 }
+            )
+        )
+      );
+      const refused = await sessionServiceGrants(config);
+      expect(refused.unavailable).toMatch(
+        /^Switch refused this agent's service grants \(HTTP 403, forbidden:/
+      );
     } finally {
       warn.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });
+});
+
+describe('a session on a CLI that updates itself', () => {
+  const runtime = {
+    transport: 'http' as const,
+    url: 'http://127.0.0.1:4321/mcp',
+    headers: { Authorization: 'Bearer per-session' },
+  };
+
+  async function configFor(root: string, provider: string, env: Record<string, string>) {
+    const credentialsPath = join(root, 'credentials.json');
+    await writeFile(
+      credentialsPath,
+      JSON.stringify({
+        env: {
+          SWITCH_API_ENDPOINT: 'https://switch.test',
+          SWITCH_API_TOKEN: 'agent-token',
+          SWITCH_AGENT_ID: 'agent',
+        },
+      })
+    );
+    return sharedConfigSchema.parse({
+      session: {
+        sessionId: 'session',
+        agentId: 'agent',
+        hostId: 'host',
+        epoch: 'epoch',
+        provider,
+        status: 'starting',
+        connectivity: 'online',
+        pendingRequestIds: [],
+        capabilities: {
+          input: 'queue',
+          approvals: true,
+          questions: true,
+          interrupt: true,
+          reset: false,
+          compact: false,
+          modelChange: false,
+          attachmentMimeTypes: [],
+        },
+      },
+      start: {
+        provider,
+        input: {
+          sessionId: 'session',
+          cwd: root,
+          runtimeMode: 'approval-required',
+          env,
+          mcpServers: {},
+        },
+      },
+      roomConnection: { connectionId: 'controller' },
+      execution: { credentialsPath, inheritEnv: [], codexConfig: '', skill: '', context: '' },
+    });
+  }
+
+  it.each([
+    ['copilot', { COPILOT_AUTO_UPDATE: 'false' }],
+    ['pi', { PI_SKIP_VERSION_CHECK: '1' }],
+    ['droid', { FACTORY_DROID_AUTO_UPDATE_ENABLED: 'false' }],
+    ['qwen', { QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: 'true' }],
+    ['cline', { CLINE_NO_AUTO_UPDATE: '1' }],
+    ['junie', { JUNIE_SKIP_UPDATE_CHECK: '1' }],
+    ['mistral-vibe', { VIBE_ENABLE_UPDATE_CHECKS: 'false', VIBE_ENABLE_AUTO_UPDATE: 'false' }],
+    ['kiro', { KIRO_NO_AUTO_UPDATE: '1' }],
+  ])('starts %s with its own updating turned off', async (provider, expected) => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    try {
+      const prepared = await prepareSharedConfig(
+        root,
+        await configFor(root, provider, { CONFIGURED: 'yes' }),
+        runtime,
+        NO_SERVICES,
+        null,
+        {},
+        NO_REDACTIONS,
+        {}
+      );
+      expect(prepared.input.env).toEqual({ CONFIGURED: 'yes', ...expected });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps it off when the agent’s own environment turns it back on', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    try {
+      const prepared = await prepareSharedConfig(
+        root,
+        await configFor(root, 'droid', { FACTORY_DROID_AUTO_UPDATE_ENABLED: 'true' }),
+        runtime,
+        NO_SERVICES,
+        null,
+        {},
+        NO_REDACTIONS,
+        {}
+      );
+      expect(prepared.input.env.FACTORY_DROID_AUTO_UPDATE_ENABLED).toBe('false');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['goose', 'deepseek-harness'])(
+    'adds nothing for %s, which never updates itself',
+    async (provider) => {
+      const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+      try {
+        const prepared = await prepareSharedConfig(
+          root,
+          await configFor(root, provider, { CONFIGURED: 'yes' }),
+          runtime,
+          NO_SERVICES,
+          null,
+          {},
+          NO_REDACTIONS,
+          {}
+        );
+        expect(prepared.input.env).toEqual({ CONFIGURED: 'yes' });
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  );
 });

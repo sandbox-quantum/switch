@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from switch_core.agent_icon import InvalidIconUrl, validate_icon_url
 from switch_core.providers.registry import (
     agent_provider,
+    new_agent_auto_approve,
     new_agent_auto_mode,
     provider_ids,
 )
@@ -833,7 +834,6 @@ class _Planner:
             if provider is not None and provider in provider_ids()
             else None
         )
-        supports_auto_mode = provider_entry is None or provider_entry.supports_auto_mode
         auto_mode = interpolate(
             entry.get(
                 "auto_mode",
@@ -843,10 +843,19 @@ class _Planner:
         )
         if not isinstance(auto_mode, bool):
             self.problem(slot, "invalid_auto_mode", "auto_mode is not true or false.")
+        # A Switch Cloud machine, where a provider with no review of its own
+        # (Pi) starts new agents with bypass on.
+        placed = (
+            _find_machine(self.machines, machine)
+            if machine is not None and self.machines is not None
+            else None
+        )
+        on_cloud = placed is not None and placed.get("kind") == "ec2"
         auto_approve = interpolate(
             entry.get(
                 "auto_approve",
-                not supports_auto_mode
+                provider_entry is not None
+                and new_agent_auto_approve(provider_entry.id, cloud=on_cloud)
                 and not ("auto_mode" in entry and auto_mode is False),
             ),
             values,
@@ -884,6 +893,28 @@ class _Planner:
         )
         display_name = entry.get("display_name")
 
+        skills_raw = entry.get("skills") or []
+        skills: list[dict[str, str]] = []
+        if not isinstance(skills_raw, list):
+            self.problem(slot, "invalid_skills", "skills is not a list.")
+        else:
+            for item in skills_raw:
+                if (
+                    not isinstance(item, dict)
+                    or not isinstance(item.get("name"), str)
+                    or not item["name"].strip()
+                    or not isinstance(item.get("content"), str)
+                ):
+                    self.problem(
+                        slot,
+                        "invalid_skills",
+                        "each skill must be a mapping with string name and content.",
+                    )
+                    break
+                skills.append(
+                    {"name": item["name"].strip(), "content": item["content"]}
+                )
+
         if len(self.problems) > before:
             return None
         assert machine is not None and provider is not None
@@ -911,6 +942,7 @@ class _Planner:
             can_manage_agents=bool(can_manage_agents),
             connections=connections,
             joins=join,
+            skills=tuple(skills),
         )
 
     def connections(

@@ -7,6 +7,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from '@switch-console/chat-ui/primitives/popover';
+import { Progress } from '@switch-console/chat-ui/primitives/progress';
 import {
   AlertTriangle,
   ArrowRight,
@@ -19,7 +20,6 @@ import {
 import { observer } from 'mobx-react-lite';
 import React from 'react';
 import { appState } from '@renderer/lib/stores/app-state';
-import { Progress } from '@renderer/lib/ui/progress';
 import {
   type UpdateActionKind,
   type UpdateIndicatorIcon,

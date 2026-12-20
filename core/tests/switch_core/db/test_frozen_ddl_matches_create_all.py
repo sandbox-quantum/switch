@@ -50,8 +50,15 @@ from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import switch_core.db.models  # noqa: F401 — registers every table, and the RLS/notify DDL, on Base.metadata
-from switch_core.db.audit_history_ddl import PURGE_FUNCTION_NAME
+from switch_core.db.audit_history_ddl import (
+    ORG_AUDIT_PURGE_FUNCTION_NAME,
+    PURGE_FUNCTION_NAME,
+)
 from switch_core.db.base import Base
+from switch_core.db.email_verification_ddl import (
+    EMAIL_VERIFIED_FUNCTION_NAME,
+    EMAIL_VERIFIED_TRIGGER_NAME,
+)
 from switch_core.db.notify_ddl import NOTIFY_FUNCTION_NAME, NOTIFY_TRIGGER_NAME
 from switch_core.db.rls_ddl import (
     ORGANIZATION_POLICY_NAME,
@@ -188,7 +195,8 @@ def _tenant_lookups(connection: Connection) -> dict[str, tuple[Any, ...]]:
         ),
         {
             "names": sorted(
-                [lookup.name for lookup in TENANT_LOOKUPS] + [PURGE_FUNCTION_NAME]
+                [lookup.name for lookup in TENANT_LOOKUPS]
+                + [PURGE_FUNCTION_NAME, ORG_AUDIT_PURGE_FUNCTION_NAME]
             )
         },
     )
@@ -260,6 +268,8 @@ class _DDLSnapshot:
     session_activity_trigger_defs: dict[str, str]
     session_version_function_body: str
     session_version_trigger_def: str
+    email_verified_function_body: str
+    email_verified_trigger_def: str
 
 
 def _snapshot(connection: Connection) -> _DDLSnapshot:
@@ -287,6 +297,12 @@ def _snapshot(connection: Connection) -> _DDLSnapshot:
         ),
         session_version_trigger_def=_trigger_def(
             connection, "users", SESSION_VERSION_TRIGGER_NAME
+        ),
+        email_verified_function_body=_function_body(
+            connection, EMAIL_VERIFIED_FUNCTION_NAME
+        ),
+        email_verified_trigger_def=_trigger_def(
+            connection, "users", EMAIL_VERIFIED_TRIGGER_NAME
         ),
     )
 
@@ -350,13 +366,21 @@ async def test_migration_ddl_matches_the_live_copy(ddl_parity_urls: Any) -> None
         "matches db/session_version_ddl.py's live copy"
     )
     assert migrated.session_version_trigger_def == live.session_version_trigger_def
+    assert _without_comments(
+        migrated.email_verified_function_body
+    ) == _without_comments(live.email_verified_function_body), (
+        "the migration's frozen switch_forget_email_verified() body no longer "
+        "matches db/email_verification_ddl.py's live copy"
+    )
+    assert migrated.email_verified_trigger_def == live.email_verified_trigger_def
 
     assert len(live.policies) >= 30, (
         "create_all did not attach any tenant_isolation policies — "
         "db/rls_ddl.py is not wired into Base.metadata"
     )
     assert set(live.tenant_lookups) == {lookup.name for lookup in TENANT_LOOKUPS} | {
-        PURGE_FUNCTION_NAME
+        PURGE_FUNCTION_NAME,
+        ORG_AUDIT_PURGE_FUNCTION_NAME,
     }, (
         "create_all did not build every tenant lookup — db/tenant_lookup.py "
         "is not wired into Base.metadata, and the comparison below would "

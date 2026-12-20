@@ -49,7 +49,10 @@ from switch_core.bridges.collaboration.teams.install import (
     TeamsAppInstaller,
     _graph_refusal,
 )
-from switch_core.bridges.collaboration.teams.shared_app import TeamsSharedApp
+from switch_core.bridges.collaboration.teams.shared_app import (
+    TeamsSharedApp,
+    client_state_for,
+)
 
 APP_ID = "aaaaaaaa-1111-1111-1111-111111111111"
 ORG = "bbbbbbbb-2222-2222-2222-222222222222"
@@ -587,14 +590,22 @@ def _notifications(*items: dict[str, Any], tokens: list[str] | None) -> bytes:
     return json.dumps(body).encode()
 
 
-_DATA = {
-    "subscriptionId": "s1",
-    "tenantId": ORG,
-    "resource": "teams('t')/channels('c')/messages('m')",
-    "changeType": "created",
-    "encryptedContent": {},
-    "clientState": "x",
-}
+def _from(tenant: str, **item: Any) -> dict[str, Any]:
+    """A notification for `tenant`, carrying the clientState Switch gave it."""
+    return {
+        **item,
+        "tenantId": tenant,
+        "clientState": client_state_for("jwt-secret", tenant),
+    }
+
+
+_DATA = _from(
+    ORG,
+    subscriptionId="s1",
+    resource="teams('t')/channels('c')/messages('m')",
+    changeType="created",
+    encryptedContent={},
+)
 
 
 async def _parsed(installer: TeamsAppInstaller, body: bytes) -> list[Any]:
@@ -622,7 +633,7 @@ async def test_one_organisations_missing_token_does_not_cost_another_its_message
     installer._app.notification_authenticator = _Authenticator(  # type: ignore[assignment]
         vouched=frozenset({ORG})
     )
-    other = {**_DATA, "tenantId": "org-without-a-token"}
+    other = _from("org-without-a-token", **_DATA)
 
     events = await _parsed(installer, _notifications(_DATA, other, tokens=["t"]))
 
@@ -719,15 +730,13 @@ async def test_vouched_notifications_pass() -> None:
 
 
 async def test_lifecycle_notifications_need_no_tokens() -> None:
-    """They carry no data, and the bridge they reach checks its organisation's
-    own clientState and that the subscription is its own."""
+    """They carry no data; the clientState Switch gave the organisation is
+    what ties one to Switch, and the bridge it reaches checks that the
+    subscription is its own."""
     installer = _installer(_Microsoft())
-    lifecycle = {
-        "subscriptionId": "s1",
-        "tenantId": ORG,
-        "lifecycleEvent": "reauthorizationRequired",
-        "clientState": "x",
-    }
+    lifecycle = _from(
+        ORG, subscriptionId="s1", lifecycleEvent="reauthorizationRequired"
+    )
 
     await installer.verify_webhook(
         endpoint="notifications",
@@ -735,6 +744,120 @@ async def test_lifecycle_notifications_need_no_tokens() -> None:
         query={},
         body=_notifications(lifecycle, tokens=None),
     )
+
+
+class _CountingAuthenticator(_Authenticator):
+    def __init__(self, *, vouched: frozenset[str] = frozenset()) -> None:
+        super().__init__(vouched=vouched)
+        self.checked: list[list[object]] = []
+
+    async def vouched_tenants(self, tokens: list[object]) -> frozenset[str]:
+        self.checked.append(tokens)
+        return await super().vouched_tenants(tokens)
+
+
+async def test_a_batch_over_the_cap_is_refused_whole_before_any_of_it_is_read() -> None:
+    installer = _installer(_Microsoft())
+    authenticator = _CountingAuthenticator(vouched=frozenset({ORG}))
+    installer._app.notification_authenticator = authenticator  # type: ignore[assignment]
+    items = [_DATA] * (teams_install.MAX_NOTIFICATIONS_PER_BATCH + 1)
+
+    with pytest.raises(WebhookAuthenticityError, match="over the 1000"):
+        await installer.verify_webhook(
+            endpoint="notifications",
+            headers={},
+            query={},
+            body=_notifications(*items, tokens=["t"]),
+        )
+    assert authenticator.checked == []
+
+
+async def test_a_batch_at_the_cap_is_taken() -> None:
+    installer = _installer(_Microsoft())
+    installer._app.notification_authenticator = _Authenticator(vouched=frozenset({ORG}))  # type: ignore[assignment]
+    items = [_DATA] * teams_install.MAX_NOTIFICATIONS_PER_BATCH
+
+    events = await _parsed(installer, _notifications(*items, tokens=["t"]))
+
+    assert len(events) == teams_install.MAX_NOTIFICATIONS_PER_BATCH
+
+
+async def test_more_tokens_than_notifications_is_refused() -> None:
+    installer = _installer(_Microsoft())
+    authenticator = _CountingAuthenticator(vouched=frozenset({ORG}))
+    installer._app.notification_authenticator = authenticator  # type: ignore[assignment]
+
+    with pytest.raises(WebhookAuthenticityError, match="more validation tokens"):
+        await installer.verify_webhook(
+            endpoint="notifications",
+            headers={},
+            query={},
+            body=_notifications(_DATA, tokens=["t"] * 2),
+        )
+    assert authenticator.checked == []
+
+
+async def test_lifecycle_events_with_made_up_organisations_become_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Nothing ties them to a subscription Switch made, so none reaches the
+    route's lookups: one summary line is all the batch costs."""
+    installer = _installer(_Microsoft())
+    authenticator = _CountingAuthenticator()
+    installer._app.notification_authenticator = authenticator  # type: ignore[assignment]
+    forged = [
+        {
+            "subscriptionId": f"s{n}",
+            "tenantId": f"made-up-{n}",
+            "lifecycleEvent": "reauthorizationRequired",
+            "clientState": "guessed",
+        }
+        for n in range(50)
+    ]
+    # One that names a real organisation without its clientState is no
+    # better.
+    forged.append({**forged[0], "tenantId": ORG})
+
+    with caplog.at_level("DEBUG", logger=teams_install.logger.name):
+        events = await _parsed(installer, _notifications(*forged, tokens=None))
+
+    assert events == []
+    assert authenticator.checked == []
+    assert len(caplog.records) == 1
+    assert "Dropped 51 of 51 Graph notifications" in caplog.messages[0]
+
+
+async def test_data_notifications_without_their_clientstate_are_not_checked(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    installer = _installer(_Microsoft())
+    authenticator = _CountingAuthenticator(vouched=frozenset({ORG}))
+    installer._app.notification_authenticator = authenticator  # type: ignore[assignment]
+    forged = {**_DATA, "clientState": client_state_for("jwt-secret", "another-org")}
+
+    with caplog.at_level("DEBUG", logger=teams_install.logger.name):
+        events = await _parsed(installer, _notifications(forged, tokens=["t"]))
+
+    assert events == []
+    assert authenticator.checked == []
+    assert len(caplog.records) == 1
+
+
+async def test_a_genuine_notification_among_forged_ones_is_still_delivered(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    installer = _installer(_Microsoft())
+    installer._app.notification_authenticator = _Authenticator(vouched=frozenset({ORG}))  # type: ignore[assignment]
+    lifecycle = _from(ORG, subscriptionId="s1", lifecycleEvent="missed")
+    forged = {**lifecycle, "tenantId": "made-up", "clientState": "guessed"}
+
+    with caplog.at_level("WARNING", logger=teams_install.logger.name):
+        events = await _parsed(
+            installer, _notifications(_DATA, forged, lifecycle, tokens=["t"])
+        )
+
+    assert [e.payload for e in events] == [_DATA, lifecycle]
+    assert "Dropped 1 of 3 Graph notifications" in caplog.messages[0]
 
 
 def test_a_message_is_keyed_by_organisation_conversation_and_id() -> None:
@@ -758,11 +881,9 @@ def test_a_press_is_answered_inline_and_never_keyed() -> None:
 
 
 async def test_a_batch_becomes_one_event_per_notification() -> None:
-    other = {
-        **_DATA,
-        "tenantId": "org-2",
-        "resource": "teams('t')/channels('c')/messages('n')",
-    }
+    other = _from(
+        "org-2", **{**_DATA, "resource": "teams('t')/channels('c')/messages('n')"}
+    )
     installer = _installer(_Microsoft())
     installer._app.notification_authenticator = _Authenticator(  # type: ignore[assignment]
         vouched=frozenset({ORG, "org-2"})

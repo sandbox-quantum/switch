@@ -31,6 +31,7 @@ import pytest
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.bridges.collaboration.inbound_limits import DEFAULT_INBOUND_LIMITS
 from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
 )
@@ -40,6 +41,7 @@ from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.keys import Keyring
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 from tests.ownership import SoleOwner
@@ -82,6 +84,7 @@ def _service_with_telemetry(
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
         session_factory=session_factory,
         installed_at=installed_at,
     )
@@ -90,6 +93,10 @@ def _service_with_telemetry(
     config.collaboration_callback_host = "127.0.0.1"
     config.collaboration_callback_port = callback_port
     config.keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
+    config.bridge_inbound_files_max = DEFAULT_INBOUND_LIMITS.files_per_message
+    config.bridge_inbound_downloads_max = DEFAULT_INBOUND_LIMITS.downloads_at_once
+    config.bridge_people_max = None
+    config.bridge_auto_rooms_max = None
     service = CollaborationBridgeLifecycleService(
         bridge_store=CollaborationBridgeStore(),
         external_user_store=MagicMock(),

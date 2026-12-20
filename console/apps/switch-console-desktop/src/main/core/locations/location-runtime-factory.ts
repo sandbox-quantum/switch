@@ -100,7 +100,7 @@ export function createLocationRuntimeFactory(
 
       onCreateSideEffect: (rt) => {
         void (async () => {
-          if (scripts?.setup && (locationSettings.autoRunSetupScriptOnSessionCreation ?? true)) {
+          if (scripts?.setup && (locationSettings.autoRunSetupScriptOnSessionCreation ?? false)) {
             const setupResult = await runLifecycleScriptWithPolicy({
               runtime: rt,
               sessionId: context.session.id,
@@ -142,14 +142,9 @@ export function createLocationRuntimeFactory(
       onCreate: context.extraHooks?.onCreate,
 
       onDestroy: async (rt) => {
-        const latestSessionSettings = await getEffectiveSessionSettings({
-          locationSettings: context.settings,
-          sessionFs: rt.fs,
-        });
         const latestLocationSettings = await context.settings.get();
-        const latestShellSetup =
-          latestSessionSettings.shellSetup ?? latestLocationSettings.shellSetup;
-        const teardownScript = latestSessionSettings.scripts?.teardown;
+        const latestShellSetup = latestLocationSettings.shellSetup;
+        const teardownScript = latestLocationSettings.scripts?.teardown;
 
         if (teardownScript) {
           await runLifecycleScriptWithPolicy({

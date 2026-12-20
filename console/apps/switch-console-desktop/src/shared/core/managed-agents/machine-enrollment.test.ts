@@ -10,7 +10,8 @@ import {
 describe('machine enrollment commands', () => {
   it('quotes only what the shell would misread', () => {
     expect(shellQuote('https://switch.example.com')).toBe('https://switch.example.com');
-    expect(shellQuote("the box's GPU")).toBe(`'the box'\\''s GPU'`);
+    expect(shellQuote("the box's GPU")).toBe("'the box'\\''s GPU'");
+    expect(shellQuote("test'; id; echo '")).toBe("'test'\\''; id; echo '\\'''");
   });
 
   it('installs and enrolls with the code, leaving a blank name and description out', () => {

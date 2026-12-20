@@ -59,6 +59,7 @@ from switch_core.db.stores.hosted_machine_store import (
     owner_paused,
     owner_suspended,
     workspace_on,
+    workspaces_on,
 )
 from switch_core.db.tenant_lookup import tenants_of_cloud_machine, tenants_of_user
 from switch_core.keys import Keyring
@@ -305,15 +306,15 @@ class HostedAccess:
             )
         step = "mark"
         try:
-            machine_id = await self._mark_paused(user_id)
+            machine_ids = await self._mark_paused(user_id)
             step = "revoke"
-            controllers = (
-                []
-                if machine_id is None
-                else await self._controllers_of(machine_id, tenant_id=None)
-            )
+            controllers = [
+                controller
+                for machine_id in machine_ids
+                for controller in await self._controllers_of(machine_id, tenant_id=None)
+            ]
             await self._revoke(controllers, "pause")
-            if machine_id is not None:
+            for machine_id in machine_ids:
                 await self._retire_codes(machine_id, tenant_id=None)
         except Exception:
             # The mark, once set, stays: a half-done pause still refuses every
@@ -323,7 +324,7 @@ class HostedAccess:
             )
             self._spawn(self._alert_later(request.target_keyed_id))
             raise
-        self._spawn(self._finish(request, machine_id, controllers))
+        self._spawn(self._finish(request, machine_ids, controllers))
         return request
 
     async def resume(
@@ -392,10 +393,10 @@ class HostedAccess:
         tenants = sorted(await tenants_of_user(self.session_factory, user_id))
         return [(tenant, self._workspace_keyed(tenant)) for tenant in tenants]
 
-    async def _mark_paused(self, user_id: str) -> str | None:
-        """Mark the user paused, and stop their box as paused if they have one.
-        Returns the box's id, or None. One transaction; a pause already in
-        place keeps its first time."""
+    async def _mark_paused(self, user_id: str) -> list[str]:
+        """Mark the user paused, and stop each of their boxes (one per
+        workspace they use) as paused. Returns the boxes' ids. One
+        transaction; a pause already in place keeps its first time."""
         now = self.now()
         store = CloudMachineStore()
         with no_tenant():
@@ -407,19 +408,25 @@ class HostedAccess:
                     .where(User.id == user_id, User.hosted_paused_at.is_(None))
                     .values(hosted_paused_at=now)
                 )
-                machine = await store.live_for_owner(session, user_id)
-                if machine is not None:
-                    machine = await store.locked(session, machine.id)
-                # An administrator's stop stays: it already holds the box
-                # stopped, and the mark on the user outlasts its release.
-                if machine is not None and not admin_stopped(machine):
-                    if machine.stop_reason != "paused":
+                paused: list[str] = []
+                # A pause is a power over boxes: a v1 machine is left running,
+                # its controllers and codes untouched (spec 2b).
+                for live in await store.live_of_owner(session, user_id):
+                    if live.backend != "box":
+                        continue
+                    machine = await store.locked(session, live.id)
+                    if machine is None or machine.state == "deleted":
+                        continue
+                    paused.append(machine.id)
+                    # An administrator's stop stays: it already holds the box
+                    # stopped, and the mark on the user outlasts its release.
+                    if not admin_stopped(machine) and machine.stop_reason != "paused":
                         machine.desired_state = "stopped"
                         machine.stop_reason = "paused"
                         machine.retain_until = None
                         bump_revision(machine, now)
                 await session.commit()
-                return machine.id if machine is not None else None
+                return paused
 
     async def _clear_pause(self, user_id: str) -> None:
         now = self.now()
@@ -429,13 +436,12 @@ class HostedAccess:
                 await session.execute(
                     update(User).where(User.id == user_id).values(hosted_paused_at=None)
                 )
-                machine = await store.live_for_owner(session, user_id)
-                if machine is not None:
-                    machine = await store.locked(session, machine.id)
-                if machine is not None and machine.stop_reason == "paused":
-                    # Stays stopped, as if asleep: the next message wakes it.
-                    machine.stop_reason = "idle"
-                    machine.updated_at = now
+                for live in await store.live_of_owner(session, user_id):
+                    machine = await store.locked(session, live.id)
+                    if machine is not None and machine.stop_reason == "paused":
+                        # Stays stopped, as if asleep: the next message wakes it.
+                        machine.stop_reason = "idle"
+                        machine.updated_at = now
                 await session.commit()
 
     # ── The per-person switch (workspace admins) ─────────────────────────────
@@ -481,7 +487,7 @@ class HostedAccess:
             )
             await session.commit()
         if enabled:
-            await self._clear_turned_off(user_id)
+            await self._clear_turned_off(user_id, tenant_id)
             await self._set_alert(
                 "turn_off",
                 self._user_keyed(user_id),
@@ -489,7 +495,7 @@ class HostedAccess:
                 raised=False,
             )
         if not enabled:
-            machine_id = await self._live_machine_of(user_id)
+            machine_id = await self._live_box_of(user_id, tenant_id)
             if machine_id is not None:
                 controllers = await self._controllers_of(
                     machine_id, tenant_id=tenant_id
@@ -512,9 +518,9 @@ class HostedAccess:
         machine_id: str,
         controllers: list[tuple[str, str]],
     ) -> None:
-        only_workspace = (
-            len(await tenants_of_cloud_machine(self.session_factory, machine_id)) <= 1
-        )
+        # The workspaces the box serves: a box serves only its own, so a stray
+        # row from before a box per workspace doesn't keep it running.
+        only_workspace = len(await workspaces_on(self.session_factory, machine_id)) <= 1
         # The box serves nobody else: stop it now, without waiting on the revoke.
         if only_workspace:
             await self._stop_box(machine_id, "turned_off")
@@ -561,15 +567,16 @@ class HostedAccess:
             raised=not stopped,
         )
 
-    async def _clear_turned_off(self, user_id: str) -> None:
-        """A box stopped as `turned_off` sleeps again once its owner is turned
-        on, so the next message wakes it (A2: works within a minute). A pause,
+    async def _clear_turned_off(self, user_id: str, tenant_id: str) -> None:
+        """The person's box in this workspace, stopped as `turned_off`, sleeps
+        again once they're turned on here, so the next message wakes it (A2:
+        works within a minute). Their boxes elsewhere aren't touched; a pause,
         if any, still holds: `paused` is never touched here."""
         now = self.now()
         store = CloudMachineStore()
         with no_tenant():
             async with self.session_factory() as session:
-                machine = await store.live_for_owner(session, user_id)
+                machine = await store.live_for(session, user_id, tenant_id)
                 if machine is not None:
                     machine = await store.locked(session, machine.id)
                 if machine is not None and machine.stop_reason == "turned_off":
@@ -579,31 +586,41 @@ class HostedAccess:
 
     # ── Shared steps ─────────────────────────────────────────────────────────
 
-    async def _live_machine_of(self, user_id: str) -> str | None:
+    async def _live_box_of(self, user_id: str, tenant_id: str) -> str | None:
+        """The user's live box in this workspace. A turn-off is a power over
+        boxes: a v1 machine is left running, its controllers and codes
+        untouched (spec 2b)."""
         with no_tenant():
             async with self.session_factory() as session:
-                machine = await CloudMachineStore().live_for_owner(session, user_id)
+                machine = await CloudMachineStore().live_for(
+                    session, user_id, tenant_id
+                )
                 await session.commit()
-                return machine.id if machine is not None else None
+                if machine is None or machine.backend != "box":
+                    return None
+                return machine.id
 
     async def _controllers_of(
         self, machine_id: str, *, tenant_id: str | None
     ) -> list[tuple[str, str]]:
-        """(workspace, controller) for the box's controllers: every workspace's
-        for a pause, one workspace's for a turn-off."""
-        tenants = (
-            [tenant_id]
-            if tenant_id is not None
-            else await tenants_of_cloud_machine(self.session_factory, machine_id)
-        )
-        found: list[tuple[str, str]] = []
-        for tenant in tenants:
-            async with tenant_session(self.session_factory, tenant) as session:
-                workspace = await workspace_on(session, machine_id)
-                await session.commit()
-            if workspace is not None and workspace.controller_id is not None:
-                found.append((tenant, workspace.controller_id))
-        return found
+        """(workspace, controller) for the box's controllers: every one it
+        holds for a pause, a stray row's from before a box per workspace
+        included (`every_row`), so nothing on it keeps a credential; the box's
+        own workspace's for a turn-off."""
+        if tenant_id is None:
+            return [
+                (row.tenant_id, row.controller_id)
+                for row in await workspaces_on(
+                    self.session_factory, machine_id, every_row=True
+                )
+                if row.controller_id is not None
+            ]
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            workspace = await workspace_on(session, machine_id)
+            await session.commit()
+        if workspace is None or workspace.controller_id is None:
+            return []
+        return [(tenant_id, workspace.controller_id)]
 
     async def _revoke(
         self,
@@ -684,7 +701,7 @@ class HostedAccess:
     async def _finish(
         self,
         request: OperatorActionRecord,
-        machine_id: str | None,
+        machine_ids: list[str],
         controllers: list[tuple[str, str]],
     ) -> None:
         try:
@@ -695,7 +712,7 @@ class HostedAccess:
             # The box was set to stop with the mark, before the revoke, so the
             # scaler is already acting on it; nothing waits on the revoke.
             deadline = self.monotonic() + self.stop_wait_s
-            while machine_id is not None and not await self._box_stopped(machine_id):
+            while not all([await self._box_stopped(m) for m in machine_ids]):
                 if self.monotonic() >= deadline:
                     await record_operator_result(
                         self.session_factory, request, result="failed", step="scale"

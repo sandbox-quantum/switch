@@ -1,5 +1,5 @@
 #!/bin/sh
-# Switch agent box: enrol once, then run the controller.
+# Switch agent box: enrol (retrying for up to 2 minutes), then run the controller.
 #
 # Inputs (from the pod spec):
 #   SWITCH_SERVER        the Switch server's agent bridge, e.g. https://switch.example.com
@@ -37,21 +37,65 @@ code_file=/etc/switch/enrol/code
 mkdir -p "${HOME:-/data/home}"
 cd "${HOME:-/data/home}"
 
+# How long a first enrol keeps trying, in seconds. A just-claimed box often
+# can't reach Switch for its first minute or two: squid hasn't yet loaded the
+# box's new proxy login (the kubelet refreshes its mounted Secret on its own
+# sync), so it refuses the box. Exiting there made Kubernetes restart the
+# container with its back-off (10+20+40+80+160 s), about 5 minutes. So the
+# enrol tries again here instead, with short waits growing to 15 s, re-reading
+# the code each time. The budget is wall-clock time from the first try, and
+# each try is cut off after `enrol_try_s` (the controller's request has only
+# Node's 10 s connect timeout, so a connection that opens and then stalls
+# would otherwise hang the box with no exit and no restart).
+enrol_retry_s=${SWITCH_ENROL_RETRY_S:-120}
+enrol_try_s=${SWITCH_ENROL_TRY_S:-30}
+
 enrol_box() {
   : "${SWITCH_SERVER:?SWITCH_SERVER is not set}"
   : "${SWITCH_MACHINE_NAME:?SWITCH_MACHINE_NAME is not set}"
-  if [ ! -s "$code_file" ]; then
-    echo "switch-box: not enrolled and no enrolment code at $code_file" >&2
-    exit 2
-  fi
-  echo "switch-box: enrolling as \"$SWITCH_MACHINE_NAME\" with $SWITCH_SERVER"
-  switch-agent-controller enroll --box \
-    --server "$SWITCH_SERVER" \
-    --code "$(cat "$code_file")" \
-    --name "$SWITCH_MACHINE_NAME" \
-    --description "${SWITCH_MACHINE_DESCRIPTION:-Switch cloud box}" \
-    --data-dir "$data" \
-    --secret-store file
+  started=$(date +%s)
+  pause=2
+  while :; do
+    if [ ! -s "$code_file" ]; then
+      echo "switch-box: not enrolled and no enrolment code at $code_file" >&2
+      exit 2
+    fi
+    echo "switch-box: enrolling as \"$SWITCH_MACHINE_NAME\" with $SWITCH_SERVER"
+    rc=0
+    timeout -k 5 "$enrol_try_s" switch-agent-controller enroll --box \
+      --server "$SWITCH_SERVER" \
+      --code "$(cat "$code_file")" \
+      --name "$SWITCH_MACHINE_NAME" \
+      --description "${SWITCH_MACHINE_DESCRIPTION:-Switch cloud box}" \
+      --data-dir "$data" \
+      --secret-store file || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    # Enrolled after all: the try saved this box's identity and then still
+    # failed on a later step. The box is set, and trying the spent code again
+    # would only be refused. (Not covered: Switch took the code but its answer
+    # never arrived. Nothing is saved then, so the next try's spent code is
+    # refused with exit 2 below; recovering that box is a follow-up.)
+    if switch-agent-controller status --box --data-dir "$data" >/dev/null 2>&1; then
+      echo "switch-box: enrolled"
+      return 0
+    fi
+    # 2: Switch refused the code itself (invalid, expired or already used), or
+    # a setting is wrong. Waiting won't change that.
+    if [ "$rc" -eq 2 ]; then
+      echo "switch-box: enrolment refused (exit 2); not trying again" >&2
+      exit 2
+    fi
+    # 124: the try was cut off by `timeout`; tried again like any other failure.
+    elapsed=$(($(date +%s) - started))
+    if [ "$elapsed" -ge "$enrol_retry_s" ]; then
+      echo "switch-box: enrolment still failing after ${elapsed}s (exit $rc); giving up" >&2
+      exit "$rc"
+    fi
+    echo "switch-box: enrolment failed (exit $rc); trying again in ${pause}s" >&2
+    sleep "$pause"
+    pause=$((pause * 2))
+    [ "$pause" -le 15 ] || pause=15
+  done
 }
 
 if ! switch-agent-controller status --box --data-dir "$data" >/dev/null 2>&1; then

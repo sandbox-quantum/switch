@@ -192,7 +192,16 @@ class _StartableAdapter:
     def set_interaction_handler(self, handler: Any) -> None:
         return None
 
+    def set_secret_answer_handler(self, handler: Any) -> None:
+        return None
+
     def set_takeback_handlers(self, **handlers: Any) -> None:
+        return None
+
+    def set_reaction_handler(self, handler: Any) -> None:
+        return None
+
+    def set_post_refused_handler(self, handler: Any) -> None:
         return None
 
     async def start(self, **kwargs: Any) -> None:
@@ -211,6 +220,8 @@ def _startable_core(refresh: Any) -> tuple[CollaborationCore, _StartableAdapter]
 
     for name, value in {
         "_bridge_type": "teams",
+        "_bridge_id": "bridge-1",
+        "_bridge_display_name": "Test workspace",
         "_adapter": adapter,
         "_identity_task": None,
         "_channel_type_refresh_task": None,

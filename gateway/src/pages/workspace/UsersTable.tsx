@@ -1,13 +1,12 @@
-import LogoutOutlined from "@mui/icons-material/LogoutOutlined";
-import ManageAccountsOutlined from "@mui/icons-material/ManageAccountsOutlined";
-import PersonRemoveOutlined from "@mui/icons-material/PersonRemoveOutlined";
+import { LogOut, UserCog, UserMinus } from "lucide-react";
 import { Box, Chip, Link, Stack, Typography } from "@mui/material";
 import { useMemo, useState } from "react";
 import { Link as RouterLink } from "react-router";
 import DataTable, { type ColumnFilter, type TableColumn, TableEmptyState } from "../../components/DataTable";
 import RowActionsMenu, { type RowAction } from "../../components/RowActionsMenu";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import { type Member, type TenantRole, removeMember, updateMemberRole } from "../../data/api";
+import type { Member, TenantRole } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import ChangeRoleDialog from "./ChangeRoleDialog";
 import { removalNotice } from "./memberRemoval";
 import RemoveMemberDialog from "./RemoveMemberDialog";
@@ -103,13 +102,13 @@ export default function UsersTable({
         return [
           {
             label: "Change role",
-            icon: <ManageAccountsOutlined fontSize="small" />,
+            icon: <UserCog size={18} />,
             onClick: () => {},
             disabledReason: ORG_ADMIN_ROLE_REASON,
           },
           {
             label: "Remove from workspace",
-            icon: <PersonRemoveOutlined fontSize="small" />,
+            icon: <UserMinus size={18} />,
             onClick: () => {},
             disabledReason: ORG_ADMIN_REMOVE_REASON,
           },
@@ -120,7 +119,7 @@ export default function UsersTable({
       if (row.can_change_role || row.change_role_blocked_reason !== null) {
         actions.push({
           label: self ? "Step down to Member" : "Change role",
-          icon: <ManageAccountsOutlined fontSize="small" />,
+          icon: <UserCog size={18} />,
           onClick: () => setPending({ kind: self ? "step-down" : "change", member: row }),
           disabledReason: row.change_role_blocked_reason,
         });
@@ -128,7 +127,7 @@ export default function UsersTable({
       if (row.can_remove || row.remove_blocked_reason !== null) {
         actions.push({
           label: self ? "Leave workspace" : "Remove from workspace",
-          icon: self ? <LogoutOutlined fontSize="small" /> : <PersonRemoveOutlined fontSize="small" />,
+          icon: self ? <LogOut size={18} /> : <UserMinus size={18} />,
           onClick: () => setPending({ kind: "remove", member: row }),
           destructive: true,
           disabledReason: row.remove_blocked_reason,
@@ -161,7 +160,7 @@ export default function UsersTable({
                   <Chip label="Service account" size="small" variant="outlined" />
                 )}
               </Stack>
-              <Typography variant="caption" color="text.secondary" noWrap>
+              <Typography variant="caption" noWrap sx={{ color: "text.secondary" }}>
                 {row.email}
               </Typography>
             </Stack>
@@ -191,7 +190,7 @@ export default function UsersTable({
                     via organization
                   </Link>
                 ) : (
-                  <Typography variant="caption" color="text.secondary">
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
                     via organization
                   </Typography>
                 ))}
@@ -221,18 +220,18 @@ export default function UsersTable({
   }, [members, selfId, administers, canOpenOrganizationUsers]);
 
   const changeRole = async (member: Member, role: TenantRole) => {
-    await updateMemberRole(tenantId, member.user_id, role);
+    await workspaceClient.updateMemberRole(tenantId, member.user_id, role);
     await onChanged();
   };
 
   const stepDown = async (member: Member) => {
-    await updateMemberRole(tenantId, member.user_id, "member");
+    await workspaceClient.updateMemberRole(tenantId, member.user_id, "member");
     await onChanged();
     await onSelfChanged();
   };
 
   const remove = async (member: Member) => {
-    const result = await removeMember(tenantId, member.user_id);
+    const result = await workspaceClient.removeMember(tenantId, member.user_id);
     onRemoved(removalNotice(member, result, selfId, null), result.warning);
     if (member.user_id === selfId) {
       await onLeft();
@@ -267,7 +266,7 @@ export default function UsersTable({
         <ConfirmDialog
           open
           title="Step down to Member?"
-          description={`You'll stop being an admin of ${workspaceName}: no more managing its users, invite links, or other people's agents and rooms. Another admin can make you one again.`}
+          description={`You'll stop being an admin of ${workspaceName}: no more managing its users, invitations, or other people's agents and rooms. Another admin can make you one again.`}
           confirmLabel="Step down"
           tone="plain"
           onConfirm={() => stepDown(pending.member)}

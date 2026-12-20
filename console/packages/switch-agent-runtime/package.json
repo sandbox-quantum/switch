@@ -1,6 +1,6 @@
 {
   "name": "@sandboxaq/switch-agent-runtime",
-  "version": "0.8.6",
+  "version": "0.8.8",
   "private": true,
   "description": "Switch agent protocol client, and the Switch tool surface a session host serves",
   "license": "Apache-2.0",
@@ -26,7 +26,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "dev": "tsdown --watch",
+    "dev": "tsdown --watch --no-clean",
     "build": "tsdown",
     "test": "vitest run",
     "lint": "sh -c 'root=$(cd ../.. && pwd); cd \"$root/apps/switch-console-desktop\" && pnpm exec oxlint --config .oxlintrc.json \"$root/packages/switch-agent-runtime\"'",
@@ -41,7 +41,7 @@
     "@types/node": "^24.13.3",
     "@typescript/native-preview": "7.0.0-dev.20260609.1",
     "tsdown": "^0.22.2",
-    "vitest": "^5.0.1"
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=22"

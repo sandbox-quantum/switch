@@ -1,5 +1,19 @@
 import { agentInitials, resolveAgentAvatarSrc } from "@switch-console/chat-ui/model/agent-avatar";
+import { isBuddyIconUrl } from "@switch-console/chat-ui/model/switch-buddy";
 import { useState } from "react";
+
+/** switch-buddy's picture as the dashboard ships it (`public/switch-buddy.png`). */
+const BUDDY_PICTURE = "/switch-buddy.png";
+
+/**
+ * The picture to load for an agent, or null for its initials. switch-buddy's
+ * template picture is drawn from the dashboard's own copy, as Console draws it
+ * from its bundled one, so the buddy has its current face whatever the
+ * address it names serves.
+ */
+export function agentPictureSrc(iconUrl: string | null, name: string, thirdParty: boolean | null): string | null {
+  return isBuddyIconUrl(iconUrl) ? BUDDY_PICTURE : resolveAgentAvatarSrc(iconUrl, name, thirdParty);
+}
 
 /**
  * An agent's picture, or its initials. A generated avatar, drawn from the
@@ -18,7 +32,7 @@ export default function AgentPicture({
   size: number;
   thirdParty: boolean | null;
 }) {
-  const src = resolveAgentAvatarSrc(iconUrl, name, thirdParty);
+  const src = agentPictureSrc(iconUrl, name, thirdParty);
   const [failed, setFailed] = useState<string | null>(null);
   const shape = "inline-flex shrink-0 items-center justify-center rounded-full";
   if (src === null || failed === src)

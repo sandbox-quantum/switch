@@ -1,3 +1,4 @@
+import { activityWhen, agoLabel, sinceLabel } from '@switch-console/chat-ui/model/server-times';
 import { Switch } from '@switch-console/chat-ui/primitives/switch';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpCircle, Power, Settings } from 'lucide-react';
@@ -46,7 +47,6 @@ import {
 } from './server-page-ui';
 import { ServerResetSection } from './server-reset-section';
 import { ServerSectionTitlebar } from './server-section-titlebar';
-import { activityWhen, agoLabel, sinceLabel } from './server-times';
 import { useSharedActionConfirm } from './shared-action-confirm';
 import { namesOf, selfDesktop, sharedWithSentence } from './shared-consoles';
 import { switchServersStore } from './switch-servers-store';
