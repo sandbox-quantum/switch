@@ -6,6 +6,7 @@ import pytest
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     CloudMachine,
+    TenantMember,
     User,
 )
 from switch_core.db.stores.hosted_machine_store import (
@@ -13,6 +14,7 @@ from switch_core.db.stores.hosted_machine_store import (
     MACHINE_NEEDS_ADMIN,
     MACHINE_NEEDS_ATTENTION,
     MACHINE_STOPPED_BY_ADMIN,
+    MACHINE_TURNED_OFF,
     MACHINE_WORKSPACES_FULL,
     MAX_MACHINE_WORKSPACES,
     CloudMachineConflict,
@@ -513,4 +515,54 @@ async def test_an_administrator_s_stop_replaces_a_pause_or_turn_off(
         "stopped",
         "admin",
         4,
+    )
+
+
+async def test_a_turned_off_machine_or_member_refuses_claim(factory):
+    seeded = await seed(
+        factory,
+        owner_id="owner-a",
+        backend="box",
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="turned_off",
+        revision=3,
+    )
+    assert claim_conflict(seeded, datetime.now(UTC)) == MACHINE_TURNED_OFF
+    with pytest.raises(CloudMachineConflict) as refused:
+        await claim(factory, "owner-a")
+    assert str(refused.value) == MACHINE_TURNED_OFF
+    async with factory() as session:
+        row = await CloudMachineStore().get(session, seeded.id)
+        assert row is not None
+        assert (row.desired_state, row.stop_reason, row.revision) == (
+            "stopped",
+            "turned_off",
+            3,
+        )
+        # Even with the stop reason cleared to idle, a turned-off member cannot claim.
+        row.stop_reason = "idle"
+        session.add(
+            TenantMember(
+                tenant_id=TENANT_ZERO_ID,
+                user_id="owner-a",
+                role="member",
+                hosted_enabled=False,
+            )
+        )
+        await session.commit()
+    with pytest.raises(CloudMachineConflict) as refused_member:
+        await claim(factory, "owner-a")
+    assert str(refused_member.value) == MACHINE_TURNED_OFF
+    # Once turned back on, the claim restarts the box.
+    async with factory() as session:
+        member = await session.get(TenantMember, (TENANT_ZERO_ID, "owner-a"))
+        assert member is not None
+        member.hosted_enabled = True
+        await session.commit()
+    restarted = await claim(factory, "owner-a")
+    assert (restarted.id, restarted.desired_state, restarted.stop_reason) == (
+        seeded.id,
+        "running",
+        None,
     )
