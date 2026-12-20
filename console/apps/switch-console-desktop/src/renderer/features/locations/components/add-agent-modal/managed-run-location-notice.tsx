@@ -50,7 +50,12 @@ export function ManagedRunLocationNotice({
   const [enabling, setEnabling] = useState(false);
   // Why the last turn-on failed, kept in view: a refusal says what to do on
   // the host, which a toast would take away before it could be followed.
-  const [problem, setProblem] = useState<string | null>(null);
+  // Kept with the host, server and workspace it is about, so another one's
+  // form doesn't show it.
+  const target = `${sshHost ?? ''}|${serverId}|${workspaceId}`;
+  const [failure, setFailure] = useState<{ target: string; text: string } | null>(null);
+  const problem = failure?.target === target ? failure.text : null;
+  const setProblem = (text: string | null) => setFailure(text === null ? null : { target, text });
   const notice = newAgentMachineNotice(machine, { label, sshHost });
 
   if (enabling)

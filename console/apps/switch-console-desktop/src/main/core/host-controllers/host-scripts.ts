@@ -287,7 +287,8 @@ for (const { kind, base: given } of o.bases) {
     const own = kind === 'standard' ? cliIn(folder.dataDir) : null;
     const cli = own && fs.existsSync(path.join(own, 'cli.mjs')) ? path.join(own, 'cli.mjs') : expand(o.bundle);
     let version = null;
-    if (own) { const manifest = readJson(path.join(own, 'package.json')); version = manifest && typeof manifest.version === 'string' ? manifest.version : null; }
+    // A version that can't be read is no version: one bad folder doesn't stop the look.
+    if (own) { try { const manifest = readJson(path.join(own, 'package.json')); version = manifest && typeof manifest.version === 'string' ? manifest.version : null; } catch (e) {} }
     const result = cp.spawnSync(o.node, [cli, 'status', ...folder.args], { encoding: 'utf8', timeout: 30000 });
     const out = String(result.stdout || '');
     const id = /^Controller:\s+(\S+)/m.exec(out);

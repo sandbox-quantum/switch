@@ -1663,7 +1663,7 @@ describe('taking back this Console’s own controller found on the host at setup
     await expect(refused).rejects.toBeInstanceOf(HostAlreadyHeldError);
     await expect(refused).rejects.toThrow(
       new RegExp(
-        `1\\. On the host, stop it \\(“systemctl --user disable --now switch-agent-controller-${SERVER}\\.service”.*remove its folder: “rm -rf ${CARRIED_DIR}”`
+        `1\\. On the host, stop it \\(“systemctl --user disable --now switch-agent-controller-${SERVER}\\.service”.*remove its folder: “rm -rf '${CARRIED_DIR}'”`
       )
     );
     expect(calls.filter((call) => call === 'enroll')).toHaveLength(1); // no second install
@@ -1687,5 +1687,43 @@ describe('taking back this Console’s own controller found on the host at setup
     expect(calls.filter((call) => call === 'enroll')).toHaveLength(1);
     expect(calls).not.toContain('start');
     expect(records.size).toBe(0);
+  });
+
+  it('stops with what to try, enrolling nothing, when the user’s own controller there can’t be started', async () => {
+    host.enrolledHere = [found({ kind: 'standard', base: BASE, dataDir: PLACED })];
+    host.standardState = 'failed';
+    const refused = new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE);
+    await expect(refused).rejects.toThrow(
+      /found your controller on build-box \(device controller-old\) but couldn’t start it/
+    );
+    expect(calls).not.toContain('enroll');
+    expect(calls).not.toContain('install-release');
+    expect(records.size).toBe(0);
+  });
+
+  it('reads a refusal for a folder with a space in it, makes no second install, and quotes it in the step', async () => {
+    release = RELEASE;
+    listed.set('controller-old', null);
+    const spaced = '/home/ada/My State/server-server-1/workspace-controllers/s/workspace-a';
+    host.enroll = {
+      ok: false,
+      reason: `Switch enrolled controller controller-spare, but ${spaced} already holds controller controller-old for the same workspace, which Switch did not take over because it is still connected.`,
+    };
+    const revoked: string[] = [];
+    const service = new HostControllerService({
+      ...deps(),
+      management: {
+        ...deps().management,
+        revoke: async (_workspaceId, controllerId) => {
+          revoked.push(controllerId);
+          return 'revoked';
+        },
+      },
+    });
+    const refused = service.enable(HOST, SERVER, WORKSPACE, { useConsoleController: false });
+    await expect(refused).rejects.toBeInstanceOf(HostAlreadyHeldError);
+    await expect(refused).rejects.toThrow(`rm -rf '${spaced}'`);
+    expect(calls.filter((call) => call === 'enroll')).toHaveLength(1);
+    expect(revoked).toEqual(['controller-spare']);
   });
 });

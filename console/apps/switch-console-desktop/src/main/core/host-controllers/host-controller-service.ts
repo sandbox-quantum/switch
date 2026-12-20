@@ -757,8 +757,9 @@ export class HostControllerService {
    * list (not by what the host says), not revoked, and running or started
    * now. Its record is written as it runs, and nothing is enrolled: a
    * standard one keeps updating itself, a carried one is started on this
-   * Console's bundle as a restart does. False, with nothing kept, when there
-   * is none to take back or it can't be got running: setup goes on as before.
+   * Console's bundle as a restart does. False when there is none to take
+   * back: setup goes on as before. One that is the user's but can't be got
+   * running throws, with nothing kept: enrolling would make a second device.
    */
   private async takeBack(
     shell: HostShell,
@@ -846,6 +847,8 @@ export class HostControllerService {
           throw new Error('The controller did not start again.');
       }
     } catch (error) {
+      // It is the user's own: enrolling now would add a second device in the
+      // other folder, or be refused as if it weren't theirs. Stop and say so.
       await this.deps.records.delete(sshHost, serverId, record.kind);
       this.deps.log.warn('Could not take back the controller already on an SSH host', {
         sshHost,
@@ -853,7 +856,12 @@ export class HostControllerService {
         controllerId: record.controllerId,
         error: message(error),
       });
-      return false;
+      const unit =
+        record.kind === 'standard' ? `${record.unit}.service` : hostControllerUnit(serverId);
+      throw new Error(
+        `Console found your controller on ${sshHost} (device ${record.controllerId}) but couldn’t start it: ${message(error)}\nOn the host, look at why with “journalctl --user -u ${unit}”, fix that, then set the host up again. To start over instead, remove the device under Settings → Devices first.`,
+        { cause: error }
+      );
     }
     this.deps.log.info('Took back the controller already on an SSH host', {
       sshHost,
@@ -885,9 +893,9 @@ export class HostControllerService {
     workspaceId: string,
     reason: string
   ): Promise<Error> {
-    const held = /but (\S+) already holds controller (\S+)/.exec(reason);
+    const held = /but (.+?) already holds controller (\S+)/.exec(reason);
     if (!held) return new Error(`The host could not be enrolled: ${reason}`);
-    const spare = /Switch enrolled controller (\S+),/.exec(reason)?.[1];
+    const spare = /Switch enrolled controller ([^\s,]+),/.exec(reason)?.[1];
     if (spare)
       await this.deps.management.revoke(workspaceId, spare).catch((error: unknown) =>
         this.deps.log.warn('Could not remove the device a refused enrollment made', {
@@ -901,7 +909,7 @@ export class HostControllerService {
       ? `${standardUnitName(folder)}.service`
       : hostControllerUnit(serverId);
     return new HostAlreadyHeldError(
-      `${sshHost} already runs controller ${held[2]} in this Console’s folder, and it isn’t one Console can take back (it isn’t yours, or Switch couldn’t be asked), so nothing was set up${spare ? ' and the device just enrolled was removed' : ''}. To use this host:\n1. On the host, stop it (“systemctl --user disable --now ${unit}”, or end its process if it doesn’t run as that service) and remove its folder: “rm -rf ${folder}”.\n2. If its device is yours, remove it under Settings → Devices.\n3. Set the host up again.`
+      `${sshHost} already runs controller ${held[2]} in this Console’s folder, and it isn’t one Console can take back (it isn’t yours, or Switch couldn’t be asked), so nothing was set up${spare ? ' and the device just enrolled was removed' : ''}. To use this host:\n1. On the host, stop it (“systemctl --user disable --now ${unit}”, or end its process if it doesn’t run as that service) and remove its folder: “rm -rf '${folder.replaceAll("'", "'\\''")}'”.\n2. If its device is yours, remove it under Settings → Devices.\n3. Set the host up again.`
     );
   }
 

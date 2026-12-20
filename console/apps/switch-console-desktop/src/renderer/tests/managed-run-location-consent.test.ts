@@ -159,6 +159,21 @@ describe('turning a machine on from the new agent form', () => {
   });
 });
 
+describe('a refused turn-on', () => {
+  it('keeps the steps in view for that host, and not for another one picked after', async () => {
+    rpc.hostControllers.enable.mockRejectedValue(
+      new Error('box already runs controller X. To use this host: 1. Stop it.')
+    );
+    await render('box');
+    await act(async () => button('Make box a machine').click());
+    await settle();
+    await act(async () => button('Turn on').click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('To use this host');
+    await render('other-box');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+});
+
 describe('machineConsent', () => {
   it('says which server can then run agents, and where', () => {
     expect(machineConsent({ server: 'Acme', label: 'This computer', sshHost: null })).toEqual({

@@ -608,4 +608,56 @@ describe('what is enrolled in this Console’s folders already', () => {
       expect.objectContaining({ kind: 'console', controllerId: 'c-b', revoked: true }),
     ]);
   });
+
+  it('takes a package.json it can’t read as no version, and looks on', async () => {
+    const standard = join(home, 'state', 'server-s2');
+    const dirs = ['a', 'b'].map((w) =>
+      join(standard, 'workspace-controllers', 'switch.example', `workspace-${w}`)
+    );
+    for (const dir of dirs) {
+      const own = join(
+        dir,
+        'releases',
+        'current',
+        'lib',
+        'node_modules',
+        'switch-agent-controller'
+      );
+      mkdirSync(own, { recursive: true });
+      writeFileSync(join(dir, 'controller.db'), '');
+      writeFileSync(join(own, 'cli.mjs'), `console.log('Controller:     c-x ("x")');`);
+    }
+    writeFileSync(
+      join(
+        dirs[0]!,
+        'releases',
+        'current',
+        'lib',
+        'node_modules',
+        'switch-agent-controller',
+        'package.json'
+      ),
+      '{ not json'
+    );
+    writeFileSync(
+      join(
+        dirs[1]!,
+        'releases',
+        'current',
+        'lib',
+        'node_modules',
+        'switch-agent-controller',
+        'package.json'
+      ),
+      JSON.stringify({ version: '0.33.4' })
+    );
+    const result = enrolledHereResultSchema.parse(
+      await run(ENROLLED_HERE_SCRIPT, {
+        node: process.execPath,
+        bundle: join(home, 'none.mjs'),
+        bases: [{ kind: 'standard', base: standard }],
+      })
+    );
+    expect(result.found.map((one) => one.version)).toEqual([null, '0.33.4']);
+  });
 });
