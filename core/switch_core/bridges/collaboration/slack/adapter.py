@@ -642,8 +642,9 @@ _SLACK_AUTH_ERROR_CODES = frozenset(
 # pairs, as in an encyclopedia's `Mercury_(planet)`.
 _LINK_DESTINATION = r"(?:[^()\s]|\([^()\s]*\))+"
 # Slack's error codes for a send that sending again will not change: the
-# channel is gone or closed to the app, the message itself is refused, or the
-# app may not post. https://api.slack.com/methods/chat.postMessage#errors
+# channel is gone or closed to the app, the message itself is refused, the
+# app may not post, or the message is not the app's to edit or delete.
+# https://api.slack.com/methods/chat.postMessage#errors
 _SLACK_REFUSED_FOR_GOOD = _SLACK_AUTH_ERROR_CODES | frozenset(
     {
         "channel_not_found",
@@ -660,6 +661,9 @@ _SLACK_REFUSED_FOR_GOOD = _SLACK_AUTH_ERROR_CODES | frozenset(
         "restricted_action_thread_only_channel",
         "restricted_action_non_threadable_channel",
         "cannot_reply_to_message",
+        "cant_update_message",
+        "cant_delete_message",
+        "edit_window_closed",
         "missing_scope",
         "ekm_access_denied",
         "team_access_not_granted",
