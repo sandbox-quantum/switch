@@ -1187,6 +1187,7 @@ def test_a_box_that_came_ready_before_failing_is_left_for_a_person():
     state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
     kube.wake(ns(1), ready=True)
     state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(kube, kube.sts, s, state, 45)  # ready for over 30 s: it ran the new image
     kube.wake(ns(1), ready=False)  # then a crash loop
     for now in (100, 200, 500):
         state = rollout_pass(kube, kube.sts, s, state, now)
@@ -1194,6 +1195,18 @@ def test_a_box_that_came_ready_before_failing_is_left_for_a_person():
     kube.sts[ns(1)]["spec"]["replicas"] = 0
     state = rollout_pass(kube, kube.sts, s, state, 600)
     assert kube.sts[ns(1)]["spec"]["template"]["spec"]["containers"][0]["image"] == NEW
+
+
+def test_a_crash_loop_that_only_flashed_ready_never_ran_the_image_and_goes_back():
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    s = settings(ready_within_s=60, soak_s=300)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1), ready=True)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    kube.wake(ns(1), ready=False)  # 10 s later: down again
+    state = rollout_pass(kube, kube.sts, s, state, 20)
+    state = rollout_pass(kube, kube.sts, s, state, 200)
+    assert state.stuck == {ns(1)} and not state.left_for_a_person
 
 
 def test_a_stuck_box_with_nothing_allowed_to_go_back_to_is_left_for_a_person():

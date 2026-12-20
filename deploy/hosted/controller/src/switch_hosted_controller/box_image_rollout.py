@@ -38,6 +38,10 @@ DEFAULT_READY_WITHIN_S = 15 * 60.0
 # A box on the target that is seen awake this long without coming ready and then goes back to sleep (Core stops a box
 # whose start failed) fails its wake; one asleep again sooner is checked at its next wake.
 ASLEEP_FAILURE_AFTER_S = 3 * 60.0
+# A box ready on the target this long without a break (or that Core says is healthy) ran the new image: if it fails
+# after that, it isn't moved back automatically (its disk may have been changed). A crash loop that only flashes
+# ready never ran it.
+RAN_ON_TARGET_AFTER_S = 30.0
 # A box ready on the target must stay ready this long, without a break, before its wake counts as proven.
 DEFAULT_SOAK_S = 5 * 60.0
 # The rollout stops once this many wakes have failed, or this share of the wakes checked if that is more.
@@ -333,7 +337,6 @@ def _check_wakes(
             else:
                 state.capacity.discard(ns)
         if _ready(sts):
-            state.ready_on_target.add(ns)
             state.capacity.discard(ns)
         if _asleep(sts):
             state.proven.discard(ns)
@@ -380,6 +383,10 @@ def _check_wakes(
             check.was_ready = True
             if check.ready_since is None:
                 check.ready_since = now
+            if says == "healthy" or now - check.ready_since >= RAN_ON_TARGET_AFTER_S:
+                # It ran the new image (Core saw its controller connected, or it stayed ready a while), so the
+                # image may have written to its disk: not moved back automatically if it fails from here.
+                state.ready_on_target.add(ns)
             soaked = now - check.ready_since >= settings.soak_s
             if soaked and says in ("healthy", "unknown"):
                 _prove(ns, state)
@@ -428,7 +435,7 @@ def _fail(ns: str, why: str, check: Check, settings: RolloutSettings, state: Rol
         logger.info("Box waiting for room isn't counted as a failed wake: namespace=%s", ns)
         return False
     state.failed.add(ns)
-    if ns in state.ready_on_target or check.was_ready:
+    if ns in state.ready_on_target:
         state.left_for_a_person.add(ns)
         logger.warning(
             "Box stuck on the target image after coming ready there; not moved back automatically (the new image"
