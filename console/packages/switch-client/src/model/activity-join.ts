@@ -1,14 +1,10 @@
-import {
-  type ChatActivityItem,
-  type ChatApproval,
-  TURN_ITEM_ID,
-} from '@switch-console/switch-client/contracts/activity';
+import { type ChatActivityItem, type ChatApproval, TURN_ITEM_ID } from '../contracts/activity';
 import {
   type ChatMessage,
   DEVICE_UPDATE_REASON,
   isSessionStartingNotice,
   turnEndNotice,
-} from '@switch-console/switch-client/contracts/chats';
+} from '../contracts/chats';
 import { isControlAck } from './stop-rows';
 import { switchTool } from './tool-presentation';
 

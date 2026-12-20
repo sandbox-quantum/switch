@@ -1,4 +1,4 @@
-import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
+import type { ChatMessage } from '../contracts/chats';
 
 /**
  * A Stop is posted as `!interrupt @agent`, shown as a system line ("Stop

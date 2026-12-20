@@ -1,11 +1,11 @@
+import { makeAutoObservable, observable, runInAction } from 'mobx';
 import {
   type ChatMentionSpan,
   type ChatMessage,
   type ChatMessagesPage,
   type ChatUpload,
   requestIdOfClientTxn,
-} from '@switch-console/switch-client/contracts/chats';
-import { makeAutoObservable, observable, runInAction } from 'mobx';
+} from '../contracts/chats';
 import { type ChatFailure, chatFailure } from '../model/failures';
 
 /**

@@ -12,6 +12,22 @@ cloud machines, templates, skills, library resources, messaging apps, connectors
 settings) is
 typed in `src/contracts/` but not yet checked.
 
+## Installing
+
+Outside this repo, install the published package, `@sandboxaq/switch-client`,
+and import by the same paths
+(`@sandboxaq/switch-client/client/rooms-client`). It ships ES modules with
+their types; `zod` and `mobx` come as its dependencies.
+
+Inside the repo, the dashboard, Switch Console and the playground use the
+sources directly, as `@switch-console/switch-client/...`, and nothing needs
+building.
+
+Releasing it: `pnpm build` writes the package to `dist/package` with its
+public name and the version in `package.json`, and a tag
+`switch-client-v<version>` publishes it
+(`.github/workflows/switch-client-release.yml`).
+
 ## Calling the gateway
 
 Every client takes a `call(path, request)` that reaches a gateway route as the

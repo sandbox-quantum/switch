@@ -1,0 +1,72 @@
+name: Switch client release
+
+# Publishes the client library (console/packages/switch-client) to npm as
+# @sandboxaq/switch-client. A tag `switch-client-v<version>` starts it; the
+# tag must name the version package.json declares, so a tag can never publish
+# a number the repo does not say.
+#
+# Publishing needs an npm token for the @sandboxaq scope in the repository
+# secret NPM_TOKEN. The package is published with provenance, so npm shows
+# which workflow run built it.
+
+on:
+  push:
+    tags:
+      - 'switch-client-v*'
+
+permissions:
+  contents: read
+  id-token: write
+
+defaults:
+  run:
+    working-directory: console
+
+jobs:
+  publish:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 11.5.3
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: console/.nvmrc
+          cache: pnpm
+          cache-dependency-path: console/pnpm-lock.yaml
+          registry-url: https://registry.npmjs.org
+
+      - name: Check the tag names package.json's version
+        working-directory: console/packages/switch-client
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          declared="switch-client-v$(node -p "require('./package.json').version")"
+          if [ "$TAG" != "$declared" ]; then
+            echo "::error::Tag $TAG does not match package.json, which declares $declared."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter @switch-console/switch-client...
+
+      - name: Typecheck
+        working-directory: console/packages/switch-client
+        run: pnpm typecheck
+
+      - name: Build the package
+        working-directory: console/packages/switch-client
+        run: pnpm build
+
+      - name: Publish
+        working-directory: console/packages/switch-client/dist/package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public --provenance

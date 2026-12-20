@@ -1,10 +1,10 @@
+import { makeAutoObservable, reaction, runInAction } from 'mobx';
 import type {
   ChatMessage,
   ChatRemovalReason,
   ChatStreamState,
   ChatSummary,
-} from '@switch-console/switch-client/contracts/chats';
-import { makeAutoObservable, reaction, runInAction } from 'mobx';
+} from '../contracts/chats';
 import { failureText } from '../model/failures';
 import { ChatTimelines, type TimelineApi } from './chat-timeline-store';
 
