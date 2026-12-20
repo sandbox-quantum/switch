@@ -891,6 +891,15 @@ class CloudMachine(Base):
             "wake_held_at",
             postgresql_where=text("wake_held_at IS NOT NULL"),
         ),
+        # The few boxes stuck, moved back or waiting for room (`box_rollback`).
+        *(
+            Index(
+                f"ix_cloud_machines_{name}",
+                name,
+                postgresql_where=text(f"{name} IS NOT NULL"),
+            )
+            for name in ("stuck_at", "rolled_back_at", "no_room_retry_at")
+        ),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -947,6 +956,22 @@ class CloudMachine(Base):
     #: the update sweep leaves it awake for `CUT_IN` from then, so the message
     #: that woke it gets its reply before the box is stopped for the update.
     woken_old_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the box operator said this box is stuck on its update's target (it
+    #: never came ready there): its wakes are held until it's moved back
+    #: (`visibility.box_rollback`). Null: not stuck.
+    stuck_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the operator moved it back from a target it was stuck on, and that
+    #: target's short digest: a box held back on a critical update is listed
+    #: until it runs that target or a newer one.
+    rolled_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rolled_back_target: Mapped[str | None] = mapped_column(Text)
+    #: Moved back, and not ready on its old image either: listed in its target's
+    #: alert (`BOX_ROLLBACK_FAILED`) until it comes ready.
+    rollback_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Core's own retries of a start the cluster had no room for, and when the
+    #: next is due (`visibility.box_rollback.retry_no_room`).
+    no_room_retries: Mapped[int | None] = mapped_column(Integer)
+    no_room_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When its owner last claimed it, new or brought back (`claim`): the
     # onboarding grace runs from here while it has no agents yet.
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

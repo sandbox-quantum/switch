@@ -513,6 +513,9 @@ class CloudMachineState:
     starting: bool = False
     #: A box (`backend` "box"), not a v1 machine.
     box: bool = False
+    #: Its wake is held while the box operator moves it back from an update it
+    #: was stuck on (`box_rollback`): it's back in a minute or two.
+    updating: bool = False
 
     @classmethod
     def of(cls, machine: CloudMachine) -> CloudMachineState:
@@ -525,6 +528,7 @@ class CloudMachineState:
             or machine.wake_held_at is not None,
             box=machine.backend == "box",
             admin_stopped=admin_stopped(machine),
+            updating=machine.stuck_at is not None and machine.wake_held_at is not None,
         )
 
 
@@ -536,6 +540,15 @@ def _cloud_machine_waking_message(machine: str, *, box: bool) -> str:
     return (
         f"My device, **{machine}**, was asleep and is starting now. I'll pick "
         f"this up as soon as it's back, {soon}."
+    )
+
+
+def _cloud_machine_updating_message(machine: str) -> str:
+    """A managed agent whose box is being moved back from an update it was
+    stuck on: Switch keeps the message until it's back."""
+    return (
+        f"My device, **{machine}**, is being updated and will be back in a minute "
+        "or two. I'll pick this up as soon as it's back."
     )
 
 
@@ -551,6 +564,8 @@ def _waking_notice_once(
     if notice in notices:
         return None
     notices.add(notice)
+    if machine.updating:
+        return _cloud_machine_updating_message(controller_name)
     return _cloud_machine_waking_message(controller_name, box=machine.box)
 
 

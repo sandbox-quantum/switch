@@ -57,6 +57,8 @@ from switch_core.observability.catalogue import (
     HOSTED_BOX_EVICTIONS,
     HOSTED_BOX_MEMORY_USED,
     HOSTED_BOX_REMOVALS,
+    HOSTED_BOX_ROLLBACK,
+    HOSTED_BOX_ROLLBACK_SECONDS,
     HOSTED_BOX_START_STEP_SECONDS,
     HOSTED_BOXES,
     HOSTED_BOXES_BY_AGENTS,
@@ -86,6 +88,7 @@ from switch_core.observability.catalogue import (
     HOSTED_ROLLOUT_BLOCKED,
     HOSTED_ROLLOUT_BOXES,
     HOSTED_ROLLOUT_PRESS_HELD,
+    HOSTED_ROLLOUT_RECOVERY,
     HOSTED_ROLLOUT_STAGE,
     HOSTED_ROLLOUT_TARGET,
     HOSTED_ROUTE_REFUSALS,
@@ -991,6 +994,14 @@ def rollout_readings(summary: object) -> Iterator[GaugeReading]:
     held = summary.get("press_held")
     if isinstance(held, int) and not isinstance(held, bool) and held >= 0:
         yield GaugeReading(HOSTED_ROLLOUT_PRESS_HELD, float(held), {})
+    recovery = summary.get("recovery")
+    if isinstance(recovery, Mapping):
+        for state in ROLLOUT_RECOVERY_STATES:
+            yield GaugeReading(
+                HOSTED_ROLLOUT_RECOVERY,
+                float(_count(recovery.get(state))),
+                {"state": state},
+            )
     blocked = summary.get("blocked")
     blocked = blocked if isinstance(blocked, list) else []
     for reason in ROLLOUT_BLOCKED:
@@ -1319,6 +1330,37 @@ def record_update_now(result: str, reason: str) -> None:
             "result": result,
             "reason": reason if reason in UPDATE_NOW_REASONS else "none",
         },
+    )
+
+
+#: The rollout's recovery states, as its claim report counts them.
+ROLLOUT_RECOVERY_STATES = (
+    "stuck",
+    "rolled_back",
+    "rollback_failed",
+    "left_for_a_person",
+    "waiting_for_room",
+)
+BOX_ROLLBACK_EVENTS = frozenset(
+    {"stuck", "rolled_back", "rollback_failed", "no_room_retry"}
+)
+
+
+def record_box_rollback(session: AsyncSession, event: str) -> None:
+    """Count one rollback event (`BOX_ROLLBACK_EVENTS`) once `session` commits."""
+    if event not in BOX_ROLLBACK_EVENTS:
+        return
+    after_commit(
+        session, lambda: metrics().increment(HOSTED_BOX_ROLLBACK, {"event": event})
+    )
+
+
+def record_box_rollback_seconds(session: AsyncSession, seconds: float) -> None:
+    """Time one stuck box's recovery, once `session` commits."""
+    if seconds < 0:
+        return
+    after_commit(
+        session, lambda: metrics().observe(HOSTED_BOX_ROLLBACK_SECONDS, {}, seconds)
     )
 
 

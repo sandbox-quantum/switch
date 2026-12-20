@@ -501,6 +501,17 @@ def held_back(latest: BoxUpdateRequest | None, rollout: Rollout) -> bool:
     )
 
 
+def rolled_back_from(machine: CloudMachine, rollout: Rollout) -> bool:
+    """Whether the rollout moved the box back from its current target (it
+    never came ready there, `box_rollback`): not offered again until a new
+    target comes out, as for a press that was moved back."""
+    return (
+        rollout.target is not None
+        and machine.rolled_back_target is not None
+        and rollout.target.startswith(f"sha256:{machine.rolled_back_target}")
+    )
+
+
 def held_back_text(names: Mapping[str, str], current: str | None) -> str:
     on = (None if current is None else named_release(names, current)) or (
         "its current version"
@@ -669,7 +680,7 @@ def _owner_version(
             "busy_agents": 0,
             "update": request_view(request, rollout.names),
         }
-    held = held_back(facts.latest, rollout)
+    held = held_back(facts.latest, rollout) or rolled_back_from(machine, rollout)
     available = behind and rollout.open and not held
     return {
         "held_back": held,
@@ -916,7 +927,7 @@ async def press(
             PressRefused(409, "not_available", NOT_AVAILABLE),
         )
     latest = await _latest_request(session, machine.id)
-    if held_back(latest, rollout):
+    if held_back(latest, rollout) or rolled_back_from(machine, rollout):
         raise await _refuse(
             session,
             key,

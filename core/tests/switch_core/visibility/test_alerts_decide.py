@@ -270,6 +270,13 @@ class TestWords:
             Condition.BOX_REMOVAL_UNJUSTIFIED: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
             Condition.BOX_REMOVAL_STUCK: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
             Condition.BOX_WOKEN_ON_OLD_IMAGE: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
+            Condition.BOX_ROLLBACK_FAILED: "0123456789ab",
+            Condition.BOX_HELD_BACK_ON_CRITICAL: "0123456789ab",
+            Condition.ROLLOUT_CAPACITY_PAUSE: "0123456789ab",
+            Condition.BOX_NO_ROOM_GAVE_UP: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
+            Condition.BOX_STUCK_LEFT_FOR_A_PERSON: KEY.keyed_id(
+                KeyedIdKind.BOX, MACHINE
+            ),
             Condition.BOX_MAP_NEAR_CEILING: "box_map_80",
             Condition.V1_LEFTOVERS_WAITING: KEY.keyed_id(KeyedIdKind.MACHINE, MACHINE),
             Condition.V1_LEFTOVERS_OVERDUE: KEY.keyed_id(KeyedIdKind.MACHINE, MACHINE),

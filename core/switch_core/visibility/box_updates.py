@@ -86,7 +86,9 @@ from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.box_facts import BOX_KEY
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.box_provision import box_namespace_for
+from switch_core.visibility.box_rollback import retry_no_room, rollback_sweep
 from switch_core.visibility.critical_wake import release_held_wakes
+from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.keyed_id import KeyedIdKind
 
 if TYPE_CHECKING:
@@ -694,6 +696,12 @@ class StoredPendingUpdates:
         running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
         if not isinstance(running, str) or target.runs(running):
             return False
+        if machine.rolled_back_target is not None and digest_of(
+            target.image
+        ).startswith(f"sha256:{machine.rolled_back_target}"):
+            # Moved back from this target (`box_rollback`): left on its old
+            # image until the target changes.
+            return False
         if reported.movable is None or self.key is None:
             return True
         namespace = box_namespace_for(
@@ -1006,6 +1014,11 @@ async def sweep_box_updates(
     result = SweepResult()
     # Wakes held for a critical update's move first go before anything else.
     result.woken.extend(await release_held_wakes(session_factory, now))
+    # The automatic rollback's marks and alerts, and Core's own retries of
+    # starts the cluster had no room for (`box_rollback`).
+    key = process_keyed_id_key()
+    await rollback_sweep(session_factory, key, now)
+    await retry_no_room(session_factory, key, now)
     found = await pending.read(now)
     target = found.target
     if target is None:

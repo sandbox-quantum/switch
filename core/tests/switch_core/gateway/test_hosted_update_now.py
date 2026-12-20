@@ -2338,3 +2338,17 @@ async def test_boxes_a_press_moved_back_are_counted_for_the_dashboards(app) -> N
         if reading.spec.name == "switch.hosted.rollout_press_held"
     }
     assert readings == {"switch.hosted.rollout_press_held": 2.0}
+
+
+async def test_a_box_the_rollout_moved_back_is_not_offered_that_version_again(
+    app,
+) -> None:  # type: ignore[no-untyped-def]
+    """It never came ready on the target and was moved back (`box_rollback`):
+    pressing would fail the same way, so it isn't offered until a new target."""
+    await _operator(app)
+    assert (await _version(app))["update_available"] is True
+    await _box(app, rolled_back_target=NEW_SHORT)
+    version = await _version(app)
+    assert (version["update_available"], version["held_back"]) == (False, True)
+    refused = await _press(app, "now", False)
+    assert refused.json()["code"] == "held_back"

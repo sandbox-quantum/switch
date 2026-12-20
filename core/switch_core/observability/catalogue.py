@@ -1390,6 +1390,36 @@ HOSTED_ROLLOUT_PRESS_HELD = _spec(
     "them on their old image until the target changes. From its report with "
     "each claim; absent from an operator that doesn't say.",
 )
+HOSTED_BOX_ROLLBACK = _spec(
+    "switch.hosted.box_rollback",
+    "sum",
+    "{event}",
+    "The box image rollout's automatic rollback, by `event`: `stuck` (a box the "
+    "operator said never came ready on the target), `rolled_back` (moved back "
+    "to the image it ran before), `rollback_failed` (and not ready on that "
+    "either), `no_room_retry` (Core retried a start the cluster had no room "
+    "for). Never which box.",
+    "event",
+)
+HOSTED_BOX_ROLLBACK_SECONDS = _spec(
+    "switch.hosted.box_rollback_seconds",
+    "histogram",
+    "s",
+    "How long a stuck box took to recover: from the operator saying it's stuck "
+    "to it saying it moved it back.",
+    bounds=(30.0, 60.0, 120.0, 300.0, 600.0, 1200.0, 1800.0, 3600.0, 7200.0),
+)
+HOSTED_ROLLOUT_RECOVERY = _spec(
+    "switch.hosted.rollout_recovery",
+    "gauge",
+    "{box}",
+    "Boxes the box operator's rollout to its current target has, by `state`: "
+    "`stuck` (never came ready there, to be moved back), `rolled_back`, "
+    "`rollback_failed`, `left_for_a_person` (stuck after coming ready, or with "
+    "nothing to move back to) and `waiting_for_room` (the capacity pause). "
+    "From its report with each claim; absent from an operator that doesn't say.",
+    "state",
+)
 HOSTED_ALERTS_OPEN = _spec(
     "switch.hosted.alerts_open",
     "gauge",
@@ -1805,6 +1835,9 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_ROLLOUT_BOXES,
         HOSTED_ROLLOUT_BLOCKED,
         HOSTED_ROLLOUT_PRESS_HELD,
+        HOSTED_BOX_ROLLBACK,
+        HOSTED_BOX_ROLLBACK_SECONDS,
+        HOSTED_ROLLOUT_RECOVERY,
         HOSTED_RECONCILER_SILENCE,
         HOSTED_ALERTS_OPEN,
         HOSTED_PROVIDER_LOGIN_PROBLEMS,

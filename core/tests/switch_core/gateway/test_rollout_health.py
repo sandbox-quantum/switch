@@ -118,6 +118,8 @@ async def test_the_operator_hears_which_boxes_are_healthy_on_its_target(
         "owners": {mine: KEY.keyed_id(KeyedIdKind.USER, app.owner.id)},
         "generation": None,
         "move_first": [],
+        "rollback": True,
+        "no_room": [],
     }
 
     await _set(
@@ -182,6 +184,8 @@ async def test_an_empty_question_gets_an_empty_answer(
         "owners": {},
         "generation": None,
         "move_first": [],
+        "rollback": True,
+        "no_room": [],
     }
 
 

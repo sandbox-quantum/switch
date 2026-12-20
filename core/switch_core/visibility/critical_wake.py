@@ -31,6 +31,7 @@ from switch_core.visibility.alerts import Condition, Verdict, apply_alert, open_
 from switch_core.visibility.box_facts import BOX_KEY
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.box_provision import box_namespace_for
+from switch_core.visibility.box_rollback import STUCK_WAKE_HOLD
 from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.keyed_id import KeyedIdKey
 
@@ -98,8 +99,18 @@ async def hold_for_critical(
     if not idle_sleeping(machine):
         return False
     running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
+    target = await current_target(session)
+    if (
+        machine.rolled_back_target is not None
+        and target is not None
+        and target.startswith(f"sha256:{machine.rolled_back_target}")
+    ):
+        # Moved back from this target (it never came ready there): it runs
+        # its old image until the target changes (`box_rollback`).
+        machine.wake_held_at = None
+        return False
     if await rollout_on_hold(session) or not behind_on_critical(
-        await seen_targets(session), running, await current_target(session)
+        await seen_targets(session), running, target
     ):
         machine.wake_held_at = None
         return False
@@ -153,6 +164,14 @@ async def release_held_wakes(
                         continue
                     if not idle_sleeping(machine) or machine.state == "deleted":
                         machine.wake_held_at = None
+                        await session.commit()
+                        continue
+                    if (
+                        machine.stuck_at is not None
+                        and now - machine.stuck_at <= STUCK_WAKE_HOLD
+                    ):
+                        # Stuck on its update: woken once moved back
+                        # (`box_rollback`), not here.
                         await session.commit()
                         continue
                     running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get(

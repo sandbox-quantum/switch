@@ -50,6 +50,7 @@ from switch_core.visibility.audit_log import (
 )
 from switch_core.visibility.box_identity import box_keyed_id
 from switch_core.visibility.box_provision import boxes_made
+from switch_core.visibility.box_rollback import rollback_lists
 from switch_core.visibility.cluster_report import latest_cluster_report
 from switch_core.visibility.dependencies import get_keyed_id_key
 from switch_core.visibility.guards import require_operator
@@ -186,8 +187,12 @@ async def _alerts(
     numbers only. A raised A11 shows its operator's current count."""
     with no_tenant():
         async with factory() as session:
-            live = await live_bulk_figures(session, key, limits, now)
-            return await overview_alerts(session, now, live_figures=live)
+            live = dict(await live_bulk_figures(session, key, limits, now))
+            figures, boxes = (await rollback_lists(session, key)).live()
+            live.update(figures)
+            return await overview_alerts(
+                session, now, live_figures=live, live_boxes=boxes
+            )
 
 
 async def _live_boxes(factory: async_sessionmaker[AsyncSession]) -> list[CloudMachine]:

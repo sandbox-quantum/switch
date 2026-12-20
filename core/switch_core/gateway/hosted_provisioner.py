@@ -73,6 +73,12 @@ from switch_core.visibility.box_removal import (
     removal_verdict,
     unjustified_entries,
 )
+from switch_core.visibility.box_rollback import (
+    RollbackReport,
+    apply_rollback_report,
+    rollback_alerts,
+)
+from switch_core.visibility.box_rollback import no_room as box_no_room
 from switch_core.visibility.box_update_now import (
     claim_update,
     is_update_action,
@@ -249,6 +255,22 @@ class ClaimRequest(BaseModel):
     # How many boxes a press moved back the operator holds off its target
     # (they didn't start on it), for the dashboards. Optional, as the others.
     rollout_press_held: int | None = Field(default=None, ge=0, le=20_000)
+    # How many boxes its rollout to this target has stuck, moved back, failed
+    # to move back, left for a person, and waiting for room, for the
+    # dashboards (`switch.hosted.rollout_recovery`). Optional, as the others.
+    rollout_recovery: (
+        dict[
+            Literal[
+                "stuck",
+                "rolled_back",
+                "rollback_failed",
+                "left_for_a_person",
+                "waiting_for_room",
+            ],
+            Annotated[int, Field(ge=0, le=100_000)],
+        ]
+        | None
+    ) = None
     # The release name of each image it may run, by its full digest
     # (`sha256:` and 64 hex characters), as its configuration names them, for
     # the device list. Optional: unnamed images show a short digest.
@@ -275,6 +297,8 @@ def _stored_rollout(report: ClaimRequest) -> dict | None:
         stored["canaries_configured"] = report.rollout_canaries_configured
     if report.rollout_press_held is not None:
         stored["press_held"] = report.rollout_press_held
+    if report.rollout_recovery is not None:
+        stored["recovery"] = dict(sorted(report.rollout_recovery.items()))
     if report.image_names is not None:
         stored["image_names"] = dict(sorted(report.image_names.items()))
     return stored
@@ -307,6 +331,25 @@ class RolloutHealthRequest(BaseModel):
     canaries: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
         default_factory=list, max_length=50
     )
+    # The automatic rollback (`box_rollback`), sent only once Core's answer
+    # says it takes them (`rollback`): boxes stuck on the target (never came
+    # ready there), to be moved back (their wakes are held; one still awake
+    # is put to sleep); boxes moved back since; boxes moved back that didn't
+    # come ready on the old image either; boxes stuck but left for a person;
+    # and whether the rollout is paused for room.
+    stuck: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=20_000
+    )
+    rolled_back: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=20_000
+    )
+    rollback_failed: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=20_000
+    )
+    left_for_a_person: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=20_000
+    )
+    capacity_pause: bool | None = None
 
 
 class RolloutHealthAnswer(BaseModel):
@@ -331,6 +374,12 @@ class RolloutHealthAnswer(BaseModel):
     # Boxes whose wake Core holds because they're behind on a critical
     # update: the operator moves these first, then Core wakes them.
     move_first: list[str] = []
+    # This Core takes the automatic rollback's fields (`stuck` and the rest).
+    rollback: bool = True
+    # Of the boxes asked about, those the cluster had no room to start: not a
+    # bad image, so their failures are a capacity pause, not a stop or a
+    # rollback.
+    no_room: list[str] = []
 
 
 class StepReport(BaseModel):
@@ -408,6 +457,7 @@ async def claim(
 @router.post("/rollout/health")
 async def rollout_health(
     session: Annotated[AsyncSession, Depends(provisioner_session)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     body: RolloutHealthRequest,
 ) -> RolloutHealthAnswer:
     """How the boxes the operator's update pass is checking are doing on its
@@ -432,11 +482,32 @@ async def rollout_health(
             source="operator",
             now=now,
         )
+    report = RollbackReport(
+        image=body.image,
+        stuck=frozenset(body.stuck),
+        rolled_back=frozenset(body.rolled_back),
+        rollback_failed=frozenset(body.rollback_failed),
+        left_for_a_person=frozenset(body.left_for_a_person),
+        capacity_pause=body.capacity_pause,
+    )
+    check = frozenset(body.check)
     # One read of the fleet for every namespace asked about.
-    machines = await box_namespaces(session, key, frozenset(body.check))
-    health = await box_health(session, key, body.image, machines, now)
+    machines = await box_namespaces(
+        session,
+        key,
+        check
+        | report.stuck
+        | report.rolled_back
+        | report.rollback_failed
+        | report.left_for_a_person,
+    )
+    checked = {ns: m for ns, m in machines.items() if ns in check}
+    health = await box_health(session, key, body.image, checked, now)
+    await apply_rollback_report(session, key, report, machines, now)
+    no_room_found = sorted(ns for ns, m in checked.items() if box_no_room(m))
     first = await held_namespaces(session, key)
     await session.commit()
+    await rollback_alerts(factory, key, report, machines, now)
     return RolloutHealthAnswer(
         image=body.image,
         healthy=health.healthy,
@@ -446,6 +517,7 @@ async def rollout_health(
         owners=health.owners,
         generation=kept if kept is not None else body.generation,
         move_first=first,
+        no_room=no_room_found,
     )
 
 
