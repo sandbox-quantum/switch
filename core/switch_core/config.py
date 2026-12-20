@@ -1087,6 +1087,38 @@ class SwitchConfig(BaseSettings):
     # design's upload, say. Checked before anything reads the body.
     plugin_relay_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
 
+    # Hosts callers reach Switch at over TLS that is ended in front of it by
+    # something that sends no forwarded headers Switch trusts (a load
+    # balancer passing plain TCP, a private link, a tailnet proxy): a request
+    # on one looks like plain http here. An address Switch builds for a caller
+    # from the address it reached Switch at (`plugins/relay.py`) uses https on
+    # these hosts. GATEWAY_PUBLIC_URL's host counts when that address is
+    # https. Host names only, e.g. ["switch.private.example.com"].
+    tls_terminated_hosts: list[str] = []
+
+    @field_validator("tls_terminated_hosts")
+    @classmethod
+    def _tls_hosts_are_host_names(cls, value: list[str]) -> list[str]:
+        for host in value:
+            if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+                raise ValueError(
+                    "TLS_TERMINATED_HOSTS lists host names only, such as "
+                    f"switch.example.com; got {host!r}"
+                )
+        return [host.lower() for host in value]
+
+    @property
+    def https_hosts(self) -> frozenset[str]:
+        """The hosts a caller reaches Switch at over https, whatever the
+        request looks like here: TLS_TERMINATED_HOSTS, and GATEWAY_PUBLIC_URL's
+        host when that address is https."""
+        hosts = set(self.tls_terminated_hosts)
+        if self.gateway_public_url:
+            public = urlsplit(self.gateway_public_url)
+            if public.scheme == "https" and public.hostname:
+                hosts.add(public.hostname.lower())
+        return frozenset(hosts)
+
     @field_validator("switch_plugins")
     @classmethod
     def _check_switch_plugins(cls, value: list[DeclaredPlugin]) -> list[DeclaredPlugin]:

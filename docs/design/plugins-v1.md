@@ -154,6 +154,10 @@ its own on (view pages it redirects to).
   session cookie is refused.
 - Forwarding goes through the outbound policy, so a store at a private
   address must be listed in `OUTBOUND_ALLOWED_PRIVATE_HOSTS`.
+- The address is https on a host listed in `TLS_TERMINATED_HOSTS`, or the
+  host of an https `GATEWAY_PUBLIC_URL`: where TLS ends in front of Switch
+  with no forwarded header it trusts, the agent's request looks like http
+  here.
 - Links inside a page that start with `/` are not rewritten; pages link
   relatively.
 

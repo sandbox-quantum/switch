@@ -552,6 +552,13 @@ switchCore:
   # platforms. Leave empty to
   # post the raw switchdash:// deeplink.
   gatewayPublicUrl: ""
+  # Hosts callers reach switch-core at over TLS ended in front of it by
+  # something that sends no forwarded headers it trusts (a load balancer
+  # passing plain TCP, a private link, a tailnet proxy), as host names
+  # (TLS_TERMINATED_HOSTS). Addresses Switch hands an agent from the address
+  # it called (the plug-in relay's) use https on these hosts. The host of an
+  # https gatewayPublicUrl counts without being listed.
+  tlsTerminatedHosts: []
   # switch-core serves the operator dashboard on its own port beside the API,
   # from the build in its image. Its pages answer without credentials, as the
   # gateway's do, and include /agents and /agents/<id>, which agentApiPaths

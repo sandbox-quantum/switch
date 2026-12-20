@@ -4583,7 +4583,7 @@ class AgentCore:
         )
         return {
             "pass": issued.token,
-            "url": relay_url(switch_url, plugin.id),
+            "url": relay_url(switch_url, plugin.id, self.config.https_hosts),
             "expires_at": issued.expires_at.isoformat(),
         }
 
