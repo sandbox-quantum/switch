@@ -18,6 +18,11 @@ from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.operations import context as op_context
+from switch_core.bridges.agent.operations.definitions import PLUGIN_OPERATIONS
+from switch_core.bridges.agent.operations.registry import (
+    disable_operation_group,
+    enable_operation_group,
+)
 from switch_core.db.models import (
     Agent,
     ApiKey,
@@ -91,9 +96,11 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Iterator[Harne
     harness.app.include_router(create_plugin_notice_router(items))
     previous = op_context._protocol
     op_context.init_operations_protocol(harness.protocol)
+    enable_operation_group(PLUGIN_OPERATIONS)
     try:
         yield harness
     finally:
+        disable_operation_group(PLUGIN_OPERATIONS)
         op_context._protocol = previous
 
 

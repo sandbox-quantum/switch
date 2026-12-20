@@ -198,7 +198,7 @@ function PluginCard({
         <Typography variant="body2" sx={{ color: "text.secondary", fontFamily: "monospace" }}>
           {plugin.slug}
         </Typography>
-        {plugin.declared && <Chip size="small" label="Set by the server" />}
+        {plugin.declared && <Chip size="small" label="Set in Switch's configuration" />}
         <Box sx={{ flex: 1 }} />
         {admin && !plugin.declared && (
           <>
@@ -295,7 +295,7 @@ function PluginCard({
       </Stack>
       {plugin.declared && (
         <Typography variant="body2" sx={{ color: "text.secondary", mt: 1.5 }}>
-          This server's configuration installs this plug-in in every workspace, so it is changed there, not here.
+          Switch's configuration installs this plug-in in every workspace, so it is changed there, not here.
         </Typography>
       )}
     </Paper>

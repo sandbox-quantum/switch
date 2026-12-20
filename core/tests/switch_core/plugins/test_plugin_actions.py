@@ -137,7 +137,7 @@ async def test_new_design_makes_a_design_room_set_up_as_the_playground_needs(
     assert await _routing(world, room_id) == RoomRouting(
         RoutingMode.ONE_AGENT, world.designer.id
     )
-    assert await _items(world, room_id) == [("playground", "design", "Bakery")]
+    assert await _items(world, room_id) == [("playground", "design", "Home")]
     assert await _designer_rules(world) == [
         *rules_before,
         _let_in(room_id, world.bob.id),
@@ -165,7 +165,7 @@ async def test_without_routing_to_the_designer_only_a_mention_reaches_an_agent(
     assert await _routing(world, room_id) == RoomRouting(
         RoutingMode.MENTIONS_ONLY, None
     )
-    assert await _items(world, room_id) == [("playground", "design", "Quiet")]
+    assert await _items(world, room_id) == [("playground", "design", "Home")]
     assert await _designer_rules(world) == rules_before
     assert await _posted(world, room_id) == []
     assert await _listed(world, world.bob.id) == []
@@ -230,7 +230,7 @@ async def test_an_agent_runs_new_design_with_its_owner_in_the_room(
     assert await _routing(world, room_id) == RoomRouting(
         RoutingMode.ONE_AGENT, world.designer.id
     )
-    assert await _items(world, room_id) == [("playground", "design", "From buddy")]
+    assert await _items(world, room_id) == [("playground", "design", "Home")]
     assert _let_in(room_id, world.bob.id) in await _designer_rules(world)
     assert await _listed(world, world.alice.id) == [room_id]
     assert await _listed(world, world.bob.id) == [room_id]

@@ -21,14 +21,17 @@ ITEMS = RoomItemStore()
 TYPES = [{"name": "design", "instructions": "", "accesses": ["read", "write"]}]
 
 
-def _plugin(slug: str) -> Plugin:
-    return Plugin(
-        id=uuid.uuid4().hex,
+async def _put(session: AsyncSession, slug: str, name: str | None = None) -> Plugin:
+    return await PLUGINS.put(
+        session,
+        new_id=uuid.uuid4().hex,
         slug=slug,
-        name=slug,
-        base_url="http://127.0.0.1:8100",
-        encrypted_secret="k1$x$y",
-        item_types=TYPES,
+        values={
+            "name": name or slug,
+            "base_url": "http://127.0.0.1:8100",
+            "encrypted_secret": "k1$x$y",
+            "item_types": TYPES,
+        },
         created_by=None,
     )
 
@@ -62,8 +65,8 @@ async def test_a_plugin_is_found_by_slug_and_listed(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
-        made = await PLUGINS.create(session, _plugin("store"))
-        await PLUGINS.create(session, _plugin("another"))
+        made = await _put(session, "store")
+        await _put(session, "another")
         await session.commit()
         found = await PLUGINS.get_by_slug(session, "store")
         assert found is not None and found.id == made.id
@@ -74,13 +77,14 @@ async def test_a_plugin_is_found_by_slug_and_listed(
         assert await PLUGINS.get_by_slug(session, "missing") is None
 
 
-async def test_a_slug_is_taken_once_per_workspace(
+async def test_a_slug_is_one_plugin_per_workspace_changed_in_place(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
-        await PLUGINS.create(session, _plugin("store"))
-        with pytest.raises(IntegrityError):
-            await PLUGINS.create(session, _plugin("store"))
+        first = await _put(session, "store")
+        again = await _put(session, "store", name="Renamed")
+        assert again.id == first.id and again.name == "Renamed"
+        assert [p.slug for p in await PLUGINS.list_all(session)] == ["store"]
 
 
 async def test_items_are_listed_with_their_plugin_and_go_with_it(
@@ -88,7 +92,7 @@ async def test_items_are_listed_with_their_plugin_and_go_with_it(
 ) -> None:
     async with session_factory() as session:
         room = await _room(session)
-        plugin = await PLUGINS.create(session, _plugin("store"))
+        plugin = await _put(session, "store")
         first = await ITEMS.create(session, _item(room.id, plugin.id, "a"))
         second = await ITEMS.create(session, _item(room.id, plugin.id, "b"))
         await session.commit()
@@ -111,7 +115,7 @@ async def test_an_items_ref_is_taken_once_per_plugin_and_type(
 ) -> None:
     async with session_factory() as session:
         room = await _room(session)
-        plugin = await PLUGINS.create(session, _plugin("store"))
+        plugin = await _put(session, "store")
         await ITEMS.create(session, _item(room.id, plugin.id, "a"))
         with pytest.raises(IntegrityError):
             await ITEMS.create(session, _item(room.id, plugin.id, "a"))
@@ -122,7 +126,7 @@ async def test_items_go_with_their_room(
 ) -> None:
     async with session_factory() as session:
         room = await _room(session)
-        plugin = await PLUGINS.create(session, _plugin("store"))
+        plugin = await _put(session, "store")
         item = await ITEMS.create(session, _item(room.id, plugin.id, "a"))
         await session.commit()
         await session.execute(delete(Room).where(Room.id == room.id))
@@ -135,8 +139,8 @@ async def test_a_change_is_stored_only_when_newer_and_only_for_its_plugin(
 ) -> None:
     async with session_factory() as session:
         room = await _room(session)
-        plugin = await PLUGINS.create(session, _plugin("store"))
-        other = await PLUGINS.create(session, _plugin("other"))
+        plugin = await _put(session, "store")
+        other = await _put(session, "other")
         item = await ITEMS.create(session, _item(room.id, plugin.id, "a"))
         await session.commit()
 
@@ -193,7 +197,7 @@ async def test_a_room_takes_out_only_its_own_item(
     async with session_factory() as session:
         here = await _room(session)
         there = await _room(session)
-        plugin = await PLUGINS.create(session, _plugin("store"))
+        plugin = await _put(session, "store")
         item = await ITEMS.create(session, _item(there.id, plugin.id, "a"))
         assert not await ITEMS.delete(session, here.id, item.id)
         assert await ITEMS.delete(session, there.id, item.id)
@@ -209,11 +213,20 @@ async def test_a_plugin_is_found_from_outside_and_seen_only_in_its_workspace(
         for tenant_id in (tenant_a, tenant_b):
             session.add(Tenant(id=tenant_id, slug=tenant_id, name=tenant_id))
         await session.flush()
-        plugin = _plugin("store")
-        plugin.tenant_id = tenant_a
-        session.add(plugin)
+        plugin_id = uuid.uuid4().hex
+        session.add(
+            Plugin(
+                tenant_id=tenant_a,
+                id=plugin_id,
+                slug="store",
+                name="store",
+                base_url="http://127.0.0.1:8100",
+                encrypted_secret="k1$x$y",
+                item_types=TYPES,
+                created_by=None,
+            )
+        )
         await session.commit()
-        plugin_id = plugin.id
 
     assert await tenant_of_plugin(rls_harness.restricted, plugin_id) == tenant_a
     assert await tenant_of_plugin(rls_harness.restricted, "no-such-plugin") is None

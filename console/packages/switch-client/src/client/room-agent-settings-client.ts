@@ -19,7 +19,11 @@ export class RoomAgentSettingsClient {
    * Sets what `agentId` runs with in the room, whole: a field left out is the
    * agent's own again, and an empty object has it run here as everywhere.
    */
-  async set(roomId: string, agentId: string, settings: AgentRoomSettings): Promise<RoomAgentSettings> {
+  async set(
+    roomId: string,
+    agentId: string,
+    settings: AgentRoomSettings
+  ): Promise<RoomAgentSettings> {
     return roomAgentSettingsSchema.parse(
       await (
         await this.deps.call(`${roomPath(roomId)}/agents/${encodeURIComponent(agentId)}/settings`, {

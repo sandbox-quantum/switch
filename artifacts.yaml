@@ -338,12 +338,16 @@ contracts:
     # `SecretScope` they carry), and records `SealedLogin` where it now lives,
     # unchanged.
     #
+    # Revision 21 adds running a plug-in's action (`RunActionRequest`: its
+    # `params`), behind the `plugins` feature flag. A new route: a server
+    # without it answers 404, and `accepts` is unchanged.
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 20, accepts: 2 }
-      switch-console: { speaks: 20, accepts: 1 }
+      switch-core: { speaks: 21, accepts: 2 }
+      switch-console: { speaks: 21, accepts: 1 }
 
   stack-compose:
     description: >-

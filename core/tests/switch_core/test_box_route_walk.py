@@ -180,6 +180,19 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/custom-connectors/{slug}/connect"),
     ("gateway", "GET", "/custom-connectors/{slug}/tools"),
     ("gateway", "PATCH", "/organizations/current/guardrails"),
+    # Plug-ins and the items they keep in rooms (the `plugins` flag).
+    ("gateway", "GET", "/plugins"),
+    ("gateway", "POST", "/plugins"),
+    ("gateway", "GET", "/plugins/{slug}"),
+    ("gateway", "PUT", "/plugins/{slug}"),
+    ("gateway", "DELETE", "/plugins/{slug}"),
+    ("gateway", "GET", "/plugins/{slug}/manifest"),
+    ("gateway", "POST", "/plugins/{slug}/secret"),
+    ("gateway", "POST", "/plugins/{slug}/actions/{name}"),
+    ("gateway", "GET", "/chats/{room_id}/items"),
+    ("gateway", "POST", "/chats/{room_id}/items"),
+    ("gateway", "DELETE", "/chats/{room_id}/items/{item_id}"),
+    ("gateway", "POST", "/chats/{room_id}/items/{item_id}/pass"),
 }
 
 

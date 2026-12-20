@@ -1,7 +1,7 @@
 {
   "name": "@switch-console/switch-client",
-  "private": true,
   "version": "0.2.0",
+  "private": true,
   "description": "A client for Switch's gateway: rooms, messages, live updates, agent activity and the stores that hold them, with no UI",
   "license": "Apache-2.0",
   "author": {
