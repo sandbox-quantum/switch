@@ -16,13 +16,6 @@ data:
         ~^/assets/ "public, max-age=31536000, immutable";
         default "no-cache";
     }
-    {{- if and .Values.playground.enabled (not .Values.playground.standalone.enabled) }}
-
-    map $uri $playground_cache_control {
-        ~^/playground/assets/ "public, max-age=31536000, immutable";
-        default "no-cache";
-    }
-    {{- end }}
 
     server {
         listen 3000;
@@ -68,34 +61,6 @@ data:
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         }
-        {{- if and .Values.playground.enabled (not .Values.playground.standalone.enabled) }}
-
-        # The design playground (playground.enabled), built into the image
-        # outside the dashboard's root. The dashboard's policy, but for frames
-        # from the design store's origin, where the designs are served.
-        location = /playground {
-            absolute_redirect off;
-            return 301 /playground/;
-        }
-
-
-
-        location /playground/ {
-            root /usr/share/nginx/apps;
-            add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; frame-src {{ include "switch.playgroundFrameSrc" . }}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
-            add_header X-Frame-Options DENY always;
-            add_header X-Content-Type-Options nosniff always;
-            add_header Referrer-Policy same-origin always;
-            add_header Cache-Control $playground_cache_control always;
-            gzip on;
-            gzip_comp_level 5;
-            gzip_min_length 1024;
-            gzip_proxied any;
-            gzip_vary on;
-            gzip_types text/css application/javascript application/json image/svg+xml text/plain;
-            try_files $uri $uri/ /playground/index.html;
-        }
-        {{- end }}
 
         # The dashboard's own files: scripts and connections only to this origin,
         # styles inline (MUI writes them at runtime), images from anywhere over HTTPS

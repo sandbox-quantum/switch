@@ -2,10 +2,10 @@
 
 A client for Switch's gateway with no UI: what a web or desktop app needs to
 show Switch rooms and take part in them. Switch Console, the web dashboard and
-the design playground all use it; there is no other implementation of these
-calls.
+plug-ins' web apps (the design playground) all use it; there is no other
+implementation of these calls.
 
-The chats, rooms, agents and apps the server answers are parsed against the
+The chats, rooms, agents and plug-ins the server answers are parsed against the
 zod contracts in `src/contracts/` before the app sees them; a reply that
 does not match is an error, not a quiet gap. The rest (agent management,
 cloud machines, templates, skills, library resources, messaging apps, connectors, workspace and account, room
@@ -27,8 +27,7 @@ the same paths the repo uses, under the package's name
 their types; `zod` and `mobx` come as its dependencies. The repository is
 public, so installing needs no login.
 
-Inside the repo, the dashboard, Switch Console and the playground use the
-sources directly, as `@switch-console/switch-client/...`, and nothing needs
+Inside the repo, the dashboard and Switch Console use the sources directly, as `@switch-console/switch-client/...`, and nothing needs
 building.
 
 Releasing it: `pnpm build` writes the package to `dist/package` with its
@@ -42,8 +41,8 @@ Every client takes a `call(path, request)` that reaches a gateway route as the
 signed-in person and throws for a refusal. Paths are relative to the gateway
 (`/chats`, `/auth/session`).
 
-- In a page served on Switch's own address (the dashboard, the playground
-  behind its dev proxy), use `browserGateway({ base: '/gateway', headers })`
+- In a page served on Switch's own address (the dashboard, a plug-in's web
+  app behind a proxy forwarding `/gateway`), use `browserGateway({ base: '/gateway', headers })`
   from `client/browser-gateway`. It signs in with the browser's cookie and
   throws a `GatewayRequestError` (`kind`: `network`, `unauthorized`, `http`;
   `status`; `apiCode` for a coded refusal such as `NOT_A_MEMBER`).
@@ -178,7 +177,7 @@ dashboard runs them: signing in, up and out, the session and switching
 workspace, their invitations, email confirmation, the license and team
 survey, support requests, test-account resets, and leaving or deleting the
 account. Types in `contracts/account` and `contracts/onboarding`. It overlaps
-`SessionClient`, which the playground uses with checked contracts; the two
+`SessionClient`, which the design playground uses with checked contracts; the two
 are to become one.
 
 A refusal reads the same whatever an app's `call` raises: `refusalOf`

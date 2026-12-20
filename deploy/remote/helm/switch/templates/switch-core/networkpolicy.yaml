@@ -40,26 +40,6 @@ spec:
       ports:
         - protocol: TCP
           port: 8000
-    {{- if include "switch.playgroundStandalone" . }}
-    # The standalone playground, on the API: it forwards its /gateway calls.
-    - from:
-        - podSelector:
-            matchLabels:
-              {{- include "switch.playgroundSelectorLabels" . | nindent 14 }}
-      ports:
-        - protocol: TCP
-          port: 8000
-    {{- end }}
-    {{- if .Values.designStore.enabled }}
-    # The design store, on the API: its change notices.
-    - from:
-        - podSelector:
-            matchLabels:
-              {{- include "switch.designStoreSelectorLabels" . | nindent 14 }}
-      ports:
-        - protocol: TCP
-          port: 8000
-    {{- end }}
     {{- with .Values.plugins.ingressFrom }}
     # Plug-ins run elsewhere (plugins.ingressFrom), on the API: their stores'
     # change notices, and their web apps' /gateway calls.

@@ -1,8 +1,8 @@
 """A workspace with the design playground installed from the server's
-configuration, as `main` keeps it: the playground's manifest
-(`playground/plugin.json`) declared as a plug-in, its store and all, real
-chat, room and template services on real Postgres, and the gateway's
-plug-in routes behind a header that says who is asking.
+configuration, as `main` keeps it: a small copy of the playground's manifest
+(`playground.json`) declared as a plug-in, its store and all, real chat, room
+and template services on real Postgres, and the gateway's plug-in routes
+behind a header that says who is asking.
 """
 
 from __future__ import annotations
@@ -75,19 +75,12 @@ from tests.switch_core.gateway.conftest import (
 )
 
 TENANT = "00000000-0000-0000-0000-000000000000"
-MANIFEST_PATH = Path(__file__).resolve().parents[4] / "playground" / "plugin.json"
+MANIFEST_PATH = Path(__file__).resolve().parent / "playground.json"
 SECRET_ENV = "SWITCH_PLUGIN_SECRET_PLAYGROUND"
 
 
 def playground_manifest() -> dict[str, Any]:
-    """The manifest as `scripts/plugins/register.py` installs it: each
-    agent's `instructionsFile` read into its instructions."""
-    manifest = dict(json.loads(MANIFEST_PATH.read_text()))
-    for agent in manifest.get("agents", []):
-        if "instructionsFile" in agent:
-            source = MANIFEST_PATH.parent / agent.pop("instructionsFile")
-            agent["instructions"] = source.read_text(encoding="utf-8")
-    return manifest
+    return dict(json.loads(MANIFEST_PATH.read_text()))
 
 
 def playground() -> DeclaredPlugin:

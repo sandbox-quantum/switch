@@ -1,5 +1,5 @@
 """Running a plug-in's action, through the gateway and as an agent, against
-real Postgres: the design playground's `new-design` (`playground/plugin.json`)
+real Postgres: the design playground's `new-design` (`playground.json`)
 makes a design room with its designer and people, messages that name nobody
 routed to the designer, the design placed, the people let in on the
 runner's agents and the brief posted; and a room of kind `design` comes from

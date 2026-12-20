@@ -11,7 +11,7 @@
           "read",
           "write"
         ],
-        "instructions": "A design: a self-contained static web page (index.html with its scripts, styles and images beside it) that the room's people see live beside the chat. A room may have several designs, one per page, each its own item: work on each in a folder of its own. To publish a new version, get a write pass for the item (get_item_pass with access \"write\") and upload the folder with the publish script from the designer instructions; never upload by hand. Every published version is shown to everyone in the room at once, so say in the room what changed. To look at the current version, get a read pass and open <url>/view/<pass>/."
+        "instructions": "A design: a static web page the room's people see beside the chat. Publish a version with a write pass; read it with a read pass."
       }
     ]
   },
@@ -113,7 +113,7 @@
     {
       "key": "designer",
       "description": "Builds and publishes the pages of a design room.",
-      "instructionsFile": "designer/INSTRUCTIONS.md"
+      "instructions": "Build each page the room asks for and publish it to its design item with a write pass."
     }
   ],
   "settings": {

@@ -240,11 +240,7 @@ jobs:
               - 'scripts/pin_chart_images.py'
               - 'scripts/release_charts.sh'
               - 'scripts/check_chart_decision.py'
-              - 'scripts/check_chart_design_store.py'
-              - 'scripts/check_chart_playground_plugin.py'
               - 'scripts/check_chart_plugins.py'
-              - 'playground/plugin.json'
-              - 'playground/designer/INSTRUCTIONS.md'
               - 'scripts/check_chart_sign_in.py'
               - 'scripts/check_chart_skill_storage.py'
               - 'core/switch_core/config.py'
@@ -726,19 +722,6 @@ jobs:
         # Off renders nothing; on runs it, points switch-core at it and admits
         # only switch-core; an endpoint elsewhere is wired without it.
         run: python3 scripts/check_chart_decision.py
-
-      - name: The design store is declared to switch-core
-        # On, switch-core's serving container declares the playground's
-        # plug-in by slug, its store at the public origin, with the store's
-        # Secret, and the store is told the slug; installed by hand, its id
-        # and no declaration; neither or both fails the render.
-        run: python3 scripts/check_chart_design_store.py
-
-      - name: The playground's plug-in renders as declared
-        # files/playground/ stays equal to playground/'s plugin.json and
-        # designer instructions, and SWITCH_PLUGINS carries the plug-in with
-        # the playground's screens and the designer.
-        run: python3 scripts/check_chart_playground_plugin.py
 
       - name: Plug-ins run elsewhere are declared to switch-core
         # plugins.declared lands in SWITCH_PLUGINS with each one's secret

@@ -35,7 +35,8 @@ optional:
   playground's `designerAgent`).
 - `settings`: the plug-in's own configuration, stored and shown.
 
-The design playground is one: `playground/plugin.json`.
+The design playground is one, kept outside this repository; core's tests
+carry a small copy of its manifest (`core/tests/switch_core/plugins/playground.json`).
 
 The code is in `core/switch_core/plugins/` (`service.Plugins` installs and
 changes them, `items.RoomItems` keeps items), the routes in
@@ -197,8 +198,8 @@ workspace and slug), and a workspace created later gets them as it is made
 (`ClientLifecycleService.create_tenant`). A plug-in an admin had installed
 under a declared slug becomes the declared one, with the declared secret,
 and a warning is logged. `GET /plugins` lists a declared plug-in with
-`declared: true`. The Helm chart declares the playground's plug-in this way
-(`designStore.pluginSlug`, `files/playground/`).
+`declared: true`. The Helm chart declares plug-ins that run outside it this
+way (`plugins.declared`, each one's secret from a Secret of its own).
 
 ## Installing a plug-in locally
 

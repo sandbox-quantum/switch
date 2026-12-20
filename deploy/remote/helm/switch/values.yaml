@@ -131,7 +131,7 @@ plugins:
   # existing Secret and its key holding the secret its store shares with
   # Switch. switch-core reads it as SWITCH_PLUGIN_SECRET_<SLUG> (upper-cased,
   # hyphens as underscores); leave secretEnv out of the manifest. A slug may
-  # be declared once, here or as the playground's (designStore.pluginSlug).
+  # be declared once.
   # E.g.
   #   declared:
   #     - manifest:
@@ -1222,75 +1222,6 @@ gateway:
       memory: "128Mi"
       cpu: "200m"
 
-# ── Design playground ────────────────────────────────────────────────────────
-# A web client on top of Switch where people and a designer agent build a web
-# page together, shown live beside the chat. Its build ships in the gateway
-# image (under /usr/share/nginx/apps/playground); with enabled the gateway's
-# nginx serves it at /playground/ on the gateway's host and the playground
-# calls Switch at /gateway on that same host. Off, the gateway renders exactly
-# as before and serves none of it: /playground/ is then just another dashboard
-# path. Needs gateway.enabled, unless standalone.enabled serves it on an
-# address of its own.
-#
-# The pages it shows are served by the design store (designStore below, or
-# one run elsewhere) on an origin of their own, which the playground frames:
-# its Content-Security-Policy allows frames from that origin only.
-playground:
-  enabled: false
-  # The unique name of the agent a new design is given as its designer:
-  # settings.designerAgent of the playground plug-in switch-core declares
-  # (SWITCH_PLUGINS, with designStore). Required with playground.enabled.
-  designerAgent: ""
-  # The design store's public origin (scheme + host, no path), the one origin
-  # the playground may frame. Empty: designStore.publicUrl, or
-  # https://<designStore.ingress.host>.
-  designStoreUrl: ""
-  # The playground's public origin, which the design store lets frame its
-  # pages and where the playground plug-in's screens are (its screens urls). Empty: the
-  # dashboard's: switchCore.gatewayPublicUrl when switch-core serves it
-  # (serveDashboard) and switchCore.frontendBaseUrl is empty, else
-  # switchCore.frontendBaseUrl, else switchCore.gatewayPublicUrl, else
-  # https://<ingress.host>. With switchCore.serveDashboard on, switch-core
-  # serves the playground at /playground/ too, as the gateway does. With
-  # standalone.enabled: the standalone service's own origin, else
-  # https://<standalone.ingress.host>.
-  publicUrl: ""
-  # The playground on an address of its own instead of the dashboard's: its
-  # own Deployment and Service (and optional Ingress) serve it at /playground/
-  # (/ redirects there) and forward /gateway to switch-core, streams and
-  # WebSockets included, so its calls stay on its own address and single
-  # sign-on hands back to it with a code it trades for a session cookie there.
-  # The app's address, the store's allowed framer and the frame rule follow
-  # playground.publicUrl, and the gateway and switch-core stop serving
-  # /playground/.
-  #
-  # Packaging shortcut: there is no image of its own. It runs the gateway
-  # image, which carries nginx and the playground's build (built for
-  # /playground/, hence the path), with a config of its own; it moves to an
-  # image of its own without any change here but the image.
-  standalone:
-    enabled: false
-    replicaCount: 1
-    port: 3000
-    resources:
-      requests:
-        memory: "32Mi"
-        cpu: "10m"
-      limits:
-        memory: "128Mi"
-        cpu: "200m"
-    nodeSelector: {}
-    tolerations: []
-    # An Ingress for its own host, apart from the main one.
-    ingress:
-      enabled: false
-      className: ""
-      host: ""
-      annotations: {}
-      tls:
-        enabled: false
-        secretName: ""
-
 # ── Retained homeserver disk ──────────────────────────────────────────────────
 # Switch no longer runs a homeserver, but its volume still holds every media
 # blob and the raw history — the backfill moved the messages into Postgres and
@@ -1507,116 +1438,6 @@ decision:
   token:
     existingSecret: ""
     existingSecretKey: token
-
-# ── Design store (the playground's plug-in) ───────────────────────────────────
-# The Switch plug-in that keeps the design playground's built pages and serves
-# them to holders of a Switch pass. Off by default. When on, the chart runs it
-# as one pod on `port` with its data on a PersistentVolumeClaim, so it is a
-# single replica (Recreate): its pages live on that disk and nowhere else.
-#
-# Browsers reach it on a host of its own (pages are served on the store's own
-# origin, apart from Switch's, and framed by the playground), and so do agents,
-# which upload new versions from their own machines: give it designStore.ingress
-# (or a route of your own) and set publicUrl if that is not
-# https://<ingress.host>. The store itself calls switch-core in the cluster
-# (DESIGN_STORE_SWITCH_URL) to report a changed design.
-#
-# Packaging shortcut: there is no image of its own yet. The switch-core image
-# carries the store in a separate virtualenv (/opt/design-store, its own
-# pyproject and uv.lock), and this pod runs that image with the store's own
-# command. The store imports nothing from switch_core; it moves to an image of
-# its own without any change here but `image`.
-#
-# With networkPolicy.ingressFrom set, the store's port admits only those peers,
-# as the gateway's does, and switch-core's admits the store.
-designStore:
-  enabled: false
-  # Empty: switchCore.image, which carries the store (see above).
-  image: ""
-  imagePullPolicy: ""
-  port: 8300
-  # The store's public origin (scheme + host, no path): where browsers open
-  # its pages and agents upload. Empty: https://<ingress.host>.
-  publicUrl: ""
-  # The origins allowed to frame its pages (DESIGN_STORE_FRAME_ANCESTORS):
-  # the playground's. Empty: the playground's public origin (see
-  # playground.publicUrl).
-  frameAncestors: []
-  # The slug the playground's plug-in, this store included, is known to
-  # Switch by, in every workspace. switch-core is given its declaration
-  # (SWITCH_PLUGINS: playground/plugin.json under this slug, its store at the
-  # public origin above, with the secret below, and, with playground.enabled,
-  # the playground's screens and designer) and keeps the plug-in in every
-  # workspace from its start, so nobody installs it; the store gets
-  # DESIGN_STORE_PLUGIN_SLUG. Empty: the plug-in is installed by hand, with
-  # pluginId below. Set one of the two.
-  pluginSlug: playground
-  # DESIGN_STORE_PLUGIN_ID, for a plug-in installed by hand instead
-  # (pluginSlug empty): the id Switch gave the plug-in when it was installed,
-  # with the secret Switch showed in pluginSecret.existingSecret.
-  pluginId: ""
-  # The secret Switch signs passes with and the store signs change notices with
-  # (DESIGN_STORE_PLUGIN_SECRET). By default the chart generates it into the
-  # Secret <release>-design-store-plugin on the first install and keeps it on
-  # upgrades; switch-core reads the same entry for the plug-in's declaration
-  # (SWITCH_PLUGIN_SECRET_PLAYGROUND). Name a Secret of your own instead with
-  # existingSecret; the secret is its existingSecretKey entry.
-  pluginSecret:
-    existingSecret: ""
-    existingSecretKey: secret
-  # DESIGN_STORE_VIEW_TTL_S: how long a view address lasts, in seconds. Empty
-  # keeps the store's default (3600).
-  viewTtlSeconds: ""
-  # DESIGN_STORE_MAX_UPLOAD_BYTES: the largest upload of one version. Empty
-  # keeps the store's default (52428800, 50 MiB). The store reads an upload
-  # into memory, so keep resources.limits.memory well above it. Also sets the
-  # store Ingress's proxy-body-size.
-  maxUploadBytes: ""
-  # Extra container env, as Kubernetes env entries; an entry here replaces
-  # any of the above.
-  env: []
-  # The pages' volume (DESIGN_STORE_DATA_DIR). Empty storageClass uses
-  # global.storageClass.
-  persistence:
-    size: 5Gi
-    storageClass: ""
-  # The switch-core image's user. The root filesystem is read-only; /tmp is
-  # an emptyDir and the data volume is the only other place it writes.
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 10001
-    runAsGroup: 10001
-    fsGroup: 10001
-    fsGroupChangePolicy: OnRootMismatch
-    seccompProfile:
-      type: RuntimeDefault
-  securityContext:
-    allowPrivilegeEscalation: false
-    readOnlyRootFilesystem: true
-    capabilities:
-      drop: [ALL]
-  resources:
-    requests:
-      memory: "128Mi"
-      cpu: "50m"
-    limits:
-      memory: "512Mi"
-      cpu: "500m"
-  nodeSelector: {}
-  tolerations: []
-  # An Ingress for the store's own host. Separate from the main Ingress:
-  # the store must be on an origin of its own.
-  ingress:
-    enabled: false
-    className: ""
-    host: ""
-    # Merged over the default proxy-body-size (from maxUploadBytes, + 1 MiB);
-    # yours win. For cert-manager, add e.g.:
-    #   cert-manager.io/cluster-issuer: letsencrypt-prod
-    annotations: {}
-    tls:
-      enabled: false
-      secretName: ""
 
 # ── PostgreSQL ────────────────────────────────────────────────────────────────
 postgresql:

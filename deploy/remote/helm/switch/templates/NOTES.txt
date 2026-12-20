@@ -112,17 +112,6 @@ requests are answered by typing, which is a reduced service and logs itself.
 Setting an address the server cannot reach is the worse case — the buttons are
 still drawn, and every press fails.
 {{- end }}
-{{- if .Values.designStore.enabled }}
-
-── Design store ────────────────────────────────────────────────────────────────
-Its pages live on the volume {{ include "switch.designStoreHost" . }}-data (kept on
-uninstall), and nowhere else: back it up with the database.
-{{- with include "switch.designStorePluginSlug" . }}
-
-switch-core keeps the playground's plug-in, the store included, as {{ . }} in every
-workspace, with the secret in Secret {{ include "switch.designStorePluginSecretName" $ }}: nobody installs it.
-{{- end }}
-{{- end }}
 
 ⚠  BACK UP YOUR DATA — this chart ships no backup jobs.
 Postgres holds everything: every room, every message, every account. Back it

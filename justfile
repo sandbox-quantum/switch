@@ -329,35 +329,6 @@ gateway-build:
 gateway-test:
     cd gateway && npm test
 
-# ── Design playground ─────────────────────────────────────────────────────────
-# A web client built only on console/packages/switch-client (playground/README.md).
-
-playground-install:
-    cd playground && npm install
-
-# Serves the playground on :5174, proxying /gateway to Switch on :8000.
-playground-dev:
-    cd playground && npm run dev
-
-playground-typecheck:
-    cd playground && npm run typecheck
-
-# `just run`, also taking sign-ins and changes from the playground's dev address.
-# Install its plug-in once (`just plugin-register playground/plugin.json`) so
-# single sign-on lands back in it.
-playground-switch:
-    GATEWAY_EXTRA_ORIGINS='["http://localhost:5173","http://localhost:5174"]' just run
-
-# ── Design store (keeps the playground plug-in's designs) ────────────────────
-# Install the plug-in first with `just plugin-register playground/plugin.json`.
-
-# Serves the design store on :8300 with design-store/.env.
-design-store-dev:
-    cd design-store && uv run --env-file .env uvicorn design_store.app:default_app --factory --port 8300
-
-design-store-test:
-    cd design-store && uv run pytest -q
-
 # Create the local accounts the dev role switcher signs in as, one per
 # permission level (operator, org admin, workspace admin, member), and save
 # their logins where `just gateway-dev` serves them to it. Needs `just up`
