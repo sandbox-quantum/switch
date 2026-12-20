@@ -110,6 +110,9 @@ async def test_anyone_in_the_workspace_sees_the_plugins_and_what_their_actions_t
         "store": {
             "baseUrl": manifest["items"]["baseUrl"],
             "itemTypes": manifest["items"]["types"],
+            "relayUrl": None,
+            "openPaths": ["/publish.py"],
+            "selfCheckedPaths": ["/v/"],
         },
         "urls": ["http://localhost:5174/"],
         "roomKinds": ["design"],
@@ -192,6 +195,9 @@ async def test_a_plugin_given_items_gets_a_secret_and_keeps_it_until_they_go(
     assert given.json()["plugin"]["store"] == {
         "baseUrl": "https://lab.example.com/store",
         "itemTypes": ITEM_TYPES,
+        "relayUrl": None,
+        "openPaths": [],
+        "selfCheckedPaths": [],
     }
 
     kept = await _replace(world, {**with_items, "name": "Laboratory"})
@@ -288,6 +294,39 @@ async def test_every_write_is_held_to_the_rules(world: World) -> None:
                 items={
                     "baseUrl": "https://lab.example.com/store",
                     "types": [{**ITEM_TYPES[0], "accesses": ["read"]}],
+                }
+            ),
+            422,
+            "INVALID_PLUGIN",
+        ),
+        "a relay address that is no base URL": (
+            _lab(
+                items={
+                    "baseUrl": "https://lab.example.com/store",
+                    "types": ITEM_TYPES,
+                    "relayUrl": "store.internal:8300",
+                }
+            ),
+            422,
+            "INVALID_PLUGIN",
+        ),
+        "an open path that is no path": (
+            _lab(
+                items={
+                    "baseUrl": "https://lab.example.com/store",
+                    "types": ITEM_TYPES,
+                    "openPaths": ["publish.py"],
+                }
+            ),
+            422,
+            "INVALID_PLUGIN",
+        ),
+        "a self-checked path climbing out": (
+            _lab(
+                items={
+                    "baseUrl": "https://lab.example.com/store",
+                    "types": ITEM_TYPES,
+                    "selfCheckedPaths": ["/v/../"],
                 }
             ),
             422,

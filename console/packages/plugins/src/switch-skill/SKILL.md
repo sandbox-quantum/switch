@@ -748,7 +748,9 @@ how to talk to its plug-in.
 A plug-in has no accounts, so Switch vouches for you. `get_item_pass` with the
 `item_id` and an `access` (`"read"` to look, `"write"` to change) returns
 `{pass, url, expires_at}`: present the `pass` to the plug-in at `url` as the
-instructions say. Anyone in the item's room may have a pass for any access its
+instructions say. The `url` is on Switch, at the address you reach Switch at,
+which forwards to the plug-in's store, so it works wherever you run; use it
+exactly as given. Anyone in the item's room may have a pass for any access its
 type lists; out of the room, you get none. A pass lasts five minutes: ask for a
 new one when it runs out rather than keeping it. The content lives in the
 plug-in, so read it there rather than guessing from the `summary`, and when you

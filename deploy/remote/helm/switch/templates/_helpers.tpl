@@ -1223,6 +1223,12 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: GATEWAY_PUBLIC_URL
   value: {{ .Values.switchCore.gatewayPublicUrl | quote }}
 {{- end }}
+{{- with .Values.switchCore.tlsTerminatedHosts }}
+- name: TLS_TERMINATED_HOSTS
+  value: {{ toJson . | quote }}
+{{- end }}
+- name: PLUGIN_RELAY_MAX_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "plugins.relayMaxBytes" "value" .Values.plugins.relayMaxBytes "min" 1024) | quote }}
 {{- if .declarePlugins }}
 {{- with include "switch.allPluginDeclarations" . }}
 - name: SWITCH_PLUGINS
@@ -1691,6 +1697,18 @@ fractional floats, and values below `min`.
 Proxy body size (e.g. "26m") derived from switchCore.skills.uploadMaxBytes:
 ceil(uploadMaxBytes / 1 MiB) + 1 MiB for multipart framing.
 */}}
+{{/*
+The managed Ingress's proxy-body-size: the larger of the skills upload size
+(switch.skillsProxyBodySize) and what agents may send a plug-in's store
+through Switch's relay (plugins.relayMaxBytes), each rounded up to MiB plus 1.
+*/}}
+{{- define "switch.ingressProxyBodySize" -}}
+{{- $skills := int64 (trimSuffix "m" (include "switch.skillsProxyBodySize" .)) -}}
+{{- $bytes := int64 (include "switch.skillLimitInt" (dict "name" "plugins.relayMaxBytes" "value" .Values.plugins.relayMaxBytes "min" 1024)) -}}
+{{- $relay := add (div (add $bytes 1048575) 1048576) 1 -}}
+{{- printf "%dm" (max $skills $relay) -}}
+{{- end }}
+
 {{- define "switch.skillsProxyBodySize" -}}
 {{- $skills := .Values.switchCore.skills | default dict -}}
 {{- $raw := $skills.uploadMaxBytes | default 26214400 -}}

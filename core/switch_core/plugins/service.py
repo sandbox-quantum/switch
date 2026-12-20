@@ -383,7 +383,17 @@ def manifest_json(plugin: Plugin) -> dict[str, Any]:
     if plugin.description is not None:
         out["description"] = plugin.description
     if plugin.base_url is not None:
-        out["items"] = {"baseUrl": plugin.base_url, "types": list(plugin.item_types)}
+        items: dict[str, Any] = {
+            "baseUrl": plugin.base_url,
+            "types": list(plugin.item_types),
+        }
+        if plugin.relay_url is not None:
+            items["relayUrl"] = plugin.relay_url
+        if plugin.open_paths:
+            items["openPaths"] = list(plugin.open_paths)
+        if plugin.self_checked_paths:
+            items["selfCheckedPaths"] = list(plugin.self_checked_paths)
+        out["items"] = items
     if plugin.urls:
         out["screens"] = {"urls": list(plugin.urls)}
     if plugin.room_kinds or plugin.actions:

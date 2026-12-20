@@ -26,9 +26,9 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
-    # Match switchCore.skills.uploadMaxBytes + 1 MiB for multipart framing
-    # ("26m" matches the 25 MiB default).
-    nginx.ingress.kubernetes.io/proxy-body-size: "26m"
+    # The larger of switchCore.skills.uploadMaxBytes and plugins.relayMaxBytes,
+    # + 1 MiB ("51m" matches the 50 MiB relay default).
+    nginx.ingress.kubernetes.io/proxy-body-size: "51m"
 spec:
   ingressClassName: nginx
   tls:
@@ -75,8 +75,9 @@ spec:
           - path: /messaging
             pathType: Prefix
             backend: { service: { name: RELEASE-switch-core, port: { number: 8000 } } }
-          # Plugins telling Switch one of their items changed. Needed only if
-          # you register plugins; each signs its notices with its own secret.
+          # Plug-ins telling Switch one of their items changed, and agents
+          # reaching plug-ins' stores through Switch's relay. Needed only with
+          # plug-ins; notices are signed, relayed requests carry a pass.
           - path: /plugins
             pathType: Prefix
             backend: { service: { name: RELEASE-switch-core, port: { number: 8000 } } }

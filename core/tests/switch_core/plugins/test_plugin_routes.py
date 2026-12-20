@@ -167,7 +167,13 @@ async def test_an_admin_installs_a_plugin_and_sees_its_secret_once(
         "slug": "store",
         "name": "Store",
         "description": None,
-        "store": {"baseUrl": BASE_URL, "itemTypes": ITEM_TYPES},
+        "store": {
+            "baseUrl": BASE_URL,
+            "itemTypes": ITEM_TYPES,
+            "relayUrl": None,
+            "openPaths": [],
+            "selfCheckedPaths": [],
+        },
         "urls": [],
         "roomKinds": [],
         "actions": [],
@@ -503,7 +509,11 @@ async def test_an_agent_in_the_room_lists_its_items_and_gets_a_pass(
     )
     assert issued.status_code == 200, issued.text
     body = issued.json()["result"]
-    assert body["url"] == "http://127.0.0.1:8100"
+    # Through Switch's relay, at the address the agent reached Switch at.
+    assert body["url"] == (
+        f"{str(client.base_url).rstrip('/')}/plugins/v1/stores/"
+        f"{registered['plugin']['pluginId']}"
+    )
     claims = verify_pass(registered["secret"], body["pass"], int(time.time()))
     assert (claims.item, claims.room, claims.access, claims.sub, claims.sub_kind) == (
         item_id,

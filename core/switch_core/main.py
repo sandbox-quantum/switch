@@ -273,6 +273,8 @@ from switch_core.outbound import guarded_async_client
 from switch_core.ownership import Ownership
 from switch_core.plugins.items import RoomItems
 from switch_core.plugins.notices import create_plugin_notice_router
+from switch_core.plugins.relay import TIMEOUT_SECONDS as RELAY_TIMEOUT_SECONDS
+from switch_core.plugins.relay import create_plugin_relay_router
 from switch_core.plugins.service import Plugins
 from switch_core.process_identity import new_process_id
 from switch_core.process_lease import ProcessLease
@@ -1688,6 +1690,17 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     if plugins_enabled(config.feature_flags):
         agent_bridge_app.include_router(
             create_plugin_notice_router(room_items), tags=["plugins"]
+        )
+        # Agents reach plug-ins' stores through here, wherever they run.
+        agent_bridge_app.include_router(
+            create_plugin_relay_router(
+                room_items,
+                guarded_async_client(
+                    config.outbound_policy, timeout=RELAY_TIMEOUT_SECONDS
+                ),
+                config.plugin_relay_max_bytes,
+            ),
+            tags=["plugins"],
         )
 
     management.install(
