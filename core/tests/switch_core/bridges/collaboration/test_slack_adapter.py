@@ -947,6 +947,14 @@ class _Response:
         ),
         (SlackApiError("msg_too_long", {"error": "msg_too_long"}), "permanent"),
         (SlackApiError("token_revoked", {"error": "token_revoked"}), "permanent"),
+        (
+            SlackApiError("cant_update_message", {"error": "cant_update_message"}),
+            "permanent",
+        ),
+        (
+            SlackApiError("cant_delete_message", {"error": "cant_delete_message"}),
+            "permanent",
+        ),
         (SlackApiError("not_in_channel", {"error": "not_in_channel"}), "bounded"),
         (SlackApiError("ratelimited", {"error": "ratelimited"}), "transient"),
         (SlackApiError("internal_error", {"error": "internal_error"}), "transient"),
