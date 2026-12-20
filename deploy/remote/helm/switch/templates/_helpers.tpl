@@ -511,29 +511,6 @@ not the dashboard's.
 {{- include "switch.selectorLabels" (dict "Release" .Release "component" "playground") }}
 {{- end }}
 
-{{/*
-SWITCH_APPS for switch-core: with playground.enabled, the playground app
-from playground/app.json (copied to files/playground-app.json, as a chart
-cannot read files outside itself; check_chart_playground_app.py holds the
-two equal), at the playground's public address and with
-playground.designerAgent as its default designer. Empty with it off.
-*/}}
-{{- define "switch.appDeclarations" -}}
-{{- if .Values.playground.enabled -}}
-{{- $origin := include "switch.playgroundOrigin" . -}}
-{{- if not $origin -}}
-{{- fail "playground.enabled needs the playground's public origin, where single sign-on lands back: set playground.publicUrl, switchCore.frontendBaseUrl or switchCore.gatewayPublicUrl." -}}
-{{- end -}}
-{{- if not .Values.playground.designerAgent -}}
-{{- fail "playground.enabled needs playground.designerAgent: the unique name of the agent a new design gets as its designer." -}}
-{{- end -}}
-{{- $app := .Files.Get "files/playground-app.json" | fromJson -}}
-{{- $_ := set $app "urls" (list (printf "%s/playground/" $origin)) -}}
-{{- $_ := set $app "settings" (merge (dict "designerAgent" .Values.playground.designerAgent) ($app.settings | default dict)) -}}
-{{- list $app | toJson -}}
-{{- end -}}
-{{- end }}
-
 {{- define "switch.designStoreHost" -}}
 {{- include "switch.fullname" . }}-design-store
 {{- end }}
@@ -563,7 +540,7 @@ https://<designStore.ingress.host>. Empty when neither is set.
 The Secret holding the design store's plug-in secret, and its key:
 designStore.pluginSecret.existingSecret, or the one the chart generates. The
 store reads it as DESIGN_STORE_PLUGIN_SECRET, and switch-core the same entry as
-the secret of the store's declaration (switch.pluginDeclarations).
+the secret of the playground plug-in's declaration (switch.pluginDeclarations).
 */}}
 {{- define "switch.designStorePluginSecretName" -}}
 {{- .Values.designStore.pluginSecret.existingSecret | default (printf "%s-design-store-plugin" (include "switch.fullname" .)) -}}
@@ -575,24 +552,25 @@ the secret of the store's declaration (switch.pluginDeclarations).
 
 {{/*
 The env var switch-core reads the design store's shared secret from, named by
-the store's entry in SWITCH_PLUGINS.
+the playground plug-in's entry in SWITCH_PLUGINS.
 */}}
 {{- define "switch.designStorePluginSecretEnv" -}}
-SWITCH_PLUGIN_SECRET_DESIGN_STORE
+SWITCH_PLUGIN_SECRET_PLAYGROUND
 {{- end }}
 
 {{/*
-How the store is known to Switch: designStore.pluginSlug, declared in
-switch-core's SWITCH_PLUGINS so every workspace has it, or designStore.pluginId
-for a store registered by hand. Exactly one. Prints the slug, or nothing.
+How the store is known to Switch: designStore.pluginSlug, the slug of the
+playground plug-in declared in switch-core's SWITCH_PLUGINS so every workspace
+has it, or designStore.pluginId for a plug-in installed by hand. Exactly one.
+Prints the slug, or nothing.
 */}}
 {{- define "switch.designStorePluginSlug" -}}
 {{- $store := .Values.designStore -}}
 {{- if and $store.pluginSlug $store.pluginId -}}
-{{- fail "designStore.pluginSlug and designStore.pluginId are both set. With the slug (the default) switch-core declares the store itself; pluginId is for a store registered by hand. Clear one." -}}
+{{- fail "designStore.pluginSlug and designStore.pluginId are both set. With the slug (the default) switch-core declares the playground plug-in itself; pluginId is for a plug-in installed by hand. Clear one." -}}
 {{- end -}}
 {{- if not (or $store.pluginSlug $store.pluginId) -}}
-{{- fail "designStore.enabled needs designStore.pluginSlug (default design-store), or designStore.pluginId for a store registered by hand." -}}
+{{- fail "designStore.enabled needs designStore.pluginSlug (default playground), or designStore.pluginId for a plug-in installed by hand." -}}
 {{- end -}}
 {{- with $store.pluginSlug -}}
 {{- if not (regexMatch "^[a-z][a-z0-9-]{0,39}$" .) -}}
@@ -603,21 +581,62 @@ for a store registered by hand. Exactly one. Prints the slug, or nothing.
 {{- end }}
 
 {{/*
-SWITCH_PLUGINS for switch-core: the design store, declared by its slug, so
-switch-core keeps it in every workspace with the secret the store holds. The
-item type is design-store/plugin.json's, copied here because a chart cannot
-read files outside itself; check_chart_design_store.py holds the two equal.
-Empty with designStore off or registered by hand.
+SWITCH_PLUGINS for switch-core: the design playground's plug-in, declared by
+its slug (designStore.pluginSlug) so switch-core keeps it in every workspace
+with the secret the store holds. It is playground/plugin.json, copied to
+files/playground/ with the designer's instructions beside it, as a chart
+cannot read files outside itself (check_chart_playground_plugin.py holds the
+copies equal): its store at the store's public origin, the designer's
+instructions written in, and the slug its actions' items name set to the
+declared one. With playground.enabled its screens are at the playground's
+public origin plus /playground/ and settings.designerAgent is
+playground.designerAgent. Empty with designStore off or registered by hand.
 */}}
 {{- define "switch.pluginDeclarations" -}}
 {{- if .Values.designStore.enabled -}}
 {{- with include "switch.designStorePluginSlug" . -}}
+{{- $slug := . -}}
 {{- $url := include "switch.designStorePublicUrl" $ -}}
 {{- if not $url -}}
-{{- fail "designStore.enabled declares the store to switch-core at its public origin: set designStore.publicUrl or designStore.ingress.host." -}}
+{{- fail "designStore.enabled declares the playground's plug-in to switch-core with its store at its public origin: set designStore.publicUrl or designStore.ingress.host." -}}
 {{- end -}}
-{{- $design := dict "name" "design" "accesses" (list "read" "write") "instructions" `A design: a self-contained static web page (index.html with its scripts, styles and images beside it) that the room's people see live beside the chat. A room may have several designs, one per page, each its own item: work on each in a folder of its own. To publish a new version, get a write pass for the item (get_item_pass with access "write") and upload the folder with the publish script from the designer instructions; never upload by hand. Every published version is shown to everyone in the room at once, so say in the room what changed. To look at the current version, get a read pass and open <url>/view/<pass>/.` -}}
-{{- list (dict "slug" . "name" "Design store" "baseUrl" $url "itemTypes" (list $design) "secretEnv" (include "switch.designStorePluginSecretEnv" $)) | toJson -}}
+{{- $plugin := $.Files.Get "files/playground/plugin.json" | fromJson -}}
+{{- $own := $plugin.slug -}}
+{{- $_ := set $plugin "slug" $slug -}}
+{{- $_ := set $plugin.items "baseUrl" $url -}}
+{{- range $plugin.rooms.actions -}}
+{{- range $resource := .template.resources -}}
+{{- range $resource.items | default list -}}
+{{- if eq .plugin $own -}}
+{{- $_ := set . "plugin" $slug -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $agents := list -}}
+{{- range $plugin.agents -}}
+{{- $agent := omit . "instructionsFile" -}}
+{{- with .instructionsFile -}}
+{{- $_ := set $agent "instructions" ($.Files.Get (printf "files/playground/%s" .)) -}}
+{{- end -}}
+{{- $agents = append $agents $agent -}}
+{{- end -}}
+{{- $_ := set $plugin "agents" $agents -}}
+{{- if $.Values.playground.enabled -}}
+{{- $origin := include "switch.playgroundOrigin" $ -}}
+{{- if not $origin -}}
+{{- fail "playground.enabled needs the playground's public origin, where single sign-on lands back: set playground.publicUrl, switchCore.frontendBaseUrl or switchCore.gatewayPublicUrl." -}}
+{{- end -}}
+{{- if not $.Values.playground.designerAgent -}}
+{{- fail "playground.enabled needs playground.designerAgent: the unique name of the agent a new design gets as its designer." -}}
+{{- end -}}
+{{- $_ := set $plugin "screens" (dict "urls" (list (printf "%s/playground/" $origin))) -}}
+{{- $_ := set $plugin "settings" (merge (dict "designerAgent" $.Values.playground.designerAgent) ($plugin.settings | default dict)) -}}
+{{- else -}}
+{{- $_ := unset $plugin "screens" -}}
+{{- end -}}
+{{- $_ := set $plugin "secretEnv" (include "switch.designStorePluginSecretEnv" $) -}}
+{{- list $plugin | toJson -}}
 {{- end -}}
 {{- end -}}
 {{- end }}
@@ -1392,10 +1411,6 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 {{- end }}
 {{- include "switch.validatePlayground" . }}
 {{- if .declarePlugins }}
-{{- with include "switch.appDeclarations" . }}
-- name: SWITCH_APPS
-  value: {{ . | quote }}
-{{- end }}
 {{- with include "switch.pluginDeclarations" . }}
 - name: SWITCH_PLUGINS
   value: {{ . | quote }}

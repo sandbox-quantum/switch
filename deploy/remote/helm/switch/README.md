@@ -568,18 +568,22 @@ designStore:
   unbuffered and with WebSocket upgrades, so its calls and its session cookie
   stay on its address; `playground.standalone.ingress` gives it a host.
   `playground.publicUrl` (default `https://<standalone.ingress.host>`) is then
-  that address, which the app's address, the store's allowed framer and the
+  that address, which the plug-in's screens, the store's allowed framer and the
   frame rule follow, and the gateway and switch-core stop serving
   `/playground/`. Single sign-on hands back to its page with a one-time code
   it trades there for the cookie. Packaging shortcut: it runs the gateway
   image (nginx and the playground's build) with a config of its own; there
   is no image of its own yet. It needs no `gateway.enabled`.
-- **The playground app.** switch-core is given the playground's app record in
-  `SWITCH_APPS` (`files/playground-app.json`, a copy of
-  `playground/app.json`, with its address set to `<public origin>/playground/`
-  and `settings.designerAgent` to `playground.designerAgent`) and installs it
+- **The playground plug-in.** With `designStore` declared (below),
+  switch-core is given the playground's whole plug-in in `SWITCH_PLUGINS`:
+  `files/playground/plugin.json`, a copy of `playground/plugin.json` with the
+  designer's instructions beside it, with its store at the store's public
+  origin, its screens at `<public origin>/playground/` and
+  `settings.designerAgent` set to `playground.designerAgent`. It installs it
   in every workspace. Single sign-on started at that address lands back
-  there, and a new design is the app's `new-design` action.
+  there, and a new design is the plug-in's `new-design` action. With the
+  store off or installed by hand, nothing is declared and a workspace admin
+  installs `playground/plugin.json` under Settings → Plug-ins.
 - **The design store** runs as one pod (`Recreate`) on port 8300, with its
   pages on a PersistentVolumeClaim (`designStore.persistence`, kept on
   uninstall); back it up with the database. Browsers and agents reach it on
@@ -589,21 +593,22 @@ designStore:
   the switch-core image carries it in a separate virtualenv
   (`/opt/design-store`), and the pod runs that image with the store's own
   command. It imports nothing from switch_core.
-- **Its registration is automatic.** The store's secret, shared with
+- **Its installation is automatic.** The store's secret, shared with
   Switch, is generated into the Secret `<release>-design-store-plugin` (key
   `secret`) on the first install and kept on upgrades. switch-core is given
-  the store's declaration in `SWITCH_PLUGINS` (slug `designStore.pluginSlug`,
-  default `design-store`, the store's public origin and its `design` item
-  type) with that secret in `SWITCH_PLUGIN_SECRET_DESIGN_STORE`, and keeps the
-  plug-in in every workspace from its start, including a workspace created
-  later and a database rebuilt from nothing: nobody registers it, and nobody
-  can remove it or change its secret from the dashboard. The store is told
-  the slug (`DESIGN_STORE_PLUGIN_SLUG`), checks it in passes and names itself
-  by it in change notices, so one store with one secret serves every
-  workspace. A store registered by hand instead takes `designStore.pluginSlug:
-  ""` and `designStore.pluginId` (the id Switch gave it), with the secret
-  Switch showed in `designStore.pluginSecret.existingSecret`; one of the two
-  is required.
+  the playground plug-in's declaration in `SWITCH_PLUGINS` (slug
+  `designStore.pluginSlug`, default `playground`, the store's public origin
+  and its `design` item type among the rest) with that secret in
+  `SWITCH_PLUGIN_SECRET_PLAYGROUND`, and keeps the plug-in in every
+  workspace from its start, including a workspace created later and a
+  database rebuilt from nothing: nobody installs it, and nobody can remove
+  it or change its secret from the dashboard. The store is told the slug
+  (`DESIGN_STORE_PLUGIN_SLUG`), checks it in passes and names itself by it in
+  change notices, so one store with one secret serves every workspace. A
+  plug-in installed by hand instead takes `designStore.pluginSlug: ""` and
+  `designStore.pluginId` (the id Switch gave it), with the secret Switch
+  showed in `designStore.pluginSecret.existingSecret`; one of the two is
+  required.
 
 ## Creation quotas
 

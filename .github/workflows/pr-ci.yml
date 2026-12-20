@@ -241,9 +241,9 @@ jobs:
               - 'scripts/release_charts.sh'
               - 'scripts/check_chart_decision.py'
               - 'scripts/check_chart_design_store.py'
-              - 'design-store/plugin.json'
-              - 'scripts/check_chart_playground_app.py'
-              - 'playground/app.json'
+              - 'scripts/check_chart_playground_plugin.py'
+              - 'playground/plugin.json'
+              - 'playground/designer/INSTRUCTIONS.md'
               - 'scripts/check_chart_sign_in.py'
               - 'scripts/check_chart_skill_storage.py'
               - 'core/switch_core/config.py'
@@ -727,16 +727,17 @@ jobs:
         run: python3 scripts/check_chart_decision.py
 
       - name: The design store is declared to switch-core
-        # On, switch-core's serving container declares it by slug with
-        # design-store/plugin.json's item type and the store's Secret, and the
-        # store is told the slug; registered by hand, its id and no
-        # declaration; neither or both fails the render.
+        # On, switch-core's serving container declares the playground's
+        # plug-in by slug, its store at the public origin, with the store's
+        # Secret, and the store is told the slug; installed by hand, its id
+        # and no declaration; neither or both fails the render.
         run: python3 scripts/check_chart_design_store.py
 
-      - name: The playground's app record renders as declared
-        # files/playground-app.json stays equal to playground/app.json, and
-        # SWITCH_APPS carries it with the public address and the designer.
-        run: python3 scripts/check_chart_playground_app.py
+      - name: The playground's plug-in renders as declared
+        # files/playground/ stays equal to playground/'s plugin.json and
+        # designer instructions, and SWITCH_PLUGINS carries the plug-in with
+        # the playground's screens and the designer.
+        run: python3 scripts/check_chart_playground_plugin.py
 
       - name: Sign-in settings render as configured
         # WorkOS mode signs in through AuthKit with the password form off by

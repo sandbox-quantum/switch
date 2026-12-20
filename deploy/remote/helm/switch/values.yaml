@@ -1202,16 +1202,16 @@ gateway:
 # its Content-Security-Policy allows frames from that origin only.
 playground:
   enabled: false
-  # The unique name of the agent a new design is given as its designer.
-  # Installed in Switch as the playground app's default designer (SWITCH_APPS);
-  # required with playground.enabled.
+  # The unique name of the agent a new design is given as its designer:
+  # settings.designerAgent of the playground plug-in switch-core declares
+  # (SWITCH_PLUGINS, with designStore). Required with playground.enabled.
   designerAgent: ""
   # The design store's public origin (scheme + host, no path), the one origin
   # the playground may frame. Empty: designStore.publicUrl, or
   # https://<designStore.ingress.host>.
   designStoreUrl: ""
   # The playground's public origin, which the design store lets frame its
-  # pages and where the playground app is installed (its urls). Empty: the
+  # pages and where the playground plug-in's screens are (its screens urls). Empty: the
   # dashboard's: switchCore.gatewayPublicUrl when switch-core serves it
   # (serveDashboard) and switchCore.frontendBaseUrl is empty, else
   # switchCore.frontendBaseUrl, else switchCore.gatewayPublicUrl, else
@@ -1507,22 +1507,24 @@ designStore:
   # the playground's. Empty: the playground's public origin (see
   # playground.publicUrl).
   frameAncestors: []
-  # The slug the store is known to Switch by, in every workspace. switch-core
-  # is given the store's declaration (SWITCH_PLUGINS: this slug, the public
-  # origin above, the `design` item type and the secret below) and keeps the
-  # plug-in in every workspace from its start, so nobody registers it; the
-  # store gets DESIGN_STORE_PLUGIN_SLUG. Empty: the store is registered by
-  # hand, with pluginId below. Set one of the two.
-  pluginSlug: design-store
-  # DESIGN_STORE_PLUGIN_ID, for a store registered by hand instead (pluginSlug
-  # empty): the id Switch gave the plug-in when it was registered, with the
-  # secret Switch showed in pluginSecret.existingSecret.
+  # The slug the playground's plug-in, this store included, is known to
+  # Switch by, in every workspace. switch-core is given its declaration
+  # (SWITCH_PLUGINS: playground/plugin.json under this slug, its store at the
+  # public origin above, with the secret below, and, with playground.enabled,
+  # the playground's screens and designer) and keeps the plug-in in every
+  # workspace from its start, so nobody installs it; the store gets
+  # DESIGN_STORE_PLUGIN_SLUG. Empty: the plug-in is installed by hand, with
+  # pluginId below. Set one of the two.
+  pluginSlug: playground
+  # DESIGN_STORE_PLUGIN_ID, for a plug-in installed by hand instead
+  # (pluginSlug empty): the id Switch gave the plug-in when it was installed,
+  # with the secret Switch showed in pluginSecret.existingSecret.
   pluginId: ""
   # The secret Switch signs passes with and the store signs change notices with
   # (DESIGN_STORE_PLUGIN_SECRET). By default the chart generates it into the
   # Secret <release>-design-store-plugin on the first install and keeps it on
-  # upgrades; switch-core reads the same entry for the store's declaration
-  # (SWITCH_PLUGIN_SECRET_DESIGN_STORE). Name a Secret of your own instead with
+  # upgrades; switch-core reads the same entry for the plug-in's declaration
+  # (SWITCH_PLUGIN_SECRET_PLAYGROUND). Name a Secret of your own instead with
   # existingSecret; the secret is its existingSecretKey entry.
   pluginSecret:
     existingSecret: ""

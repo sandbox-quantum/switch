@@ -119,8 +119,8 @@ Its pages live on the volume {{ include "switch.designStoreHost" . }}-data (kept
 uninstall), and nowhere else: back it up with the database.
 {{- with include "switch.designStorePluginSlug" . }}
 
-switch-core keeps it as the plug-in {{ . }} in every workspace, with the
-secret in Secret {{ include "switch.designStorePluginSecretName" $ }}: nobody registers it.
+switch-core keeps the playground's plug-in, the store included, as {{ . }} in every
+workspace, with the secret in Secret {{ include "switch.designStorePluginSecretName" $ }}: nobody installs it.
 {{- end }}
 {{- end }}
 

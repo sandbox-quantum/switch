@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Render the switch chart's design store, and check how Switch knows it.
 
-With `designStore.enabled` the store is declared to switch-core by its slug
-(`designStore.pluginSlug`, default `design-store`): switch-core's serving
-container gets `SWITCH_PLUGINS`, naming the store's public origin and the
-item type from `design-store/plugin.json` (copied into the chart, which
-cannot read files outside itself, so this holds the two equal), and the
-secret from the store's Secret in the env var the declaration names. The
-store gets `DESIGN_STORE_PLUGIN_SLUG`. The migrating containers get neither:
-a pre-upgrade hook may run before the store's Secret exists. A store
-registered by hand (`pluginSlug` empty, `pluginId` set) gets its id and no
-declaration; neither, or both, fails the render. Off, nothing of it renders.
+With `designStore.enabled` the playground's plug-in, the store included, is
+declared to switch-core by its slug (`designStore.pluginSlug`, default
+`playground`): switch-core's serving container gets `SWITCH_PLUGINS` holding
+`playground/plugin.json` (copied into the chart, which cannot read files
+outside itself; `check_chart_playground_plugin.py` holds the copies equal)
+under that slug, with its store at the store's public origin, the designer's
+instructions written in, its actions' items naming the slug, and no screens
+unless the playground is on; and the secret from the store's Secret in the
+env var the declaration names. The store gets `DESIGN_STORE_PLUGIN_SLUG`. The
+migrating containers get neither: a pre-upgrade hook may run before the
+store's Secret exists. A plug-in installed by hand (`pluginSlug` empty,
+`pluginId` set) gets its id and no declaration; neither, or both, fails the
+render. Off, nothing of it renders.
 
 Needs `helm` on PATH and PyYAML. Run from the repo root:
 
@@ -30,8 +33,8 @@ import yaml
 CHART = "deploy/remote/helm/switch"
 BASE = "deploy/remote/helm/render-check-values.yaml"
 RELEASE = "rel"
-MANIFEST = Path("design-store/plugin.json")
-SECRET_ENV = "SWITCH_PLUGIN_SECRET_DESIGN_STORE"
+MANIFEST = Path("playground/plugin.json")
+SECRET_ENV = "SWITCH_PLUGIN_SECRET_PLAYGROUND"
 
 STORE = [
     "designStore.enabled=true",
@@ -39,6 +42,32 @@ STORE = [
     "designStore.ingress.host=designs.example.com",
     "playground.publicUrl=https://switch.example.com",
 ]
+
+
+def expected_declaration(
+    slug: str, base_url: str, screens: list[str] | None, designer: str | None
+) -> dict[str, Any]:
+    """`playground/plugin.json` as the chart declares it."""
+    plugin = json.loads(MANIFEST.read_text())
+    own = plugin["slug"]
+    plugin["slug"] = slug
+    plugin["items"]["baseUrl"] = base_url
+    for action in plugin["rooms"]["actions"]:
+        for resource in action["template"]["resources"].values():
+            for item in resource.get("items", []):
+                if item["plugin"] == own:
+                    item["plugin"] = slug
+    for agent in plugin["agents"]:
+        source = agent.pop("instructionsFile", None)
+        if source is not None:
+            agent["instructions"] = (MANIFEST.parent / source).read_text()
+    plugin.pop("screens", None)
+    if screens is not None:
+        plugin["screens"] = {"urls": screens}
+    if designer is not None:
+        plugin["settings"] = {**plugin.get("settings", {}), "designerAgent": designer}
+    plugin["secretEnv"] = SECRET_ENV
+    return plugin
 
 
 def render(settings: list[str]) -> subprocess.CompletedProcess[str]:
@@ -83,15 +112,8 @@ def check_the_store_is_declared_by_its_slug() -> None:
     docs = documents(STORE)
     core = workload(docs, "Deployment", "-switch-core")
     serving = env_of(core["containers"][0])
-    manifest = json.loads(MANIFEST.read_text())
     assert json.loads(serving["SWITCH_PLUGINS"]) == [
-        {
-            "slug": "design-store",
-            "name": manifest["name"],
-            "baseUrl": "https://designs.example.com",
-            "itemTypes": manifest["itemTypes"],
-            "secretEnv": SECRET_ENV,
-        }
+        expected_declaration("playground", "https://designs.example.com", None, None)
     ], serving["SWITCH_PLUGINS"]
     assert serving[SECRET_ENV] == {
         "secretKeyRef": {"name": "rel-design-store-plugin", "key": "secret"}
@@ -103,19 +125,22 @@ def check_the_store_is_declared_by_its_slug() -> None:
     assert "SWITCH_PLUGINS" not in env_of(migrate["containers"][0])
 
     store = env_of(workload(docs, "Deployment", "-design-store")["containers"][0])
-    assert store["DESIGN_STORE_PLUGIN_SLUG"] == "design-store", store
+    assert store["DESIGN_STORE_PLUGIN_SLUG"] == "playground", store
     assert "DESIGN_STORE_PLUGIN_ID" not in store, store
 
 
 def check_another_slug_is_used_on_both_sides() -> None:
     docs = documents([*STORE, "designStore.pluginSlug=designs"])
     serving = env_of(workload(docs, "Deployment", "-switch-core")["containers"][0])
-    assert json.loads(serving["SWITCH_PLUGINS"])[0]["slug"] == "designs"
+    [declared] = json.loads(serving["SWITCH_PLUGINS"])
+    assert declared == expected_declaration(
+        "designs", "https://designs.example.com", None, None
+    ), declared
     store = env_of(workload(docs, "Deployment", "-design-store")["containers"][0])
     assert store["DESIGN_STORE_PLUGIN_SLUG"] == "designs", store
 
 
-def check_a_store_registered_by_hand_is_not_declared() -> None:
+def check_a_plugin_installed_by_hand_is_not_declared() -> None:
     docs = documents([*STORE, "designStore.pluginSlug=", "designStore.pluginId=abc123"])
     serving = env_of(workload(docs, "Deployment", "-switch-core")["containers"][0])
     assert "SWITCH_PLUGINS" not in serving and SECRET_ENV not in serving, serving
@@ -145,7 +170,7 @@ def check_off_declares_nothing() -> None:
 CHECKS = [
     check_the_store_is_declared_by_its_slug,
     check_another_slug_is_used_on_both_sides,
-    check_a_store_registered_by_hand_is_not_declared,
+    check_a_plugin_installed_by_hand_is_not_declared,
     check_both_or_neither_is_refused,
     check_a_bad_slug_is_refused,
     check_off_declares_nothing,

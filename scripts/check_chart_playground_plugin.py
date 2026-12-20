@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Render the switch chart's playground, and check the app record it installs.
+"""Render the switch chart's playground, and check the plug-in it declares.
 
-With `playground.enabled` switch-core's serving container gets `SWITCH_APPS`
-holding the playground's app record: `files/playground-app.json` (a copy of
-`playground/app.json`, since the chart cannot read files outside itself, so
-this holds the two equal), its address set to the playground's public origin
-plus `/playground/`, and `settings.designerAgent` to `playground.designerAgent`.
-Without a designer agent the render is refused. Standalone
-(`playground.standalone.enabled`), it is served by a Deployment of its own on
-its own address, which the app's address and the store's framer follow, and
-the gateway and switch-core serve no /playground/. Off, no app is declared.
+The chart's copy of the playground's plug-in (`files/playground/`: its
+`plugin.json` and the designer's instructions it names) must equal
+`playground/`'s, since the chart cannot read files outside itself. With
+`playground.enabled` and the design store declared, switch-core's serving
+container gets that plug-in in `SWITCH_PLUGINS` with its screens at the
+playground's public origin plus `/playground/` and `settings.designerAgent`
+set to `playground.designerAgent`; without a designer agent the render is
+refused. Standalone (`playground.standalone.enabled`), it is served by a
+Deployment of its own on its own address, which the plug-in's screens and the
+store's framer follow, and the gateway and switch-core serve no /playground/.
+With the store installed by hand, nothing is declared.
 
 Needs `helm` on PATH and PyYAML. Run from the repo root:
 
-    python3 scripts/check_chart_playground_app.py
+    python3 scripts/check_chart_playground_plugin.py
 """
 
 from __future__ import annotations
@@ -25,11 +27,12 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from check_chart_design_store import expected_declaration
 
 CHART = "deploy/remote/helm/switch"
 BASE = "deploy/remote/helm/render-check-values.yaml"
-MANIFEST = Path("playground/app.json")
-COPY = Path(CHART) / "files/playground-app.json"
+SOURCE = Path("playground")
+COPY = Path(CHART) / "files/playground"
 
 PLAYGROUND = [
     "playground.enabled=true",
@@ -65,18 +68,29 @@ def serving_env(settings: list[str]) -> dict[str, Any]:
     raise AssertionError("no switch-core Deployment rendered")
 
 
-def check_the_copy_matches_the_manifest() -> None:
-    assert json.loads(COPY.read_text()) == json.loads(MANIFEST.read_text()), (
-        f"{COPY} differs from {MANIFEST}: copy it again"
+def check_the_copy_matches_the_plugin() -> None:
+    manifest = json.loads((SOURCE / "plugin.json").read_text())
+    assert json.loads((COPY / "plugin.json").read_text()) == manifest, (
+        f"{COPY}/plugin.json differs from {SOURCE}/plugin.json: copy it again"
     )
+    for agent in manifest.get("agents", []):
+        source = agent.get("instructionsFile")
+        if source is not None:
+            assert (COPY / source).read_text() == (SOURCE / source).read_text(), (
+                f"{COPY}/{source} differs from {SOURCE}/{source}: copy it again"
+            )
 
 
-def check_the_app_is_declared() -> None:
-    apps = json.loads(serving_env(PLAYGROUND)["SWITCH_APPS"])
-    expected = json.loads(MANIFEST.read_text())
-    expected["urls"] = ["https://switch.example.com/playground/"]
-    expected["settings"] = {**expected.get("settings", {}), "designerAgent": "maker"}
-    assert apps == [expected], apps
+def check_the_plugin_is_declared() -> None:
+    plugins = json.loads(serving_env(PLAYGROUND)["SWITCH_PLUGINS"])
+    assert plugins == [
+        expected_declaration(
+            "playground",
+            "https://designs.example.com",
+            ["https://switch.example.com/playground/"],
+            "maker",
+        )
+    ], plugins
 
 
 def check_no_designer_is_refused() -> None:
@@ -112,8 +126,10 @@ def named(docs: list[dict[str, Any]], kind: str, name: str) -> dict[str, Any] | 
 
 def check_standalone_serves_it_on_its_own_address() -> None:
     docs = documents(STANDALONE)
-    apps = json.loads(serving_env(STANDALONE)["SWITCH_APPS"])
-    assert apps[0]["urls"] == ["https://play.example.com/playground/"], apps[0]["urls"]
+    [plugin] = json.loads(serving_env(STANDALONE)["SWITCH_PLUGINS"])
+    assert plugin["screens"] == {"urls": ["https://play.example.com/playground/"]}, (
+        plugin["screens"]
+    )
     assert "GATEWAY_APP_UI_DIR" not in serving_env(STANDALONE)
 
     gateway_conf = named(docs, "ConfigMap", "rel-gateway-nginx")
@@ -145,17 +161,20 @@ def check_standalone_serves_it_on_its_own_address() -> None:
     assert env["DESIGN_STORE_FRAME_ANCESTORS"] == "https://play.example.com", env
 
 
-def check_off_declares_no_app() -> None:
-    assert "SWITCH_APPS" not in serving_env([])
+def check_a_store_installed_by_hand_declares_nothing() -> None:
+    env = serving_env(
+        [*PLAYGROUND, "designStore.pluginSlug=", "designStore.pluginId=abc123"]
+    )
+    assert "SWITCH_PLUGINS" not in env, env["SWITCH_PLUGINS"]
 
 
 def main() -> int:
     checks = [
-        check_the_copy_matches_the_manifest,
-        check_the_app_is_declared,
+        check_the_copy_matches_the_plugin,
+        check_the_plugin_is_declared,
         check_no_designer_is_refused,
         check_standalone_serves_it_on_its_own_address,
-        check_off_declares_no_app,
+        check_a_store_installed_by_hand_declares_nothing,
     ]
     failed = 0
     for check in checks:
