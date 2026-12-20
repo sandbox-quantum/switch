@@ -1,5 +1,5 @@
-"""Registering plugins, a plugin's change notices and an agent's view of a
-room's items, through a whole Core app against Postgres: the gateway with
+"""Installing plug-ins with a store, a plug-in's change notices and an
+agent's view of a room's items, through a whole Core app against Postgres: the gateway with
 its cookie sign-in, the public route a plugin calls, and the agent operations
 behind the bearer middleware."""
 
@@ -41,6 +41,8 @@ from switch_core.plugins.notices import (
     notice_signature,
 )
 from switch_core.plugins.passes import verify_pass
+from switch_core.plugins.service import Plugins
+from switch_core.plugins.urls import installed_app_urls
 from tests.routing import router_on
 from tests.switch_core.management.harness import (
     Harness,
@@ -51,17 +53,18 @@ from tests.switch_core.management.harness import (
     cookies_for,
 )
 
+ITEM_TYPES = [
+    {
+        "name": "design",
+        "instructions": "Open the design at {url}/designs/{ref} with the pass.",
+        "accesses": ["read", "write"],
+    }
+]
+BASE_URL = "http://127.0.0.1:8100"
 MANIFEST = {
     "slug": "store",
     "name": "Store",
-    "baseUrl": "http://127.0.0.1:8100",
-    "itemTypes": [
-        {
-            "name": "design",
-            "instructions": "Open the design at {url}/designs/{ref} with the pass.",
-            "accesses": ["read", "write"],
-        }
-    ],
+    "items": {"baseUrl": BASE_URL, "types": ITEM_TYPES},
 }
 
 
@@ -72,10 +75,17 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Iterator[Harne
         session_factory=session_factory,
         router=router_on(session_factory),
         keyring=harness.protocol.config.keyring,
+    )
+    plugins = Plugins(
+        session_factory=session_factory,
+        keyring=harness.protocol.config.keyring,
         declared=[],
+        urls=installed_app_urls(session_factory),
     )
     harness.gateway_app.state.room_items = items
+    harness.gateway_app.state.plugins = plugins
     harness.protocol.room_items = items
+    harness.protocol.plugins = plugins
     harness.gateway_app.add_exception_handler(PluginError, plugin_error_response)
     harness.gateway_app.include_router(plugins_router, prefix="/plugins")
     harness.app.include_router(create_plugin_notice_router(items))
@@ -93,7 +103,7 @@ async def client(harness: Harness) -> AsyncIterator[httpx.AsyncClient]:
         yield client
 
 
-async def _register(client: httpx.AsyncClient, admin: User) -> dict[str, Any]:
+async def _install(client: httpx.AsyncClient, admin: User) -> dict[str, Any]:
     response = await client.post(
         "/gateway/plugins", json=MANIFEST, cookies=cookies_for(admin)
     )
@@ -134,23 +144,28 @@ def _code(response: httpx.Response) -> str:
     return str(response.json()["detail"]["code"])
 
 
-# ── Registration ─────────────────────────────────────────────────────────────
+# ── Installing ───────────────────────────────────────────────────────────────
 
 
-async def test_an_admin_registers_a_plugin_and_sees_its_secret_once(
+async def test_an_admin_installs_a_plugin_and_sees_its_secret_once(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
     admin = await add_admin(harness.session_factory, "ada")
     member = await add_member(harness.session_factory, "bo")
 
-    registered = await _register(client, admin)
+    registered = await _install(client, admin)
     plugin = registered["plugin"]
     assert len(registered["secret"]) >= 40
     assert {k: v for k, v in plugin.items() if k not in ("pluginId", "createdAt")} == {
         "slug": "store",
         "name": "Store",
-        "baseUrl": "http://127.0.0.1:8100",
-        "itemTypes": MANIFEST["itemTypes"],
+        "description": None,
+        "store": {"baseUrl": BASE_URL, "itemTypes": ITEM_TYPES},
+        "urls": [],
+        "roomKinds": [],
+        "actions": [],
+        "agents": [],
+        "settings": {},
         "declared": False,
     }
     async with harness.session_factory() as session:
@@ -158,6 +173,7 @@ async def test_an_admin_registers_a_plugin_and_sees_its_secret_once(
             select(Plugin).where(Plugin.id == plugin["pluginId"])
         )
         assert stored is not None
+        assert stored.encrypted_secret is not None
         assert registered["secret"] not in stored.encrypted_secret
         assert (
             harness.protocol.config.keyring.decrypt(stored.encrypted_secret)
@@ -170,7 +186,7 @@ async def test_an_admin_registers_a_plugin_and_sees_its_secret_once(
     assert registered["secret"] not in listed.text
 
 
-async def test_only_an_admin_registers_rotates_or_removes_a_plugin(
+async def test_only_an_admin_installs_rotates_or_removes_a_plugin(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
     admin = await add_admin(harness.session_factory, "ada")
@@ -180,7 +196,7 @@ async def test_only_an_admin_registers_rotates_or_removes_a_plugin(
         "/gateway/plugins", json=MANIFEST, cookies=cookies_for(member)
     )
     assert (refused.status_code, _code(refused)) == (403, "NOT_AN_ADMIN")
-    first = await _register(client, admin)
+    first = await _install(client, admin)
     for method, path in (
         ("POST", "/gateway/plugins/store/secret"),
         ("DELETE", "/gateway/plugins/store"),
@@ -203,11 +219,11 @@ async def test_only_an_admin_registers_rotates_or_removes_a_plugin(
     assert (gone.status_code, _code(gone)) == (404, "NO_SUCH_PLUGIN")
 
 
-async def test_a_plugin_is_registered_once_and_must_describe_itself(
+async def test_a_plugin_is_installed_once_and_must_describe_itself(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
     admin = await add_admin(harness.session_factory, "ada")
-    await _register(client, admin)
+    await _install(client, admin)
     again = await client.post(
         "/gateway/plugins", json=MANIFEST, cookies=cookies_for(admin)
     )
@@ -215,10 +231,16 @@ async def test_a_plugin_is_registered_once_and_must_describe_itself(
 
     for change in (
         {"slug": "Not A Slug"},
-        {"baseUrl": "ftp://example.test"},
         {
             "slug": "other",
-            "itemTypes": [{"name": "design", "instructions": "", "accesses": ["read"]}],
+            "items": {"baseUrl": "ftp://example.test", "types": ITEM_TYPES},
+        },
+        {
+            "slug": "other",
+            "items": {
+                "baseUrl": BASE_URL,
+                "types": [{"name": "design", "instructions": "", "accesses": ["read"]}],
+            },
         },
     ):
         bad = await client.post(
@@ -281,7 +303,7 @@ async def test_a_signed_notice_of_a_newer_revision_is_applied_once(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
     admin = await add_admin(harness.session_factory, "ada")
-    registered = await _register(client, admin)
+    registered = await _install(client, admin)
     room_id, item_id = await _room_with_item(harness, registered["plugin"]["pluginId"])
     notices = _Notices(client, registered["plugin"]["pluginId"], registered["secret"])
     body = {"item": item_id, "revision": 2, "summary": {"pages": 3}, "title": "Home v2"}
@@ -315,7 +337,7 @@ async def test_a_replayed_capture_is_refused_once_it_is_old(
     """A captured notice played back later fails the clock check even where
     its revision would still be newer than the one held."""
     admin = await add_admin(harness.session_factory, "ada")
-    registered = await _register(client, admin)
+    registered = await _install(client, admin)
     _, item_id = await _room_with_item(harness, registered["plugin"]["pluginId"])
     notices = _Notices(client, registered["plugin"]["pluginId"], registered["secret"])
 
@@ -336,7 +358,7 @@ async def test_an_unsigned_or_wrongly_signed_notice_is_refused(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
     admin = await add_admin(harness.session_factory, "ada")
-    registered = await _register(client, admin)
+    registered = await _install(client, admin)
     _, item_id = await _room_with_item(harness, registered["plugin"]["pluginId"])
     notices = _Notices(client, registered["plugin"]["pluginId"], registered["secret"])
 
@@ -357,7 +379,7 @@ async def test_a_plugin_cannot_change_another_plugins_item(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
     admin = await add_admin(harness.session_factory, "ada")
-    registered = await _register(client, admin)
+    registered = await _install(client, admin)
     _, item_id = await _room_with_item(harness, registered["plugin"]["pluginId"])
     other = await client.post(
         "/gateway/plugins",
@@ -430,7 +452,7 @@ async def test_an_agent_in_the_room_lists_its_items_and_gets_a_pass(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
     admin = await add_admin(harness.session_factory, "ada")
-    registered = await _register(client, admin)
+    registered = await _install(client, admin)
     room_id, item_id = await _room_with_item(harness, registered["plugin"]["pluginId"])
     agent_id, as_agent = await _agent(harness, admin, room_id)
 
@@ -453,7 +475,7 @@ async def test_an_agent_in_the_room_lists_its_items_and_gets_a_pass(
         {
             "plugin": "store",
             "type": "design",
-            "instructions": MANIFEST["itemTypes"][0]["instructions"],
+            "instructions": ITEM_TYPES[0]["instructions"],
             "accesses": ["read", "write"],
         }
     ]
@@ -503,7 +525,7 @@ async def test_an_agent_outside_the_room_gets_neither_items_nor_a_pass(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
     admin = await add_admin(harness.session_factory, "ada")
-    registered = await _register(client, admin)
+    registered = await _install(client, admin)
     room_id, item_id = await _room_with_item(harness, registered["plugin"]["pluginId"])
     agent_id, as_agent = await _agent(harness, admin, None)
 
@@ -534,7 +556,7 @@ async def test_an_agent_in_the_room_adds_an_item(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
     admin = await add_admin(harness.session_factory, "ada")
-    registered = await _register(client, admin)
+    registered = await _install(client, admin)
     room_id, item_id = await _room_with_item(harness, registered["plugin"]["pluginId"])
     agent_id, as_agent = await _agent(harness, admin, room_id)
 

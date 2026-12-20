@@ -1,8 +1,8 @@
-"""A workspace with the design playground's app installed from the server's
-configuration, as `main` keeps it: the design store declared as a plugin,
-the playground's manifest (`playground/app.json`) declared as an app, real
-chat, room and template services on real Postgres, and the gateway's app
-routes behind a header that says who is asking.
+"""A workspace with the design playground installed from the server's
+configuration, as `main` keeps it: the playground's manifest
+(`playground/plugin.json`) declared as a plug-in, its store and all, real
+chat, room and template services on real Postgres, and the gateway's
+plug-in routes behind a header that says who is asking.
 """
 
 from __future__ import annotations
@@ -21,9 +21,6 @@ from fastapi import FastAPI, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import owner_only_policy
-from switch_core.apps.manifest import AppError, AppManifest
-from switch_core.apps.service import Apps
-from switch_core.apps.urls import installed_app_urls
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -44,8 +41,6 @@ from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.decision.settings import DecisionAvailability
-from switch_core.gateway.apps import app_error_response
-from switch_core.gateway.apps import router as apps_router
 from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
 from switch_core.gateway.chats import chat_error_response
 from switch_core.gateway.chats import router as chats_router
@@ -55,8 +50,13 @@ from switch_core.gateway.dependencies import (
     get_room_yaml_service,
     get_session,
 )
+from switch_core.gateway.plugins import plugin_error_response
+from switch_core.gateway.plugins import router as plugins_router
 from switch_core.plugins.declared import DeclaredPlugin
 from switch_core.plugins.items import RoomItems
+from switch_core.plugins.manifest import PluginError
+from switch_core.plugins.service import Plugins
+from switch_core.plugins.urls import installed_app_urls
 from switch_core.room_service import RoomService
 from switch_core.transport.observer import IgnoreParticipantMessages
 from tests.conftest import TEST_KEYRING
@@ -75,29 +75,24 @@ from tests.switch_core.gateway.conftest import (
 )
 
 TENANT = "00000000-0000-0000-0000-000000000000"
-MANIFEST_PATH = Path(__file__).resolve().parents[4] / "playground" / "app.json"
-SECRET_ENV = "SWITCH_PLUGIN_SECRET_DESIGN_STORE"
+MANIFEST_PATH = Path(__file__).resolve().parents[4] / "playground" / "plugin.json"
+SECRET_ENV = "SWITCH_PLUGIN_SECRET_PLAYGROUND"
 
 
 def playground_manifest() -> dict[str, Any]:
-    return dict(json.loads(MANIFEST_PATH.read_text()))
+    """The manifest as `scripts/plugins/register.py` installs it: each
+    agent's `instructionsFile` read into its instructions."""
+    manifest = dict(json.loads(MANIFEST_PATH.read_text()))
+    for agent in manifest.get("agents", []):
+        if "instructionsFile" in agent:
+            source = MANIFEST_PATH.parent / agent.pop("instructionsFile")
+            agent["instructions"] = source.read_text(encoding="utf-8")
+    return manifest
 
 
-def design_store() -> DeclaredPlugin:
+def playground() -> DeclaredPlugin:
     return DeclaredPlugin.model_validate(
-        {
-            "slug": "design-store",
-            "name": "Design store",
-            "baseUrl": "http://127.0.0.1:8300",
-            "itemTypes": [
-                {
-                    "name": "design",
-                    "instructions": "A design: a web page shown beside the chat.",
-                    "accesses": ["read", "write"],
-                }
-            ],
-            "secretEnv": SECRET_ENV,
-        }
+        {**playground_manifest(), "secretEnv": SECRET_ENV}
     )
 
 
@@ -122,7 +117,7 @@ class World:
     chats: ChatService
     room_service: RoomService
     items: RoomItems
-    apps: Apps
+    plugins: Plugins
     protocol: Any
     client: httpx.AsyncClient
     # What the platform posted as a kickoff: an agent's brief.
@@ -140,7 +135,7 @@ class World:
 
     async def run(self, user: User, params: dict[str, Any]) -> httpx.Response:
         return await self.client.post(
-            "/apps/playground/actions/new-design",
+            "/plugins/playground/actions/new-design",
             json={"params": params},
             headers=self.as_user(user),
         )
@@ -169,7 +164,7 @@ async def _agent(
 async def world(
     session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[World]:
-    monkeypatch.setenv(SECRET_ENV, "design-store-secret-" + "x" * 24)
+    monkeypatch.setenv(SECRET_ENV, "playground-secret-" + "x" * 24)
     settings = config()
     async with session_factory() as session:
         alice = await _user(session, "alice", "member")
@@ -207,15 +202,14 @@ async def world(
         session_factory=session_factory,
         router=router_on(session_factory),
         keyring=TEST_KEYRING,
-        declared=[design_store()],
     )
-    await items.declare_in(TENANT)
-    apps = Apps(
+    plugins = Plugins(
         session_factory=session_factory,
-        declared=[AppManifest.model_validate(playground_manifest())],
+        keyring=TEST_KEYRING,
+        declared=[playground()],
         urls=installed_app_urls(session_factory),
     )
-    await apps.declare_in(TENANT)
+    await plugins.declare_in(TENANT)
 
     kickoffs = RecordingSystemActor()
     protocol = SimpleNamespace(
@@ -241,7 +235,7 @@ async def world(
         telemetry=None,
         config=settings,
         service_broker=None,
-        apps=apps,
+        plugins=plugins,
         room_items=items,
         decisions=DecisionAvailability.from_config(settings),
         _member_adder=chats.admit_member,
@@ -252,11 +246,11 @@ async def world(
     protocol.room_yaml_service = partial(AgentCore.room_yaml_service, protocol)
 
     app = FastAPI()
-    app.state.apps = apps
+    app.state.plugins = plugins
     app.state.chat_service = chats
-    app.add_exception_handler(AppError, app_error_response)
+    app.add_exception_handler(PluginError, plugin_error_response)
     app.add_exception_handler(ChatError, chat_error_response)
-    app.include_router(apps_router, prefix="/apps")
+    app.include_router(plugins_router, prefix="/plugins")
     app.include_router(chats_router, prefix="/chats")
 
     async def user_from_header(request: Request) -> User:
@@ -290,7 +284,7 @@ async def world(
                 chats=chats,
                 room_service=room_service,
                 items=items,
-                apps=apps,
+                plugins=plugins,
                 protocol=protocol,
                 client=client,
                 kickoffs=kickoffs,

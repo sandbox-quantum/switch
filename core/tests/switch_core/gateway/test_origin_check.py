@@ -84,7 +84,7 @@ def _config(**overrides: object) -> SimpleNamespace:
         "gateway_sso_enabled": False,
         "gateway_oidc_redirect_url": None,
         "gateway_extra_origins": [],
-        "switch_apps": [],
+        "switch_plugins": [],
     }
     return SimpleNamespace(**{**base, **overrides})
 
@@ -131,12 +131,15 @@ def test_the_config_refuses_a_bad_extra_origin() -> None:
         )
 
 
-def test_a_declared_apps_origin_is_one_of_the_servers_own() -> None:
+def test_a_declared_plugins_screens_origin_is_one_of_the_servers_own() -> None:
     config = _config(
         gateway_public_url="https://switch.example.com",
-        switch_apps=[
-            SimpleNamespace(urls=["http://localhost:5174/"]),
-            SimpleNamespace(urls=["https://apps.example.com/playground/"]),
+        switch_plugins=[
+            SimpleNamespace(screens=SimpleNamespace(urls=["http://localhost:5174/"])),
+            SimpleNamespace(
+                screens=SimpleNamespace(urls=["https://apps.example.com/playground/"])
+            ),
+            SimpleNamespace(screens=None),
         ],
     )
     assert allowed_origins(config) == {  # type: ignore[arg-type]
@@ -157,8 +160,8 @@ def _sign_in_app(allowed: frozenset[str]) -> TestClient:
     return TestClient(app, base_url="https://switch.example.com")
 
 
-def test_a_declared_app_may_sign_in_and_make_changes() -> None:
-    """With only its app declared in SWITCH_APPS: no extra origin."""
+def test_a_declared_plugins_screens_may_sign_in_and_make_changes() -> None:
+    """With only its plug-in declared in SWITCH_PLUGINS: no extra origin."""
     config = SwitchConfig(
         db_host="h",
         db_port="5432",
@@ -171,15 +174,11 @@ def test_a_declared_app_may_sign_in_and_make_changes() -> None:
         gateway_admin_email="a@b.c",
         gateway_admin_password="pw",
         gateway_public_url=SERVER,
-        switch_apps=[
+        switch_plugins=[
             {
                 "slug": "playground",
                 "name": "Playground",
-                "urls": ["http://localhost:5174/"],
-                "roomKinds": [],
-                "plugins": [],
-                "settings": {},
-                "actions": [],
+                "screens": {"urls": ["http://localhost:5174/"]},
             }
         ],
         gateway_extra_origins=[],

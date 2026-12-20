@@ -12,7 +12,6 @@ from fastapi import FastAPI
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
-from switch_core.apps.urls import installed_app_urls
 from switch_core.box_cluster import box_cluster_on
 from switch_core.config import SwitchConfig
 from switch_core.db.models import TENANT_ZERO_ID, CloudMachine, TenantMember, User
@@ -40,6 +39,7 @@ from switch_core.gateway.hosted_machines import MACHINES_DISABLED
 from switch_core.gateway.hosted_machines import router as machine_router
 from switch_core.gateway.invite_mail import EmailConfirmationEmail
 from switch_core.keys import Keyring
+from switch_core.plugins.urls import installed_app_urls
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.tenant_context import tenant_scope
@@ -86,7 +86,7 @@ async def signup_app(session_factory):
         gateway_workos_sign_in=False,
         gateway_oidc_provider_label=None,
         gateway_oidc_login_options=[],
-        switch_apps=[],
+        switch_plugins=[],
         hosted_launch_capacity=2,
         hosted_launch_capacity_per_workspace=0,
         hosted_boxes_per_person=0,

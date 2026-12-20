@@ -6,7 +6,6 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from switch_core.apps.manifest import AppError, AppManifest, check_basics
 from switch_core.config import SwitchConfig
 from switch_core.gateway.client_apps import (
     MAX_CLIENT_APPS,
@@ -14,6 +13,8 @@ from switch_core.gateway.client_apps import (
     check_app_url,
     client_app_location,
 )
+from switch_core.plugins.bundle import PluginManifest, check_basics
+from switch_core.plugins.manifest import PluginError
 
 PLAYGROUND = "http://localhost:5174/"
 UNDER_A_PATH = "https://switch.example.com/playground/"
@@ -23,11 +24,7 @@ def _manifest(urls: list[str]) -> dict[str, object]:
     return {
         "slug": "playground",
         "name": "Playground",
-        "urls": urls,
-        "roomKinds": [],
-        "plugins": [],
-        "settings": {},
-        "actions": [],
+        "screens": {"urls": urls},
     }
 
 
@@ -43,11 +40,11 @@ def _config(urls: list[str]) -> SwitchConfig:
         secret_keys="test:" + "x" * 40,
         gateway_admin_email="a@b.c",
         gateway_admin_password="pw",
-        switch_apps=[_manifest(urls)],
+        switch_plugins=[_manifest(urls)],
     )
 
 
-# ── An app's URLs ──────────────────────────────────────────────────────────────
+# ── A plug-in's screens' URLs ────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -97,18 +94,20 @@ def test_a_bad_base_url_is_refused(entry: str) -> None:
         check_app_url(entry)
 
 
-def test_the_config_refuses_a_declared_apps_bad_url_at_start() -> None:
+def test_the_config_refuses_a_declared_plugins_bad_url_at_start() -> None:
     with pytest.raises(ValidationError, match="loopback"):
         _config(["http://switch.example.com/"])
 
 
-def test_an_app_is_served_at_a_limited_number_of_urls() -> None:
+def test_a_plugins_screens_are_served_at_a_limited_number_of_urls() -> None:
     urls = [f"https://app{i}.example.com/" for i in range(MAX_CLIENT_APPS + 1)]
-    with pytest.raises(AppError, match="at most"):
-        check_basics(AppManifest.model_validate(_manifest(urls)))
+    with pytest.raises(PluginError, match="at most"):
+        check_basics(PluginManifest.model_validate(_manifest(urls)))
     with pytest.raises(ValidationError, match="at most"):
         _config(urls)
-    assert _config(urls[:MAX_CLIENT_APPS]).switch_apps[0].urls == urls[:MAX_CLIENT_APPS]
+    [declared] = _config(urls[:MAX_CLIENT_APPS]).switch_plugins
+    assert declared.screens is not None
+    assert declared.screens.urls == urls[:MAX_CLIENT_APPS]
 
 
 # ── A sign-in's `next` ───────────────────────────────────────────────────────

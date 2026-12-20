@@ -24,7 +24,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
 import switch_core.gateway.oidc_routes as oidc_routes
-from switch_core.apps.urls import InstalledAppUrls
 from switch_core.config import WORKOS_IDENTITY_ISSUER, SwitchConfig
 from switch_core.db.audit import OrganizationAuditAction
 from switch_core.db.models import (
@@ -55,6 +54,7 @@ from switch_core.organization_directory import (
     DirectoryUnavailable,
     LocalDirectory,
 )
+from switch_core.plugins.urls import InstalledAppUrls
 from switch_core.security_events import LOGGER_NAME as SECURITY_LOGGER_NAME
 from switch_core.workos_authkit import AuthKit
 from tests.switch_core.gateway.test_organization_directory_routes import (

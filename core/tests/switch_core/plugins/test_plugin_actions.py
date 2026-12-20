@@ -1,5 +1,5 @@
-"""Running an app's action, through the gateway and as an agent, against
-real Postgres: the design playground's `new-design` (`playground/app.json`)
+"""Running a plug-in's action, through the gateway and as an agent, against
+real Postgres: the design playground's `new-design` (`playground/plugin.json`)
 makes a design room with its designer and people, messages that name nobody
 routed to the designer, the design placed, the people let in on the
 runner's agents and the brief posted; and a room of kind `design` comes from
@@ -11,27 +11,28 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select, update
 
 from switch_core.addressing import AddressingRule, parse_policy
-from switch_core.apps.manifest import AppError, AppManifest
 from switch_core.bridges.agent.operations.callctx import (
     CallContext,
     reset_call_context,
     set_call_context,
 )
 from switch_core.bridges.agent.operations.definitions import (
-    _room_app,
+    _room_plugin,
     create_room_from_yaml,
-    list_apps,
-    run_app_action,
+    list_plugins,
+    run_plugin_action,
 )
 from switch_core.chats import room_kind_of
 from switch_core.db.models import Agent, Message, Plugin, Room
 from switch_core.db.stores.plugin_store import RoomItemStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.decision.routing import RoomRouting, RoutingMode
-from tests.switch_core.apps.conftest import World
+from switch_core.plugins.bundle import PluginManifest
+from switch_core.plugins.manifest import PluginError
+from tests.switch_core.plugins.conftest import World, playground_manifest
 
 BRIEF = "A landing page for a bakery, warm colours."
 
@@ -136,7 +137,7 @@ async def test_new_design_makes_a_design_room_set_up_as_the_playground_needs(
     assert await _routing(world, room_id) == RoomRouting(
         RoutingMode.ONE_AGENT, world.designer.id
     )
-    assert await _items(world, room_id) == [("design-store", "design", "Bakery")]
+    assert await _items(world, room_id) == [("playground", "design", "Bakery")]
     assert await _designer_rules(world) == [
         *rules_before,
         _let_in(room_id, world.bob.id),
@@ -164,7 +165,7 @@ async def test_without_routing_to_the_designer_only_a_mention_reaches_an_agent(
     assert await _routing(world, room_id) == RoomRouting(
         RoutingMode.MENTIONS_ONLY, None
     )
-    assert await _items(world, room_id) == [("design-store", "design", "Quiet")]
+    assert await _items(world, room_id) == [("playground", "design", "Quiet")]
     assert await _designer_rules(world) == rules_before
     assert await _posted(world, room_id) == []
     assert await _listed(world, world.bob.id) == []
@@ -179,9 +180,11 @@ async def test_a_missing_param_makes_nothing(world: World) -> None:
 
 
 async def test_a_room_that_cannot_be_set_up_is_deleted_again(world: World) -> None:
-    """Its design cannot be placed: the plugin is gone from the workspace."""
+    """Its design cannot be placed: the plug-in no longer keeps designs."""
     async with world.factory() as session:
-        await session.execute(delete(Plugin).where(Plugin.slug == "design-store"))
+        await session.execute(
+            update(Plugin).where(Plugin.slug == "playground").values(item_types=[])
+        )
         await session.commit()
 
     response = await world.run(
@@ -195,7 +198,7 @@ async def test_a_room_that_cannot_be_set_up_is_deleted_again(world: World) -> No
 
 async def test_an_unknown_action_is_refused(world: World) -> None:
     response = await world.client.post(
-        "/apps/playground/actions/no-such-action",
+        "/plugins/playground/actions/no-such-action",
         json={"params": {}},
         headers=world.as_user(world.alice),
     )
@@ -211,8 +214,8 @@ async def test_an_agent_runs_new_design_with_its_owner_in_the_room(
 ) -> None:
     result = await _as_agent(
         world,
-        run_app_action,
-        app="playground",
+        run_plugin_action,
+        plugin="playground",
         action="new-design",
         params={
             "name": "From buddy",
@@ -227,7 +230,7 @@ async def test_an_agent_runs_new_design_with_its_owner_in_the_room(
     assert await _routing(world, room_id) == RoomRouting(
         RoutingMode.ONE_AGENT, world.designer.id
     )
-    assert await _items(world, room_id) == [("design-store", "design", "From buddy")]
+    assert await _items(world, room_id) == [("playground", "design", "From buddy")]
     assert _let_in(room_id, world.bob.id) in await _designer_rules(world)
     assert await _listed(world, world.alice.id) == [room_id]
     assert await _listed(world, world.bob.id) == [room_id]
@@ -243,57 +246,67 @@ async def test_an_action_people_run_is_refused_to_an_agent(world: World) -> None
     manifest = {
         "slug": "people-only",
         "name": "People only",
-        "urls": [],
-        "roomKinds": ["review"],
-        "plugins": [],
-        "settings": {},
-        "actions": [
-            {
-                "name": "start",
-                "title": "Start",
-                "agentsMayRun": False,
-                "template": {
-                    "version": 2,
-                    "resources": {
-                        "review": {
-                            "type": "room",
-                            "name": "Review",
-                            "description": "A review",
-                            "bridge": "Switch Console",
-                            "kind": "review",
-                        }
+        "rooms": {
+            "kinds": ["review"],
+            "actions": [
+                {
+                    "name": "start",
+                    "title": "Start",
+                    "agentsMayRun": False,
+                    "template": {
+                        "version": 2,
+                        "resources": {
+                            "review": {
+                                "type": "room",
+                                "name": "Review",
+                                "description": "A review",
+                                "bridge": "Switch Console",
+                                "kind": "review",
+                            }
+                        },
                     },
-                },
-            }
-        ],
+                }
+            ],
+        },
     }
     async with world.factory() as session:
-        await world.apps.install(
-            session, AppManifest.model_validate(manifest), created_by=world.admin.id
+        await world.plugins.install(
+            session,
+            PluginManifest.model_validate(manifest),
+            created_by=world.admin.id,
         )
         await session.commit()
 
-    with pytest.raises(AppError) as refused:
+    with pytest.raises(PluginError) as refused:
         await _as_agent(
-            world, run_app_action, app="people-only", action="start", params={}
+            world,
+            run_plugin_action,
+            plugin="people-only",
+            action="start",
+            params={},
         )
 
     assert refused.value.code == "ACTION_NOT_FOR_AGENTS"
     assert await _room_count(world) == 0
 
 
-async def test_an_agent_learns_the_apps_and_what_a_room_of_a_kind_belongs_to(
+async def test_an_agent_learns_the_plugins_and_what_a_room_of_a_kind_belongs_to(
     world: World,
 ) -> None:
-    [app] = await _as_agent(world, list_apps)
+    [plugin] = await _as_agent(world, list_plugins)
 
-    assert (app["slug"], app["room_kinds"], app["plugins"]) == (
+    manifest = playground_manifest()
+    assert (plugin["slug"], plugin["description"], plugin["room_kinds"]) == (
         "playground",
+        manifest["description"],
         ["design"],
-        ["design-store"],
     )
-    assert app["settings"] == {"designerAgent": "designer"}
-    [action] = app["actions"]
+    assert plugin["item_types"] == [{"name": "design", "accesses": ["read", "write"]}]
+    assert plugin["agents"] == [
+        {"key": "designer", "description": manifest["agents"][0]["description"]}
+    ]
+    assert plugin["settings"] == {"designerAgent": "designer"}
+    [action] = plugin["actions"]
     assert (action["name"], action["agents_may_run"]) == ("new-design", True)
     params = {p["name"]: p for p in action["params"]}
     assert (params["people"]["type"], params["people"]["multiple"]) == (
@@ -302,11 +315,11 @@ async def test_an_agent_learns_the_apps_and_what_a_room_of_a_kind_belongs_to(
     )
     assert params["route_to_designer"]["default"] is True
     assert params["name"]["required"] is True
-    assert await _room_app("design") == {
-        "app": "playground",
-        "app_actions": ["new-design"],
+    assert await _room_plugin("design") == {
+        "plugin": "playground",
+        "plugin_actions": ["new-design"],
     }
-    assert await _room_app(None) == {"app": None, "app_actions": []}
+    assert await _room_plugin(None) == {"plugin": None, "plugin_actions": []}
 
 
 # ── No other path ────────────────────────────────────────────────────────────

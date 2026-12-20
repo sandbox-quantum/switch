@@ -33,9 +33,12 @@ from switch_core.gateway.dependencies import get_config
 from switch_core.gateway.plugins import plugin_error_response
 from switch_core.gateway.room_items import router as room_items_router
 from switch_core.messages.recorded_types import ITEM_EVENT_TYPE
+from switch_core.plugins.bundle import PluginManifest
 from switch_core.plugins.items import KnownPlugin, RoomItems
 from switch_core.plugins.manifest import PluginError
 from switch_core.plugins.passes import verify_pass
+from switch_core.plugins.service import Plugins
+from switch_core.plugins.urls import installed_app_urls
 from switch_core.transport import InboundCustomEvent, RoomRef
 from tests.conftest import TEST_KEYRING
 from tests.routing import router_on
@@ -109,7 +112,12 @@ async def world(chats: _Harness) -> AsyncIterator[_World]:
         session_factory=chats.factory,
         router=router_on(chats.factory),
         keyring=TEST_KEYRING,
+    )
+    plugins = Plugins(
+        session_factory=chats.factory,
+        keyring=TEST_KEYRING,
         declared=[],
+        urls=installed_app_urls(chats.factory),
     )
     async with chats.factory() as session:
         session.add(
@@ -119,16 +127,20 @@ async def world(chats: _Harness) -> AsyncIterator[_World]:
                 display_name="admin",
             )
         )
-        plugin, _secret = await items.register(
+        installed = await plugins.install(
             session,
-            slug="store",
-            name="Store",
-            base_url="http://127.0.0.1:8100",
-            item_types=TYPES,
+            PluginManifest.model_validate(
+                {
+                    "slug": "store",
+                    "name": "Store",
+                    "items": {"baseUrl": "http://127.0.0.1:8100", "types": TYPES},
+                }
+            ),
             created_by=chats.admin.id,
         )
         await session.commit()
-        known = items.known(plugin)
+        known = items.known(installed.plugin)
+        assert known is not None
 
     app = FastAPI()
     app.state.chat_service = chats.service

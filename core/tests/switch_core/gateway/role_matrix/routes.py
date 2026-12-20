@@ -76,16 +76,8 @@ def delete(
 
 
 G = "/gateway"
-# An app's manifest, as `POST /gateway/apps` takes one.
-APP = {
-    "slug": "no-such-app",
-    "name": "Matrix",
-    "urls": [],
-    "roomKinds": [],
-    "plugins": [],
-    "settings": {},
-    "actions": [],
-}
+# A plug-in's manifest, as `POST /gateway/plugins` takes one.
+PLUGIN = {"slug": "no-such-plugin", "name": "Matrix"}
 FLOW = {"port": 39231, "state": "{flow_state}", "completion_secret": "{flow_secret}"}
 W = f"{G}/tenants/{{tenant}}"
 CC_PATH = f"{G}/custom-connectors/custom-00000000"
@@ -1803,65 +1795,45 @@ ROUTES: dict[str, Case] = {
     ),
     # ── Overview ─────────────────────────────────────────────────────────
     "GET /gateway/ecosystem/graph": get(f"{G}/ecosystem/graph", anyone()),
-    # ── Plugins ──────────────────────────────────────────────────────────
+    # ── Plug-ins ─────────────────────────────────────────────────────────
     "GET /gateway/plugins": get(f"{G}/plugins", anyone()),
+    "GET /gateway/plugins/{slug}": get(
+        f"{G}/plugins/no-such-plugin",
+        anyone(ok=404),
+        why="Anyone in the workspace reads one; there is no such plug-in here.",
+    ),
+    "GET /gateway/plugins/{slug}/manifest": get(
+        f"{G}/plugins/no-such-plugin/manifest",
+        admins(ok=404),
+        why="Only an admin reads a plug-in's manifest; there is no such plug-in here.",
+    ),
     "POST /gateway/plugins": post(
         f"{G}/plugins",
         admins(ok=422),
-        json={
-            "slug": "Not A Slug",
-            "name": "Matrix",
-            "baseUrl": "http://127.0.0.1:8100",
-            "itemTypes": [
-                {"name": "design", "instructions": "", "accesses": ["read", "write"]}
-            ],
-        },
-        why="Only an admin registers one; refused then, the slug being no slug.",
+        json={**PLUGIN, "slug": "Not A Slug"},
+        why="Only an admin installs one; refused then, the slug being no slug.",
+    ),
+    "PUT /gateway/plugins/{slug}": put(
+        f"{G}/plugins/no-such-plugin",
+        admins(ok=404),
+        json=PLUGIN,
+        why="Only an admin changes one; there is no such plug-in here.",
     ),
     "POST /gateway/plugins/{slug}/secret": post(
         f"{G}/plugins/no-such-plugin/secret",
         admins(ok=404),
-        why="Only an admin makes a new secret; there is no such plugin here.",
+        why="Only an admin makes a new secret; there is no such plug-in here.",
     ),
     "DELETE /gateway/plugins/{slug}": delete(
         f"{G}/plugins/no-such-plugin",
         admins(ok=404),
-        why="Only an admin removes one; there is no such plugin here.",
+        why="Only an admin removes one; there is no such plug-in here.",
     ),
-    # ── Apps ─────────────────────────────────────────────────────────────
-    "GET /gateway/apps": get(f"{G}/apps", anyone()),
-    "GET /gateway/apps/{slug}": get(
-        f"{G}/apps/no-such-app",
-        anyone(ok=404),
-        why="Anyone in the workspace reads one; there is no such app here.",
-    ),
-    "GET /gateway/apps/{slug}/manifest": get(
-        f"{G}/apps/no-such-app/manifest",
-        admins(ok=404),
-        why="Only an admin reads an app's manifest; there is no such app here.",
-    ),
-    "POST /gateway/apps": post(
-        f"{G}/apps",
-        admins(ok=422),
-        json={**APP, "slug": "Not A Slug"},
-        why="Only an admin installs one; refused then, the slug being no slug.",
-    ),
-    "PUT /gateway/apps/{slug}": put(
-        f"{G}/apps/no-such-app",
-        admins(ok=404),
-        json=APP,
-        why="Only an admin changes one; there is no such app here.",
-    ),
-    "DELETE /gateway/apps/{slug}": delete(
-        f"{G}/apps/no-such-app",
-        admins(ok=404),
-        why="Only an admin removes one; there is no such app here.",
-    ),
-    "POST /gateway/apps/{slug}/actions/{name}": post(
-        f"{G}/apps/no-such-app/actions/start",
+    "POST /gateway/plugins/{slug}/actions/{name}": post(
+        f"{G}/plugins/no-such-plugin/actions/start",
         anyone(ok=404),
         json={"params": {}},
-        why="Anyone in the workspace runs an action; there is no such app here.",
+        why="Anyone in the workspace runs an action; there is no such plug-in here.",
     ),
 }
 

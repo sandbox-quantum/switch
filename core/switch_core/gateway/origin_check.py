@@ -49,7 +49,7 @@ The server's own origins are those config names, built once at start
 to, the screens of the plug-ins the configuration installs, `SWITCH_PLUGINS`, and
 `gateway_extra_origins` for local development; with none, the server doesn't
 start), and the origin of each URL a plug-in installed in any workspace is
-served at (`apps/urls.py`), asked only when a request names an origin config
+served at (`plugins/urls.py`), asked only when a request names an origin config
 does not, and as fresh as that cache keeps it.
 """
 

@@ -1,7 +1,7 @@
-"""Rooms of an app's own kind — against real Postgres, through the shared
+"""Rooms of a plug-in's own kind — against real Postgres, through the shared
 harness.
 
-A room of a kind is made only by an action of the app that owns the kind
+A room of a kind is made only by an action of the plug-in that owns the kind
 (`rooms_yaml`): a chat asked for with a `roomKind` is refused, naming the
 action, as is an agent's `create_room` with one, and a room made from a room
 of a kind does not take it. A client app that lists its rooms with a
@@ -22,16 +22,12 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 
-from switch_core.apps.manifest import AppError, AppManifest
-from switch_core.apps.service import Apps
-from switch_core.apps.urls import installed_app_urls
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.chats import ROOM_KIND_KEY
 from switch_core.chats.service import ChatError
 from switch_core.db.models import Agent, Room, User
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.decision.routing import RoomRouting, RoutingMode
-from switch_core.gateway.apps import app_error_response
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.chats import (
     _activity_frames,
@@ -41,6 +37,12 @@ from switch_core.gateway.chats import (
 )
 from switch_core.gateway.chats import router as chats_router
 from switch_core.gateway.dependencies import get_config
+from switch_core.gateway.plugins import plugin_error_response
+from switch_core.plugins.bundle import PluginManifest
+from switch_core.plugins.manifest import PluginError
+from switch_core.plugins.service import Plugins
+from switch_core.plugins.urls import installed_app_urls
+from tests.conftest import TEST_KEYRING
 from tests.switch_core.gateway.conftest import _Harness
 from tests.switch_core.gateway.test_chats_agent_created import _create, _protocol
 from tests.switch_core.gateway.test_chats_routes import _step, _turn_change
@@ -48,39 +50,38 @@ from tests.switch_core.gateway.test_chats_routes import _step, _turn_change
 TENANT = "00000000-0000-0000-0000-000000000000"
 MENTIONS_ONLY = RoomRouting(RoutingMode.MENTIONS_ONLY, None)
 
-LAB_APP = {
+LAB_PLUGIN = {
     "slug": "lab",
     "name": "Lab",
-    "urls": [],
-    "roomKinds": ["lab-app"],
-    "plugins": [],
-    "settings": {},
-    "actions": [
-        {
-            "name": "new-experiment",
-            "title": "New experiment",
-            "agentsMayRun": True,
-            "template": {
-                "version": 2,
-                "resources": {
-                    "lab": {
-                        "type": "room",
-                        "name": "Experiment",
-                        "description": "An experiment",
-                        "bridge": "Switch Console",
-                        "kind": "lab-app",
-                    }
+    "rooms": {
+        "kinds": ["lab-app"],
+        "actions": [
+            {
+                "name": "new-experiment",
+                "title": "New experiment",
+                "agentsMayRun": True,
+                "template": {
+                    "version": 2,
+                    "resources": {
+                        "lab": {
+                            "type": "room",
+                            "name": "Experiment",
+                            "description": "An experiment",
+                            "bridge": "Switch Console",
+                            "kind": "lab-app",
+                        }
+                    },
                 },
-            },
-        }
-    ],
+            }
+        ],
+    },
 }
 
 
 async def _kinded_chat(
     chats: _Harness, user: User, agent: Agent, request_id: str, room_kind: str
 ) -> str:
-    """A chat of `room_kind`, as an app's action leaves one: a room in
+    """A chat of `room_kind`, as a plug-in's action leaves one: a room in
     Switch Console with the kind stamped on it."""
     response = await chats.client.post(
         "/chats",
@@ -97,27 +98,32 @@ async def _kinded_chat(
     return room_id
 
 
-async def _lab_installed(chats: _Harness) -> Apps:
-    apps = Apps(
+async def _lab_installed(chats: _Harness) -> Plugins:
+    plugins = Plugins(
         session_factory=chats.factory,
+        keyring=TEST_KEYRING,
         declared=[],
         urls=installed_app_urls(chats.factory),
     )
     async with chats.factory() as session:
-        await apps.install(
-            session, AppManifest.model_validate(LAB_APP), created_by=chats.admin.id
+        await plugins.install(
+            session,
+            PluginManifest.model_validate(LAB_PLUGIN),
+            created_by=chats.admin.id,
         )
         await session.commit()
-    return apps
+    return plugins
 
 
-async def _with_apps(chats: _Harness, apps: Apps) -> AsyncIterator[httpx.AsyncClient]:
-    """The chat routes as the gateway serves them, with the apps installed."""
+async def _with_plugins(
+    chats: _Harness, plugins: Plugins
+) -> AsyncIterator[httpx.AsyncClient]:
+    """The chat routes as the gateway serves them, with the plug-ins installed."""
     app = FastAPI()
     app.state.chat_service = chats.service
-    app.state.apps = apps
+    app.state.plugins = plugins
     app.add_exception_handler(ChatError, chat_error_response)
-    app.add_exception_handler(AppError, app_error_response)
+    app.add_exception_handler(PluginError, plugin_error_response)
     app.include_router(chats_router, prefix="/chats")
 
     async def user_from_header(request: Request) -> User:
@@ -319,9 +325,9 @@ async def test_a_chat_of_a_kind_is_refused_naming_the_action_that_makes_one(
     chats: _Harness,
 ) -> None:
     agent = await chats.agent("helper", owner=chats.alice)
-    apps = await _lab_installed(chats)
+    plugins = await _lab_installed(chats)
 
-    async for client in _with_apps(chats, apps):
+    async for client in _with_plugins(chats, plugins):
         owned = await client.post(
             "/chats",
             json={"agentIds": [agent.id], "requestId": "c1", "roomKind": "lab-app"},
@@ -334,7 +340,7 @@ async def test_a_chat_of_a_kind_is_refused_naming_the_action_that_makes_one(
         )
 
     assert owned.status_code == 409, owned.text
-    assert owned.json()["detail"]["code"] == "ROOM_KIND_OF_APP"
+    assert owned.json()["detail"]["code"] == "ROOM_KIND_OF_PLUGIN"
     assert "new-experiment" in owned.json()["detail"]["message"]
     assert unowned.status_code == 422, unowned.text
     assert unowned.json()["detail"]["code"] == "NO_SUCH_ROOM_KIND"
@@ -474,7 +480,7 @@ async def test_a_chat_can_start_with_follow_ups_off(chats: _Harness) -> None:
 async def test_an_agent_is_refused_a_room_of_a_kind(chats: _Harness) -> None:
     agent = await chats.agent("buddy", owner=chats.alice)
     protocol = _protocol(chats)
-    protocol.apps = await _lab_installed(chats)
+    protocol.plugins = await _lab_installed(chats)
 
     async def create(room_kind: str) -> Any:
         return await AgentCore.create_moderation_room(
@@ -491,13 +497,13 @@ async def test_an_agent_is_refused_a_room_of_a_kind(chats: _Harness) -> None:
             room_kind=room_kind,
         )
 
-    with pytest.raises(AppError, match="new-experiment") as owned:
+    with pytest.raises(PluginError, match="new-experiment") as owned:
         await create("lab-app")
-    with pytest.raises(AppError) as unowned:
+    with pytest.raises(PluginError) as unowned:
         await create("other")
 
     assert (owned.value.code, unowned.value.code) == (
-        "ROOM_KIND_OF_APP",
+        "ROOM_KIND_OF_PLUGIN",
         "NO_SUCH_ROOM_KIND",
     )
     assert await _listed(chats, chats.alice, "?roomKind=lab-app") == []

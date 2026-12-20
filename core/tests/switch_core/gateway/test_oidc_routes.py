@@ -17,7 +17,6 @@ from starlette.responses import RedirectResponse
 from starlette.testclient import TestClient
 
 import switch_core.gateway.oidc_routes as oidc_routes
-from switch_core.apps.urls import InstalledAppUrls
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.db.models import (
@@ -36,6 +35,7 @@ from switch_core.gateway.sign_in_flow import challenge_of
 from switch_core.organization_directory import (
     LocalDirectory,
 )
+from switch_core.plugins.urls import InstalledAppUrls
 from switch_core.telemetry.attribution import attributed
 from tests.telemetry_records import recording_telemetry
 

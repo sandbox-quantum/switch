@@ -1,9 +1,9 @@
-"""Plugins declared in configuration (`SWITCH_PLUGINS`), against Postgres.
+"""Plug-ins declared in configuration (`SWITCH_PLUGINS`), against Postgres.
 
 The declaration is checked as the configuration is read. At start every
-workspace gets each declared plugin, under one slug and one secret, and so
+workspace gets each declared plug-in, under one slug and one secret, and so
 does a workspace created later; the gateway lists it as declared and will not
-remove it or change its secret. Its change notices may name it by slug, and
+change it, remove it or give it a new secret. Its change notices may name it by slug, and
 the item they are about says which workspace's plugin that is.
 
 The keeping and the notices run as the restricted role (`rls_harness`), the
@@ -62,6 +62,8 @@ from switch_core.plugins.notices import (
     notice_signature,
 )
 from switch_core.plugins.passes import verify_pass
+from switch_core.plugins.service import Plugins
+from switch_core.plugins.urls import installed_app_urls
 from switch_core.tenant_context import tenant_scope
 from tests.conftest import TEST_KEYRING, RLSHarness
 from tests.ownership import NeverOwned
@@ -99,12 +101,16 @@ _BASE_CONFIG: dict[str, Any] = dict(
 )
 
 
+def _store(**overrides: Any) -> dict[str, Any]:
+    """The declaration's `items`: its store and the types it keeps."""
+    return {"baseUrl": "https://store.example.com", "types": ITEM_TYPES, **overrides}
+
+
 def _declaration(**overrides: Any) -> dict[str, Any]:
     return {
         "slug": "store",
         "name": "Store",
-        "baseUrl": "https://store.example.com",
-        "itemTypes": ITEM_TYPES,
+        "items": _store(),
         "secretEnv": SECRET_ENV,
         **overrides,
     }
@@ -117,19 +123,25 @@ def _declared(
     return DeclaredPlugin.model_validate(_declaration(**overrides))
 
 
-def _items(
+def _service(
     factory: async_sessionmaker[AsyncSession], declared: list[DeclaredPlugin]
-) -> RoomItems:
-    return RoomItems(
+) -> Plugins:
+    return Plugins(
         session_factory=factory,
-        router=router_on(factory),
         keyring=TEST_KEYRING,
         declared=declared,
+        urls=installed_app_urls(factory),
+    )
+
+
+def _items(factory: async_sessionmaker[AsyncSession]) -> RoomItems:
+    return RoomItems(
+        session_factory=factory, router=router_on(factory), keyring=TEST_KEYRING
     )
 
 
 def _manifest(**overrides: Any) -> dict[str, Any]:
-    """The declaration as a registration's body, which has no secret."""
+    """The declaration as an install's body, which has no secret."""
     return {k: v for k, v in _declaration(**overrides).items() if k != "secretEnv"}
 
 
@@ -148,12 +160,12 @@ def test_a_declaration_is_read_from_the_environment(
 
     [declared] = SwitchConfig(**_BASE_CONFIG).switch_plugins
 
-    assert (declared.slug, declared.name, declared.base_url) == (
-        "store",
-        "Store",
+    assert (declared.slug, declared.name) == ("store", "Store")
+    assert declared.items is not None
+    assert (declared.items.base_url, declared.items.types) == (
         "https://store.example.com",
+        ITEM_TYPES,
     )
-    assert [t.as_json() for t in declared.checked_item_types()] == ITEM_TYPES
     assert declared.secret == SECRET
     assert SECRET not in repr(declared)
     assert SECRET not in json.dumps(declared.model_dump())
@@ -167,15 +179,21 @@ def test_no_declaration_declares_nothing() -> None:
     ("change", "message"),
     [
         ({"slug": "Not A Slug"}, "is not a slug"),
-        ({"baseUrl": "ftp://store.example.com"}, "is not a base URL"),
+        ({"items": _store(baseUrl="ftp://store.example.com")}, "is not a base URL"),
         ({"name": " "}, "name is 1 to"),
         (
-            {"itemTypes": [{"name": "design", "instructions": "", "accesses": []}]},
+            {
+                "items": _store(
+                    types=[{"name": "design", "instructions": "", "accesses": []}]
+                )
+            },
             "does not list read, write",
         ),
-        ({"itemTypes": []}, "at least one type"),
+        ({"items": _store(types=[])}, "at least one type"),
         ({"secretEnv": ""}, "names no `secretEnv`"),
+        ({"items": None}, "leave out `secretEnv`"),
         ({"secret": "inline"}, "Extra inputs are not permitted"),
+        ({"baseUrl": "https://store.example.com"}, "Extra inputs are not permitted"),
     ],
 )
 def test_a_bad_declaration_stops_the_server(
@@ -202,10 +220,25 @@ def test_a_slug_declared_twice_stops_the_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(SECRET_ENV, SECRET)
-    with pytest.raises(ValidationError, match="declares plugin 'store' twice"):
+    with pytest.raises(ValidationError, match="declares plug-in 'store' twice"):
         SwitchConfig(
             **_BASE_CONFIG,
             switch_plugins=[_declaration(), _declaration(name="Another store")],
+        )
+
+
+def test_a_room_kind_declared_by_two_plugins_stops_the_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(SECRET_ENV, SECRET)
+    rooms = {"kinds": ["design"], "actions": []}
+    with pytest.raises(ValidationError, match="belongs to both plug-in 'store'"):
+        SwitchConfig(
+            **_BASE_CONFIG,
+            switch_plugins=[
+                _declaration(rooms=rooms),
+                _declaration(slug="other", rooms=rooms),
+            ],
         )
 
 
@@ -221,7 +254,7 @@ async def _tenant(harness: RLSHarness) -> str:
 
 
 async def _plugins(harness: RLSHarness) -> dict[str, Plugin]:
-    """Each workspace's plugin `store`, by workspace."""
+    """Each workspace's plug-in `store`, by workspace."""
     async with harness.owner() as session:
         rows = await session.scalars(select(Plugin).where(Plugin.slug == "store"))
         return {plugin.tenant_id: plugin for plugin in rows}
@@ -231,9 +264,9 @@ async def test_start_keeps_the_declared_plugin_in_every_workspace(
     rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     other = await _tenant(rls_harness)
-    items = _items(rls_harness.restricted, [_declared(monkeypatch)])
+    service = _service(rls_harness.restricted, [_declared(monkeypatch)])
 
-    await items.declare_everywhere()
+    await service.declare_everywhere()
 
     plugins = await _plugins(rls_harness)
     assert sorted(plugins) == sorted([TENANT_ZERO_ID, other])
@@ -244,6 +277,7 @@ async def test_start_keeps_the_declared_plugin_in_every_workspace(
             ITEM_TYPES,
         )
         assert plugin.created_by is None
+        assert plugin.encrypted_secret is not None
         assert SECRET not in plugin.encrypted_secret
         assert TEST_KEYRING.decrypt(plugin.encrypted_secret) == SECRET
     assert plugins[TENANT_ZERO_ID].id != plugins[other].id
@@ -253,15 +287,17 @@ async def test_starting_again_changes_nothing(
     rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _tenant(rls_harness)
-    items = _items(rls_harness.restricted, [_declared(monkeypatch)])
-    await items.declare_everywhere()
+    service = _service(rls_harness.restricted, [_declared(monkeypatch)])
+    await service.declare_everywhere()
     first = {
         tenant_id: (p.id, p.encrypted_secret, p.updated_at)
         for tenant_id, p in (await _plugins(rls_harness)).items()
     }
 
-    await items.declare_everywhere()
-    await _items(rls_harness.restricted, [_declared(monkeypatch)]).declare_everywhere()
+    await service.declare_everywhere()
+    await _service(
+        rls_harness.restricted, [_declared(monkeypatch)]
+    ).declare_everywhere()
 
     again = {
         tenant_id: (p.id, p.encrypted_secret, p.updated_at)
@@ -274,16 +310,18 @@ async def test_a_changed_declaration_updates_every_workspace_in_place(
     rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     other = await _tenant(rls_harness)
-    await _items(rls_harness.restricted, [_declared(monkeypatch)]).declare_everywhere()
+    await _service(
+        rls_harness.restricted, [_declared(monkeypatch)]
+    ).declare_everywhere()
     ids = {t: p.id for t, p in (await _plugins(rls_harness)).items()}
 
     changed = _declared(
         monkeypatch,
         secret="a-new-secret-from-the-next-release",
         name="Design store",
-        baseUrl="https://designs.example.com",
+        items=_store(baseUrl="https://designs.example.com"),
     )
-    await _items(rls_harness.restricted, [changed]).declare_everywhere()
+    await _service(rls_harness.restricted, [changed]).declare_everywhere()
 
     plugins = await _plugins(rls_harness)
     assert {t: p.id for t, p in plugins.items()} == ids
@@ -293,6 +331,7 @@ async def test_a_changed_declaration_updates_every_workspace_in_place(
             "Design store",
             "https://designs.example.com",
         )
+        assert plugin.encrypted_secret is not None
         assert (
             TEST_KEYRING.decrypt(plugin.encrypted_secret)
             == "a-new-secret-from-the-next-release"
@@ -307,7 +346,7 @@ async def test_starting_at_once_in_two_processes_keeps_one_plugin_each(
 
     await asyncio.gather(
         *(
-            _items(rls_harness.restricted, [declared]).declare_everywhere()
+            _service(rls_harness.restricted, [declared]).declare_everywhere()
             for _ in range(4)
         )
     )
@@ -317,7 +356,7 @@ async def test_starting_at_once_in_two_processes_keeps_one_plugin_each(
     assert count == 2
 
 
-async def test_a_plugin_an_admin_registered_becomes_the_declared_one(
+async def test_a_plugin_an_admin_installed_becomes_the_declared_one(
     rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with rls_harness.owner() as session:
@@ -327,30 +366,33 @@ async def test_a_plugin_an_admin_registered_becomes_the_declared_one(
         admin_id = admin.id
     with tenant_scope(TENANT_ZERO_ID):
         async with rls_harness.owner() as session:
-            registered = Plugin(
+            installed = Plugin(
                 slug="store",
-                name="Registered",
+                name="Installed",
                 base_url="http://127.0.0.1:8100",
                 encrypted_secret=TEST_KEYRING.encrypt("the-admin-was-shown-this"),
                 item_types=ITEM_TYPES,
                 created_by=admin_id,
             )
-            session.add(registered)
+            session.add(installed)
             await session.commit()
-            registered_id = registered.id
+            installed_id = installed.id
 
-    await _items(rls_harness.restricted, [_declared(monkeypatch)]).declare_everywhere()
+    await _service(
+        rls_harness.restricted, [_declared(monkeypatch)]
+    ).declare_everywhere()
 
     plugin = (await _plugins(rls_harness))[TENANT_ZERO_ID]
-    assert plugin.id == registered_id
+    assert plugin.id == installed_id
     assert (plugin.name, plugin.base_url) == ("Store", "https://store.example.com")
+    assert plugin.encrypted_secret is not None
     assert TEST_KEYRING.decrypt(plugin.encrypted_secret) == SECRET
 
 
 async def test_a_workspace_created_later_has_it_from_the_start(
     rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    items = _items(rls_harness.restricted, [_declared(monkeypatch)])
+    service = _service(rls_harness.restricted, [_declared(monkeypatch)])
     lifecycle = ClientLifecycleService(
         provisioning=MagicMock(),
         client_store=ClientStore(),
@@ -362,7 +404,7 @@ async def test_a_workspace_created_later_has_it_from_the_start(
         ownership=NeverOwned(),  # type: ignore[arg-type]
         cursor_writer=MagicMock(),
     )
-    lifecycle.add_tenant_provisioner(items.declare_in)
+    lifecycle.add_tenant_provisioner(service.declare_in)
     await lifecycle.ensure_system_client("admin")
 
     tenant = await lifecycle.create_tenant(
@@ -371,6 +413,7 @@ async def test_a_workspace_created_later_has_it_from_the_start(
 
     plugins = await _plugins(rls_harness)
     assert tenant.id in plugins
+    assert plugins[tenant.id].encrypted_secret is not None
     assert TEST_KEYRING.decrypt(plugins[tenant.id].encrypted_secret) == SECRET
 
 
@@ -381,20 +424,20 @@ async def test_a_workspace_created_later_has_it_from_the_start(
 def gateway(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[tuple[Harness, RoomItems]]:
+) -> Iterator[tuple[Harness, Plugins]]:
     harness = build_harness(session_factory)
-    items = _items(session_factory, [_declared(monkeypatch)])
-    harness.gateway_app.state.room_items = items
+    service = _service(session_factory, [_declared(monkeypatch)])
+    harness.gateway_app.state.plugins = service
     harness.gateway_app.add_exception_handler(PluginError, plugin_error_response)
     harness.gateway_app.include_router(plugins_router, prefix="/plugins")
-    yield harness, items
+    yield harness, service
 
 
 async def test_the_gateway_lists_it_as_declared_and_will_not_change_it(
-    gateway: tuple[Harness, RoomItems],
+    gateway: tuple[Harness, Plugins],
 ) -> None:
-    harness, items = gateway
-    await items.declare_in(TENANT_ZERO_ID)
+    harness, service = gateway
+    await service.declare_in(TENANT_ZERO_ID)
     admin = await add_admin(harness.session_factory, "ada")
     member = await add_member(harness.session_factory, "bo")
 
@@ -409,6 +452,7 @@ async def test_the_gateway_lists_it_as_declared_and_will_not_change_it(
             ("POST", "/gateway/plugins/store/secret", None),
             ("DELETE", "/gateway/plugins/store", None),
             ("POST", "/gateway/plugins", _manifest()),
+            ("PUT", "/gateway/plugins/store", _manifest(name="Changed")),
         ):
             response = await client.request(
                 method, path, json=body, cookies=cookies_for(admin)
@@ -418,17 +462,19 @@ async def test_the_gateway_lists_it_as_declared_and_will_not_change_it(
                 "PLUGIN_DECLARED",
             ), path
 
-        registered = await client.post(
+        installed = await client.post(
             "/gateway/plugins",
             json=_manifest(slug="other"),
             cookies=cookies_for(admin),
         )
-        assert registered.status_code == 201, registered.text
-        assert registered.json()["plugin"]["declared"] is False
+        assert installed.status_code == 201, installed.text
+        assert installed.json()["plugin"]["declared"] is False
 
     async with harness.session_factory() as session:
         stored = await session.scalar(select(Plugin).where(Plugin.slug == "store"))
     assert stored is not None
+    assert stored.name == "Store"
+    assert stored.encrypted_secret is not None
     assert TEST_KEYRING.decrypt(stored.encrypted_secret) == SECRET
 
 
@@ -510,11 +556,13 @@ async def _item(owner: async_sessionmaker[AsyncSession], item_id: str) -> RoomIt
 async def two_workspaces(
     rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[tuple[RoomItems, dict[str, str]]]:
-    """The declared plugin in two workspaces, with an item of it in a room
+    """The declared plug-in in two workspaces, with an item of it in a room
     of each: workspace → item id."""
     other = await _tenant(rls_harness)
-    items = _items(rls_harness.restricted, [_declared(monkeypatch)])
-    await items.declare_everywhere()
+    await _service(
+        rls_harness.restricted, [_declared(monkeypatch)]
+    ).declare_everywhere()
+    items = _items(rls_harness.restricted)
     plugins = await _plugins(rls_harness)
     item_ids = {}
     for tenant_id in (TENANT_ZERO_ID, other):
@@ -697,8 +745,9 @@ async def test_an_applied_notice_wakes_the_rooms_streams_on_another_replica(
     _, listener_b = replica_listeners
     engine_a = create_async_engine(postgres_schema)
     try:
-        replica_a = _items(create_session_factory(engine_a), [_declared(monkeypatch)])
-        await replica_a.declare_in(TENANT_ZERO_ID)
+        factory_a = create_session_factory(engine_a)
+        await _service(factory_a, [_declared(monkeypatch)]).declare_in(TENANT_ZERO_ID)
+        replica_a = _items(factory_a)
         async with session_factory() as session:
             plugin_id = await session.scalar(
                 select(Plugin.id).where(Plugin.slug == "store")
