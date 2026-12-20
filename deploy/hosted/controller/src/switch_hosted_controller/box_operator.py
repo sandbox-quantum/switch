@@ -691,6 +691,8 @@ CANARIES_KEY = "rollout_canaries_passed"
 CANARIES_CONFIGURED_KEY = "rollout_canaries_configured"
 # How many boxes a press moved back are held off the target (`Rollout.press_held`), for Core's gauge.
 PRESS_HELD_KEY = "rollout_press_held"
+# The automatic rollback's counts for the current target, for Core's dashboards (`switch.hosted.rollout_recovery`).
+RECOVERY_KEY = "rollout_recovery"
 NAMES_KEY = "image_names"
 # This build moves an asleep box at its owner's press (an `update` action); listed only with an update pass.
 UPDATE_READY = True
@@ -750,6 +752,9 @@ ROLLOUT_PROGRESS_KEY = "progress"
 # most); a box cut off is only checked afresh after a restart.
 MAX_PROGRESS_BOXES = 1_000
 MAX_PROGRESS_PROVEN = 3_000
+# Each moved box's image before its move (`Rollout.previous`), at most this many (about 35 bytes each): a box cut off
+# is left for a person if it gets stuck, never moved back blind.
+MAX_PROGRESS_PREVIOUS = 12_000
 # The failed boxes (and those of them not counted, and counted) are never cut short of this: a box left out would
 # count again after a restart, and could stop the rollout again after a resume. At about 35 bytes a box that is
 # under 200 KB, and a rollout has long stopped before that many boxes fail.
@@ -891,6 +896,16 @@ def progress_to_json(state: Rollout, now: float, wall: float, scale: float = 1.0
             "proven": sorted(state.proven)[:proven],
             "seen_well": sorted(state.seen_well)[:proven],
             "pressed": sorted(state.pressed)[:failed],
+            # The automatic rollback's, all for this target (`Rollout.previous` and the rest). `previous` grouped by
+            # image, the latest moves first when cut: a box without it is left for a person, never moved back blind.
+            "previous": _grouped(state, int(MAX_PROGRESS_PREVIOUS * scale)),
+            "ready_on_target": sorted(state.ready_on_target)[:proven],
+            "stuck": sorted(state.stuck),
+            "rolled_back": sorted(state.rolled_back),
+            "rollback_watch": {ns: age(at) for ns, at in sorted(state.rollback_watch.items())},
+            "rollback_failed": sorted(state.rollback_failed),
+            "left_for_a_person": sorted(state.left_for_a_person)[:kept_failed],
+            "capacity": sorted(state.capacity),
             "movable_refused_age_s": age(state.movable_refused_since),
             "movable_refused_alerted": state.movable_refused_alerted,
             "stop_reason": state.stop_reason,
@@ -921,6 +936,20 @@ def progress_to_json(state: Rollout, now: float, wall: float, scale: float = 1.0
     )
 
 
+def _grouped(state: Rollout, limit: int) -> dict[str, list[str]]:
+    """Each box's image before its move, as saved: the boxes by image (a handful of images, many boxes), at most
+    `limit` of them, those stuck first, then the latest moves."""
+
+    def rank(ns: str) -> tuple[bool, float, str]:
+        moved = state.moved.get(ns)
+        return (ns not in state.stuck, -(moved.at if moved is not None else 0.0), ns)
+
+    grouped: dict[str, list[str]] = {}
+    for ns in sorted(state.previous, key=rank)[: max(0, limit)]:
+        grouped.setdefault(state.previous[ns], []).append(ns)
+    return {image: sorted(names) for image, names in sorted(grouped.items())}
+
+
 def _count(value: Any) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 10_000_000:
         raise ValueError("a count is off")
@@ -941,6 +970,53 @@ def _box(value: Any) -> str:
     return value
 
 
+def _read_rollback(raw: dict, at: Callable[[Any], float | None]) -> Callable[[Rollout], None]:
+    """The automatic rollback's progress, read (ValueError if any of it is off), and what puts it on a state."""
+    previous_raw = raw.get("previous", {})
+    if not isinstance(previous_raw, dict) or len(previous_raw) > 100:
+        raise ValueError("the previous images are off")
+    previous: dict[str, str] = {}
+    for image, names in previous_raw.items():
+        if (
+            not isinstance(image, str)
+            or not DIGEST_IMAGE_RE.fullmatch(image)
+            or not isinstance(names, list)
+            or len(names) > MAX_PROGRESS_PREVIOUS
+        ):
+            raise ValueError("a previous image is off")
+        for ns in names:
+            previous[_box(ns)] = image
+    lists: dict[str, set[str]] = {}
+    for name in (
+        "ready_on_target",
+        "stuck",
+        "rolled_back",
+        "rollback_failed",
+        "left_for_a_person",
+        "capacity",
+    ):
+        value = raw.get(name, [])
+        if not isinstance(value, list) or len(value) > MAX_ROLLOUT_MOVED * 10:
+            raise ValueError(f"{name} is off")
+        lists[name] = {_box(ns) for ns in value}
+    watch_raw = raw.get("rollback_watch", {})
+    if not isinstance(watch_raw, dict) or len(watch_raw) > MAX_ROLLOUT_MOVED * 10:
+        raise ValueError("the rollback watch is off")
+    watch = {_box(ns): at(age) for ns, age in watch_raw.items()}
+
+    def put(state: Rollout) -> None:
+        state.previous = previous
+        state.ready_on_target = lists["ready_on_target"]
+        state.stuck = lists["stuck"]
+        state.rolled_back = lists["rolled_back"]
+        state.rollback_failed = lists["rollback_failed"]
+        state.left_for_a_person = lists["left_for_a_person"]
+        state.capacity = lists["capacity"]
+        state.rollback_watch = watch
+
+    return put
+
+
 def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> None:
     """The rest of the progress read back onto `state` (as `rollout_from_json` read it), all or nothing:
     ValueError, and `state` unchanged, if anything in it is off or it's for another target. Keys it doesn't know are
@@ -959,6 +1035,7 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
         aged = _age(value)
         return None if aged is None else now - aged - away
 
+    put_rollback = _read_rollback(raw, at)
     stop_reason = raw.get("stop_reason")
     if stop_reason not in (None, "canary", "failures"):
         raise ValueError("the stop reason is off")
@@ -1057,6 +1134,7 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     state.proven = {_box(ns) for ns in proven}
     state.seen_well = {_box(ns) for ns in seen_well}
     state.pressed = {_box(ns) for ns in pressed}
+    put_rollback(state)
     state.movable_refused_since = at(raw.get("movable_refused_age_s"))
     state.movable_refused_alerted = refused_alerted
     # The wakes this progress names are known: any other box awake now woke since, and is checked.
@@ -2133,6 +2211,13 @@ class BoxOperator:
         self._rollout_failed_passes = 0
         # The keys from before canaries went have been warned about (`RolloutConfig.ignored`), once per process.
         self._ignored_said = False
+        # The automatic rollback's word with Core: whether Core takes its fields (it says so in its answer), and
+        # what it has heard for the current target (`_rollback_report`).
+        self._core_takes_rollback = False
+        self._rollback_target: str | None = None
+        self._rollback_told: frozenset[str] = frozenset()
+        self._rollback_failed_told: frozenset[str] = frozenset()
+        self._rollback_said: tuple | None = None
         self._progress_refused_until = 0.0
         self._health: Health | None = None
         self._health_for: str | None = None  # the target image Core's word on health is about
@@ -2205,6 +2290,13 @@ class BoxOperator:
                     report[CANARIES_KEY] = self._update_open()
                     report[CANARIES_CONFIGURED_KEY] = True
                     report[PRESS_HELD_KEY] = len(self._rollout.press_held)
+                    report[RECOVERY_KEY] = {
+                        "stuck": len(self._rollout.stuck),
+                        "rolled_back": len(self._rollout.rolled_back),
+                        "rollback_failed": len(self._rollout.rollback_failed),
+                        "left_for_a_person": len(self._rollout.left_for_a_person),
+                        "waiting_for_room": len(self._rollout.capacity),
+                    }
                     names = self.image_names()
                     if names:
                         report[NAMES_KEY] = names
@@ -2277,6 +2369,7 @@ class BoxOperator:
                     CANARIES_KEY,
                     CANARIES_CONFIGURED_KEY,
                     PRESS_HELD_KEY,
+                    RECOVERY_KEY,
                     NAMES_KEY,
                 )
             }
@@ -2826,18 +2919,7 @@ class BoxOperator:
             boxes, _ = self._kube.box_map()
             live = sorted(set(live_boxes(boxes, self._removals()).values()))
             self._read_press_held()
-            settings = RolloutSettings(
-                image=self._config.image,
-                allowed=self._config.allowed_images,
-                paused=rollout.paused,
-                ready_within_s=rollout.ready_within_s,
-                urgency=rollout.urgency,
-                soak_s=rollout.soak_s,
-                stop_after_failures=rollout.stop_after_failures,
-                stop_failure_share=rollout.stop_failure_share,
-                resume=rollout.resume,
-                max_moves_per_pass=rollout.max_moves_per_pass,
-            )
+            settings = self._settings()
             health = self._health if self._health_for == self._config.image else None
             self._rollout = rollout_pass(
                 self._rollout_kube, live, settings, self._rollout, now, health
@@ -2868,15 +2950,27 @@ class BoxOperator:
             self._rollout_failed_passes = 0
         self._save_rollout(now)
 
-    def _drain(self, now: float) -> None:
-        """The next chunk of critical boxes the last pass left. Never raises."""
+    def _settings(self) -> RolloutSettings:
+        """The update pass's settings from the configuration. Each box's image before its move is saved before the
+        pass's first move write (`before_moves`)."""
         rollout = self._config.rollout
-        settings = RolloutSettings(
+        return RolloutSettings(
             image=self._config.image,
             allowed=self._config.allowed_images,
             paused=rollout.paused,
+            ready_within_s=rollout.ready_within_s,
             urgency=rollout.urgency,
+            soak_s=rollout.soak_s,
+            stop_after_failures=rollout.stop_after_failures,
+            stop_failure_share=rollout.stop_failure_share,
+            resume=rollout.resume,
+            max_moves_per_pass=rollout.max_moves_per_pass,
+            before_moves=lambda state: self._save_rollout(self._clock(), state),
         )
+
+    def _drain(self, now: float) -> None:
+        """The next chunk of critical boxes the last pass left. Never raises."""
+        settings = self._settings()
         try:
             drain_backlog(self._rollout_kube, self._rollout, settings, now)  # type: ignore[arg-type]
         except Exception as error:
@@ -2893,10 +2987,16 @@ class BoxOperator:
         ask = sorted(self._rollout.ask)[:MAX_HEALTH_ASKED]
         generation = (self._config.image, self._rollout.generation)
         tell = self._generation_told != generation
+        rollback = self._rollback_report() if self._core_takes_rollback else {}
         if (
             short is None
             or not (
-                always or ask or tell or self._move_first_pending or self._rollout.critical_left
+                always
+                or ask
+                or tell
+                or rollback.get("changed")
+                or self._move_first_pending
+                or self._rollout.critical_left
             )
             or now < self._health_refused_until
         ):
@@ -2907,6 +3007,7 @@ class BoxOperator:
             "check": ask,
             "generation": self._rollout.generation,
             "urgency": self._config.rollout.urgency,
+            **{k: v for k, v in rollback.items() if k not in ("changed", "key")},
         }
         try:
             answer = self._core.rollout_health(report)
@@ -2931,20 +3032,20 @@ class BoxOperator:
         ):
             logger.warning("Box health from Core not understood; not used.")
             return
+        # A Core that takes the automatic rollback's fields says so; they're sent from the next question on.
+        self._core_takes_rollback = answer.get("rollback") is True
+        if rollback:
+            self._rollback_told |= frozenset(report.get("rolled_back", []))
+            self._rollback_failed_told |= frozenset(report.get("rollback_failed", []))
+            self._rollback_said = rollback["key"]
         first = answer.get("move_first")
         held = [ns for ns in first if isinstance(ns, str)] if isinstance(first, list) else []
         self._move_first_pending = bool(held)
         if held and self._rollout_kube is not None:
-            rollout = self._config.rollout
             move_first(
                 self._rollout_kube,
                 self._rollout,
-                RolloutSettings(
-                    image=self._config.image,
-                    allowed=self._config.allowed_images,
-                    paused=rollout.paused,
-                    urgency=rollout.urgency,
-                ),
+                self._settings(),
                 held[:MAX_HEALTH_ASKED],
                 now,
             )
@@ -2976,7 +3077,36 @@ class BoxOperator:
             }
             if isinstance(answer.get("owners"), dict)
             else {},
+            no_room=asked & {ns for ns in answer["no_room"] if isinstance(ns, str)}
+            if isinstance(answer.get("no_room"), list)
+            else frozenset(),
         )
+
+    def _rollback_report(self) -> dict[str, Any]:
+        """The automatic rollback's fields for Core's health question: the stuck boxes (each question, so Core holds
+        their wakes and sleeps one still awake), the boxes moved back and those whose rollback failed (once each),
+        the boxes left for a person (each question: Core clears a warning once its box is no longer listed), and
+        the capacity pause. `changed`: something Core hasn't heard yet. `key`: what it will have heard."""
+        state = self._rollout
+        if self._rollback_target != state.image:
+            self._rollback_target = state.image
+            self._rollback_told = frozenset()
+            self._rollback_failed_told = frozenset()
+            self._rollback_said = None
+        rolled_back = sorted(state.rolled_back - self._rollback_told)[:MAX_HEALTH_ASKED]
+        failed = sorted(state.rollback_failed - self._rollback_failed_told)[:MAX_HEALTH_ASKED]
+        stuck = sorted(state.stuck)[:MAX_HEALTH_ASKED]
+        left = sorted(state.left_for_a_person)[:MAX_HEALTH_ASKED]
+        key = (tuple(stuck), tuple(left), bool(state.capacity))
+        return {
+            "stuck": stuck,
+            "rolled_back": rolled_back,
+            "rollback_failed": failed,
+            "left_for_a_person": left,
+            "capacity_pause": bool(state.capacity),
+            "changed": bool(rolled_back or failed or key != self._rollback_said),
+            "key": key,
+        }
 
     def _read_press_held(self) -> None:
         """The boxes a press moved back, as saved (an administrator may have cleared some), for the current target
@@ -3069,12 +3199,12 @@ class BoxOperator:
             )
         state.resumed = self._config.rollout.resume
 
-    def _save_rollout(self, now: float) -> None:
+    def _save_rollout(self, now: float, state: Rollout | None = None) -> None:
         """Writes the progress when this pass changed it (an age moving on alone isn't a change). Never raises: an
         unsaved pass is saved by the next one."""
         if not self._rollout_loaded or self._rollout_held:
             return  # held: the unreadable progress stays for someone to look at
-        state = self._rollout
+        state = self._rollout if state is None else state
         moved = {
             ns: (m.stage, m.ready, m.woke_at is not None, m.came_ready)
             for ns, m in state.moved.items()
@@ -3104,6 +3234,14 @@ class BoxOperator:
                 state.movable_refused_since is None,
                 state.movable_refused_alerted,
                 sorted(checks.items()),
+                sorted(state.previous.items()),
+                sorted(state.ready_on_target),
+                sorted(state.stuck),
+                sorted(state.rolled_back),
+                sorted((ns, at is None) for ns, at in state.rollback_watch.items()),
+                sorted(state.rollback_failed),
+                sorted(state.left_for_a_person),
+                sorted(state.capacity),
             ]
         )
         if shape == getattr(self, "_rollout_shape", None):

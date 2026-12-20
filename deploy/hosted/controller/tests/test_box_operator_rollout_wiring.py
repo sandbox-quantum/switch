@@ -178,7 +178,7 @@ def test_a_restarted_operator_carries_on_where_the_last_one_left_off() -> None:
     first.run_once()
     assert rollout_kube.written == [(BOX_A, TARGET)]
     saved, version = kube.rollout_saved
-    assert BOX_A in saved and TARGET in saved and version == "1"
+    assert BOX_A in saved and TARGET in saved and version == "2"  # before the move, then after
 
     # A new operator (a restart): a fresh clock and nothing in memory.
     restarted = operator(kube, rollout_kube, Clock(), rollout={"soak_s": 0})
@@ -245,7 +245,8 @@ def test_unreadable_progress_holds_the_rollout_until_someone_clears_it(text: str
     clock.now += ROLLOUT_RECHECK_S
     op.run_once()
     assert rollout_kube.written == [(BOX_A, TARGET)]
-    assert kube.rollout_saved[1] == "1"
+    # Saved twice: where the box came from before its move, then the move.
+    assert kube.rollout_saved[1] == "2"
 
 
 def test_progress_written_meanwhile_is_read_again(caplog) -> None:  # type: ignore[no-untyped-def]
@@ -1232,3 +1233,97 @@ def test_a_movable_list_longer_than_core_takes_is_cut_with_critical_boxes_first(
     assert sent == sorted(sent) and report[CANARIES_KEY] is True
     op._rollout.movable = frozenset(many[:10])
     assert op.report()[MOVABLE_KEY] == many[:10]
+
+
+def _rollback_core(op) -> None:  # type: ignore[no-untyped-def]
+    """A Core that takes the automatic rollback's fields, and says nothing of health."""
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "generation": report.get("generation"),
+        "rollback": True,
+    }
+
+
+def test_a_stuck_box_is_moved_back_and_core_hears_each_step_once() -> None:
+    from switch_hosted_controller.box_operator import CRITICAL_RECHECK_S, RECOVERY_KEY
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"ready_within_s": 60, "soak_s": 0})
+    _rollback_core(op)
+    op.run_once()
+    assert sorted(rollout_kube.written) == [(BOX_A, TARGET), (BOX_B, TARGET)]
+    # The box image before the move was saved before the move write.
+    import json
+
+    assert json.loads(kube.progress_saved)["previous"] == {OLD: [BOX_A, BOX_B]}
+    _wake(rollout_kube, BOX_A, False)
+    for _ in range(3):
+        clock.now += ROLLOUT_RECHECK_S
+        op.run_once()
+    assert op._rollout.stuck == {BOX_A}
+    assert op._core.health_asked[-1]["stuck"] == [BOX_A]
+    assert op.report()[RECOVERY_KEY]["stuck"] == 1
+    # Core put it to sleep: moved back at the next pass.
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 0
+    clock.now += ROLLOUT_RECHECK_S
+    op.run_once()
+    assert rollout_kube.written[-1] == (BOX_A, OLD)
+    told = [r for r in op._core.health_asked if r.get("rolled_back")]
+    assert told[-1]["rolled_back"] == [BOX_A] and told[-1]["stuck"] == []
+    clock.now += CRITICAL_RECHECK_S
+    op.run_once()
+    assert not op._core.health_asked[-1].get("rolled_back")  # said once
+    assert op.report()[RECOVERY_KEY] == {
+        "stuck": 0,
+        "rolled_back": 1,
+        "rollback_failed": 0,
+        "left_for_a_person": 0,
+        "waiting_for_room": 0,
+    }
+
+
+def test_a_restart_mid_rollback_carries_on_and_never_moves_a_box_back_twice() -> None:
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    clock = Clock()
+    config = {"ready_within_s": 60, "soak_s": 0}
+    op = operator(kube, rollout_kube, clock, rollout=config)
+    op.run_once()
+    _wake(rollout_kube, BOX_A, False)
+    for _ in range(3):
+        clock.now += ROLLOUT_RECHECK_S
+        op.run_once()
+    assert op._rollout.stuck == {BOX_A}
+    # A restart before it's asleep: the new operator knows it's stuck and where it came from.
+    restarted = operator(kube, rollout_kube, Clock(), rollout=config)
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 0
+    restarted.run_once()
+    assert rollout_kube.written[-1] == (BOX_A, OLD)
+    # Restarted again: it stays back, never moved to the target or back twice.
+    rollout_kube.written.clear()
+    again = operator(kube, rollout_kube, Clock(), rollout=config)
+    again.run_once()
+    assert rollout_kube.written == []
+    assert again._rollout.rolled_back == {BOX_A}
+
+
+def test_an_older_core_never_gets_the_rollback_fields() -> None:
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    rollout_kube = RolloutKube([BOX_A])
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"ready_within_s": 60, "soak_s": 0})
+    op._core.health = lambda report: {"image": report["image"], "healthy": [], "not_healthy": []}
+    op.run_once()
+    _wake(rollout_kube, BOX_A, False)
+    for _ in range(3):
+        clock.now += ROLLOUT_RECHECK_S
+        op.run_once()
+    assert op._rollout.stuck == {BOX_A}
+    assert all("stuck" not in r and "rolled_back" not in r for r in op._core.health_asked)

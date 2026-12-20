@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -46,6 +46,7 @@ DEFAULT_STOP_FAILURE_SHARE = 0.02
 # The stop ALERT names at most this many of the boxes whose failed wakes counted (namespaces only).
 MAX_NAMED_FAILURES = 20
 DEFAULT_MAX_MOVES_PER_PASS = 150
+DEFAULT_MAX_ROLLBACKS_PER_PASS = 50
 # A critical update moves its boxes in chunks this size, with no cap on the total: the operator claims between
 # chunks so new boxes aren't held up.
 CRITICAL_CHUNK = 150
@@ -98,6 +99,11 @@ class RolloutSettings:
     # The most boxes moved in one pass: a speed limit, so a pass (and the claims waiting on it) stays short when
     # a new target reaches a large fleet. Boxes on a dropped image go first.
     max_moves_per_pass: int = DEFAULT_MAX_MOVES_PER_PASS
+    # The most stuck boxes moved back in one pass (`_roll_back`).
+    max_rollbacks_per_pass: int = DEFAULT_MAX_ROLLBACKS_PER_PASS
+    # Called once before a pass's first move write, so each box's image before its move (`Rollout.previous`) is
+    # saved before the box leaves it. None: nothing to call.
+    before_moves: Callable[[Rollout], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +124,8 @@ class Health:
     # Of those asked, each box's owner by keyed id, where Core knows it: at most one failed wake per owner counts.
     owners: dict[str, str] = field(default_factory=dict)
     never_ran: frozenset[str] = frozenset()
+    # Of those asked, the boxes the cluster had no room to start: a capacity problem, never a failed wake.
+    no_room: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -220,6 +228,25 @@ class Rollout:
     # Boxes their owner had moved to this target (an `update` action): Core watches those starts, so the rollout's
     # own check of wakes leaves them out, and a press never stops the fleet's rollout.
     pressed: set[str] = field(default_factory=set)
+    # The automatic rollback (`_roll_back`), all for this target: each moved box's image before its move, kept
+    # until its wake on the target is proven; the boxes seen ready on the target (a box that came ready there
+    # before failing isn't moved back: the new image may have changed its disk); boxes stuck on the target (never
+    # came ready there) still to move back; boxes moved back (never moved to this target again, a resume
+    # included, until the target changes), and those still to come ready on the old image (`rollback_watch`:
+    # when first seen awake there); boxes moved back that didn't come ready there either; and boxes stuck but
+    # left for a person (came ready first, or nothing allowed to go back to).
+    previous: dict[str, str] = field(default_factory=dict)
+    ready_on_target: set[str] = field(default_factory=set)
+    stuck: set[str] = field(default_factory=set)
+    rolled_back: set[str] = field(default_factory=set)
+    rollback_watch: dict[str, float | None] = field(default_factory=dict)
+    rollback_failed: set[str] = field(default_factory=set)
+    left_for_a_person: set[str] = field(default_factory=set)
+    # Boxes this rollout moved that the cluster has no room to start, as Core says: while any are, nothing more
+    # moves (the capacity pause), and their failures neither count nor move them back. Core retries them.
+    capacity: set[str] = field(default_factory=set)
+    # What's been said once for this target (not saved: said again after a restart at most once).
+    said: set[str] = field(default_factory=set)
 
 
 def _images(sts: dict) -> list[Any]:
@@ -300,6 +327,14 @@ def _check_wakes(
         if ns in state.failed or ns in state.pressed:
             state.checks.pop(ns, None)
             continue
+        if health is not None and now - health.at <= HEALTH_FRESH_S and ns in health.asked:
+            if ns in health.no_room:
+                state.capacity.add(ns)
+            else:
+                state.capacity.discard(ns)
+        if _ready(sts):
+            state.ready_on_target.add(ns)
+            state.capacity.discard(ns)
         if _asleep(sts):
             state.proven.discard(ns)
             check = state.checks.pop(ns, None)
@@ -359,13 +394,18 @@ def _check_wakes(
             why = "not healthy within the wait" if check.was_ready else "not ready within the wait"
             if _fail(ns, why, check, settings, state):
                 return ns
-    state.ask = frozenset(state.checks)
+    for ns in list(state.capacity):
+        if ns not in current and ns not in unreadable:
+            state.capacity.discard(ns)  # gone
+    # Asked about: the wakes being checked, and the boxes waiting for room (asleep between Core's retries too).
+    state.ask = frozenset(state.checks) | frozenset(state.capacity)
     return None
 
 
 def _prove(ns: str, state: Rollout) -> None:
     state.checks.pop(ns, None)
     state.proven.add(ns)
+    state.previous.pop(ns, None)  # proven on the target: never moved back
     state.checked += 1
     moved = state.moved.get(ns)
     if moved is not None:
@@ -378,9 +418,25 @@ def _fail(ns: str, why: str, check: Check, settings: RolloutSettings, state: Rol
     thousands isn't a bad image). Only a box that ran well before its move counts (Core said so, or a pass saw it
     ready on an older image, or Core doesn't say): one already broken (a full disk, a broken setup) fails without
     counting. And at most one box per owner counts (Core names each box's owner by keyed id), so one person can't
-    stop the rollout by failing their own boxes."""
+    stop the rollout by failing their own boxes.
+
+    A box the cluster had no room for (`Rollout.capacity`) hasn't failed: it's checked again at its next wake, which
+    Core retries. Any other failed box is stuck: moved back automatically if it never came ready on the target
+    (`Rollout.stuck`), else left for a person (`Rollout.left_for_a_person`)."""
     state.checks.pop(ns, None)
+    if ns in state.capacity:
+        logger.info("Box waiting for room isn't counted as a failed wake: namespace=%s", ns)
+        return False
     state.failed.add(ns)
+    if ns in state.ready_on_target or check.was_ready:
+        state.left_for_a_person.add(ns)
+        logger.warning(
+            "Box stuck on the target image after coming ready there; not moved back automatically (the new image"
+            " may have changed its disk): namespace=%s",
+            ns,
+        )
+    else:
+        state.stuck.add(ns)
     moved = state.moved.get(ns)
     if moved is not None:
         moved.ready = True  # no longer waited for
@@ -468,14 +524,16 @@ def rollout_pass(
     state.held = held_now
     state.critical_left = 0
     if settings.paused or state.stopped is not None:
-        # Held: nothing to move or ask Core about until it goes on.
+        # Held: nothing moves forward, nothing is asked of Core for the wakes, and owners' presses wait.
         state.movable = frozenset()
         state.ask = frozenset()
         state.backlog = []
         state.update_open = False
         if settings.paused:
+            # Paused: hands off, stuck boxes included.
             logger.info("Box image rollout paused.")
-        return state
+            return state
+    stopped_before = state.stopped is not None
     namespaces = sorted(set(boxes) - state.press_held)
     for held in state.press_held:
         state.moved.pop(held, None)
@@ -520,6 +578,11 @@ def rollout_pass(
         if moved.woke_at is None:
             moved.woke_at = now
     failed = _check_wakes(current, unreadable, settings, state, now, health)
+    # Stuck boxes go back whatever else happens, the rollout stopped included.
+    _roll_back(kube, current, unreadable, settings, state, now)
+    if stopped_before:
+        state.ask = frozenset(state.checks) | frozenset(state.capacity)
+        return state
     if failed is not None:
         state.stopped = failed
         state.held = True
@@ -539,10 +602,29 @@ def rollout_pass(
         return state
     state.update_open = True
     state.blocked = None
+    if state.capacity:
+        # The capacity pause: the cluster has no room for boxes already moved, so nothing more moves (and Core
+        # stops nothing for the update) until their starts go through. Core retries them.
+        if "capacity" not in state.said:
+            state.said.add("capacity")
+            logger.error(
+                "Box operator ALERT: the box image update is paused for room: the cluster has no room to start"
+                " %d box(es) it moved; nothing more moves until they start (Core retries them)",
+                len(state.capacity),
+            )
+        state.movable = frozenset()
+        state.critical_movable = frozenset()
+        state.backlog = []
+        state.stage = state.stage or "rest"
+        return state
+    if "capacity" in state.said:
+        state.said.discard("capacity")
+        logger.warning("Box image update goes on: the boxes it moved found room.")
+    kept_back = state.rolled_back | state.rollback_failed
     pending = {
         ns: sts
         for ns, sts in current.items()
-        if any(image != settings.image for image in _images(sts))
+        if ns not in kept_back and any(image != settings.image for image in _images(sts))
     }
     if settings.urgency == "critical":
         groups: dict[str, list[str]] = {"critical": sorted(pending)}
@@ -562,6 +644,109 @@ def rollout_pass(
         at = max(waiting, key=STAGES.index, default=None)
     state.stage = at or ("done" if current else "idle")
     return state
+
+
+def _roll_back(
+    kube: RolloutKube,
+    current: dict[str, dict],
+    unreadable: set[str],
+    settings: RolloutSettings,
+    state: Rollout,
+    now: float,
+) -> None:
+    """Move each stuck box (`Rollout.stuck`, never came ready on the target) back to the image it ran before its
+    move (`Rollout.previous`), at most `max_rollbacks_per_pass` a pass, only while asleep (read again just before
+    the write, at the version read; Core puts one still awake to sleep, from `stuck` in the health question). Never
+    to an image `allowed_images` doesn't name. One with nothing to go back to is left for a person. Then each box
+    moved back is watched on its old image: one that doesn't come ready there either is marked
+    `rollback_failed`, and is never moved again for this target."""
+    left = settings.max_rollbacks_per_pass
+    moved_back = 0
+    for ns in sorted(state.stuck):
+        if ns in unreadable:
+            continue
+        sts = current.get(ns)
+        if sts is None:
+            state.stuck.discard(ns)  # gone
+            continue
+        previous = state.previous.get(ns)
+        if previous is None or previous == settings.image or previous not in settings.allowed:
+            state.stuck.discard(ns)
+            state.left_for_a_person.add(ns)
+            logger.warning(
+                "Box stuck on the target image has no allowed image to go back to (%s); not moved back:"
+                " namespace=%s",
+                "none known" if previous is None else short_digest(previous) or "unpinned",
+                ns,
+            )
+            continue
+        if left <= 0 or not _asleep(sts):
+            continue  # a later pass; Core puts an awake one to sleep
+        try:
+            fresh = kube.statefulset(ns)
+            if fresh is None or not _asleep(fresh):
+                continue
+            kube.update_image(ns, previous, fresh)
+        except BoxChanged:
+            continue
+        except Exception as error:  # one box's write never stops the others'
+            logger.warning(
+                "Stuck box not moved back (%s); next pass: namespace=%s", type(error).__name__, ns
+            )
+            continue
+        left -= 1
+        moved_back += 1
+        state.stuck.discard(ns)
+        state.rolled_back.add(ns)
+        state.rollback_watch[ns] = None
+        state.moved.pop(ns, None)
+        state.checks.pop(ns, None)
+    if moved_back:
+        logger.warning(
+            "Box image update moved %d stuck box(es) back to the image they ran before; %d moved back for this"
+            " target",
+            moved_back,
+            len(state.rolled_back),
+        )
+        if settings.urgency == "critical" and "rolled_back" not in state.said:
+            state.said.add("rolled_back")
+            logger.error(
+                "Box operator ALERT: boxes stuck on a critical update were moved back to their old image: target=%s"
+                " count=%d (they stay on it until a new target)",
+                short_digest(settings.image) or "unpinned",
+                len(state.rolled_back),
+            )
+    failed_now = 0
+    for ns, awake_since in list(state.rollback_watch.items()):
+        if ns in unreadable:
+            continue
+        sts = current.get(ns)
+        if sts is None:
+            del state.rollback_watch[ns]
+            continue
+        if _ready(sts):
+            del state.rollback_watch[ns]  # back up on its old image
+            continue
+        if _asleep(sts):
+            if awake_since is not None and now - awake_since >= ASLEEP_FAILURE_AFTER_S:
+                failed_now += 1
+                del state.rollback_watch[ns]
+                state.rollback_failed.add(ns)
+            continue
+        if awake_since is None:
+            state.rollback_watch[ns] = now
+        elif now - awake_since > settings.ready_within_s:
+            failed_now += 1
+            del state.rollback_watch[ns]
+            state.rollback_failed.add(ns)
+    if failed_now and "rollback_failed" not in state.said:
+        state.said.add("rollback_failed")
+        logger.error(
+            "Box operator ALERT: boxes moved back from the target didn't come ready on their old image either:"
+            " target=%s count=%d (not moved again; listed on Core's Alerts tab)",
+            short_digest(settings.image) or "unpinned",
+            len(state.rollback_failed),
+        )
 
 
 def note_moved_back(state: Rollout, namespace: str) -> None:
@@ -608,6 +793,13 @@ def _move_pass(
     # the rest wait in `backlog` for the chunks right after (`drain_backlog`), with the operator's claims in between.
     critical = [(stage, ns) for stage, ns in order if stage == "critical"]
     rest = [(stage, ns) for stage, ns in order if stage != "critical"]
+    _note_previous(
+        state,
+        current,
+        [ns for _, ns in critical[:CRITICAL_CHUNK]]
+        + [ns for _, ns in rest[: settings.max_moves_per_pass]],
+        settings,
+    )
     left = settings.max_moves_per_pass
     chunk = CRITICAL_CHUNK
     state.backlog = []
@@ -657,6 +849,7 @@ def move_first(
             continue
         if sts is not None and _asleep(sts) and not _on(sts, settings.image):
             current[ns] = sts
+    _note_previous(state, current, list(current), settings)
     moved = _move_asleep(
         kube, list(current), current, "critical", settings, state, now, len(current)
     )
@@ -681,6 +874,7 @@ def drain_backlog(kube: RolloutKube, state: Rollout, settings: RolloutSettings, 
             continue
         if sts is not None and _asleep(sts) and not _on(sts, settings.image):
             current[ns] = sts
+    _note_previous(state, current, list(current), settings)
     moved = _move_asleep(
         kube, list(current), current, "critical", settings, state, now, len(current)
     )
@@ -691,6 +885,27 @@ def drain_backlog(kube: RolloutKube, state: Rollout, settings: RolloutSettings, 
             len(state.backlog),
         )
     return moved
+
+
+def _note_previous(
+    state: Rollout, current: dict[str, dict], namespaces: list[str], settings: RolloutSettings
+) -> None:
+    """Keep, for each box about to be moved (asleep, not on the target, not moved back from it), the one image it
+    runs now: what it goes back to if it gets stuck on the target. Saved before the first write
+    (`RolloutSettings.before_moves`), so a restart never loses where a moved box came from."""
+    noted = False
+    for ns in namespaces:
+        sts = current.get(ns)
+        if sts is None or not _asleep(sts) or ns in state.previous:
+            continue
+        images = set(_images(sts))
+        if len(images) == 1:
+            (image,) = images
+            if isinstance(image, str) and image != settings.image:
+                state.previous[ns] = image
+                noted = True
+    if noted and settings.before_moves is not None:
+        settings.before_moves(state)
 
 
 def _move_asleep(

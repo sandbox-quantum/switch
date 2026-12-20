@@ -48,6 +48,24 @@
   {
     "pages": true,
     "service": "switch-hosted-provisioner",
+    "source": "box_image_rollout.py",
+    "words": "Box operator ALERT: the box image update is paused for room"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_image_rollout.py",
+    "words": "Box operator ALERT: boxes stuck on a critical update were moved back to their old image"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_image_rollout.py",
+    "words": "Box operator ALERT: boxes moved back from the target didn't come ready on their old image either"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
     "source": "box_operator.py",
     "words": "Box operator ALERT: more release names than Core takes"
   },
