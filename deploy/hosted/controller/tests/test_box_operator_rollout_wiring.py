@@ -1327,3 +1327,83 @@ def test_an_older_core_never_gets_the_rollback_fields() -> None:
         op.run_once()
     assert op._rollout.stuck == {BOX_A}
     assert all("stuck" not in r and "rolled_back" not in r for r in op._core.health_asked)
+
+
+def test_after_a_restart_the_first_question_already_says_what_was_moved_back() -> None:
+    """QA: after a restart the operator didn't yet know Core takes the rollback's
+    fields, so its first question said nothing of the boxes moved back, and Core
+    held their wakes for a critical move and sent them forward again."""
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    clock = Clock()
+    config = {"ready_within_s": 60, "soak_s": 0}
+    op = operator(kube, rollout_kube, clock, rollout=config)
+    _rollback_core(op)
+    op.run_once()
+    _wake(rollout_kube, BOX_A, False)
+    for _ in range(3):
+        clock.now += ROLLOUT_RECHECK_S
+        op.run_once()
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 0
+    clock.now += ROLLOUT_RECHECK_S
+    op.run_once()
+    assert op._rollout.rolled_back == {BOX_A}
+    restarted = operator(kube, rollout_kube, Clock(), rollout=config)
+    _rollback_core(restarted)
+    restarted.run_once()
+    first = restarted._core.health_asked[0]
+    assert first.get("rolled_back") == [BOX_A]
+
+
+def test_an_older_core_refusing_the_fields_is_asked_again_without_them() -> None:
+    from urllib.error import HTTPError
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    rollout_kube = RolloutKube([BOX_A])
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"ready_within_s": 60, "soak_s": 0})
+
+    def older(report):  # type: ignore[no-untyped-def]
+        if {"stuck", "rolled_back"} & set(report):
+            raise HTTPError("/rollout/health", 422, "unprocessable", {}, None)  # type: ignore[arg-type]
+        return {"image": report["image"], "healthy": [], "not_healthy": []}
+
+    op._core.health = older
+    # Just restarted with something to say: the first question carries it, and an older Core refuses it.
+    op._rollout = Rollout(image=TARGET, stuck={BOX_A})
+    op._ask_core(clock.now, always=True)
+    asked = op._core.health_asked
+    assert any("stuck" in r for r in asked) and "stuck" not in asked[-1]
+    assert op._core_takes_rollback is False
+
+
+def test_a_restart_doesn_t_page_the_capacity_pause_again(caplog) -> None:  # type: ignore[no-untyped-def]
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    rollout_kube.sts[BOX_B]["spec"]["replicas"] = 1
+    clock = Clock()
+    config = {"ready_within_s": 60, "soak_s": 0}
+    op = operator(kube, rollout_kube, clock, rollout=config)
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "rollback": True,
+        "no_room": list(report["check"]),
+    }
+    op.run_once()
+    _wake(rollout_kube, BOX_A, False)
+    caplog.set_level("ERROR")
+    for _ in range(3):
+        clock.now += ROLLOUT_RECHECK_S
+        op.run_once()
+    assert op._rollout.capacity == {BOX_A}
+    assert caplog.text.count("paused for room") == 1
+    restarted = operator(kube, rollout_kube, Clock(), rollout=config)
+    restarted._core.health = op._core.health
+    restarted.run_once()
+    assert restarted._rollout.capacity == {BOX_A}
+    assert caplog.text.count("paused for room") == 1

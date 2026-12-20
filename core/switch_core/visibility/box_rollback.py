@@ -61,6 +61,7 @@ from switch_core.tenant_context import no_tenant
 from switch_core.visibility.alerts import Condition, Verdict, apply_alert, open_alerts
 from switch_core.visibility.box_facts import BOX_KEY
 from switch_core.visibility.box_identity import box_keyed_id_at
+from switch_core.visibility.box_provision import box_namespace_for
 from switch_core.visibility.keyed_id import KeyedIdKey
 
 logger = logging.getLogger(__name__)
@@ -122,8 +123,10 @@ def _running_sessions(machine: CloudMachine) -> bool:
 
 
 def no_room(machine: CloudMachine) -> bool:
-    """The cluster had no room for the box's start, now or at its last start."""
-    if machine.error_code == NO_ROOM:
+    """The cluster had no room for the box's start, now or at its last start,
+    or Core has a retry of it pending: a retry clears the error for a moment,
+    and that's no room found yet."""
+    if machine.error_code == NO_ROOM or machine.no_room_retry_at is not None:
         return True
     marked = (machine.heartbeat or {}).get(_ROOM_KEY)
     return isinstance(marked, dict) and marked.get("revision") == machine.revision
@@ -139,6 +142,11 @@ class RollbackReport:
     rollback_failed: frozenset[str] = frozenset()
     left_for_a_person: frozenset[str] = frozenset()
     capacity_pause: bool | None = None
+    # Whether the operator said its stuck boxes and those left for a person at
+    # all (an operator from before, or one asking whether Core takes them,
+    # doesn't): only then is a box no longer listed cleared.
+    says_stuck: bool = False
+    says_left: bool = False
     # The boxes Core found waiting for room, of those it was asked about.
     found_no_room: list[str] = field(default_factory=list)
 
@@ -169,6 +177,27 @@ async def apply_rollback_report(
             # up between restarts): asleep, so it can be moved. Never while one
             # of its controllers says a session runs.
             store.stop(machine, "idle", now)
+    if report.says_stuck:
+        # A box no longer listed as stuck (moved back below, left for a person,
+        # come ready, or the target changed) isn't held any longer.
+        for machine in await session.scalars(
+            select(CloudMachine).where(CloudMachine.stuck_at.is_not(None))
+        ):
+            if (
+                box_namespace_for(
+                    box_keyed_id_at(key, machine.id, machine.box_generation or 0)
+                )
+                not in report.stuck | report.rolled_back
+            ):
+                held = await store.locked(session, machine.id)
+                if held is not None and held.stuck_at is not None:
+                    held.stuck_at = None
+                    if held.wake_held_at is not None:
+                        held.wake_held_at = None
+                        try:
+                            store.start(held, now)
+                        except CloudMachineConflict:
+                            pass
     for ns in sorted(report.rolled_back):
         found = machines.get(ns)
         if found is None:
@@ -251,7 +280,7 @@ async def rollback_alerts(
                     session, (Condition.BOX_STUCK_LEFT_FOR_A_PERSON,)
                 )
                 await session.commit()
-        for alert in open_now:
+        for alert in open_now if report.says_left else []:
             if alert.target_id not in left:
                 await apply_alert(
                     session_factory,
@@ -274,6 +303,25 @@ async def rollback_alerts(
                 ),
                 now,
             )
+            # A pause for an earlier target is over: the operator moved on.
+            with no_tenant():
+                async with session_factory() as session:
+                    paused = await open_alerts(
+                        session, (Condition.ROLLOUT_CAPACITY_PAUSE,)
+                    )
+                    await session.commit()
+            for alert in paused:
+                if alert.target_id != report.image:
+                    await apply_alert(
+                        session_factory,
+                        Verdict(
+                            Condition.ROLLOUT_CAPACITY_PAUSE,
+                            alert.target_id,
+                            False,
+                            None,
+                        ),
+                        now,
+                    )
     except Exception:  # noqa: BLE001 -- the report stands without them
         logger.exception("Could not raise or clear a box rollback alert")
 
@@ -403,6 +451,44 @@ async def rollback_sweep(
         logger.exception("Could not bring the box rollback alerts up to date")
 
 
+async def _clear_given_up(
+    session_factory: async_sessionmaker[AsyncSession], key: KeyedIdKey, now: datetime
+) -> None:
+    """Clear each no-room warning (A26) whose box no longer waits for room:
+    started since, retried by its owner, or gone. Never raises."""
+    try:
+        with no_tenant():
+            async with session_factory() as session:
+                open_now = await open_alerts(session, (Condition.BOX_NO_ROOM_GAVE_UP,))
+                if not open_now:
+                    await session.commit()
+                    return
+                waiting = {
+                    box_keyed_id_at(key, machine_id, generation or 0)
+                    for machine_id, generation in (
+                        await session.execute(
+                            select(CloudMachine.id, CloudMachine.box_generation).where(
+                                CloudMachine.backend == "box",
+                                CloudMachine.state != "deleted",
+                                CloudMachine.error_code == NO_ROOM,
+                            )
+                        )
+                    ).all()
+                }
+                await session.commit()
+        for alert in open_now:
+            if alert.target_id not in waiting:
+                await apply_alert(
+                    session_factory,
+                    Verdict(
+                        Condition.BOX_NO_ROOM_GAVE_UP, alert.target_id, False, None
+                    ),
+                    now,
+                )
+    except Exception:  # noqa: BLE001 -- the next sweep tries again
+        logger.exception("Could not clear a box no-room warning")
+
+
 async def retry_no_room(
     session_factory: async_sessionmaker[AsyncSession],
     key: KeyedIdKey | None,
@@ -473,6 +559,7 @@ async def retry_no_room(
                 await session.commit()
                 retried.append(machine_id)
     if key is not None:
+        await _clear_given_up(session_factory, key, now)
         for machine in gave_up:
             try:
                 await apply_alert(

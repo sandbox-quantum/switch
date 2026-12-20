@@ -249,7 +249,8 @@ class Rollout:
     # Boxes this rollout moved that the cluster has no room to start, as Core says: while any are, nothing more
     # moves (the capacity pause), and their failures neither count nor move them back. Core retries them.
     capacity: set[str] = field(default_factory=set)
-    # What's been said once for this target (not saved: said again after a restart at most once).
+    # What's been said once for this target (`capacity`, `rolled_back`, `rollback_failed`), saved so a restart
+    # doesn't page again.
     said: set[str] = field(default_factory=set)
 
 
@@ -331,11 +332,15 @@ def _check_wakes(
         if ns in state.failed or ns in state.pressed:
             state.checks.pop(ns, None)
             continue
-        if health is not None and now - health.at <= HEALTH_FRESH_S and ns in health.asked:
-            if ns in health.no_room:
-                state.capacity.add(ns)
-            else:
-                state.capacity.discard(ns)
+        if (
+            health is not None
+            and now - health.at <= HEALTH_FRESH_S
+            and ns in health.asked
+            and ns in health.no_room
+        ):
+            state.capacity.add(ns)
+        # The pause for a box ends only once it's ready (or gone, below): Core's retries clear its error for a
+        # moment each time, and that's no room found yet.
         if _ready(sts):
             state.capacity.discard(ns)
         if _asleep(sts):
@@ -627,7 +632,7 @@ def rollout_pass(
     if "capacity" in state.said:
         state.said.discard("capacity")
         logger.warning("Box image update goes on: the boxes it moved found room.")
-    kept_back = state.rolled_back | state.rollback_failed
+    kept_back = _kept_back(state)
     pending = {
         ns: sts
         for ns, sts in current.items()
@@ -849,6 +854,8 @@ def move_first(
         return 0
     current: dict[str, dict] = {}
     for ns in namespaces:
+        if ns in _kept_back(state):
+            continue  # moved back from this target, or held off it by a press: never sent forward again
         try:
             sts = kube.statefulset(ns)
         except Exception as error:  # Core asks again
@@ -874,6 +881,8 @@ def drain_backlog(kube: RolloutKube, state: Rollout, settings: RolloutSettings, 
         return 0
     current: dict[str, dict] = {}
     for ns in chunk:
+        if ns in _kept_back(state):
+            continue
         try:
             sts = kube.statefulset(ns)
         except Exception as error:  # this box waits for the next pass
@@ -892,6 +901,12 @@ def drain_backlog(kube: RolloutKube, state: Rollout, settings: RolloutSettings, 
             len(state.backlog),
         )
     return moved
+
+
+def _kept_back(state: Rollout) -> set[str]:
+    """The boxes never moved to this target again until it changes: moved back from it (stuck, or a failed
+    rollback), or held off it by a press that failed on it."""
+    return state.rolled_back | state.rollback_failed | state.press_held
 
 
 def _note_previous(

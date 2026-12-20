@@ -906,6 +906,8 @@ def progress_to_json(state: Rollout, now: float, wall: float, scale: float = 1.0
             "rollback_failed": sorted(state.rollback_failed),
             "left_for_a_person": sorted(state.left_for_a_person)[:kept_failed],
             "capacity": sorted(state.capacity),
+            # What's been said once for this target (`Rollout.said`), so a restart doesn't page again.
+            "said": sorted(state.said),
             "movable_refused_age_s": age(state.movable_refused_since),
             "movable_refused_alerted": state.movable_refused_alerted,
             "stop_reason": state.stop_reason,
@@ -970,6 +972,10 @@ def _box(value: Any) -> str:
     return value
 
 
+# The once-per-target sayings kept with the progress (`Rollout.said`).
+SAID_WORDS = frozenset({"capacity", "rolled_back", "rollback_failed"})
+
+
 def _read_rollback(raw: dict, at: Callable[[Any], float | None]) -> Callable[[Rollout], None]:
     """The automatic rollback's progress, read (ValueError if any of it is off), and what puts it on a state."""
     previous_raw = raw.get("previous", {})
@@ -1003,6 +1009,10 @@ def _read_rollback(raw: dict, at: Callable[[Any], float | None]) -> Callable[[Ro
     if not isinstance(watch_raw, dict) or len(watch_raw) > MAX_ROLLOUT_MOVED * 10:
         raise ValueError("the rollback watch is off")
     watch = {_box(ns): at(age) for ns, age in watch_raw.items()}
+    said_raw = raw.get("said", [])
+    if not isinstance(said_raw, list) or not all(w in SAID_WORDS for w in said_raw):
+        raise ValueError("what was said is off")
+    said = set(said_raw)
 
     def put(state: Rollout) -> None:
         state.previous = previous
@@ -1013,6 +1023,7 @@ def _read_rollback(raw: dict, at: Callable[[Any], float | None]) -> Callable[[Ro
         state.left_for_a_person = lists["left_for_a_person"]
         state.capacity = lists["capacity"]
         state.rollback_watch = watch
+        state.said = said
 
     return put
 
@@ -2213,11 +2224,14 @@ class BoxOperator:
         self._ignored_said = False
         # The automatic rollback's word with Core: whether Core takes its fields (it says so in its answer), and
         # what it has heard for the current target (`_rollback_report`).
-        self._core_takes_rollback = False
+        self._core_takes_rollback: bool | None = (
+            None  # None: not known yet (sent, and dropped if refused)
+        )
         self._rollback_target: str | None = None
         self._rollback_told: frozenset[str] = frozenset()
         self._rollback_failed_told: frozenset[str] = frozenset()
         self._rollback_said: tuple | None = None
+        self._rollback_refused_until = 0.0
         self._progress_refused_until = 0.0
         self._health: Health | None = None
         self._health_for: str | None = None  # the target image Core's word on health is about
@@ -2987,7 +3001,13 @@ class BoxOperator:
         ask = sorted(self._rollout.ask)[:MAX_HEALTH_ASKED]
         generation = (self._config.image, self._rollout.generation)
         tell = self._generation_told != generation
-        rollback = self._rollback_report() if self._core_takes_rollback else {}
+        rollback = (
+            self._rollback_report()
+            if self._core_takes_rollback is not False and now >= self._rollback_refused_until
+            else {}
+        )
+        if rollback and self._core_takes_rollback is None and not rollback.get("any"):
+            rollback = {}  # nothing to say yet: ask first whether this Core takes it
         if (
             short is None
             or not (
@@ -3007,10 +3027,28 @@ class BoxOperator:
             "check": ask,
             "generation": self._rollout.generation,
             "urgency": self._config.rollout.urgency,
-            **{k: v for k, v in rollback.items() if k not in ("changed", "key")},
+            **{k: v for k, v in rollback.items() if k not in ("changed", "key", "any")},
         }
         try:
-            answer = self._core.rollout_health(report)
+            try:
+                answer = self._core.rollout_health(report)
+            except HTTPError as error:
+                if error.code != 422 or not rollback:
+                    raise
+                # A Core from before the rollback's fields: asked again without them, and they aren't sent for an
+                # hour (stuck boxes still go back; Core neither holds their wakes nor clears their errors).
+                self._core_takes_rollback = False
+                self._rollback_refused_until = now + INVENTORY_RETRY_S
+                logger.info(
+                    "Core doesn't take the rollback's fields; asking without them for an hour."
+                )
+                rollback = {}
+                report = {
+                    k: v
+                    for k, v in report.items()
+                    if k in ("image", "check", "generation", "urgency")
+                }
+                answer = self._core.rollout_health(report)
         except HTTPError as error:
             if error.code in (404, 405):
                 self._health_refused_until = now + INVENTORY_RETRY_S
@@ -3098,7 +3136,11 @@ class BoxOperator:
         stuck = sorted(state.stuck)[:MAX_HEALTH_ASKED]
         left = sorted(state.left_for_a_person)[:MAX_HEALTH_ASKED]
         key = (tuple(stuck), tuple(left), bool(state.capacity))
+        any_to_say = bool(
+            stuck or left or state.capacity or state.rolled_back or state.rollback_failed
+        )
         return {
+            "any": any_to_say,
             "stuck": stuck,
             "rolled_back": rolled_back,
             "rollback_failed": failed,
@@ -3242,6 +3284,7 @@ class BoxOperator:
                 sorted(state.rollback_failed),
                 sorted(state.left_for_a_person),
                 sorted(state.capacity),
+                sorted(state.said),
             ]
         )
         if shape == getattr(self, "_rollout_shape", None):

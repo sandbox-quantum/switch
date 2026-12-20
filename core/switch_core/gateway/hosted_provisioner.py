@@ -489,6 +489,8 @@ async def rollout_health(
         rollback_failed=frozenset(body.rollback_failed),
         left_for_a_person=frozenset(body.left_for_a_person),
         capacity_pause=body.capacity_pause,
+        says_stuck="stuck" in body.model_fields_set,
+        says_left="left_for_a_person" in body.model_fields_set,
     )
     check = frozenset(body.check)
     # One read of the fleet for every namespace asked about.

@@ -1331,13 +1331,116 @@ def test_no_room_is_a_capacity_pause_not_a_failure(caplog):  # type: ignore[no-u
 def test_each_box_s_image_before_its_move_is_saved_before_the_write():
     kube = Kube({ns(1): OLD, ns(2): OLD})
     seen: list[dict] = []
+    unsaved: list[
+        str
+    ] = []  # checked outside the write: an assert inside it would be caught as a failed write
     write = kube.update_image
 
     def checked(namespace, image, sts=None):  # type: ignore[no-untyped-def]
-        assert seen and namespace in seen[-1], "the previous image is saved first"
+        if not seen or namespace not in seen[-1]:
+            unsaved.append(namespace)
         return write(namespace, image, sts)
 
     kube.update_image = checked  # type: ignore[method-assign]
     s = settings(before_moves=lambda state: seen.append(dict(state.previous)))
     rollout_pass(kube, kube.sts, s, Rollout(), 0)
-    assert seen and seen[-1] == {ns(1): OLD, ns(2): OLD}
+    assert sorted(kube.updated) == [ns(1), ns(2)]
+    assert unsaved == [], "moved before where it came from was saved"
+    assert seen[-1] == {ns(1): OLD, ns(2): OLD}
+
+
+def test_a_stuck_box_woken_between_the_read_and_the_write_is_not_moved_back():
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    s = settings(ready_within_s=60)
+    state = _stuck_after_move(kube, s, ns(1))
+    kube.sts[ns(1)]["spec"]["replicas"] = 0
+    read = kube.statefulset
+    reads = {"n": 0}
+
+    def woken_on_the_second_read(namespace):  # type: ignore[no-untyped-def]
+        sts = read(namespace)
+        if namespace == ns(1):
+            reads["n"] += 1
+            if reads["n"] == 2 and sts is not None:
+                sts["spec"]["replicas"] = 1  # a wake just before the write
+        return sts
+
+    kube.statefulset = woken_on_the_second_read  # type: ignore[method-assign]
+    state = rollout_pass(kube, kube.sts, s, state, 200)
+    assert ns(1) in state.stuck and not state.rolled_back
+    assert kube.sts[ns(1)]["spec"]["template"]["spec"]["containers"][0]["image"] == NEW
+
+
+def test_a_move_back_whose_write_fails_is_tried_again_at_the_next_pass():
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    s = settings(ready_within_s=60)
+    state = _stuck_after_move(kube, s, ns(1))
+    kube.sts[ns(1)]["spec"]["replicas"] = 0
+    write = kube.update_image
+    fail = {"once": True}
+
+    def flaky(namespace, image, sts=None):  # type: ignore[no-untyped-def]
+        if image == OLD and fail["once"]:
+            fail["once"] = False
+            raise OSError("timeout")
+        return write(namespace, image, sts)
+
+    kube.update_image = flaky  # type: ignore[method-assign]
+    state = rollout_pass(kube, kube.sts, s, state, 200)
+    assert ns(1) in state.stuck
+    state = rollout_pass(kube, kube.sts, s, state, 260)
+    assert state.rolled_back == {ns(1)}
+
+
+def test_the_failed_rollback_alert_is_said_once_however_many_passes(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): OLD for i in range(1, 4)})
+    s = settings(ready_within_s=60, stop_after_failures=100)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    for box in (ns(1), ns(2)):
+        kube.wake(box, ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(kube, kube.sts, s, state, 100)
+    for box in (ns(1), ns(2)):
+        kube.sts[box]["spec"]["replicas"] = 0
+    state = rollout_pass(kube, kube.sts, s, state, 200)
+    caplog.set_level("ERROR")
+    for box in (ns(1), ns(2)):
+        kube.wake(box, ready=False)
+    for now in range(300, 1500, 60):
+        state = rollout_pass(kube, kube.sts, s, state, now)
+    assert state.rollback_failed == {ns(1), ns(2)}
+    assert (
+        sum("didn't come ready on their old image either" in r.message for r in caplog.records) == 1
+    )
+
+
+def test_boxes_held_back_are_never_moved_by_core_s_held_wakes_or_the_backlog():
+    """QA: `move_first` and `drain_backlog` sent a moved-back box forward again."""
+    from switch_hosted_controller.box_image_rollout import drain_backlog, move_first
+
+    kube = Kube({ns(1): OLD, ns(2): OLD, ns(3): OLD})
+    state = Rollout(image=NEW, rolled_back={ns(1)}, rollback_failed={ns(2)}, press_held={ns(3)})
+    s = critical()
+    assert move_first(kube, state, s, [ns(1), ns(2), ns(3)], 0) == 0
+    state.backlog = [ns(1), ns(2), ns(3)]
+    assert drain_backlog(kube, state, s, 0) == 0
+    assert kube.updated == []
+
+
+def test_the_capacity_pause_holds_through_core_s_retries_until_the_box_is_ready():
+    """QA: a retry clears the box's error for a moment; the pause must not end then."""
+    from switch_hosted_controller.box_image_rollout import Health
+
+    kube = Kube({ns(1): OLD, ns(2): OLD}, awake={ns(2)})
+    s = settings(ready_within_s=60)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    room = Health(frozenset({ns(1)}), frozenset(), frozenset(), 20, no_room=frozenset({ns(1)}))
+    state = rollout_pass(kube, kube.sts, s, state, 20, room)
+    assert state.capacity == {ns(1)}
+    kube.sts[ns(2)]["spec"]["replicas"] = 0
+    # Core retried: no error for a moment, and the box still not up.
+    retried = Health(frozenset({ns(1)}), frozenset(), frozenset(), 80)
+    state = rollout_pass(kube, kube.sts, s, state, 80, retried)
+    assert state.capacity == {ns(1)} and ns(2) not in kube.updated

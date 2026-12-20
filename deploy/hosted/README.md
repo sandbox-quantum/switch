@@ -431,6 +431,10 @@ again, and is listed in its target's paging alert. Boxes moved back from a
 critical update stay listed on the Alerts tab until each runs that target or
 a newer one.
 
+Deploy Core before the operator: with an older Core, the operator still
+moves stuck boxes back, but Core neither holds their wakes nor clears their
+errors, and boxes with no room count as failures and are moved back.
+
 No room isn't a bad image: while a box the rollout moved is waiting for room,
 the rollout moves nothing more (the capacity pause, which pages), that box's
 failure doesn't count towards the stop, and Core retries its start on the new

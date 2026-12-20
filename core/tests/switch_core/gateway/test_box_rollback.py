@@ -225,7 +225,11 @@ async def test_a_box_left_for_a_person_gets_a_warning_of_its_own(
     await _say(app, left_for_a_person=[_ns(app.machine_id)])
     [alert] = await _open(app, Condition.BOX_STUCK_LEFT_FOR_A_PERSON)
     assert alert.target_id == box_keyed_id_at(KEY, app.machine_id, 0)
+    # A question that doesn't say (an operator asking whether Core takes the
+    # fields, say, just after a restart) clears nothing.
     await _say(app)
+    assert len(await _open(app, Condition.BOX_STUCK_LEFT_FOR_A_PERSON)) == 1
+    await _say(app, left_for_a_person=[])
     assert await _open(app, Condition.BOX_STUCK_LEFT_FOR_A_PERSON) == []
 
 
@@ -337,3 +341,162 @@ async def test_a_stuck_box_core_thinks_is_up_is_still_put_to_sleep_unless_a_sess
     )
     await _say(app, stuck=[_ns(app.machine_id)])
     assert (await _get(app)).desired_state == "running"
+
+
+async def test_a_box_no_longer_listed_as_stuck_is_let_go_and_a_waiting_wake_goes_ahead(
+    provisioner_app,  # noqa: F811
+) -> None:
+    """QA: `stuck_at` was cleared only by a rollback. A box the operator no
+    longer lists (left for a person, come ready, or the target changed) must
+    not stay held."""
+    app = provisioner_app
+    now = datetime.now(UTC)
+    await _set(
+        app,
+        backend="box",
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="idle",
+        heartbeat={"box": {"image": TARGET}},
+    )
+    await _say(app, stuck=[_ns(app.machine_id)])
+    machine = await _get(app)
+    assert hold_for_stuck(machine, now)
+    await _set(app, wake_held_at=now)
+    # Asked without the field: nothing changes.
+    await _say(app)
+    assert (await _get(app)).stuck_at is not None
+    await _say(app, stuck=[])
+    machine = await _get(app)
+    assert machine.stuck_at is None and machine.wake_held_at is None
+    assert machine.desired_state == "running"
+
+
+async def test_a_box_with_a_room_retry_pending_still_reads_as_no_room(
+    provisioner_app,  # noqa: F811
+) -> None:
+    """QA: a retry clears the error for a moment; the capacity pause must not
+    end then, so Core keeps naming the box."""
+    app = provisioner_app
+    now = datetime.now(UTC)
+    await _set(
+        app,
+        backend="box",
+        state="error",
+        error_code="no_room",
+        desired_state="stopped",
+        stop_reason=None,
+    )
+    await retry_no_room(app.factory, KEY, now)
+    await retry_no_room(app.factory, KEY, now + NO_ROOM_RETRIES[0])
+    machine = await _get(app)
+    assert machine.error_code is None and machine.no_room_retry_at is not None
+    answer = await _say(app, check=[_ns(app.machine_id)])
+    assert answer["no_room"] == [_ns(app.machine_id)]
+
+
+async def test_the_first_room_retry_waits_ten_minutes(provisioner_app) -> None:  # noqa: F811
+    app = provisioner_app
+    now = datetime.now(UTC)
+    await _set(
+        app,
+        backend="box",
+        state="error",
+        error_code="no_room",
+        desired_state="stopped",
+        stop_reason=None,
+    )
+    assert await retry_no_room(app.factory, KEY, now) == []
+    assert await retry_no_room(app.factory, KEY, now + timedelta(minutes=9)) == []
+    assert await retry_no_room(app.factory, KEY, now + timedelta(minutes=10)) == [
+        app.machine_id
+    ]
+
+
+async def test_the_no_room_warning_clears_once_the_box_starts(provisioner_app) -> None:  # noqa: F811
+    from switch_core.visibility.alerts import Verdict, apply_alert
+
+    app = provisioner_app
+    now = datetime.now(UTC)
+    target = box_keyed_id_at(KEY, app.machine_id, 0)
+    await apply_alert(
+        app.factory, Verdict(Condition.BOX_NO_ROOM_GAVE_UP, target, True, 26.0), now
+    )
+    await _set(app, backend="box", state="error", error_code="no_room")
+    await retry_no_room(app.factory, KEY, now)
+    assert len(await _open(app, Condition.BOX_NO_ROOM_GAVE_UP)) == 1
+    await _set(app, state="ready", error_code=None, no_room_retry_at=None)
+    await retry_no_room(app.factory, KEY, now + timedelta(minutes=1))
+    assert await _open(app, Condition.BOX_NO_ROOM_GAVE_UP) == []
+
+
+async def test_a_capacity_pause_for_an_earlier_target_clears_when_the_target_changes(
+    provisioner_app,  # noqa: F811
+) -> None:
+    app = provisioner_app
+    await _set(app, backend="box")
+    await _say(app, capacity_pause=True)
+    assert [
+        a.target_id for a in await _open(app, Condition.ROLLOUT_CAPACITY_PAUSE)
+    ] == [SHORT]
+    answer = await app.client.post(
+        "/hosted-provisioner/rollout/health",
+        json={"image": "d" * 12, "check": [], "capacity_pause": False},
+        headers=_bearer(PROVISIONER),
+    )
+    assert answer.status_code == 200
+    assert await _open(app, Condition.ROLLOUT_CAPACITY_PAUSE) == []
+
+
+async def test_a_rolled_back_box_is_neither_stopped_by_the_sweep_nor_held_for_a_critical_move(
+    provisioner_app,  # noqa: F811
+) -> None:
+    from switch_core.db.stores.hosted_pool_store import record_operator
+    from switch_core.visibility.box_updates import StoredPendingUpdates, UpdateTarget
+    from switch_core.visibility.critical_wake import hold_for_critical
+
+    app = provisioner_app
+    now = datetime.now(UTC)
+    async with app.factory() as session:
+        await record_target(
+            session,
+            image=f"sha256:{'a' * 12}",
+            severity="low",
+            published_at=now - timedelta(days=1),
+            source="config",
+            now=now - timedelta(days=1),
+        )
+        await record_target(
+            session,
+            image=f"sha256:{SHORT}",
+            severity="critical",
+            published_at=now,
+            source="operator",
+            now=now,
+        )
+        await record_operator(
+            session,
+            template_revision=None,
+            capabilities=[],
+            now=now,
+            rollout={"image": SHORT, "stage": "critical", "boxes": {}, "blocked": []},
+        )
+        await session.commit()
+    await _set(
+        app,
+        backend="box",
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="idle",
+        heartbeat={"box": {"image": OLD}},
+        rolled_back_target=SHORT,
+        rolled_back_at=now,
+    )
+    machine = await _get(app)
+    async with app.factory() as session:
+        assert not await hold_for_critical(session, machine, now)
+    pending = StoredPendingUpdates(app.factory, None)
+    await _set(app, desired_state="running", stop_reason=None, state="ready")
+    assert not await pending.still_pending(
+        await _get(app), UpdateTarget(f"sha256:{SHORT}", "critical", now), now
+    )
