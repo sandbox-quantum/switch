@@ -41,13 +41,14 @@ import uuid
 from collections.abc import Callable, Collection
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import insert, select, text
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core import room_service
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -56,14 +57,17 @@ from switch_core.db.models import (
     Client,
     ClientRoom,
     Room,
+    RoomGroup,
     Tenant,
     TenantNotBoundError,
     User,
+    require_tenant_id,
     room_agents,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
+from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.tenant_store import TenantStore
 from switch_core.room_service import (
@@ -1425,3 +1429,210 @@ class TestRequireTenantBridgeCrossTenantIsolation:
             TENANT_ZERO_ID,
             TENANT_ZERO_ID,
         ]
+
+
+class TestRoomGroupCrossTenantIsolation:
+    """`create_room` and `RoomStore.set_group` must verify that `group_id`
+    belongs to the bound tenant before provisioning or persisting a group
+    assignment."""
+
+    def _make_service(
+        self,
+    ) -> tuple[
+        RoomService,
+        _InMemoryTenantRoomStore,
+        list[str | None],
+        list[tuple[str, str]],
+    ]:
+        seen_tenants: list[str | None] = []
+        created_rooms: list[tuple[str, str]] = []
+        groups = {
+            "group-zero": SimpleNamespace(
+                id="group-zero",
+                tenant_id=TENANT_ZERO_ID,
+                name="Group 0",
+                parent_group_id=None,
+            ),
+            "group-b": SimpleNamespace(
+                id="group-b",
+                tenant_id=TENANT_B,
+                name="Group B",
+                parent_group_id=None,
+            ),
+            "group-tenantless": SimpleNamespace(
+                id="group-tenantless",
+                name="Group X",
+                parent_group_id=None,
+            ),
+        }
+
+        class _GroupFakeSession(_ScopedFakeSession):
+            async def get(self, model: Any, ident: str, **_kw: Any) -> Any:
+                if model is RoomGroup:
+                    return groups.get(ident)
+                if model is Room:
+                    return store._rooms.get(ident)
+                return None
+
+            def add(self, obj: Any) -> None:
+                return None
+
+            async def flush(self) -> None:
+                return None
+
+            async def execute(self, *_a: Any, **_kw: Any) -> Any:
+                return SimpleNamespace(rowcount=0)
+
+        store = _InMemoryTenantRoomStore({})
+
+        async def _create(session: Any, room: Room) -> Room:
+            if room.id is None:
+                room.id = "room-created"
+            if room.tenant_id is None:
+                room.tenant_id = require_tenant_id()
+            store._rooms[room.id] = room
+            store.mutations.append(("create", room.id, current_tenant_id()))
+            return room
+
+        async def _set_group(
+            session: Any,
+            room_id: str,
+            group_id: str | None,
+            *,
+            acting_is_admin: bool,
+        ) -> None:
+            await RoomStore().set_group(
+                session, room_id, group_id, acting_is_admin=acting_is_admin
+            )
+            store.mutations.append(
+                ("set_group", f"{room_id}:{group_id}", current_tenant_id())
+            )
+
+        store.create = _create  # type: ignore[attr-defined]
+        store.set_group = _set_group  # type: ignore[attr-defined]
+
+        provisioning = _FakeProvisioning()
+
+        async def _create_transport_room(name: str, description: str) -> str:
+            created_rooms.append((name, description))
+            return f"!{name}:switch.local"
+
+        provisioning.create_room = _create_transport_room  # type: ignore[attr-defined]
+        clients = SimpleNamespace(
+            get_by_type=lambda _t, _tid: [],
+            get_tenant_agent=lambda _aid, _tid: None,
+        )
+        svc = _service(
+            lambda: _GroupFakeSession(seen_tenants),  # type: ignore[arg-type]
+            store=store,  # type: ignore[arg-type]
+            clients=clients,
+            matrix=provisioning,
+        )
+        return svc, store, seen_tenants, created_rooms
+
+    async def test_create_room_rejects_foreign_tenant_group_before_provisioning(
+        self,
+    ) -> None:
+        svc, store, seen_tenants, created_rooms = self._make_service()
+        with tenant_scope(TENANT_ZERO_ID):
+            for bad_id in ("group-b", "group-tenantless", "no-such-group"):
+                with pytest.raises(ValueError, match=f"Room group not found: {bad_id}"):
+                    await svc.create_room(
+                        RoomCreateConfig(
+                            name="Audit Room",
+                            description="Test",
+                            group_id=bad_id,
+                            internal_only=True,
+                            acting_is_admin=True,
+                        )
+                    )
+        assert created_rooms == []
+        assert store.mutations == []
+        assert all(t == TENANT_ZERO_ID for t in seen_tenants)
+
+    async def test_create_room_accepts_same_tenant_group(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(room_service, "record_audit_event", AsyncMock())
+        svc, store, seen_tenants, created_rooms = self._make_service()
+        with tenant_scope(TENANT_B):
+            result = await svc.create_room(
+                RoomCreateConfig(
+                    name="Valid Room",
+                    description="Test",
+                    group_id="group-b",
+                    internal_only=True,
+                    acting_is_admin=True,
+                )
+            )
+        assert result.room.group_id == "group-b"
+        assert result.room.tenant_id == TENANT_B
+        assert created_rooms == [("Valid Room", "Test")]
+        assert store.mutations == [
+            ("create", result.room.id, TENANT_B),
+            ("set_group", f"{result.room.id}:group-b", TENANT_B),
+        ]
+        assert all(t == TENANT_B for t in seen_tenants)
+
+    async def test_room_store_and_group_store_reject_cross_tenant_groups(
+        self,
+    ) -> None:
+        room_zero = SimpleNamespace(
+            id="room-zero", tenant_id=TENANT_ZERO_ID, group_id=None
+        )
+        room_b = SimpleNamespace(id="room-b", tenant_id=TENANT_B, group_id=None)
+        group_zero = SimpleNamespace(
+            id="group-zero",
+            tenant_id=TENANT_ZERO_ID,
+            name="G0",
+            parent_group_id=None,
+        )
+        group_b = SimpleNamespace(
+            id="group-b", tenant_id=TENANT_B, name="GB", parent_group_id=None
+        )
+        rooms = {"room-zero": room_zero, "room-b": room_b}
+        groups = {"group-zero": group_zero, "group-b": group_b}
+
+        class _Session:
+            async def get(self, model: Any, ident: str, **_kw: Any) -> Any:
+                if model is Room:
+                    return rooms.get(ident)
+                if model is RoomGroup:
+                    return groups.get(ident)
+                return None
+
+            async def flush(self) -> None:
+                return None
+
+            async def execute(self, *_a: Any, **_kw: Any) -> Any:
+                return SimpleNamespace(
+                    rowcount=1,
+                    scalars=lambda: SimpleNamespace(all=lambda: [group_zero, group_b]),
+                )
+
+        session: Any = _Session()
+        room_store = RoomStore()
+        group_store = RoomGroupStore()
+
+        with tenant_scope(TENANT_ZERO_ID):
+            with pytest.raises(ValueError, match="Room group not found: group-b"):
+                await room_store.set_group(
+                    session, "room-zero", "group-b", acting_is_admin=True
+                )
+            with pytest.raises(ValueError, match="Room not found: room-b"):
+                await room_store.set_group(
+                    session, "room-b", "group-zero", acting_is_admin=True
+                )
+            with pytest.raises(ValueError, match="Room group not found: group-b"):
+                await room_store.set_group_bulk(
+                    session, ["room-zero"], "group-b", acting_is_admin=True
+                )
+            assert room_zero.group_id is None
+            assert await group_store.get(session, "group-b") is None
+            assert await group_store.get(session, "group-zero") is group_zero
+            assert await group_store.get_all(session) == [group_zero]
+
+            await room_store.set_group(
+                session, "room-zero", "group-zero", acting_is_admin=True
+            )
+            assert room_zero.group_id == "group-zero"
