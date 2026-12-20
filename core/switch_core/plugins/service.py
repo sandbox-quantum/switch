@@ -144,6 +144,10 @@ class Plugins:
             for checked, secret in self._declared.values():
                 await self._require_kinds_free(session, checked)
                 existing = await self._plugins.get_by_slug(session, checked.slug)
+                if existing is not None and self._as_declared(
+                    existing, checked, secret
+                ):
+                    continue
                 if existing is not None and existing.created_by is not None:
                     logger.warning(
                         "Plug-in %r in workspace %s was installed by an admin; it "
@@ -169,6 +173,19 @@ class Plugins:
                 )
             await session.commit()
         self.written()
+
+    def _as_declared(
+        self, existing: Plugin, checked: CheckedPlugin, secret: str | None
+    ) -> bool:
+        """Whether `existing` already is the declaration, secret included, so
+        a start rewrites nothing."""
+        if any(
+            getattr(existing, key) != value for key, value in checked.values().items()
+        ):
+            return False
+        if existing.encrypted_secret is None or secret is None:
+            return existing.encrypted_secret is None and secret is None
+        return self._keyring.decrypt(existing.encrypted_secret) == secret
 
     async def declare_everywhere(self) -> None:
         """`declare_in` for every workspace there is."""
