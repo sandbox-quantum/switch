@@ -1034,11 +1034,29 @@ describe('sticky save bar on own skill', () => {
     });
   });
 
-  it('floats the attach picker list over the dialog without growing it, and closes on Escape or outside click without closing the dialog', async () => {
+  it('shows a constant fixed-height inline list on open without cutting off 3 agents, and closes the dialog on Escape without collapsing', async () => {
     const owned = skill({ id: 'sk-1', title: 'Release notes' });
     managedAgents.list = [
       {
         agentId: 'a1',
+        name: 'scout',
+        displayName: 'Scout',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: true,
+        machine: { id: 'm1', name: 'mac-mini', kind: 'controller', state: 'online' },
+      },
+      {
+        agentId: 'a2',
+        name: 'ops',
+        displayName: 'Ops helper',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: false,
+        machine: { id: 'm2', name: 'studio', kind: 'console', state: 'online' },
+      },
+      {
+        agentId: 'a3',
         name: 'writer',
         displayName: 'Release writer',
         workspaceId: 'ws',
@@ -1046,117 +1064,83 @@ describe('sticky save bar on own skill', () => {
         controllerSupportsSkills: true,
         machine: { id: 'm1', name: 'build-box', kind: 'controller', state: 'online' },
       },
-      {
-        agentId: 'a2',
-        name: 'scout',
-        displayName: 'Scout',
-        workspaceId: 'ws',
-        canEdit: true,
-        controllerSupportsSkills: true,
-        machine: { id: 'm2', name: 'mac-mini', kind: 'controller', state: 'online' },
-      },
-      {
-        agentId: 'a3',
-        name: 'ops',
-        displayName: 'Ops helper',
-        workspaceId: 'ws',
-        canEdit: true,
-        controllerSupportsSkills: false,
-        machine: { id: 'm3', name: 'studio', kind: 'console', state: 'online' },
-      },
-      {
-        agentId: 'a4',
-        name: 'docs',
-        displayName: 'Docs helper',
-        workspaceId: 'ws',
-        canEdit: true,
-        controllerSupportsSkills: true,
-        machine: { id: 'm1', name: 'build-box', kind: 'controller', state: 'online' },
-      },
     ];
-    rpcMock.listAgentSkills.mockResolvedValue([]);
-    const onOpenChange = vi.fn();
-    await mount(
-      <Dialog open onOpenChange={onOpenChange}>
-        <DialogContent>
-          <AttachSkillModal
-            serverId="srv"
-            workspaceId="ws"
-            skill={owned}
-            onClose={() => onOpenChange(false)}
-            onSuccess={() => {}}
-          />
-        </DialogContent>
-      </Dialog>
-    );
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-    expect(dialog).not.toBeNull();
-    const input = dialog.querySelector<HTMLInputElement>('[role="combobox"]')!;
-    expect(input).not.toBeNull();
-
-    const settle = () => act(async () => await new Promise((r) => setTimeout(r, 30)));
-
-    // On open, the search box has focus and the list is closed.
-    await settle();
-    expect(document.activeElement).toBe(input);
-    expect(document.querySelector('[role="listbox"]')).toBeNull();
-    const closedDialogHeight = Math.round(dialog.getBoundingClientRect().height);
-
-    // Clicking or pressing ArrowDown on an empty box keeps the list closed.
-    await act(async () => input.click());
-    await act(async () => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    // Hold per-agent checks pending on first paint, then resolve with a3 already attached so
+    // section headers ("Needs an update..." and "Can't attach") appear after first paint.
+    let resolveChecks!: () => void;
+    const checksGate = new Promise<void>((resolve) => {
+      resolveChecks = resolve;
     });
-    await settle();
-    expect(document.querySelector('[role="listbox"]')).toBeNull();
-
-    // Typing opens the dropdown portaled outside the dialog without growing the dialog.
-    await setInputValue(input, 'e');
-    await settle();
-    const listbox = document.querySelector<HTMLElement>('[role="listbox"]')!;
-    expect(listbox).not.toBeNull();
-    expect(dialog.contains(listbox)).toBe(false);
-    expect(Math.round(dialog.getBoundingClientRect().height)).toBe(closedDialogHeight);
-    expect(listbox.getBoundingClientRect().bottom).toBeGreaterThan(
-      dialog.getBoundingClientRect().bottom
-    );
-
-    // Clearing the box closes the list.
-    await setInputValue(input, '');
-    await settle();
-    expect(document.querySelector('[role="listbox"]')).toBeNull();
-
-    // Typing "scout" and pressing the option with real pointer events (pointerdown/mousedown/click)
-    // adds a chip, keeps the dialog open, and closes the list.
-    await setInputValue(input, 'scout');
-    await settle();
-    const scoutOption = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
-      (el) => el.textContent?.includes('Scout')
-    )!;
-    expect(scoutOption).toBeDefined();
-    await userEvent.click(scoutOption);
-    await settle();
-    expect(dialog.querySelector('button[aria-label="Remove Scout"]')).not.toBeNull();
-    expect(onOpenChange).not.toHaveBeenCalledWith(false);
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    expect(document.querySelector('[role="listbox"]')).toBeNull();
-
-    // Typing again reopens the list with no-match; first Escape closes only the list, second closes the dialog.
-    await setInputValue(input, 'zzzz-no-match');
-    await settle();
-    expect(document.querySelector('[role="listbox"]')?.textContent).toContain(
-      'None of your agents matches'
-    );
-    await act(async () => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    rpcMock.listAgentSkills.mockImplementation(async ({ agentId }: { agentId: string }) => {
+      await checksGate;
+      return agentId === 'a3' ? [owned] : [];
     });
-    await settle();
-    expect(document.querySelector('[role="listbox"]')).toBeNull();
-    expect(onOpenChange).not.toHaveBeenCalledWith(false);
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    const style = document.createElement('style');
+    style.textContent = '.h-60 { height: 240px; } .overflow-y-auto { overflow-y: auto; }';
+    document.head.appendChild(style);
+    try {
+      const onOpenChange = vi.fn();
+      await mount(
+        <Dialog open onOpenChange={onOpenChange}>
+          <DialogContent>
+            <AttachSkillModal
+              serverId="srv"
+              workspaceId="ws"
+              skill={owned}
+              onClose={() => onOpenChange(false)}
+              onSuccess={() => {}}
+            />
+          </DialogContent>
+        </Dialog>
+      );
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(dialog).not.toBeNull();
+      const input = dialog.querySelector<HTMLInputElement>('[role="combobox"]')!;
+      expect(input).not.toBeNull();
 
-    await userEvent.keyboard('{Escape}');
-    await settle();
-    expect(onOpenChange).toHaveBeenCalledWith(false, expect.anything());
+      // List is shown immediately inside the dialog on open with no typing, at a constant 240px (h-60) height.
+      const listbox = dialog.querySelector<HTMLElement>('[role="listbox"]')!;
+      expect(listbox).not.toBeNull();
+      expect(listbox.className).toContain('h-60');
+      expect(listbox.style.height).toBe('');
+      const initialListHeight = Math.round(listbox.getBoundingClientRect().height);
+      expect(initialListHeight).toBe(240);
+      const initialDialogHeight = Math.round(dialog.getBoundingClientRect().height);
+
+      // Finish per-agent checks: all 3 agents + section headers fit without cutting off or shrinking.
+      await act(async () => {
+        resolveChecks();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      const options = Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]'));
+      expect(options).toHaveLength(3);
+      expect(Math.round(listbox.getBoundingClientRect().height)).toBe(240);
+      expect(options[options.length - 1].getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        listbox.getBoundingClientRect().bottom + 1
+      );
+
+      // Typing no-match keeps the same 240px box and dialog height.
+      await setInputValue(input, 'zzzz-no-match');
+      expect(listbox.textContent).toContain('None of your agents matches');
+      expect(Math.round(listbox.getBoundingClientRect().height)).toBe(240);
+      expect(Math.round(dialog.getBoundingClientRect().height)).toBe(initialDialogHeight);
+
+      // Picking an agent adds a chip and keeps the list showing.
+      await setInputValue(input, '');
+      const scoutOption = Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]')).find(
+        (el) => el.textContent?.includes('Scout')
+      )!;
+      await act(async () => scoutOption.click());
+      expect(dialog.querySelector('button[aria-label="Remove Scout"]')).not.toBeNull();
+      expect(dialog.querySelector('[role="listbox"]')).not.toBeNull();
+
+      // Escape closes the dialog on the first press without collapsing the list.
+      await userEvent.keyboard('{Escape}');
+      expect(onOpenChange).toHaveBeenCalledWith(false, expect.anything());
+      expect(dialog.querySelector('[role="listbox"]')).not.toBeNull();
+      expect(Math.round(listbox.getBoundingClientRect().height)).toBe(240);
+    } finally {
+      style.remove();
+    }
   });
 });

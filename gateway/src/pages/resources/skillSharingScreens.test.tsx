@@ -519,13 +519,10 @@ describe("attaching from the skill page", () => {
 
     const input = within(dialog).getByRole<HTMLInputElement>("combobox", { name: "Add agents" });
     await waitFor(() => expect(input.disabled).toBe(false));
-    fireEvent.focus(input);
-    expect(screen.queryByRole("listbox")).toBeNull();
-    fireEvent.change(input, { target: { value: "ops" } });
-    const listbox = await screen.findByRole("listbox", { name: "Your agents" });
-    expect(dialog.contains(listbox)).toBe(false);
-    fireEvent.click(await screen.findByRole("option", { name: /Ops helper/ }));
-    expect(screen.queryByRole("listbox")).toBeNull();
+    const listbox = await within(dialog).findByRole("listbox", { name: "Your agents" });
+    expect(dialog.contains(listbox)).toBe(true);
+    fireEvent.click(await within(dialog).findByRole("option", { name: /Ops helper/ }));
+    expect(within(dialog).getByRole("listbox", { name: "Your agents" })).toBeTruthy();
     expect(within(dialog).getByRole("status").textContent).toContain(
       "Ops helper won't use it until Switch Console on Studio Mac is updated. It'll still be attached now.",
     );

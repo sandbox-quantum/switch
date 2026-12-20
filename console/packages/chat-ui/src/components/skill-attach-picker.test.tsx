@@ -75,20 +75,15 @@ function Harness({ vocabulary = 'machine' }: { vocabulary?: 'machine' | 'device'
 afterEach(cleanup);
 
 describe('SkillAttachPicker', () => {
-  it('stays closed on focus/click/ArrowDown when empty, opens on typing, portals outside the dialog shell, groups rows, and closes after a pick', () => {
+  it('shows the inline fixed-height list on open without typing, keeps it inside the dialog shell, groups rows, and stays open after a pick', () => {
     render(<Harness />);
     const input = screen.getByRole('combobox', { name: 'Add agents' });
 
-    // Focusing, clicking, or pressing ArrowDown on an empty box keeps the list closed.
-    fireEvent.focus(input);
-    fireEvent.click(input);
-    fireEvent.keyDown(input, { key: 'ArrowDown' });
-    expect(screen.queryByRole('listbox')).toBeNull();
-
-    // Typing the first character opens the floating list, portaled outside the dialog shell.
-    fireEvent.change(input, { target: { value: 'c' } });
+    // List is visible immediately on open with no typing or focus, inside the dialog shell at a constant h-60.
     const listbox = screen.getByRole('listbox', { name: 'Your agents' });
-    expect(screen.getByTestId('dialog-shell').contains(listbox)).toBe(false);
+    expect(screen.getByTestId('dialog-shell').contains(listbox)).toBe(true);
+    expect(listbox.className).toContain('h-60');
+    expect(listbox.style.height).toBe('');
 
     expect(listbox.textContent).toContain(
       'Needs an update before it can use skills · you can still attach'
@@ -102,18 +97,17 @@ describe('SkillAttachPicker', () => {
     // No notice until an old-controller agent is picked.
     expect(screen.queryByRole('status')).toBeNull();
 
-    // ArrowDown skips from Release writer (index 0) to Scout (index 1); Enter picks Scout and closes the list.
+    // ArrowDown skips from Release writer (index 0) to Scout (index 1); Enter picks Scout and keeps the list open.
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'Enter' });
-    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.getByRole('listbox', { name: 'Your agents' })).toBeTruthy();
     expect(screen.getByRole('status').textContent).toContain(
       "Scout won't use it until the agent controller on mac-mini is updated. It'll still be attached now."
     );
 
-    // Typing again reopens the list; picking Ops adds it to the same grouped notice and closes the list.
-    fireEvent.change(input, { target: { value: 'ops' } });
+    // Pick Ops on the same machine -> still one grouped notice, and list stays open.
     fireEvent.click(screen.getByRole('option', { name: /Ops/ }));
-    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.getByRole('listbox', { name: 'Your agents' })).toBeTruthy();
     expect(screen.getByRole('status').textContent).toContain(
       "Scout and Ops won't use it until the agent controller on mac-mini is updated. They'll still be attached now."
     );
@@ -126,33 +120,58 @@ describe('SkillAttachPicker', () => {
     expect(document.activeElement).toBe(removeScout);
     fireEvent.click(removeScout);
     expect(document.activeElement).toBe(input);
-    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.getByRole('listbox', { name: 'Your agents' })).toBeTruthy();
   });
 
-  it('shows no-match only once typed, closes when cleared, and closes on Escape or blur', () => {
-    render(<Harness />);
-    const input = screen.getByRole('combobox', { name: 'Add agents' });
-    fireEvent.focus(input);
-    expect(screen.queryByRole('listbox')).toBeNull();
-
-    fireEvent.change(input, { target: { value: 'zzzz-no-match' } });
+  it('keeps constant h-60 height across checking-to-loaded transitions, shows no-match inside the same box, and lets Escape bubble without collapsing the list', () => {
+    const threeLoading: SkillAttachCandidate[] = [
+      { ...CANDIDATES[0], loading: true },
+      { ...CANDIDATES[1], loading: true },
+      { ...CANDIDATES[3], blockReason: null, loading: true },
+    ];
+    const threeLoaded: SkillAttachCandidate[] = [CANDIDATES[0], CANDIDATES[1], CANDIDATES[3]];
+    const { rerender } = render(
+      <SkillAttachPicker
+        candidates={threeLoading}
+        pickedIds={[]}
+        onChange={() => {}}
+        serverId="srv"
+        inputId="attach-3"
+        loading={false}
+        busy={false}
+        vocabulary="machine"
+        marks={TEST_MARKS}
+      />
+    );
     const listbox = screen.getByRole('listbox', { name: 'Your agents' });
-    expect(screen.getByTestId('dialog-shell').contains(listbox)).toBe(false);
+    expect(listbox.className).toContain('h-60');
+    expect(listbox.style.height).toBe('');
+
+    rerender(
+      <SkillAttachPicker
+        candidates={threeLoaded}
+        pickedIds={[]}
+        onChange={() => {}}
+        serverId="srv"
+        inputId="attach-3"
+        loading={false}
+        busy={false}
+        vocabulary="machine"
+        marks={TEST_MARKS}
+      />
+    );
+    expect(listbox.className).toContain('h-60');
+    expect(listbox.style.height).toBe('');
+    expect(screen.getAllByRole('option')).toHaveLength(3);
+
+    const input = screen.getByRole('combobox', { name: 'Add agents' });
+    fireEvent.change(input, { target: { value: 'zzzz-no-match' } });
     expect(listbox.textContent).toContain('None of your agents matches');
+    expect(listbox.className).toContain('h-60');
 
-    // Clearing the box closes the list.
-    fireEvent.change(input, { target: { value: '' } });
-    expect(screen.queryByRole('listbox')).toBeNull();
-
-    // Typing again reopens it; Escape closes it; typing again and blurring closes it.
-    fireEvent.change(input, { target: { value: 's' } });
+    // Escape does not collapse the list and is not swallowed, so the dialog can close on the first press.
+    const notPrevented = fireEvent.keyDown(input, { key: 'Escape' });
+    expect(notPrevented).toBe(true);
     expect(screen.getByRole('listbox', { name: 'Your agents' })).toBeTruthy();
-    fireEvent.keyDown(input, { key: 'Escape' });
-    expect(screen.queryByRole('listbox')).toBeNull();
-
-    fireEvent.change(input, { target: { value: 'sc' } });
-    expect(screen.getByRole('listbox', { name: 'Your agents' })).toBeTruthy();
-    fireEvent.blur(input);
-    expect(screen.queryByRole('listbox')).toBeNull();
   });
 });

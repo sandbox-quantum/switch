@@ -1,9 +1,7 @@
-import { Popover as PopoverPrimitive } from '@base-ui/react/popover';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { cn } from '../model/cn';
 import { MENU_SURFACE_CLASS } from '../model/menu-surface';
 import { pickerKey } from '../model/participant-search';
-import { SHARED_UI_CLASS } from '../model/scope';
 import {
   groupAttachCandidates,
   groupOldControllerNotice,
@@ -59,8 +57,8 @@ export type SkillAttachPickerProps = {
 
 /**
  * Chip-field picker for attaching a skill to agents, reusing `ParticipantPicker`'s
- * field, chips, and floating popover dropdown with grouped old-controller and
- * greyed-out blocked rows so the list can overflow past a dialog's edge.
+ * field and chips with an always-visible fixed-height (`h-60`) inline listbox
+ * for grouped old-controller and greyed-out blocked rows.
  */
 export function SkillAttachPicker({
   candidates,
@@ -76,9 +74,7 @@ export function SkillAttachPicker({
   marks,
 }: SkillAttachPickerProps) {
   const [query, setQuery] = useState('');
-  const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
-  const boxRef = useRef<HTMLDivElement>(null);
   const fieldRef = useRef<HTMLInputElement>(null);
   const activeOptionRef = useRef<HTMLDivElement>(null);
 
@@ -90,23 +86,20 @@ export function SkillAttachPicker({
   const grouped = groupAttachCandidates(candidates, pickedIds, query);
   const current = Math.min(active, Math.max(grouped.pickable.length - 1, 0));
   const fieldDisabled = loading || disabled;
-  const hasQuery = query.trim() !== '';
-  const menuOpen = open && hasQuery && !fieldDisabled && !busy;
+  const interactive = !fieldDisabled && !busy;
   const notice = groupOldControllerNotice(picked, vocabulary);
-  const close = useCallback(() => setOpen(false), []);
 
   useEffect(() => {
-    if (menuOpen) {
+    if (interactive) {
       activeOptionRef.current?.scrollIntoView?.({ block: 'nearest' });
     }
-  }, [menuOpen, current]);
+  }, [interactive, current]);
 
   const add = (id: string) => {
     if (busy || fieldDisabled || pickedIds.includes(id)) return;
     onChange([...pickedIds, id]);
     setQuery('');
     setActive(0);
-    setOpen(false);
     fieldRef.current?.focus();
   };
 
@@ -161,7 +154,6 @@ export function SkillAttachPicker({
 
       <div>
         <PickerFieldBox
-          boxRef={boxRef}
           fieldRef={fieldRef}
           inputId={inputId}
           ariaLabel="Add agents"
@@ -172,13 +164,9 @@ export function SkillAttachPicker({
           onQueryChange={(next) => {
             setQuery(next);
             setActive(0);
-            setOpen(next.trim() !== '');
           }}
-          open={menuOpen}
-          onFocus={() => {
-            if (!fieldDisabled && !busy && hasQuery) setOpen(true);
-          }}
-          onBlur={close}
+          open
+          onFocus={() => {}}
           autoFocus={autoFocus}
           disabled={fieldDisabled}
           busy={busy}
@@ -212,15 +200,12 @@ export function SkillAttachPicker({
           ))}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-            if (event.key === 'Tab') {
-              setOpen(false);
-              return;
-            }
+            // The list is always shown inside the dialog, so Escape closes the dialog instead.
+            if (event.key === 'Escape' || event.key === 'Tab') return;
             if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) return;
-            if (!hasQuery && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) return;
             const action = pickerKey(event.key, {
               query,
-              open: menuOpen,
+              open: interactive,
               active: current,
               results: grouped.pickable.length,
               picked: picked.length,
@@ -229,149 +214,119 @@ export function SkillAttachPicker({
             event.preventDefault();
             event.stopPropagation();
             if (action.type === 'move') {
-              setOpen(true);
               setActive(action.active);
             } else if (action.type === 'add') {
               const target = grouped.pickable[current];
               if (target) add(target.id);
             } else if (action.type === 'removeLast') {
               if (!busy && pickedIds.length > 0) onChange(pickedIds.slice(0, -1));
-            } else {
-              setOpen(false);
             }
           }}
         />
 
-        {/* In a portal layer of its own so it floats over the dialog's edge and flips/fits within the viewport. */}
-        <PopoverPrimitive.Root
-          open={menuOpen}
-          modal={false}
-          // The field's focus decides when the list closes; only Escape is taken from the popover.
-          onOpenChange={(next, details) => {
-            if (!next && details.reason === 'escape-key') setOpen(false);
-          }}
+        {/* Always-visible inline list at a constant 240px (h-60) height so loading,
+            per-agent checks, typing, picking, and empty states never jump or clip rows. */}
+        <div
+          id={`${inputId}-results`}
+          role="listbox"
+          aria-label="Your agents"
+          onMouseDown={(event) => event.preventDefault()}
+          className={cn('mt-1 h-60 overflow-y-auto p-1 outline-hidden', MENU_SURFACE_CLASS)}
         >
-          <PopoverPrimitive.Portal className={SHARED_UI_CLASS}>
-            <PopoverPrimitive.Positioner
-              anchor={boxRef}
-              side="bottom"
-              align="start"
-              sideOffset={4}
-              collisionPadding={8}
-              className="isolate z-50"
-            >
-              <PopoverPrimitive.Popup
-                id={`${inputId}-results`}
-                role="listbox"
-                aria-label="Your agents"
-                initialFocus={false}
-                finalFocus={false}
-                onMouseDown={(event) => event.preventDefault()}
-                className={cn(
-                  'max-h-[min(15rem,var(--available-height,15rem))] w-(--anchor-width) overflow-y-auto p-1 outline-hidden',
-                  MENU_SURFACE_CLASS
-                )}
-              >
-                {grouped.pickable.length === 0 &&
-                grouped.checking.length === 0 &&
-                grouped.blocked.length === 0 ? (
-                  <p className="px-2.5 py-2 text-sm text-foreground-muted">
-                    {query.trim() === ''
-                      ? 'All your agents are picked.'
-                      : `None of your agents matches “${query.trim()}”.`}
-                  </p>
-                ) : (
-                  <>
-                    {grouped.ready.map((candidate, index) => renderPickableRow(candidate, index))}
+          {loading ? (
+            <p className="px-2.5 py-2 text-sm text-foreground-muted">Loading your agents…</p>
+          ) : grouped.pickable.length === 0 &&
+            grouped.checking.length === 0 &&
+            grouped.blocked.length === 0 ? (
+            <p className="px-2.5 py-2 text-sm text-foreground-muted">
+              {query.trim() === ''
+                ? 'All your agents are picked.'
+                : `None of your agents matches “${query.trim()}”.`}
+            </p>
+          ) : (
+            <>
+              {grouped.ready.map((candidate, index) => renderPickableRow(candidate, index))}
 
-                    {grouped.checking.map((candidate) => (
-                      <div
-                        key={candidate.id}
-                        role="option"
-                        aria-selected={false}
-                        aria-disabled="true"
-                        onMouseDown={(event) => event.preventDefault()}
-                        className="flex cursor-default items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm opacity-55"
-                      >
-                        <marks.AgentAvatar
-                          agentId={candidate.id}
-                          name={candidate.name}
-                          iconUrl={candidate.iconUrl}
-                          serverId={serverId}
-                          size={22}
-                        />
-                        <span className="flex min-w-0 flex-1 flex-col">
-                          <span className="truncate text-foreground">{candidate.name}</span>
-                          <span className="truncate text-xs text-foreground-muted">Checking…</span>
-                        </span>
-                      </div>
-                    ))}
+              {grouped.checking.map((candidate) => (
+                <div
+                  key={candidate.id}
+                  role="option"
+                  aria-selected={false}
+                  aria-disabled="true"
+                  onMouseDown={(event) => event.preventDefault()}
+                  className="flex cursor-default items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm opacity-55"
+                >
+                  <marks.AgentAvatar
+                    agentId={candidate.id}
+                    name={candidate.name}
+                    iconUrl={candidate.iconUrl}
+                    serverId={serverId}
+                    size={22}
+                  />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-foreground">{candidate.name}</span>
+                    <span className="truncate text-xs text-foreground-muted">Checking…</span>
+                  </span>
+                </div>
+              ))}
 
-                    {grouped.waiting.length > 0 && (
-                      <>
-                        <div
-                          role="presentation"
-                          className="flex items-center gap-1.5 px-2.5 pt-2 pb-1 text-[11.5px] text-foreground-muted"
-                        >
+              {grouped.waiting.length > 0 && (
+                <>
+                  <div
+                    role="presentation"
+                    className="flex items-center gap-1.5 px-2.5 pt-2 pb-1 text-[11.5px] text-foreground-muted"
+                  >
+                    <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+                    <span>Needs an update before it can use skills · you can still attach</span>
+                  </div>
+                  {grouped.waiting.map((candidate, index) =>
+                    renderPickableRow(candidate, grouped.ready.length + index)
+                  )}
+                </>
+              )}
+
+              {grouped.blocked.length > 0 && (
+                <>
+                  <div
+                    role="presentation"
+                    className="px-2.5 pt-2 pb-1 text-[11.5px] text-foreground-muted"
+                  >
+                    Can&apos;t attach
+                  </div>
+                  {grouped.blocked.map((candidate) => (
+                    <div
+                      key={candidate.id}
+                      role="option"
+                      aria-selected={false}
+                      aria-disabled="true"
+                      onMouseDown={(event) => event.preventDefault()}
+                      className="flex cursor-default items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm opacity-55"
+                    >
+                      <marks.AgentAvatar
+                        agentId={candidate.id}
+                        name={candidate.name}
+                        iconUrl={candidate.iconUrl}
+                        serverId={serverId}
+                        size={22}
+                      />
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate text-foreground">{candidate.name}</span>
+                        {candidate.blockReason !== null && (
                           <span
-                            aria-hidden
-                            className="size-1.5 shrink-0 rounded-full bg-amber-500"
-                          />
-                          <span>
-                            Needs an update before it can use skills · you can still attach
-                          </span>
-                        </div>
-                        {grouped.waiting.map((candidate, index) =>
-                          renderPickableRow(candidate, grouped.ready.length + index)
-                        )}
-                      </>
-                    )}
-
-                    {grouped.blocked.length > 0 && (
-                      <>
-                        <div
-                          role="presentation"
-                          className="px-2.5 pt-2 pb-1 text-[11.5px] text-foreground-muted"
-                        >
-                          Can&apos;t attach
-                        </div>
-                        {grouped.blocked.map((candidate) => (
-                          <div
-                            key={candidate.id}
-                            role="option"
-                            aria-selected={false}
-                            aria-disabled="true"
-                            onMouseDown={(event) => event.preventDefault()}
-                            className="flex cursor-default items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm opacity-55"
+                            title={candidate.blockReason}
+                            className="truncate text-xs text-foreground-muted"
                           >
-                            <marks.AgentAvatar
-                              agentId={candidate.id}
-                              name={candidate.name}
-                              iconUrl={candidate.iconUrl}
-                              serverId={serverId}
-                              size={22}
-                            />
-                            <span className="flex min-w-0 flex-1 flex-col">
-                              <span className="truncate text-foreground">{candidate.name}</span>
-                              {candidate.blockReason !== null && (
-                                <span
-                                  title={candidate.blockReason}
-                                  className="truncate text-xs text-foreground-muted"
-                                >
-                                  {candidate.blockReason}
-                                </span>
-                              )}
-                            </span>
-                          </div>
-                        ))}
-                      </>
-                    )}
-                  </>
-                )}
-              </PopoverPrimitive.Popup>
-            </PopoverPrimitive.Positioner>
-          </PopoverPrimitive.Portal>
-        </PopoverPrimitive.Root>
+                            {candidate.blockReason}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </>
+              )}
+            </>
+          )}
+        </div>
       </div>
 
       {notice !== null && <SkillAttachOldControllerNotice notice={notice} />}
