@@ -91,24 +91,6 @@ export type FixedParticipant = {
   warning: boolean;
 };
 
-/** Close a picker's dropdown on clicks outside `containerRef`, using `composedPath` so removed option rows still count as inside. */
-export function usePickerOutsideClick(
-  containerRef: RefObject<HTMLElement | null>,
-  open: boolean,
-  onClose: () => void
-) {
-  useEffect(() => {
-    if (!open) return;
-    const handleOutsideClick = (event: MouseEvent) => {
-      const container = containerRef.current;
-      if (container && event.composedPath().includes(container)) return;
-      onClose();
-    };
-    document.addEventListener('click', handleOutsideClick);
-    return () => document.removeEventListener('click', handleOutsideClick);
-  }, [containerRef, open, onClose]);
-}
-
 /** Shared row styling for a pickable option in a participant/agent picker listbox. */
 export const PICKER_OPTION_CLASS =
   'flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm aria-disabled:cursor-wait aria-disabled:opacity-50';
@@ -219,7 +201,10 @@ export function PickerFieldBox({
         disabled && 'cursor-default opacity-55'
       )}
       onClick={() => {
-        if (!disabled) fieldRef.current?.focus();
+        if (!disabled) {
+          fieldRef.current?.focus();
+          onFocus();
+        }
       }}
     >
       {chips}

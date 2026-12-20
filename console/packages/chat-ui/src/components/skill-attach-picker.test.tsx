@@ -75,14 +75,14 @@ function Harness({ vocabulary = 'machine' }: { vocabulary?: 'machine' | 'device'
 afterEach(cleanup);
 
 describe('SkillAttachPicker', () => {
-  it('renders the dropdown inside the dialog shell, groups old-controller and blocked rows, and supports keyboard navigation', () => {
+  it('portals the dropdown outside the dialog shell, groups old-controller and blocked rows, and supports keyboard navigation', () => {
     render(<Harness />);
     const input = screen.getByRole('combobox', { name: 'Add agents' });
 
     fireEvent.focus(input);
     const listbox = screen.getByRole('listbox', { name: 'Your agents' });
-    // Dropdown stays inside the dialog container rather than portaling to document.body.
-    expect(screen.getByTestId('dialog-shell').contains(listbox)).toBe(true);
+    // Dropdown portals out of the dialog container so it can overflow past the dialog edge.
+    expect(screen.getByTestId('dialog-shell').contains(listbox)).toBe(false);
 
     expect(listbox.textContent).toContain(
       'Needs an update before it can use skills · you can still attach'
@@ -122,36 +122,17 @@ describe('SkillAttachPicker', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
-  it('locks the results listbox height to the full-list height while typing', () => {
-    const origRect = HTMLElement.prototype.getBoundingClientRect;
-    HTMLElement.prototype.getBoundingClientRect = function () {
-      if (this.getAttribute('role') === 'listbox') {
-        return {
-          height: 192,
-          width: 320,
-          top: 0,
-          left: 0,
-          bottom: 192,
-          right: 320,
-          x: 0,
-          y: 0,
-          toJSON: () => {},
-        };
-      }
-      return origRect.call(this);
-    };
-    try {
-      render(<Harness />);
-      const input = screen.getByRole('combobox', { name: 'Add agents' });
-      fireEvent.focus(input);
-      const listbox = screen.getByRole('listbox', { name: 'Your agents' });
-      expect(listbox.style.height).toBe('192px');
+  it('shows the no-match message in the floating dropdown and closes on blur', () => {
+    render(<Harness />);
+    const input = screen.getByRole('combobox', { name: 'Add agents' });
+    fireEvent.focus(input);
+    const listbox = screen.getByRole('listbox', { name: 'Your agents' });
+    expect(screen.getByTestId('dialog-shell').contains(listbox)).toBe(false);
 
-      fireEvent.change(input, { target: { value: 'zzzz-no-match' } });
-      expect(listbox.textContent).toContain('None of your agents matches');
-      expect(listbox.style.height).toBe('192px');
-    } finally {
-      HTMLElement.prototype.getBoundingClientRect = origRect;
-    }
+    fireEvent.change(input, { target: { value: 'zzzz-no-match' } });
+    expect(listbox.textContent).toContain('None of your agents matches');
+
+    fireEvent.blur(input);
+    expect(screen.queryByRole('listbox')).toBeNull();
   });
 });

@@ -5,7 +5,7 @@
  * can't be attached again.
  */
 import { DEFAULT_SKILL_LIMITS } from '@switch-console/chat-ui/model/skill-files';
-import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
+import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { observable, runInAction } from 'mobx';
 import { act } from 'react';
@@ -391,8 +391,8 @@ describe('attaching a shared skill to several agents', () => {
     expect(input).not.toBeNull();
     await act(async () => input?.focus());
     for (const name of ['Scout', 'Triage']) {
-      const opt = Array.from(container.querySelectorAll<HTMLElement>('[role="option"]')).find(
-        (el) => el.textContent?.includes(name)
+      const opt = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((el) =>
+        el.textContent?.includes(name)
       );
       expect(opt).toBeDefined();
       await act(async () => opt?.click());
@@ -732,10 +732,10 @@ describe('attaching your own skill from the skill page', () => {
     const input = container.querySelector<HTMLInputElement>('[role="combobox"]');
     expect(input).not.toBeNull();
     await act(async () => input?.focus());
-    expect(container.textContent).toContain(
+    expect(document.querySelector('[role="listbox"]')?.textContent).toContain(
       'Needs an update before it can use skills · you can still attach'
     );
-    const option = container.querySelector<HTMLElement>('[role="option"]');
+    const option = document.querySelector<HTMLElement>('[role="option"]');
     expect(option).not.toBeNull();
     await act(async () => option?.click());
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
@@ -1035,7 +1035,7 @@ describe('sticky save bar on own skill', () => {
     });
   });
 
-  it('keeps the attach dialog at one fixed height while typing', async () => {
+  it('floats the attach picker list over the dialog without growing it, and closes on Escape or outside click without closing the dialog', async () => {
     const owned = skill({ id: 'sk-1', title: 'Release notes' });
     managedAgents.list = [
       {
@@ -1076,27 +1076,66 @@ describe('sticky save bar on own skill', () => {
       },
     ];
     rpcMock.listAgentSkills.mockResolvedValue([]);
+    const onOpenChange = vi.fn();
     await mount(
-      <Dialog open>
-        <AttachSkillModal
-          serverId="srv"
-          workspaceId="ws"
-          skill={owned}
-          onClose={() => {}}
-          onSuccess={() => {}}
-        />
+      <Dialog open onOpenChange={onOpenChange}>
+        <DialogContent>
+          <AttachSkillModal
+            serverId="srv"
+            workspaceId="ws"
+            skill={owned}
+            onClose={() => onOpenChange(false)}
+            onSuccess={() => {}}
+          />
+        </DialogContent>
       </Dialog>
     );
-    const input = container.querySelector<HTMLInputElement>('[role="combobox"]')!;
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    const input = dialog.querySelector<HTMLInputElement>('[role="combobox"]')!;
     expect(input).not.toBeNull();
-    await act(async () => input.focus());
-    await act(async () => {});
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"]') ?? container;
-    const initialDialogHeight = Math.round(dialog.getBoundingClientRect().height);
-    expect(initialDialogHeight).toBeGreaterThan(50);
 
+    const settle = () => act(async () => await new Promise((r) => setTimeout(r, 30)));
+
+    // Closed dialog natural height (blur autoFocus first to measure without dropdown).
+    await act(async () => input.blur());
+    await settle();
+    const closedDialogHeight = Math.round(dialog.getBoundingClientRect().height);
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+
+    // Opening the dropdown portals it outside the dialog so the dialog height never grows.
+    await act(async () => input.focus());
+    await settle();
+    const listbox = document.querySelector<HTMLElement>('[role="listbox"]')!;
+    expect(listbox).not.toBeNull();
+    expect(dialog.contains(listbox)).toBe(false);
+    expect(Math.round(dialog.getBoundingClientRect().height)).toBe(closedDialogHeight);
+    expect(listbox.getBoundingClientRect().bottom).toBeGreaterThan(
+      dialog.getBoundingClientRect().bottom
+    );
+
+    // Typing filters inside the floating dropdown without changing the dialog height.
     await setInputValue(input, 'zzzz-no-match');
-    await act(async () => {});
-    expect(Math.round(dialog.getBoundingClientRect().height)).toBe(initialDialogHeight);
+    await settle();
+    expect(listbox.textContent).toContain('None of your agents matches');
+    expect(Math.round(dialog.getBoundingClientRect().height)).toBe(closedDialogHeight);
+
+    // Escape closes the dropdown without closing the dialog.
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await settle();
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // Re-opening via click and blurring (outside click inside the dialog) closes only the dropdown.
+    await act(async () => input.click());
+    await settle();
+    expect(document.querySelector('[role="listbox"]')).not.toBeNull();
+    await act(async () => input.blur());
+    await settle();
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 });
