@@ -11,6 +11,7 @@ import { observable, runInAction } from 'mobx';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { userEvent } from 'vitest/browser';
 import type { ConfirmActionDialogArgs } from '@renderer/lib/components/confirm-action-dialog';
 import type { LibrarySkillDetail } from '@shared/core/switch-servers/skills';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
@@ -1119,6 +1120,21 @@ describe('sticky save bar on own skill', () => {
     await settle();
     expect(listbox.textContent).toContain('None of your agents matches');
     expect(Math.round(dialog.getBoundingClientRect().height)).toBe(closedDialogHeight);
+
+    // Clearing the filter and pressing an option in the floating list with real pointer events
+    // (pointerdown/mousedown/click) adds a chip, keeps the dialog open, and keeps the list open.
+    await setInputValue(input, '');
+    await settle();
+    const scoutOption = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
+      (el) => el.textContent?.includes('Scout')
+    )!;
+    expect(scoutOption).toBeDefined();
+    await userEvent.click(scoutOption);
+    await settle();
+    expect(dialog.querySelector('button[aria-label="Remove Scout"]')).not.toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(document.querySelector('[role="listbox"]')).not.toBeNull();
 
     // Escape closes the dropdown without closing the dialog.
     await act(async () => {
