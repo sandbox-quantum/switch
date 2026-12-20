@@ -23,6 +23,24 @@
   },
   {
     "pages": true,
+    "service": "switch-hosted-workers",
+    "source": "box_listing.py",
+    "words": "Box StatefulSets ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_listing.py",
+    "words": "Box StatefulSets ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-egress-lists",
+    "source": "egress_lists.py",
+    "words": "Egress ALERT"
+  },
+  {
+    "pages": true,
     "service": "switch-hosted-provisioner",
     "source": "box_operator.py",
     "words": "Box operator ALERT: a pool box being bound already has another owner"
@@ -71,6 +89,36 @@
   },
   {
     "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: the box image update progress"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: the claim with its box lists was too large"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: the claim was too large even without its box list"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-workers",
+    "source": "cluster_watch.py",
+    "words": "Cluster report ALERT: too large for Core or a proxy in front of it"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-workers",
+    "source": "cluster_watch.py",
+    "words": "Cluster report ALERT: Core refused it"
+  },
+  {
+    "pages": true,
     "service": "switch-egress-lists",
     "source": "egress_lists.py",
     "words": "box-owners ALERT"
@@ -83,9 +131,51 @@
   },
   {
     "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "list_shards.py",
+    "words": "List shards ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-reaper",
+    "source": "list_shards.py",
+    "words": "List shards ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-remover",
+    "source": "list_shards.py",
+    "words": "List shards ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-egress-lists",
+    "source": "list_shards.py",
+    "words": "List shards ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-workers",
+    "source": "list_shards.py",
+    "words": "List shards ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-drain",
+    "source": "list_shards.py",
+    "words": "List shards ALERT"
+  },
+  {
+    "pages": true,
     "service": "switch-node-gate",
     "source": "node_gate_main.py",
     "words": "Node gate ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-drain",
+    "source": "drain_main.py",
+    "words": "Drain ALERT"
   },
   {
     "pages": true,

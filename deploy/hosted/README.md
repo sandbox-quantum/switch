@@ -206,6 +206,122 @@ every observation from that box fail. The other three alerts need no setting.
 The scaler's Role in each box namespace needs `events: list, create` on top of
 its `pods: list`, and nothing cluster-wide.
 
+## The add-only lists and their shards
+
+`box-map`, `pool-map`, `box-owners` and `box-removals` in `switch-hosted` never
+lose an entry, and a Secret holds at most 1 MiB, so each list is its base Secret
+and up to fifteen more, `<list>-1` to `<list>-15` (`list_shards.py`). A new
+shard is made once the newest is past its seal (896 KiB for the base, 512 KiB
+after it). Readers read every shard up to the first that doesn't exist.
+
+**Rollout order.** These steps can go out in any order, and nothing changes until
+a base passes 896 KiB. First give every reader (operator, reaper, remover,
+egress generator, workers) `get` on all fifteen names of each list it reads,
+and on `<list>-16`, one past the last: readers check it isn't there, since only
+a newer release with more shards makes it, and a list read without it isn't
+whole. A 403 on it reads as not there, so leaving it out only loses that
+check. In
+the same change, let the provisioner `update` them, and let the provisioner's
+catch-all admission policy create them. Until then, on today's rules:
+
+- each read looks for `<list>-1`, is refused (403), and the list is its base
+  alone, as before;
+- the operator keeps adding to the base past its seal, up to 960 KiB.
+
+One exception: once `box-map` or `box-owners` is past its seal, the reaper reaps
+nothing until it may read their shards. An owner or a box could be in a shard
+it can't see.
+
+The drain reads the mounted `box-map`. Mount each of its fifteen shards beside
+it as an optional Secret (`<folder>-1` to `<folder>-15`) before `box-map`
+passes its seal (about 13,900 boxes). A drain with the base alone mounted reads
+it until then; after, it takes no step (no claim, cordon or move) and alerts
+(`Drain ALERT`), as it does whenever it can't read the map whole, a failed
+first read after a restart included. It has no readiness probe.
+
+**Alerts** (`List shards ALERT`, every service that reads a list):
+
+- *holds N id(s) in two shards with different values*: the line names each id
+  and its shards, never the values. That id is served by nobody, never reaped
+  or written, and counts as retired or owned wherever that stops a delete.
+  Every other id carries on. Find which shard is wrong by Core's records for
+  that machine or namespace, and fix it by hand. The lists are add-only, so the
+  admission policy must be bypassed to correct it: do it with platform, one id
+  at a time.
+- *`<list>-N` exists but `<list>-(N-1)` doesn't*: a gap. The list isn't read
+  until it's put right, so the reaper and remover delete nothing. Shards are only
+  made in order, so this was made by hand: remove the stray shard, or recreate
+  the missing one from a backup.
+- *isn't an Opaque list shard*: a Secret with a shard's name that the cluster
+  would fill with a service account token, or that carries a service account
+  annotation. It's never read, and the list isn't either. Treat it as an
+  incident: delete it and check who made it.
+- *the cluster refused `<list>-N`*: the cluster's rules don't name the shards
+  yet (see the rollout order above).
+- *is full*: the last shard is sealed. Nothing more can be added.
+- *is past its seal and its shards aren't mounted* (the drain): mount them.
+
+## The egress login shards
+
+There's no setting for how the egress generator lays out squid's files. It
+writes the `shared` layout: every box's login reaches exactly what it would
+with rules of its own, through one set of rules per kind of box, so
+`squid-boxes` stays small. That needs nothing new in the cluster.
+
+Once squid says it reads the 32 login shards, the generator moves to
+`sharded` by itself. Each box's proxy login hash and the group rules its
+logins join then go in 32 Secrets in `egress-proxy`, `squid-passwd-0` to
+`squid-passwd-31` (`egress_lists.py`). A new box's hash goes only there, so
+squid must read them first:
+
+- the cluster makes all 32 Secrets and mounts them into squid's
+  `/etc/squid/passwd` folder, beside `squid-passwd`;
+- once squid has loaded them (their hash lines with `squid-passwd`'s, their
+  `rules-<n>.conf` after the boxes' files), squid's wrapper writes the
+  ConfigMap `squid-reads` in `egress-proxy` with `login-shards: "32"`;
+- the generator's account needs `get` on `squid-reads`, `get` and `patch` on
+  each shard, and `get` on `squid-passwd-32`, which it asks for to check that
+  no newer generator with more shards left logins there (the contract's
+  `rbac.json` lists every name). Without that grant the check is refused and
+  sees nothing, so grant it.
+
+If the shards hold logins and `squid-reads` stops saying 32 (or goes), the
+generator writes nothing and logs `Egress ALERT: the login shards hold logins
+… but squid doesn't say it reads them`. A new box would reach nothing in
+`sharded`, and in `shared` a removed box's line in a shard would stay live.
+Put `squid-reads` back to fix it. While it holds, a removed box still loses
+its login: its hash lines are taken out of `squid-passwd` and every shard the
+generator can read, and nothing else is written. A pass that fails for any
+other reason (a shard refused, say) does the same.
+
+**Never remove the egress generator's `get` on the login shards** once the
+sharded layout has run. Where it has run (another shard exists, or
+`squid-reads` does), a shard it may not read (403) is treated as possibly
+holding logins: nothing is written, with the same alert. On a cluster that
+never had the shards, a 403 still means empty, as before. But a fresh process
+that can read none of the shards and finds no `squid-reads` can't tell the
+two cases apart.
+
+**AI provider hosts in a box's extras.** In the operator's egress settings,
+a box's `extras` may name any host, an AI provider's included. On a split
+box limited to its lists (not the open web), both of its logins may reach its
+extras, the agents' as well as the controller's. So an AI host put in extras
+is reachable by the agents directly, not only through the controller's
+gateway. On the open web, the agents' login is still refused the AI hosts. That's exactly what the
+per-box layout on main does, and the shared and sharded layouts keep it that
+way on purpose, so that changing layout never changes what any login
+reaches. To keep a box's agents off a provider's host, leave it out of the
+box's extras.
+
+**The way back from `sharded`**, without a setting:
+
+1. Keep the shards mounted, and have squid's wrapper set `squid-reads` to
+   `login-shards: "0"`.
+2. The generator moves every login back into `squid-passwd`, changing none,
+   and empties the shards. It logs `the unsharding layout`, then `the shared
+   layout (squid is leaving the login shards, and they're empty)`.
+3. Only then unmount the shards and delete `squid-reads`.
+
 ## Operator commands
 
 Run them in the controller pod, with the same configuration and database. They
@@ -467,6 +583,18 @@ before they're applied. They're for the hosted controller's account
 
 Nothing is written, there's no cluster-wide pod read, and there's no `list`
 on Deployments.
+
+**Alerts** (`Cluster report ALERT`, the workers; both page, and the report is
+tried again every round):
+
+- *too large for Core or a proxy in front of it (413)*: a proxy's body limit
+  below Core's own (4 MiB). Raise the proxy's limit on
+  `/hosted-controller/cluster`.
+- *Core refused it (422)*: Core read the report and refused it whole. Usually
+  more nodes than that Core takes (5,000; 200 before the raised limits), or a
+  field it doesn't know: the workers are newer than Core. Deploy the current
+  Core, or roll the workers back to Core's release. The Machines tab shows the
+  last report Core accepted until then.
 
 ## Accounts, organizations and connector apps
 

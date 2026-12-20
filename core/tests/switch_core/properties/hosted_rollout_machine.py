@@ -196,7 +196,12 @@ class HostedRollout(RuleBasedStateMachine):
                 {
                     "apiVersion": "apps/v1",
                     "kind": "StatefulSet",
-                    "metadata": {"name": "box", "namespace": namespace},
+                    # Labelled as a box's is (`box_objects`), so the operator's one LIST finds it.
+                    "metadata": {
+                        "name": "box",
+                        "namespace": namespace,
+                        "labels": {"app": "switch-box"},
+                    },
                     "spec": {
                         "replicas": 0,
                         "template": {

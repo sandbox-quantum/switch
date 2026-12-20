@@ -161,6 +161,7 @@ _AFTER_SEVENTEENTH = (
     "c4a1e7d2b9f3",  # apps
     "a8f3c6d1e2b7",  # plugins absorb apps
     "e3b9d4a7c612",  # plugins: what the relay needs to reach a store
+    "d7e3a9c2f5b1",  # cloud_machines.change_xid, the machine list's cursor
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

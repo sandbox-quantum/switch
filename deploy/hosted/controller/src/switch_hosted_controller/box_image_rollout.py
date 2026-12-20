@@ -31,6 +31,9 @@ STAGES = ("dropped", "canary", "rest", "critical")
 URGENCIES = ("critical", "high", "low")
 # A stage the operator once had, as kept in a saved rollout from before: what it stands for now.
 OLD_STAGES = {"tenth": "rest"}
+# Boxes the list shows awake that a pass still reads by name, as possibly just gone to sleep (`_rechecked`): those
+# Core may have put to sleep for the update since the list began. At most this many a pass, taken in turn.
+RECHECK_MAX = 500
 
 
 class RolloutKube(Protocol):
@@ -40,6 +43,9 @@ class RolloutKube(Protocol):
     def update_image(
         self, namespace: str, image: str, sts: dict | None = None
     ) -> Any: ...  # BoxChanged if `sts` is out of date
+
+    # Optional: every box's StatefulSet by namespace in one read, or None to read box by box (`box_listing`).
+    # def statefulsets(self) -> dict[str, dict] | None: ...
 
 
 @dataclass
@@ -94,6 +100,7 @@ class Rollout:
     # on their old image (never moved to it again, never watched, never a reason to stop) until the target changes.
     # Saved beside the progress, in a key of its own an older operator never reads (`box_operator.PRESS_HELD_DATA`).
     press_held: set[str] = field(default_factory=set)
+    recheck_from: int = 0  # where the next pass's turn of `_rechecked` starts (not saved)
 
 
 #: How long canaries may be configured with none proving the target before the operator pages: a canary box deleted
@@ -150,6 +157,7 @@ def rollout_pass(
     """One pass over the live boxes. Returns the state to keep."""
     if state.image != settings.image:
         state = Rollout(image=settings.image)
+    was_movable = state.movable
     state.movable = frozenset()
     # `canaries_passed` is set only by an outcome this pass reaches: a read that fails part-way leaves it as the
     # last complete pass found it, so one flaky read never closes owners' presses.
@@ -164,10 +172,41 @@ def rollout_pass(
     for held in state.press_held:
         state.moved.pop(held, None)
     current: dict[str, dict] = {}
+    # Every box at once where the client can (one LIST, `box_listing`); box by box otherwise, as before. Either way
+    # each write below reads its box again by name first.
+    listing = getattr(kube, "statefulsets", None)
+    listed = listing() if listing is not None else None
+    by_name: set[str] = set()
     for namespace in namespaces:
-        sts = kube.statefulset(namespace)
+        sts = listed.get(namespace) if listed is not None else None
+        if sts is None:  # not listed: no LIST this pass, or a box made since it
+            sts = kube.statefulset(namespace)
+            by_name.add(namespace)
         if sts is not None:
             current[namespace] = sts
+    # From the list, which a box Core put to sleep for the update since it began still shows awake: those (the boxes
+    # the last pass would have moved) are read by name before the move, a bounded number a pass. Any other box the
+    # list shows awake isn't read at all.
+    skip_awake: set[str] = set()
+    if listed is not None:
+        awake = sorted(ns for ns, sts in current.items() if ns not in by_name and not _asleep(sts))
+        recheck = _rechecked(awake, was_movable, state)
+        skip_awake = set(awake) - recheck
+    # A box moved and not yet ready may have woken since the list began: read by name (a bounded number a pass), so
+    # a stage waiting on it goes on as soon as it's ready, not a list later.
+    if listed is not None:
+        waking = sorted(
+            m.namespace
+            for m in state.moved.values()
+            if not m.ready and m.namespace in current and m.namespace not in by_name
+        )[:RECHECK_MAX]
+        for namespace in waking:
+            fresh = kube.statefulset(namespace)
+            by_name.add(namespace)
+            if fresh is None:
+                current.pop(namespace, None)
+            else:
+                current[namespace] = fresh
     # How the boxes already moved are doing: ready after their wake, or too slow.
     for moved in state.moved.values():
         sts = current.get(moved.namespace)
@@ -220,9 +259,14 @@ def rollout_pass(
     }
     if settings.urgency == "critical":
         state.movable = frozenset(pending)
-        state.stage = _critical_pass(kube, sorted(pending), settings, state, now) or (
-            "done" if current else "idle"
-        )
+        state.stage = _critical_pass(
+            kube,
+            [ns for ns in sorted(pending) if ns not in skip_awake],
+            len(pending),
+            settings,
+            state,
+            now,
+        ) or ("done" if current else "idle")
         return state
     stages: dict[str, list[str]] = {s: [] for s in STAGES}
     for ns, sts in pending.items():
@@ -241,7 +285,9 @@ def rollout_pass(
                 at, state.blocked = "canary", "waiting_on_canaries"
             break
         movable.update(stages[stage])
-        moved_now = _move_asleep(kube, stages[stage], stage, settings, state, now)
+        moved_now = _move_asleep(
+            kube, [ns for ns in stages[stage] if ns not in skip_awake], stage, settings, state, now
+        )
         if stages[stage]:
             at = stage
             state.blocked = None if moved_now else "no_boxes_asleep"
@@ -290,16 +336,35 @@ def note_moved_back(state: Rollout, namespace: str) -> None:
 
 
 def _critical_pass(
-    kube: RolloutKube, pending: list[str], settings: RolloutSettings, state: Rollout, now: float
+    kube: RolloutKube,
+    candidates: list[str],
+    pending: int,
+    settings: RolloutSettings,
+    state: Rollout,
+    now: float,
 ) -> str | None:
     """A critical update: every pending box that's asleep moves now, canaries or not, whatever the boxes moved before
-    it are doing. The stage it's at, or None with nothing left to move."""
+    it are doing (`candidates`: those of the `pending` that may be asleep). The stage it's at, or None with nothing
+    left to move."""
     if not pending:
         return None
-    moved_now = _move_asleep(kube, pending, "critical", settings, state, now)
+    moved_now = _move_asleep(kube, candidates, "critical", settings, state, now)
     state.blocked = None if moved_now else "no_boxes_asleep"
-    _note_stall(state, "critical", len(pending), moved_now, settings, now)
+    _note_stall(state, "critical", pending, moved_now, settings, now)
     return "critical"
+
+
+def _rechecked(awake: list[str], was_movable: frozenset[str], state: Rollout) -> set[str]:
+    """Of the boxes the list shows awake, those to read by name all the same: the ones the last pass would have moved,
+    which Core puts to sleep for the update, so one that went to sleep since the list began moves on this pass. At
+    most `RECHECK_MAX`, taken in turn across passes."""
+    candidates = [ns for ns in awake if ns in was_movable]
+    if len(candidates) <= RECHECK_MAX:
+        return set(candidates)
+    start = state.recheck_from % len(candidates)
+    turn = (candidates[start:] + candidates[:start])[:RECHECK_MAX]
+    state.recheck_from = start + RECHECK_MAX
+    return set(turn)
 
 
 def _move_asleep(
@@ -327,6 +392,13 @@ def _move_asleep(
         moved_now += 1
         logger.info("Box moved to the target image: namespace=%s stage=%s", ns, stage)
     return moved_now
+
+
+def kept_moves(state: Rollout) -> list[Moved]:
+    """The moved boxes the saved progress names: those not yet ready, and the canaries (one that only slept past the
+    wait still proves the image on its next wake). A box already ready changes nothing once the operator restarts:
+    it's on the target image, so it's never moved again."""
+    return [m for m in state.moved.values() if not m.ready or m.stage == "canary"]
 
 
 def _note_stall(

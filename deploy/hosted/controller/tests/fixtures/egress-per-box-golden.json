@@ -1,0 +1,2422 @@
+{
+ "open_web=False flagged=False": [
+  {
+   "calls": [
+    [
+     "boxes_files"
+    ],
+    [
+     "passwd"
+    ],
+    [
+     "login",
+     "agents-user-k1-a"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-a",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-b"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-b",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-c"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-c",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-d"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-d",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-e"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-e",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-f"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-f",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-g"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-g",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000021"
+    ],
+    [
+     "set_login",
+     "agents-box-k1-0000000000000021",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000022"
+    ],
+    [
+     "set_login",
+     "agents-box-k1-0000000000000022",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "switch-node-gate"
+    ],
+    [
+     "set_login",
+     "switch-node-gate",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "patch_boxes_files",
+     [
+      "_ai-providers.list",
+      "_ai-refused.list",
+      "_categories.conf",
+      "_gate.conf",
+      "_gate.list",
+      "_rules-1.list",
+      "_rules-2.list",
+      "_rules-3.list",
+      "_rules-4.list",
+      "box-k1-0000000000000021.conf",
+      "box-k1-0000000000000021.ctl.list",
+      "box-k1-0000000000000021.list",
+      "box-k1-0000000000000022.conf",
+      "box-k1-0000000000000022.ctl.list",
+      "box-k1-0000000000000022.list",
+      "gone.conf",
+      "gone.list",
+      "k1-a.conf",
+      "k1-a.list",
+      "k1-b.conf",
+      "k1-b.ctl.list",
+      "k1-b.list",
+      "k1-c.conf",
+      "k1-c.ctl.list",
+      "k1-c.list",
+      "k1-d.conf",
+      "k1-d.ctl.list",
+      "k1-d.list",
+      "k1-e.conf",
+      "k1-e.list",
+      "k1-f.conf",
+      "k1-f.ctl.list",
+      "k1-f.list",
+      "k1-g.conf",
+      "k1-g.list"
+     ],
+     [
+      "gone.conf",
+      "gone.list"
+     ]
+    ],
+    [
+     "set_passwd",
+     "a613c157a23b5ea2f1b00278e96298e1fceffc0e6df8aa006395cabfd3d0a659"
+    ]
+   ],
+   "files": {
+    "_ai-providers.list": "ecd1c211c2d999183cdccfd450698dac99565b3e2b9e1deb812164969a94c589",
+    "_ai-refused.list": "77a80689bb31783e6d0cbd04930b6fa23c27839bd64fe082f64d70dab7fd1f9a",
+    "_categories.conf": "8512e2b0d9b43e1fd5439a695cc591ed89e199a953ea1867b6c3b2faac89085b",
+    "_gate.conf": "94243243b4ed68c39edb0445d2f2b50f641067625c38af742442a9e750091dbf",
+    "_gate.list": "6b4a7295bf4245a48e918bc34236226bd879ba48f02cfb919f935d1da6ad5f70",
+    "_rules-1.list": "754a683441a9fe8bb6658cba7d8f6d3ec2f43b9fd9df6c40675a5d1896071041",
+    "_rules-2.list": "7830217901c07597c20b55930e18f2f0c70075a0a88b919409d0c6e9cab98533",
+    "_rules-3.list": "f501e3c74311a7d142608a1b810141aa04c4c8d03787a2df72240fc5eb1691e2",
+    "_rules-4.list": "29ec405c32c931124f857343346555e0bb1d2864a8ec1aef64e28c37a91d0b8b",
+    "box-k1-0000000000000021.conf": "906ab4d50d6494670c54b976c47a19c0b38fe9bd71ca79c628893a0d9c764790",
+    "box-k1-0000000000000021.ctl.list": "0a37e14079e0b92fe2ad2177d89a8d884ea55efb08d13bb275536150cd4563db",
+    "box-k1-0000000000000021.list": "26976e1cbe3ccc7d50e5fca968f4364a2e5d58044c8efe3a6cdd7727e9f3d4e6",
+    "box-k1-0000000000000022.conf": "31653691d0cddb2d2236fd2e9c901f98d91d865adfd51f936c599ab75d1fe8a6",
+    "box-k1-0000000000000022.ctl.list": "9a8ad427d2359068fb772dfc7f0cd53e0591d7af476dc1d28315b034bb2daf08",
+    "box-k1-0000000000000022.list": "369ecdb6a2d3d7182c2186ac86e30ccb97b9e512f34038b5ccbe059930bca253",
+    "k1-a.conf": "e3040b35c9241e52f6888aa332a39c82bc9c5b063c039e7c78e59e126c74394e",
+    "k1-a.list": "b5f1854723c92926a78cf8ccadb7a61d4d9fc0abe080c3b06848c15573050b53",
+    "k1-b.conf": "987b495e0c5ed44c9ef4c0020997cebea9124f2495337b0053bf1421e52bbb9b",
+    "k1-b.ctl.list": "b5f1854723c92926a78cf8ccadb7a61d4d9fc0abe080c3b06848c15573050b53",
+    "k1-b.list": "55d6416d5d5bd4b4b0e330e4c8bb040a40cc2d7aa8ddf0cdb171292f46f82448",
+    "k1-c.conf": "990a86fbe71ca40e39e7e4fef2bbfe75f18fee18a58af4659d40dd6dd26aab1a",
+    "k1-c.ctl.list": "0a37e14079e0b92fe2ad2177d89a8d884ea55efb08d13bb275536150cd4563db",
+    "k1-c.list": "26976e1cbe3ccc7d50e5fca968f4364a2e5d58044c8efe3a6cdd7727e9f3d4e6",
+    "k1-d.conf": "737a148fc6e35ee54bed71b4280a3eec349385f93cecfa158556b4d4635793ce",
+    "k1-d.ctl.list": "d359e4f005049b955f734bc42c30710883b555c2558889196af015f0905f0fcd",
+    "k1-d.list": "ca10ffe91913037e0d42a2c885a21d243b0a68b895f488d77da5659d0b0393d2",
+    "k1-e.conf": "6095a6f530d4c69207d6fbd94fc185cabd5bdc7d6d1c8153e610a5e6b53e21ba",
+    "k1-e.list": "e9274bfd9b3e65d45162801a8ffa2c1a7ac54b3fdc7b73bb66a602de6c2e1da1",
+    "k1-f.conf": "b76de2fe395e1db1a89e9204ff33688c51b462852b23a26be10af57653d8a6e9",
+    "k1-f.ctl.list": "51051800ac978a92dd94b2f3cc03b04c4497b9b8b7e5f29d7bcb608cb859d175",
+    "k1-f.list": "194653f91b1faf0e145bfdf54d8a64b2bbf689e261c0305eaf1f44b2e9daedd1",
+    "k1-g.conf": "cb02a3fd66a4fd038724690f0a23aa9059b3d4376bfa856c4981e59cdaf9c132",
+    "k1-g.list": "33cada81d9e827579e99081cc50e1a7bd22d838af0e9d1f7802d6c417a918b63"
+   },
+   "hash_lines_sha256": "a613c157a23b5ea2f1b00278e96298e1fceffc0e6df8aa006395cabfd3d0a659",
+   "logins": {
+    "agents-box-k1-0000000000000021": {
+     "ctl_https_proxy": "4a4db347195eb5d0a76a88a50d6abe6d43c4bf61ed214c560032c284ed57e60c",
+     "https_proxy": "ad488eea48fa3f3e7ab5efa439da82e79d2718f70433183df31a4b8199c068fd"
+    },
+    "agents-box-k1-0000000000000022": {
+     "ctl_https_proxy": "24e5d671a03d923026a2e5c316cf4cf306a81a8ae5ca39afcb72550972dbcba1",
+     "https_proxy": "ac7e0e0ef4153af2ddd3fffc5c116b539e1c0b216f61e10a03791f9a7232c683"
+    },
+    "agents-user-k1-a": {
+     "https_proxy": "3cc1ecf09692dd6258fb23fd68fdd5ade8467e49d7d47e249ab20c48af74c2c6"
+    },
+    "agents-user-k1-b": {
+     "ctl_https_proxy": "984556b18963ddebb69c361dd4b75c373fb7a15a7eccb93aa61456dc4e9a937b",
+     "https_proxy": "70a093f8671604fe2efc51c9c728f5238a0d2d8bf37b2403d62a47b3a95b2da9"
+    },
+    "agents-user-k1-c": {
+     "ctl_https_proxy": "21cff079e730ba6c969aeb9adeb503dd190454fa1e9626933f65b6b197057282",
+     "https_proxy": "6c7eaae6928a8de0a6f4c7adf813869710c511355f1d8e2e97e3ac173e8b2375"
+    },
+    "agents-user-k1-d": {
+     "ctl_https_proxy": "6ae60cc0eb156313fca4af6660fa310327da49351fbad9fc12c9a8cb040d8595",
+     "https_proxy": "51f9c715320efc9eddd5dca4c447ef1ddb88b12236dff97282e1a9dfb070b4f8"
+    },
+    "agents-user-k1-e": {
+     "https_proxy": "7f2ef8889795bcc30a6b2b3bfaaf2b42515858a7b0ba31b5254f1d428e7bbcd4"
+    },
+    "agents-user-k1-f": {
+     "ctl_https_proxy": "599e8ca412df1ed6a4d53a034a6ba5bb31b899c2f42769ef9b94bbef69071e8a",
+     "https_proxy": "725ef39e96762417a993e1a38cb6050f75e6ef09b61e7c6f30b6846a87721ac5"
+    },
+    "agents-user-k1-g": {
+     "https_proxy": "22636ad05960dd27acdd858ec1119d1148d0ecfaf8172ffd486f12be9dd8154b"
+    },
+    "agents-user-k1-new": {},
+    "switch-node-gate": {
+     "https_proxy": "f8976cf8bef6a917ba073c45d510b18067eab67f421d86cc550df78be4c8a815"
+    }
+   },
+   "logs": [
+    "INFO Egress: 10 boxes, 10 logins made, 0 skipped, 35 files changed, passwords changed"
+   ],
+   "passwd_users": [
+    "box-box-k1-0000000000000021",
+    "box-box-k1-0000000000000021-ctl",
+    "box-box-k1-0000000000000022",
+    "box-box-k1-0000000000000022-ctl",
+    "box-k1-a",
+    "box-k1-b",
+    "box-k1-b-ctl",
+    "box-k1-c",
+    "box-k1-c-ctl",
+    "box-k1-d",
+    "box-k1-d-ctl",
+    "box-k1-e",
+    "box-k1-f",
+    "box-k1-f-ctl",
+    "box-k1-g",
+    "gate-check"
+   ],
+   "result": [
+    10,
+    10,
+    0,
+    35,
+    true
+   ]
+  },
+  {
+   "calls": [
+    [
+     "boxes_files"
+    ],
+    [
+     "passwd"
+    ],
+    [
+     "login",
+     "agents-user-k1-a"
+    ],
+    [
+     "login",
+     "agents-user-k1-b"
+    ],
+    [
+     "login",
+     "agents-user-k1-c"
+    ],
+    [
+     "login",
+     "agents-user-k1-d"
+    ],
+    [
+     "login",
+     "agents-user-k1-e"
+    ],
+    [
+     "login",
+     "agents-user-k1-f"
+    ],
+    [
+     "login",
+     "agents-user-k1-g"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000021"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000022"
+    ],
+    [
+     "login",
+     "switch-node-gate"
+    ]
+   ],
+   "files": {
+    "_ai-providers.list": "ecd1c211c2d999183cdccfd450698dac99565b3e2b9e1deb812164969a94c589",
+    "_ai-refused.list": "77a80689bb31783e6d0cbd04930b6fa23c27839bd64fe082f64d70dab7fd1f9a",
+    "_categories.conf": "8512e2b0d9b43e1fd5439a695cc591ed89e199a953ea1867b6c3b2faac89085b",
+    "_gate.conf": "94243243b4ed68c39edb0445d2f2b50f641067625c38af742442a9e750091dbf",
+    "_gate.list": "6b4a7295bf4245a48e918bc34236226bd879ba48f02cfb919f935d1da6ad5f70",
+    "_rules-1.list": "754a683441a9fe8bb6658cba7d8f6d3ec2f43b9fd9df6c40675a5d1896071041",
+    "_rules-2.list": "7830217901c07597c20b55930e18f2f0c70075a0a88b919409d0c6e9cab98533",
+    "_rules-3.list": "f501e3c74311a7d142608a1b810141aa04c4c8d03787a2df72240fc5eb1691e2",
+    "_rules-4.list": "29ec405c32c931124f857343346555e0bb1d2864a8ec1aef64e28c37a91d0b8b",
+    "box-k1-0000000000000021.conf": "906ab4d50d6494670c54b976c47a19c0b38fe9bd71ca79c628893a0d9c764790",
+    "box-k1-0000000000000021.ctl.list": "0a37e14079e0b92fe2ad2177d89a8d884ea55efb08d13bb275536150cd4563db",
+    "box-k1-0000000000000021.list": "26976e1cbe3ccc7d50e5fca968f4364a2e5d58044c8efe3a6cdd7727e9f3d4e6",
+    "box-k1-0000000000000022.conf": "31653691d0cddb2d2236fd2e9c901f98d91d865adfd51f936c599ab75d1fe8a6",
+    "box-k1-0000000000000022.ctl.list": "9a8ad427d2359068fb772dfc7f0cd53e0591d7af476dc1d28315b034bb2daf08",
+    "box-k1-0000000000000022.list": "369ecdb6a2d3d7182c2186ac86e30ccb97b9e512f34038b5ccbe059930bca253",
+    "k1-a.conf": "e3040b35c9241e52f6888aa332a39c82bc9c5b063c039e7c78e59e126c74394e",
+    "k1-a.list": "b5f1854723c92926a78cf8ccadb7a61d4d9fc0abe080c3b06848c15573050b53",
+    "k1-b.conf": "987b495e0c5ed44c9ef4c0020997cebea9124f2495337b0053bf1421e52bbb9b",
+    "k1-b.ctl.list": "b5f1854723c92926a78cf8ccadb7a61d4d9fc0abe080c3b06848c15573050b53",
+    "k1-b.list": "55d6416d5d5bd4b4b0e330e4c8bb040a40cc2d7aa8ddf0cdb171292f46f82448",
+    "k1-c.conf": "990a86fbe71ca40e39e7e4fef2bbfe75f18fee18a58af4659d40dd6dd26aab1a",
+    "k1-c.ctl.list": "0a37e14079e0b92fe2ad2177d89a8d884ea55efb08d13bb275536150cd4563db",
+    "k1-c.list": "26976e1cbe3ccc7d50e5fca968f4364a2e5d58044c8efe3a6cdd7727e9f3d4e6",
+    "k1-d.conf": "737a148fc6e35ee54bed71b4280a3eec349385f93cecfa158556b4d4635793ce",
+    "k1-d.ctl.list": "d359e4f005049b955f734bc42c30710883b555c2558889196af015f0905f0fcd",
+    "k1-d.list": "ca10ffe91913037e0d42a2c885a21d243b0a68b895f488d77da5659d0b0393d2",
+    "k1-e.conf": "6095a6f530d4c69207d6fbd94fc185cabd5bdc7d6d1c8153e610a5e6b53e21ba",
+    "k1-e.list": "e9274bfd9b3e65d45162801a8ffa2c1a7ac54b3fdc7b73bb66a602de6c2e1da1",
+    "k1-f.conf": "b76de2fe395e1db1a89e9204ff33688c51b462852b23a26be10af57653d8a6e9",
+    "k1-f.ctl.list": "51051800ac978a92dd94b2f3cc03b04c4497b9b8b7e5f29d7bcb608cb859d175",
+    "k1-f.list": "194653f91b1faf0e145bfdf54d8a64b2bbf689e261c0305eaf1f44b2e9daedd1",
+    "k1-g.conf": "cb02a3fd66a4fd038724690f0a23aa9059b3d4376bfa856c4981e59cdaf9c132",
+    "k1-g.list": "33cada81d9e827579e99081cc50e1a7bd22d838af0e9d1f7802d6c417a918b63"
+   },
+   "hash_lines_sha256": "a613c157a23b5ea2f1b00278e96298e1fceffc0e6df8aa006395cabfd3d0a659",
+   "logins": {
+    "agents-box-k1-0000000000000021": {
+     "ctl_https_proxy": "4a4db347195eb5d0a76a88a50d6abe6d43c4bf61ed214c560032c284ed57e60c",
+     "https_proxy": "ad488eea48fa3f3e7ab5efa439da82e79d2718f70433183df31a4b8199c068fd"
+    },
+    "agents-box-k1-0000000000000022": {
+     "ctl_https_proxy": "24e5d671a03d923026a2e5c316cf4cf306a81a8ae5ca39afcb72550972dbcba1",
+     "https_proxy": "ac7e0e0ef4153af2ddd3fffc5c116b539e1c0b216f61e10a03791f9a7232c683"
+    },
+    "agents-user-k1-a": {
+     "https_proxy": "3cc1ecf09692dd6258fb23fd68fdd5ade8467e49d7d47e249ab20c48af74c2c6"
+    },
+    "agents-user-k1-b": {
+     "ctl_https_proxy": "984556b18963ddebb69c361dd4b75c373fb7a15a7eccb93aa61456dc4e9a937b",
+     "https_proxy": "70a093f8671604fe2efc51c9c728f5238a0d2d8bf37b2403d62a47b3a95b2da9"
+    },
+    "agents-user-k1-c": {
+     "ctl_https_proxy": "21cff079e730ba6c969aeb9adeb503dd190454fa1e9626933f65b6b197057282",
+     "https_proxy": "6c7eaae6928a8de0a6f4c7adf813869710c511355f1d8e2e97e3ac173e8b2375"
+    },
+    "agents-user-k1-d": {
+     "ctl_https_proxy": "6ae60cc0eb156313fca4af6660fa310327da49351fbad9fc12c9a8cb040d8595",
+     "https_proxy": "51f9c715320efc9eddd5dca4c447ef1ddb88b12236dff97282e1a9dfb070b4f8"
+    },
+    "agents-user-k1-e": {
+     "https_proxy": "7f2ef8889795bcc30a6b2b3bfaaf2b42515858a7b0ba31b5254f1d428e7bbcd4"
+    },
+    "agents-user-k1-f": {
+     "ctl_https_proxy": "599e8ca412df1ed6a4d53a034a6ba5bb31b899c2f42769ef9b94bbef69071e8a",
+     "https_proxy": "725ef39e96762417a993e1a38cb6050f75e6ef09b61e7c6f30b6846a87721ac5"
+    },
+    "agents-user-k1-g": {
+     "https_proxy": "22636ad05960dd27acdd858ec1119d1148d0ecfaf8172ffd486f12be9dd8154b"
+    },
+    "agents-user-k1-new": {},
+    "switch-node-gate": {
+     "https_proxy": "f8976cf8bef6a917ba073c45d510b18067eab67f421d86cc550df78be4c8a815"
+    }
+   },
+   "logs": [
+    "INFO Egress: 10 boxes, 0 logins made, 0 skipped, 0 files changed, passwords unchanged"
+   ],
+   "passwd_users": [
+    "box-box-k1-0000000000000021",
+    "box-box-k1-0000000000000021-ctl",
+    "box-box-k1-0000000000000022",
+    "box-box-k1-0000000000000022-ctl",
+    "box-k1-a",
+    "box-k1-b",
+    "box-k1-b-ctl",
+    "box-k1-c",
+    "box-k1-c-ctl",
+    "box-k1-d",
+    "box-k1-d-ctl",
+    "box-k1-e",
+    "box-k1-f",
+    "box-k1-f-ctl",
+    "box-k1-g",
+    "gate-check"
+   ],
+   "result": [
+    10,
+    0,
+    0,
+    0,
+    false
+   ]
+  },
+  {
+   "calls": [
+    [
+     "boxes_files"
+    ],
+    [
+     "passwd"
+    ],
+    [
+     "login",
+     "agents-user-k1-b"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-b",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-c"
+    ],
+    [
+     "login",
+     "agents-user-k1-d"
+    ],
+    [
+     "login",
+     "agents-user-k1-e"
+    ],
+    [
+     "login",
+     "agents-user-k1-f"
+    ],
+    [
+     "login",
+     "agents-user-k1-g"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000021"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000022"
+    ],
+    [
+     "login",
+     "switch-node-gate"
+    ],
+    [
+     "login",
+     "agents-user-k1-new"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-new",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-nosecret"
+    ],
+    [
+     "patch_boxes_files",
+     [
+      "k1-a.conf",
+      "k1-a.list",
+      "k1-b.conf",
+      "k1-b.ctl.list",
+      "k1-b.list",
+      "k1-new.conf",
+      "k1-new.list"
+     ],
+     [
+      "k1-a.conf",
+      "k1-a.list",
+      "k1-b.ctl.list"
+     ]
+    ],
+    [
+     "set_passwd",
+     "7c24bac91354cb155c23a253b07ddced0dd701fb0731415bfbe901f50d7b96db"
+    ]
+   ],
+   "files": {
+    "_ai-providers.list": "ecd1c211c2d999183cdccfd450698dac99565b3e2b9e1deb812164969a94c589",
+    "_ai-refused.list": "77a80689bb31783e6d0cbd04930b6fa23c27839bd64fe082f64d70dab7fd1f9a",
+    "_categories.conf": "8512e2b0d9b43e1fd5439a695cc591ed89e199a953ea1867b6c3b2faac89085b",
+    "_gate.conf": "94243243b4ed68c39edb0445d2f2b50f641067625c38af742442a9e750091dbf",
+    "_gate.list": "6b4a7295bf4245a48e918bc34236226bd879ba48f02cfb919f935d1da6ad5f70",
+    "_rules-1.list": "754a683441a9fe8bb6658cba7d8f6d3ec2f43b9fd9df6c40675a5d1896071041",
+    "_rules-2.list": "7830217901c07597c20b55930e18f2f0c70075a0a88b919409d0c6e9cab98533",
+    "_rules-3.list": "f501e3c74311a7d142608a1b810141aa04c4c8d03787a2df72240fc5eb1691e2",
+    "_rules-4.list": "29ec405c32c931124f857343346555e0bb1d2864a8ec1aef64e28c37a91d0b8b",
+    "box-k1-0000000000000021.conf": "906ab4d50d6494670c54b976c47a19c0b38fe9bd71ca79c628893a0d9c764790",
+    "box-k1-0000000000000021.ctl.list": "0a37e14079e0b92fe2ad2177d89a8d884ea55efb08d13bb275536150cd4563db",
+    "box-k1-0000000000000021.list": "26976e1cbe3ccc7d50e5fca968f4364a2e5d58044c8efe3a6cdd7727e9f3d4e6",
+    "box-k1-0000000000000022.conf": "31653691d0cddb2d2236fd2e9c901f98d91d865adfd51f936c599ab75d1fe8a6",
+    "box-k1-0000000000000022.ctl.list": "9a8ad427d2359068fb772dfc7f0cd53e0591d7af476dc1d28315b034bb2daf08",
+    "box-k1-0000000000000022.list": "369ecdb6a2d3d7182c2186ac86e30ccb97b9e512f34038b5ccbe059930bca253",
+    "k1-b.conf": "11cbdfb35a7790f77be6fbd20b2a7468080739cbd9af227d79fda8bf981cc67c",
+    "k1-b.list": "b5f1854723c92926a78cf8ccadb7a61d4d9fc0abe080c3b06848c15573050b53",
+    "k1-c.conf": "990a86fbe71ca40e39e7e4fef2bbfe75f18fee18a58af4659d40dd6dd26aab1a",
+    "k1-c.ctl.list": "0a37e14079e0b92fe2ad2177d89a8d884ea55efb08d13bb275536150cd4563db",
+    "k1-c.list": "26976e1cbe3ccc7d50e5fca968f4364a2e5d58044c8efe3a6cdd7727e9f3d4e6",
+    "k1-d.conf": "737a148fc6e35ee54bed71b4280a3eec349385f93cecfa158556b4d4635793ce",
+    "k1-d.ctl.list": "d359e4f005049b955f734bc42c30710883b555c2558889196af015f0905f0fcd",
+    "k1-d.list": "ca10ffe91913037e0d42a2c885a21d243b0a68b895f488d77da5659d0b0393d2",
+    "k1-e.conf": "6095a6f530d4c69207d6fbd94fc185cabd5bdc7d6d1c8153e610a5e6b53e21ba",
+    "k1-e.list": "e9274bfd9b3e65d45162801a8ffa2c1a7ac54b3fdc7b73bb66a602de6c2e1da1",
+    "k1-f.conf": "b76de2fe395e1db1a89e9204ff33688c51b462852b23a26be10af57653d8a6e9",
+    "k1-f.ctl.list": "51051800ac978a92dd94b2f3cc03b04c4497b9b8b7e5f29d7bcb608cb859d175",
+    "k1-f.list": "194653f91b1faf0e145bfdf54d8a64b2bbf689e261c0305eaf1f44b2e9daedd1",
+    "k1-g.conf": "cb02a3fd66a4fd038724690f0a23aa9059b3d4376bfa856c4981e59cdaf9c132",
+    "k1-g.list": "33cada81d9e827579e99081cc50e1a7bd22d838af0e9d1f7802d6c417a918b63",
+    "k1-new.conf": "7ada4c84c02d2cb6983734abd9742d835dc872f3312894c1a2cdf44e17471590",
+    "k1-new.list": "b5f1854723c92926a78cf8ccadb7a61d4d9fc0abe080c3b06848c15573050b53"
+   },
+   "hash_lines_sha256": "7c24bac91354cb155c23a253b07ddced0dd701fb0731415bfbe901f50d7b96db",
+   "logins": {
+    "agents-box-k1-0000000000000021": {
+     "ctl_https_proxy": "4a4db347195eb5d0a76a88a50d6abe6d43c4bf61ed214c560032c284ed57e60c",
+     "https_proxy": "ad488eea48fa3f3e7ab5efa439da82e79d2718f70433183df31a4b8199c068fd"
+    },
+    "agents-box-k1-0000000000000022": {
+     "ctl_https_proxy": "24e5d671a03d923026a2e5c316cf4cf306a81a8ae5ca39afcb72550972dbcba1",
+     "https_proxy": "ac7e0e0ef4153af2ddd3fffc5c116b539e1c0b216f61e10a03791f9a7232c683"
+    },
+    "agents-user-k1-a": {
+     "https_proxy": "3cc1ecf09692dd6258fb23fd68fdd5ade8467e49d7d47e249ab20c48af74c2c6"
+    },
+    "agents-user-k1-b": {
+     "https_proxy": "70a093f8671604fe2efc51c9c728f5238a0d2d8bf37b2403d62a47b3a95b2da9"
+    },
+    "agents-user-k1-c": {
+     "ctl_https_proxy": "21cff079e730ba6c969aeb9adeb503dd190454fa1e9626933f65b6b197057282",
+     "https_proxy": "6c7eaae6928a8de0a6f4c7adf813869710c511355f1d8e2e97e3ac173e8b2375"
+    },
+    "agents-user-k1-d": {
+     "ctl_https_proxy": "6ae60cc0eb156313fca4af6660fa310327da49351fbad9fc12c9a8cb040d8595",
+     "https_proxy": "51f9c715320efc9eddd5dca4c447ef1ddb88b12236dff97282e1a9dfb070b4f8"
+    },
+    "agents-user-k1-e": {
+     "https_proxy": "7f2ef8889795bcc30a6b2b3bfaaf2b42515858a7b0ba31b5254f1d428e7bbcd4"
+    },
+    "agents-user-k1-f": {
+     "ctl_https_proxy": "599e8ca412df1ed6a4d53a034a6ba5bb31b899c2f42769ef9b94bbef69071e8a",
+     "https_proxy": "725ef39e96762417a993e1a38cb6050f75e6ef09b61e7c6f30b6846a87721ac5"
+    },
+    "agents-user-k1-g": {
+     "https_proxy": "22636ad05960dd27acdd858ec1119d1148d0ecfaf8172ffd486f12be9dd8154b"
+    },
+    "agents-user-k1-new": {
+     "https_proxy": "86769739f33db118bbd57ffda47e08ab3d5b1fd5ff85df7a7834c13f3f867fb9"
+    },
+    "switch-node-gate": {
+     "https_proxy": "f8976cf8bef6a917ba073c45d510b18067eab67f421d86cc550df78be4c8a815"
+    }
+   },
+   "logs": [
+    "WARNING Egress: could not read or write the login for agents-user-k1-c (HTTPError); its box keeps its current list",
+    "WARNING Egress: agents-user-k1-nosecret has no switch-proxy-login Secret yet; its box reaches nothing",
+    "INFO Egress: 11 boxes, 2 logins made, 2 skipped, 7 files changed, passwords changed"
+   ],
+   "passwd_users": [
+    "box-box-k1-0000000000000021",
+    "box-box-k1-0000000000000021-ctl",
+    "box-box-k1-0000000000000022",
+    "box-box-k1-0000000000000022-ctl",
+    "box-k1-b",
+    "box-k1-c",
+    "box-k1-c-ctl",
+    "box-k1-d",
+    "box-k1-d-ctl",
+    "box-k1-e",
+    "box-k1-f",
+    "box-k1-f-ctl",
+    "box-k1-g",
+    "box-k1-new",
+    "gate-check"
+   ],
+   "result": [
+    11,
+    2,
+    2,
+    7,
+    true
+   ]
+  }
+ ],
+ "open_web=False flagged=True": [
+  {
+   "calls": [
+    [
+     "boxes_files"
+    ],
+    [
+     "passwd"
+    ],
+    [
+     "login",
+     "agents-user-k1-a"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-a",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-b"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-b",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-c"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-c",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-d"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-d",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-e"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-e",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-f"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-f",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-g"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-g",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000021"
+    ],
+    [
+     "set_login",
+     "agents-box-k1-0000000000000021",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000022"
+    ],
+    [
+     "set_login",
+     "agents-box-k1-0000000000000022",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "switch-node-gate"
+    ],
+    [
+     "set_login",
+     "switch-node-gate",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "patch_boxes_files",
+     [
+      "_ai-providers.list",
+      "_ai-refused.list",
+      "_categories.conf",
+      "_gate.conf",
+      "_gate.list",
+      "_rules-1.list",
+      "_rules-2.list",
+      "_rules-3.list",
+      "_rules-4.list",
+      "box-k1-0000000000000021.conf",
+      "box-k1-0000000000000021.ctl.list",
+      "box-k1-0000000000000021.list",
+      "box-k1-0000000000000022.conf",
+      "box-k1-0000000000000022.ctl.list",
+      "box-k1-0000000000000022.list",
+      "gone.conf",
+      "gone.list",
+      "k1-a.conf",
+      "k1-a.list",
+      "k1-b.conf",
+      "k1-b.ctl.list",
+      "k1-b.list",
+      "k1-c.conf",
+      "k1-c.ctl.list",
+      "k1-c.list",
+      "k1-d.conf",
+      "k1-d.ctl.list",
+      "k1-d.list",
+      "k1-e.conf",
+      "k1-e.list",
+      "k1-f.conf",
+      "k1-f.ctl.list",
+      "k1-f.list",
+      "k1-g.conf",
+      "k1-g.list"
+     ],
+     [
+      "gone.conf",
+      "gone.list"
+     ]
+    ],
+    [
+     "set_passwd",
+     "a613c157a23b5ea2f1b00278e96298e1fceffc0e6df8aa006395cabfd3d0a659"
+    ]
+   ],
+   "files": {
+    "_ai-providers.list": "ecd1c211c2d999183cdccfd450698dac99565b3e2b9e1deb812164969a94c589",
+    "_ai-refused.list": "77a80689bb31783e6d0cbd04930b6fa23c27839bd64fe082f64d70dab7fd1f9a",
+    "_categories.conf": "8512e2b0d9b43e1fd5439a695cc591ed89e199a953ea1867b6c3b2faac89085b",
+    "_gate.conf": "94243243b4ed68c39edb0445d2f2b50f641067625c38af742442a9e750091dbf",
+    "_gate.list": "6b4a7295bf4245a48e918bc34236226bd879ba48f02cfb919f935d1da6ad5f70",
+    "_rules-1.list": "754a683441a9fe8bb6658cba7d8f6d3ec2f43b9fd9df6c40675a5d1896071041",
+    "_rules-2.list": "7830217901c07597c20b55930e18f2f0c70075a0a88b919409d0c6e9cab98533",
+    "_rules-3.list": "f501e3c74311a7d142608a1b810141aa04c4c8d03787a2df72240fc5eb1691e2",
+    "_rules-4.list": "29ec405c32c931124f857343346555e0bb1d2864a8ec1aef64e28c37a91d0b8b",
+    "box-k1-0000000000000021.conf": "906ab4d50d6494670c54b976c47a19c0b38fe9bd71ca79c628893a0d9c764790",
+    "box-k1-0000000000000021.ctl.list": "04fcdcdf0ef69eee9aeb9caa1a470cd8954d063ae7a5230680638d0727b720cb",
+    "box-k1-0000000000000021.list": "1c2d5f516cdc923ec0cd217a7db39110da188174b7e1a76039e14169460bcf2a",
+    "box-k1-0000000000000022.conf": "31653691d0cddb2d2236fd2e9c901f98d91d865adfd51f936c599ab75d1fe8a6",
+    "box-k1-0000000000000022.ctl.list": "12797cc651df70eda27c7b98269d4abb4e7d088bb11e90d8a925c114a5454ac7",
+    "box-k1-0000000000000022.list": "7555a5cfd5903e563bb77a8968ad92bf7deedeb82a6db1f99d3f92a7cfae6405",
+    "k1-a.conf": "e3040b35c9241e52f6888aa332a39c82bc9c5b063c039e7c78e59e126c74394e",
+    "k1-a.list": "774d59b435db4b01b956a942ff69ccb1d33404c9b56eb77dffe7a6e5b8620eed",
+    "k1-b.conf": "987b495e0c5ed44c9ef4c0020997cebea9124f2495337b0053bf1421e52bbb9b",
+    "k1-b.ctl.list": "774d59b435db4b01b956a942ff69ccb1d33404c9b56eb77dffe7a6e5b8620eed",
+    "k1-b.list": "b71c6f5970e8625afab930c472ffe1f5017303b19b16f8e588bdb3e50c4e6b83",
+    "k1-c.conf": "990a86fbe71ca40e39e7e4fef2bbfe75f18fee18a58af4659d40dd6dd26aab1a",
+    "k1-c.ctl.list": "04fcdcdf0ef69eee9aeb9caa1a470cd8954d063ae7a5230680638d0727b720cb",
+    "k1-c.list": "1c2d5f516cdc923ec0cd217a7db39110da188174b7e1a76039e14169460bcf2a",
+    "k1-d.conf": "737a148fc6e35ee54bed71b4280a3eec349385f93cecfa158556b4d4635793ce",
+    "k1-d.ctl.list": "a830473309c774edd13c69505c4016768b7f46aa5017bd66f47527fffc19f2cf",
+    "k1-d.list": "eefe25cd91dd2957ca26af09d63a3c1484e72d7ff6fd667265cd270253bf0db6",
+    "k1-e.conf": "6095a6f530d4c69207d6fbd94fc185cabd5bdc7d6d1c8153e610a5e6b53e21ba",
+    "k1-e.list": "86c75666e9a9d510e8959f6e71dedd64a7a114457bf7f522c8e106f7bcf27a6c",
+    "k1-f.conf": "b76de2fe395e1db1a89e9204ff33688c51b462852b23a26be10af57653d8a6e9",
+    "k1-f.ctl.list": "462d9643bcd7a5a8accbaf24cc64786b35e37ce29867653b254d83263a8d7f83",
+    "k1-f.list": "4d95e16b65bd898d66d959254446f0ecf5964fdb7b93cb63d8a2567c4bfb0abc",
+    "k1-g.conf": "cb02a3fd66a4fd038724690f0a23aa9059b3d4376bfa856c4981e59cdaf9c132",
+    "k1-g.list": "aba6ccea688b7623b0c6011acb3b3d25c91a7989ae2398a0c58dde31ee01411e"
+   },
+   "hash_lines_sha256": "a613c157a23b5ea2f1b00278e96298e1fceffc0e6df8aa006395cabfd3d0a659",
+   "logins": {
+    "agents-box-k1-0000000000000021": {
+     "ctl_https_proxy": "4a4db347195eb5d0a76a88a50d6abe6d43c4bf61ed214c560032c284ed57e60c",
+     "https_proxy": "ad488eea48fa3f3e7ab5efa439da82e79d2718f70433183df31a4b8199c068fd"
+    },
+    "agents-box-k1-0000000000000022": {
+     "ctl_https_proxy": "24e5d671a03d923026a2e5c316cf4cf306a81a8ae5ca39afcb72550972dbcba1",
+     "https_proxy": "ac7e0e0ef4153af2ddd3fffc5c116b539e1c0b216f61e10a03791f9a7232c683"
+    },
+    "agents-user-k1-a": {
+     "https_proxy": "3cc1ecf09692dd6258fb23fd68fdd5ade8467e49d7d47e249ab20c48af74c2c6"
+    },
+    "agents-user-k1-b": {
+     "ctl_https_proxy": "984556b18963ddebb69c361dd4b75c373fb7a15a7eccb93aa61456dc4e9a937b",
+     "https_proxy": "70a093f8671604fe2efc51c9c728f5238a0d2d8bf37b2403d62a47b3a95b2da9"
+    },
+    "agents-user-k1-c": {
+     "ctl_https_proxy": "21cff079e730ba6c969aeb9adeb503dd190454fa1e9626933f65b6b197057282",
+     "https_proxy": "6c7eaae6928a8de0a6f4c7adf813869710c511355f1d8e2e97e3ac173e8b2375"
+    },
+    "agents-user-k1-d": {
+     "ctl_https_proxy": "6ae60cc0eb156313fca4af6660fa310327da49351fbad9fc12c9a8cb040d8595",
+     "https_proxy": "51f9c715320efc9eddd5dca4c447ef1ddb88b12236dff97282e1a9dfb070b4f8"
+    },
+    "agents-user-k1-e": {
+     "https_proxy": "7f2ef8889795bcc30a6b2b3bfaaf2b42515858a7b0ba31b5254f1d428e7bbcd4"
+    },
+    "agents-user-k1-f": {
+     "ctl_https_proxy": "599e8ca412df1ed6a4d53a034a6ba5bb31b899c2f42769ef9b94bbef69071e8a",
+     "https_proxy": "725ef39e96762417a993e1a38cb6050f75e6ef09b61e7c6f30b6846a87721ac5"
+    },
+    "agents-user-k1-g": {
+     "https_proxy": "22636ad05960dd27acdd858ec1119d1148d0ecfaf8172ffd486f12be9dd8154b"
+    },
+    "agents-user-k1-new": {},
+    "switch-node-gate": {
+     "https_proxy": "f8976cf8bef6a917ba073c45d510b18067eab67f421d86cc550df78be4c8a815"
+    }
+   },
+   "logs": [
+    "INFO Egress: 10 boxes, 10 logins made, 0 skipped, 35 files changed, passwords changed"
+   ],
+   "passwd_users": [
+    "box-box-k1-0000000000000021",
+    "box-box-k1-0000000000000021-ctl",
+    "box-box-k1-0000000000000022",
+    "box-box-k1-0000000000000022-ctl",
+    "box-k1-a",
+    "box-k1-b",
+    "box-k1-b-ctl",
+    "box-k1-c",
+    "box-k1-c-ctl",
+    "box-k1-d",
+    "box-k1-d-ctl",
+    "box-k1-e",
+    "box-k1-f",
+    "box-k1-f-ctl",
+    "box-k1-g",
+    "gate-check"
+   ],
+   "result": [
+    10,
+    10,
+    0,
+    35,
+    true
+   ]
+  },
+  {
+   "calls": [
+    [
+     "boxes_files"
+    ],
+    [
+     "passwd"
+    ],
+    [
+     "login",
+     "agents-user-k1-a"
+    ],
+    [
+     "login",
+     "agents-user-k1-b"
+    ],
+    [
+     "login",
+     "agents-user-k1-c"
+    ],
+    [
+     "login",
+     "agents-user-k1-d"
+    ],
+    [
+     "login",
+     "agents-user-k1-e"
+    ],
+    [
+     "login",
+     "agents-user-k1-f"
+    ],
+    [
+     "login",
+     "agents-user-k1-g"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000021"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000022"
+    ],
+    [
+     "login",
+     "switch-node-gate"
+    ]
+   ],
+   "files": {
+    "_ai-providers.list": "ecd1c211c2d999183cdccfd450698dac99565b3e2b9e1deb812164969a94c589",
+    "_ai-refused.list": "77a80689bb31783e6d0cbd04930b6fa23c27839bd64fe082f64d70dab7fd1f9a",
+    "_categories.conf": "8512e2b0d9b43e1fd5439a695cc591ed89e199a953ea1867b6c3b2faac89085b",
+    "_gate.conf": "94243243b4ed68c39edb0445d2f2b50f641067625c38af742442a9e750091dbf",
+    "_gate.list": "6b4a7295bf4245a48e918bc34236226bd879ba48f02cfb919f935d1da6ad5f70",
+    "_rules-1.list": "754a683441a9fe8bb6658cba7d8f6d3ec2f43b9fd9df6c40675a5d1896071041",
+    "_rules-2.list": "7830217901c07597c20b55930e18f2f0c70075a0a88b919409d0c6e9cab98533",
+    "_rules-3.list": "f501e3c74311a7d142608a1b810141aa04c4c8d03787a2df72240fc5eb1691e2",
+    "_rules-4.list": "29ec405c32c931124f857343346555e0bb1d2864a8ec1aef64e28c37a91d0b8b",
+    "box-k1-0000000000000021.conf": "906ab4d50d6494670c54b976c47a19c0b38fe9bd71ca79c628893a0d9c764790",
+    "box-k1-0000000000000021.ctl.list": "04fcdcdf0ef69eee9aeb9caa1a470cd8954d063ae7a5230680638d0727b720cb",
+    "box-k1-0000000000000021.list": "1c2d5f516cdc923ec0cd217a7db39110da188174b7e1a76039e14169460bcf2a",
+    "box-k1-0000000000000022.conf": "31653691d0cddb2d2236fd2e9c901f98d91d865adfd51f936c599ab75d1fe8a6",
+    "box-k1-0000000000000022.ctl.list": "12797cc651df70eda27c7b98269d4abb4e7d088bb11e90d8a925c114a5454ac7",
+    "box-k1-0000000000000022.list": "7555a5cfd5903e563bb77a8968ad92bf7deedeb82a6db1f99d3f92a7cfae6405",
+    "k1-a.conf": "e3040b35c9241e52f6888aa332a39c82bc9c5b063c039e7c78e59e126c74394e",
+    "k1-a.list": "774d59b435db4b01b956a942ff69ccb1d33404c9b56eb77dffe7a6e5b8620eed",
+    "k1-b.conf": "987b495e0c5ed44c9ef4c0020997cebea9124f2495337b0053bf1421e52bbb9b",
+    "k1-b.ctl.list": "774d59b435db4b01b956a942ff69ccb1d33404c9b56eb77dffe7a6e5b8620eed",
+    "k1-b.list": "b71c6f5970e8625afab930c472ffe1f5017303b19b16f8e588bdb3e50c4e6b83",
+    "k1-c.conf": "990a86fbe71ca40e39e7e4fef2bbfe75f18fee18a58af4659d40dd6dd26aab1a",
+    "k1-c.ctl.list": "04fcdcdf0ef69eee9aeb9caa1a470cd8954d063ae7a5230680638d0727b720cb",
+    "k1-c.list": "1c2d5f516cdc923ec0cd217a7db39110da188174b7e1a76039e14169460bcf2a",
+    "k1-d.conf": "737a148fc6e35ee54bed71b4280a3eec349385f93cecfa158556b4d4635793ce",
+    "k1-d.ctl.list": "a830473309c774edd13c69505c4016768b7f46aa5017bd66f47527fffc19f2cf",
+    "k1-d.list": "eefe25cd91dd2957ca26af09d63a3c1484e72d7ff6fd667265cd270253bf0db6",
+    "k1-e.conf": "6095a6f530d4c69207d6fbd94fc185cabd5bdc7d6d1c8153e610a5e6b53e21ba",
+    "k1-e.list": "86c75666e9a9d510e8959f6e71dedd64a7a114457bf7f522c8e106f7bcf27a6c",
+    "k1-f.conf": "b76de2fe395e1db1a89e9204ff33688c51b462852b23a26be10af57653d8a6e9",
+    "k1-f.ctl.list": "462d9643bcd7a5a8accbaf24cc64786b35e37ce29867653b254d83263a8d7f83",
+    "k1-f.list": "4d95e16b65bd898d66d959254446f0ecf5964fdb7b93cb63d8a2567c4bfb0abc",
+    "k1-g.conf": "cb02a3fd66a4fd038724690f0a23aa9059b3d4376bfa856c4981e59cdaf9c132",
+    "k1-g.list": "aba6ccea688b7623b0c6011acb3b3d25c91a7989ae2398a0c58dde31ee01411e"
+   },
+   "hash_lines_sha256": "a613c157a23b5ea2f1b00278e96298e1fceffc0e6df8aa006395cabfd3d0a659",
+   "logins": {
+    "agents-box-k1-0000000000000021": {
+     "ctl_https_proxy": "4a4db347195eb5d0a76a88a50d6abe6d43c4bf61ed214c560032c284ed57e60c",
+     "https_proxy": "ad488eea48fa3f3e7ab5efa439da82e79d2718f70433183df31a4b8199c068fd"
+    },
+    "agents-box-k1-0000000000000022": {
+     "ctl_https_proxy": "24e5d671a03d923026a2e5c316cf4cf306a81a8ae5ca39afcb72550972dbcba1",
+     "https_proxy": "ac7e0e0ef4153af2ddd3fffc5c116b539e1c0b216f61e10a03791f9a7232c683"
+    },
+    "agents-user-k1-a": {
+     "https_proxy": "3cc1ecf09692dd6258fb23fd68fdd5ade8467e49d7d47e249ab20c48af74c2c6"
+    },
+    "agents-user-k1-b": {
+     "ctl_https_proxy": "984556b18963ddebb69c361dd4b75c373fb7a15a7eccb93aa61456dc4e9a937b",
+     "https_proxy": "70a093f8671604fe2efc51c9c728f5238a0d2d8bf37b2403d62a47b3a95b2da9"
+    },
+    "agents-user-k1-c": {
+     "ctl_https_proxy": "21cff079e730ba6c969aeb9adeb503dd190454fa1e9626933f65b6b197057282",
+     "https_proxy": "6c7eaae6928a8de0a6f4c7adf813869710c511355f1d8e2e97e3ac173e8b2375"
+    },
+    "agents-user-k1-d": {
+     "ctl_https_proxy": "6ae60cc0eb156313fca4af6660fa310327da49351fbad9fc12c9a8cb040d8595",
+     "https_proxy": "51f9c715320efc9eddd5dca4c447ef1ddb88b12236dff97282e1a9dfb070b4f8"
+    },
+    "agents-user-k1-e": {
+     "https_proxy": "7f2ef8889795bcc30a6b2b3bfaaf2b42515858a7b0ba31b5254f1d428e7bbcd4"
+    },
+    "agents-user-k1-f": {
+     "ctl_https_proxy": "599e8ca412df1ed6a4d53a034a6ba5bb31b899c2f42769ef9b94bbef69071e8a",
+     "https_proxy": "725ef39e96762417a993e1a38cb6050f75e6ef09b61e7c6f30b6846a87721ac5"
+    },
+    "agents-user-k1-g": {
+     "https_proxy": "22636ad05960dd27acdd858ec1119d1148d0ecfaf8172ffd486f12be9dd8154b"
+    },
+    "agents-user-k1-new": {},
+    "switch-node-gate": {
+     "https_proxy": "f8976cf8bef6a917ba073c45d510b18067eab67f421d86cc550df78be4c8a815"
+    }
+   },
+   "logs": [
+    "INFO Egress: 10 boxes, 0 logins made, 0 skipped, 0 files changed, passwords unchanged"
+   ],
+   "passwd_users": [
+    "box-box-k1-0000000000000021",
+    "box-box-k1-0000000000000021-ctl",
+    "box-box-k1-0000000000000022",
+    "box-box-k1-0000000000000022-ctl",
+    "box-k1-a",
+    "box-k1-b",
+    "box-k1-b-ctl",
+    "box-k1-c",
+    "box-k1-c-ctl",
+    "box-k1-d",
+    "box-k1-d-ctl",
+    "box-k1-e",
+    "box-k1-f",
+    "box-k1-f-ctl",
+    "box-k1-g",
+    "gate-check"
+   ],
+   "result": [
+    10,
+    0,
+    0,
+    0,
+    false
+   ]
+  },
+  {
+   "calls": [
+    [
+     "boxes_files"
+    ],
+    [
+     "passwd"
+    ],
+    [
+     "login",
+     "agents-user-k1-b"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-b",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-c"
+    ],
+    [
+     "login",
+     "agents-user-k1-d"
+    ],
+    [
+     "login",
+     "agents-user-k1-e"
+    ],
+    [
+     "login",
+     "agents-user-k1-f"
+    ],
+    [
+     "login",
+     "agents-user-k1-g"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000021"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000022"
+    ],
+    [
+     "login",
+     "switch-node-gate"
+    ],
+    [
+     "login",
+     "agents-user-k1-new"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-new",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-nosecret"
+    ],
+    [
+     "patch_boxes_files",
+     [
+      "k1-a.conf",
+      "k1-a.list",
+      "k1-b.conf",
+      "k1-b.ctl.list",
+      "k1-b.list",
+      "k1-new.conf",
+      "k1-new.list"
+     ],
+     [
+      "k1-a.conf",
+      "k1-a.list",
+      "k1-b.ctl.list"
+     ]
+    ],
+    [
+     "set_passwd",
+     "7c24bac91354cb155c23a253b07ddced0dd701fb0731415bfbe901f50d7b96db"
+    ]
+   ],
+   "files": {
+    "_ai-providers.list": "ecd1c211c2d999183cdccfd450698dac99565b3e2b9e1deb812164969a94c589",
+    "_ai-refused.list": "77a80689bb31783e6d0cbd04930b6fa23c27839bd64fe082f64d70dab7fd1f9a",
+    "_categories.conf": "8512e2b0d9b43e1fd5439a695cc591ed89e199a953ea1867b6c3b2faac89085b",
+    "_gate.conf": "94243243b4ed68c39edb0445d2f2b50f641067625c38af742442a9e750091dbf",
+    "_gate.list": "6b4a7295bf4245a48e918bc34236226bd879ba48f02cfb919f935d1da6ad5f70",
+    "_rules-1.list": "754a683441a9fe8bb6658cba7d8f6d3ec2f43b9fd9df6c40675a5d1896071041",
+    "_rules-2.list": "7830217901c07597c20b55930e18f2f0c70075a0a88b919409d0c6e9cab98533",
+    "_rules-3.list": "f501e3c74311a7d142608a1b810141aa04c4c8d03787a2df72240fc5eb1691e2",
+    "_rules-4.list": "29ec405c32c931124f857343346555e0bb1d2864a8ec1aef64e28c37a91d0b8b",
+    "box-k1-0000000000000021.conf": "906ab4d50d6494670c54b976c47a19c0b38fe9bd71ca79c628893a0d9c764790",
+    "box-k1-0000000000000021.ctl.list": "04fcdcdf0ef69eee9aeb9caa1a470cd8954d063ae7a5230680638d0727b720cb",
+    "box-k1-0000000000000021.list": "1c2d5f516cdc923ec0cd217a7db39110da188174b7e1a76039e14169460bcf2a",
+    "box-k1-0000000000000022.conf": "31653691d0cddb2d2236fd2e9c901f98d91d865adfd51f936c599ab75d1fe8a6",
+    "box-k1-0000000000000022.ctl.list": "12797cc651df70eda27c7b98269d4abb4e7d088bb11e90d8a925c114a5454ac7",
+    "box-k1-0000000000000022.list": "7555a5cfd5903e563bb77a8968ad92bf7deedeb82a6db1f99d3f92a7cfae6405",
+    "k1-b.conf": "11cbdfb35a7790f77be6fbd20b2a7468080739cbd9af227d79fda8bf981cc67c",
+    "k1-b.list": "774d59b435db4b01b956a942ff69ccb1d33404c9b56eb77dffe7a6e5b8620eed",
+    "k1-c.conf": "990a86fbe71ca40e39e7e4fef2bbfe75f18fee18a58af4659d40dd6dd26aab1a",
+    "k1-c.ctl.list": "04fcdcdf0ef69eee9aeb9caa1a470cd8954d063ae7a5230680638d0727b720cb",
+    "k1-c.list": "1c2d5f516cdc923ec0cd217a7db39110da188174b7e1a76039e14169460bcf2a",
+    "k1-d.conf": "737a148fc6e35ee54bed71b4280a3eec349385f93cecfa158556b4d4635793ce",
+    "k1-d.ctl.list": "a830473309c774edd13c69505c4016768b7f46aa5017bd66f47527fffc19f2cf",
+    "k1-d.list": "eefe25cd91dd2957ca26af09d63a3c1484e72d7ff6fd667265cd270253bf0db6",
+    "k1-e.conf": "6095a6f530d4c69207d6fbd94fc185cabd5bdc7d6d1c8153e610a5e6b53e21ba",
+    "k1-e.list": "86c75666e9a9d510e8959f6e71dedd64a7a114457bf7f522c8e106f7bcf27a6c",
+    "k1-f.conf": "b76de2fe395e1db1a89e9204ff33688c51b462852b23a26be10af57653d8a6e9",
+    "k1-f.ctl.list": "462d9643bcd7a5a8accbaf24cc64786b35e37ce29867653b254d83263a8d7f83",
+    "k1-f.list": "4d95e16b65bd898d66d959254446f0ecf5964fdb7b93cb63d8a2567c4bfb0abc",
+    "k1-g.conf": "cb02a3fd66a4fd038724690f0a23aa9059b3d4376bfa856c4981e59cdaf9c132",
+    "k1-g.list": "aba6ccea688b7623b0c6011acb3b3d25c91a7989ae2398a0c58dde31ee01411e",
+    "k1-new.conf": "7ada4c84c02d2cb6983734abd9742d835dc872f3312894c1a2cdf44e17471590",
+    "k1-new.list": "774d59b435db4b01b956a942ff69ccb1d33404c9b56eb77dffe7a6e5b8620eed"
+   },
+   "hash_lines_sha256": "7c24bac91354cb155c23a253b07ddced0dd701fb0731415bfbe901f50d7b96db",
+   "logins": {
+    "agents-box-k1-0000000000000021": {
+     "ctl_https_proxy": "4a4db347195eb5d0a76a88a50d6abe6d43c4bf61ed214c560032c284ed57e60c",
+     "https_proxy": "ad488eea48fa3f3e7ab5efa439da82e79d2718f70433183df31a4b8199c068fd"
+    },
+    "agents-box-k1-0000000000000022": {
+     "ctl_https_proxy": "24e5d671a03d923026a2e5c316cf4cf306a81a8ae5ca39afcb72550972dbcba1",
+     "https_proxy": "ac7e0e0ef4153af2ddd3fffc5c116b539e1c0b216f61e10a03791f9a7232c683"
+    },
+    "agents-user-k1-a": {
+     "https_proxy": "3cc1ecf09692dd6258fb23fd68fdd5ade8467e49d7d47e249ab20c48af74c2c6"
+    },
+    "agents-user-k1-b": {
+     "https_proxy": "70a093f8671604fe2efc51c9c728f5238a0d2d8bf37b2403d62a47b3a95b2da9"
+    },
+    "agents-user-k1-c": {
+     "ctl_https_proxy": "21cff079e730ba6c969aeb9adeb503dd190454fa1e9626933f65b6b197057282",
+     "https_proxy": "6c7eaae6928a8de0a6f4c7adf813869710c511355f1d8e2e97e3ac173e8b2375"
+    },
+    "agents-user-k1-d": {
+     "ctl_https_proxy": "6ae60cc0eb156313fca4af6660fa310327da49351fbad9fc12c9a8cb040d8595",
+     "https_proxy": "51f9c715320efc9eddd5dca4c447ef1ddb88b12236dff97282e1a9dfb070b4f8"
+    },
+    "agents-user-k1-e": {
+     "https_proxy": "7f2ef8889795bcc30a6b2b3bfaaf2b42515858a7b0ba31b5254f1d428e7bbcd4"
+    },
+    "agents-user-k1-f": {
+     "ctl_https_proxy": "599e8ca412df1ed6a4d53a034a6ba5bb31b899c2f42769ef9b94bbef69071e8a",
+     "https_proxy": "725ef39e96762417a993e1a38cb6050f75e6ef09b61e7c6f30b6846a87721ac5"
+    },
+    "agents-user-k1-g": {
+     "https_proxy": "22636ad05960dd27acdd858ec1119d1148d0ecfaf8172ffd486f12be9dd8154b"
+    },
+    "agents-user-k1-new": {
+     "https_proxy": "86769739f33db118bbd57ffda47e08ab3d5b1fd5ff85df7a7834c13f3f867fb9"
+    },
+    "switch-node-gate": {
+     "https_proxy": "f8976cf8bef6a917ba073c45d510b18067eab67f421d86cc550df78be4c8a815"
+    }
+   },
+   "logs": [
+    "WARNING Egress: could not read or write the login for agents-user-k1-c (HTTPError); its box keeps its current list",
+    "WARNING Egress: agents-user-k1-nosecret has no switch-proxy-login Secret yet; its box reaches nothing",
+    "INFO Egress: 11 boxes, 2 logins made, 2 skipped, 7 files changed, passwords changed"
+   ],
+   "passwd_users": [
+    "box-box-k1-0000000000000021",
+    "box-box-k1-0000000000000021-ctl",
+    "box-box-k1-0000000000000022",
+    "box-box-k1-0000000000000022-ctl",
+    "box-k1-b",
+    "box-k1-c",
+    "box-k1-c-ctl",
+    "box-k1-d",
+    "box-k1-d-ctl",
+    "box-k1-e",
+    "box-k1-f",
+    "box-k1-f-ctl",
+    "box-k1-g",
+    "box-k1-new",
+    "gate-check"
+   ],
+   "result": [
+    11,
+    2,
+    2,
+    7,
+    true
+   ]
+  }
+ ],
+ "open_web=True flagged=False": [
+  {
+   "calls": [
+    [
+     "boxes_files"
+    ],
+    [
+     "passwd"
+    ],
+    [
+     "login",
+     "agents-user-k1-a"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-a",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-b"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-b",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-c"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-c",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-d"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-d",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-e"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-e",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-f"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-f",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-g"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-g",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000021"
+    ],
+    [
+     "set_login",
+     "agents-box-k1-0000000000000021",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000022"
+    ],
+    [
+     "set_login",
+     "agents-box-k1-0000000000000022",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "switch-node-gate"
+    ],
+    [
+     "set_login",
+     "switch-node-gate",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "patch_boxes_files",
+     [
+      "_ai-providers.list",
+      "_ai-refused.list",
+      "_categories.conf",
+      "_gate.conf",
+      "_gate.list",
+      "_rules-1.list",
+      "_rules-2.list",
+      "_rules-3.list",
+      "_rules-4.list",
+      "box-k1-0000000000000021.conf",
+      "box-k1-0000000000000021.ctl.list",
+      "box-k1-0000000000000022.conf",
+      "box-k1-0000000000000022.ctl.list",
+      "gone.conf",
+      "gone.list",
+      "k1-a.conf",
+      "k1-b.conf",
+      "k1-b.ctl.list",
+      "k1-c.conf",
+      "k1-c.ctl.list",
+      "k1-d.conf",
+      "k1-d.ctl.list",
+      "k1-e.conf",
+      "k1-f.conf",
+      "k1-f.ctl.list",
+      "k1-g.conf"
+     ],
+     [
+      "gone.conf",
+      "gone.list"
+     ]
+    ],
+    [
+     "set_passwd",
+     "a613c157a23b5ea2f1b00278e96298e1fceffc0e6df8aa006395cabfd3d0a659"
+    ]
+   ],
+   "files": {
+    "_ai-providers.list": "ecd1c211c2d999183cdccfd450698dac99565b3e2b9e1deb812164969a94c589",
+    "_ai-refused.list": "77a80689bb31783e6d0cbd04930b6fa23c27839bd64fe082f64d70dab7fd1f9a",
+    "_categories.conf": "8512e2b0d9b43e1fd5439a695cc591ed89e199a953ea1867b6c3b2faac89085b",
+    "_gate.conf": "94243243b4ed68c39edb0445d2f2b50f641067625c38af742442a9e750091dbf",
+    "_gate.list": "6b4a7295bf4245a48e918bc34236226bd879ba48f02cfb919f935d1da6ad5f70",
+    "_rules-1.list": "754a683441a9fe8bb6658cba7d8f6d3ec2f43b9fd9df6c40675a5d1896071041",
+    "_rules-2.list": "7830217901c07597c20b55930e18f2f0c70075a0a88b919409d0c6e9cab98533",
+    "_rules-3.list": "f501e3c74311a7d142608a1b810141aa04c4c8d03787a2df72240fc5eb1691e2",
+    "_rules-4.list": "29ec405c32c931124f857343346555e0bb1d2864a8ec1aef64e28c37a91d0b8b",
+    "box-k1-0000000000000021.conf": "371aec575dd01b3e9634538102558bd1e7989e15c7e7d42f76950e9e906e02fe",
+    "box-k1-0000000000000021.ctl.list": "0a37e14079e0b92fe2ad2177d89a8d884ea55efb08d13bb275536150cd4563db",
+    "box-k1-0000000000000022.conf": "74a6bb7841e7a9ca60c958fca0d698b28b071853f2eea45b9d76d1da7a25e668",
+    "box-k1-0000000000000022.ctl.list": "9a8ad427d2359068fb772dfc7f0cd53e0591d7af476dc1d28315b034bb2daf08",
+    "k1-a.conf": "f4168f944b5281eba491f42acbaea3f6bf82f29ed7ac5c7f7d48155f9d71439d",
+    "k1-b.conf": "d27aa413dac7255df167f416a57bb6582377cae0af1abecd049200b43bedc3cc",
+    "k1-b.ctl.list": "b5f1854723c92926a78cf8ccadb7a61d4d9fc0abe080c3b06848c15573050b53",
+    "k1-c.conf": "d3b58672c1e7684ed1b1ae811a154079aef239743313142c51b37b8358a6062b",
+    "k1-c.ctl.list": "0a37e14079e0b92fe2ad2177d89a8d884ea55efb08d13bb275536150cd4563db",
+    "k1-d.conf": "19da2e9557edad8643f41d58c4bd2599799358924e3f041443546ce17061badf",
+    "k1-d.ctl.list": "d359e4f005049b955f734bc42c30710883b555c2558889196af015f0905f0fcd",
+    "k1-e.conf": "68776b3f5417d91bfbe2fae4a4a57ed742ed4e3bfb081e99dd67446c9651f764",
+    "k1-f.conf": "95d72613682cc4e91fce6380077ca68ac9a16f558a78fa8cd3b92a1223f22584",
+    "k1-f.ctl.list": "51051800ac978a92dd94b2f3cc03b04c4497b9b8b7e5f29d7bcb608cb859d175",
+    "k1-g.conf": "6f8db95dde17f65ef23303111f2868518d9bfd11f4be153a58dc2d87c021b4c3"
+   },
+   "hash_lines_sha256": "a613c157a23b5ea2f1b00278e96298e1fceffc0e6df8aa006395cabfd3d0a659",
+   "logins": {
+    "agents-box-k1-0000000000000021": {
+     "ctl_https_proxy": "4a4db347195eb5d0a76a88a50d6abe6d43c4bf61ed214c560032c284ed57e60c",
+     "https_proxy": "ad488eea48fa3f3e7ab5efa439da82e79d2718f70433183df31a4b8199c068fd"
+    },
+    "agents-box-k1-0000000000000022": {
+     "ctl_https_proxy": "24e5d671a03d923026a2e5c316cf4cf306a81a8ae5ca39afcb72550972dbcba1",
+     "https_proxy": "ac7e0e0ef4153af2ddd3fffc5c116b539e1c0b216f61e10a03791f9a7232c683"
+    },
+    "agents-user-k1-a": {
+     "https_proxy": "3cc1ecf09692dd6258fb23fd68fdd5ade8467e49d7d47e249ab20c48af74c2c6"
+    },
+    "agents-user-k1-b": {
+     "ctl_https_proxy": "984556b18963ddebb69c361dd4b75c373fb7a15a7eccb93aa61456dc4e9a937b",
+     "https_proxy": "70a093f8671604fe2efc51c9c728f5238a0d2d8bf37b2403d62a47b3a95b2da9"
+    },
+    "agents-user-k1-c": {
+     "ctl_https_proxy": "21cff079e730ba6c969aeb9adeb503dd190454fa1e9626933f65b6b197057282",
+     "https_proxy": "6c7eaae6928a8de0a6f4c7adf813869710c511355f1d8e2e97e3ac173e8b2375"
+    },
+    "agents-user-k1-d": {
+     "ctl_https_proxy": "6ae60cc0eb156313fca4af6660fa310327da49351fbad9fc12c9a8cb040d8595",
+     "https_proxy": "51f9c715320efc9eddd5dca4c447ef1ddb88b12236dff97282e1a9dfb070b4f8"
+    },
+    "agents-user-k1-e": {
+     "https_proxy": "7f2ef8889795bcc30a6b2b3bfaaf2b42515858a7b0ba31b5254f1d428e7bbcd4"
+    },
+    "agents-user-k1-f": {
+     "ctl_https_proxy": "599e8ca412df1ed6a4d53a034a6ba5bb31b899c2f42769ef9b94bbef69071e8a",
+     "https_proxy": "725ef39e96762417a993e1a38cb6050f75e6ef09b61e7c6f30b6846a87721ac5"
+    },
+    "agents-user-k1-g": {
+     "https_proxy": "22636ad05960dd27acdd858ec1119d1148d0ecfaf8172ffd486f12be9dd8154b"
+    },
+    "agents-user-k1-new": {},
+    "switch-node-gate": {
+     "https_proxy": "f8976cf8bef6a917ba073c45d510b18067eab67f421d86cc550df78be4c8a815"
+    }
+   },
+   "logs": [
+    "INFO Egress: 10 boxes, 10 logins made, 0 skipped, 26 files changed, passwords changed"
+   ],
+   "passwd_users": [
+    "box-box-k1-0000000000000021",
+    "box-box-k1-0000000000000021-ctl",
+    "box-box-k1-0000000000000022",
+    "box-box-k1-0000000000000022-ctl",
+    "box-k1-a",
+    "box-k1-b",
+    "box-k1-b-ctl",
+    "box-k1-c",
+    "box-k1-c-ctl",
+    "box-k1-d",
+    "box-k1-d-ctl",
+    "box-k1-e",
+    "box-k1-f",
+    "box-k1-f-ctl",
+    "box-k1-g",
+    "gate-check"
+   ],
+   "result": [
+    10,
+    10,
+    0,
+    26,
+    true
+   ]
+  },
+  {
+   "calls": [
+    [
+     "boxes_files"
+    ],
+    [
+     "passwd"
+    ],
+    [
+     "login",
+     "agents-user-k1-a"
+    ],
+    [
+     "login",
+     "agents-user-k1-b"
+    ],
+    [
+     "login",
+     "agents-user-k1-c"
+    ],
+    [
+     "login",
+     "agents-user-k1-d"
+    ],
+    [
+     "login",
+     "agents-user-k1-e"
+    ],
+    [
+     "login",
+     "agents-user-k1-f"
+    ],
+    [
+     "login",
+     "agents-user-k1-g"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000021"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000022"
+    ],
+    [
+     "login",
+     "switch-node-gate"
+    ]
+   ],
+   "files": {
+    "_ai-providers.list": "ecd1c211c2d999183cdccfd450698dac99565b3e2b9e1deb812164969a94c589",
+    "_ai-refused.list": "77a80689bb31783e6d0cbd04930b6fa23c27839bd64fe082f64d70dab7fd1f9a",
+    "_categories.conf": "8512e2b0d9b43e1fd5439a695cc591ed89e199a953ea1867b6c3b2faac89085b",
+    "_gate.conf": "94243243b4ed68c39edb0445d2f2b50f641067625c38af742442a9e750091dbf",
+    "_gate.list": "6b4a7295bf4245a48e918bc34236226bd879ba48f02cfb919f935d1da6ad5f70",
+    "_rules-1.list": "754a683441a9fe8bb6658cba7d8f6d3ec2f43b9fd9df6c40675a5d1896071041",
+    "_rules-2.list": "7830217901c07597c20b55930e18f2f0c70075a0a88b919409d0c6e9cab98533",
+    "_rules-3.list": "f501e3c74311a7d142608a1b810141aa04c4c8d03787a2df72240fc5eb1691e2",
+    "_rules-4.list": "29ec405c32c931124f857343346555e0bb1d2864a8ec1aef64e28c37a91d0b8b",
+    "box-k1-0000000000000021.conf": "371aec575dd01b3e9634538102558bd1e7989e15c7e7d42f76950e9e906e02fe",
+    "box-k1-0000000000000021.ctl.list": "0a37e14079e0b92fe2ad2177d89a8d884ea55efb08d13bb275536150cd4563db",
+    "box-k1-0000000000000022.conf": "74a6bb7841e7a9ca60c958fca0d698b28b071853f2eea45b9d76d1da7a25e668",
+    "box-k1-0000000000000022.ctl.list": "9a8ad427d2359068fb772dfc7f0cd53e0591d7af476dc1d28315b034bb2daf08",
+    "k1-a.conf": "f4168f944b5281eba491f42acbaea3f6bf82f29ed7ac5c7f7d48155f9d71439d",
+    "k1-b.conf": "d27aa413dac7255df167f416a57bb6582377cae0af1abecd049200b43bedc3cc",
+    "k1-b.ctl.list": "b5f1854723c92926a78cf8ccadb7a61d4d9fc0abe080c3b06848c15573050b53",
+    "k1-c.conf": "d3b58672c1e7684ed1b1ae811a154079aef239743313142c51b37b8358a6062b",
+    "k1-c.ctl.list": "0a37e14079e0b92fe2ad2177d89a8d884ea55efb08d13bb275536150cd4563db",
+    "k1-d.conf": "19da2e9557edad8643f41d58c4bd2599799358924e3f041443546ce17061badf",
+    "k1-d.ctl.list": "d359e4f005049b955f734bc42c30710883b555c2558889196af015f0905f0fcd",
+    "k1-e.conf": "68776b3f5417d91bfbe2fae4a4a57ed742ed4e3bfb081e99dd67446c9651f764",
+    "k1-f.conf": "95d72613682cc4e91fce6380077ca68ac9a16f558a78fa8cd3b92a1223f22584",
+    "k1-f.ctl.list": "51051800ac978a92dd94b2f3cc03b04c4497b9b8b7e5f29d7bcb608cb859d175",
+    "k1-g.conf": "6f8db95dde17f65ef23303111f2868518d9bfd11f4be153a58dc2d87c021b4c3"
+   },
+   "hash_lines_sha256": "a613c157a23b5ea2f1b00278e96298e1fceffc0e6df8aa006395cabfd3d0a659",
+   "logins": {
+    "agents-box-k1-0000000000000021": {
+     "ctl_https_proxy": "4a4db347195eb5d0a76a88a50d6abe6d43c4bf61ed214c560032c284ed57e60c",
+     "https_proxy": "ad488eea48fa3f3e7ab5efa439da82e79d2718f70433183df31a4b8199c068fd"
+    },
+    "agents-box-k1-0000000000000022": {
+     "ctl_https_proxy": "24e5d671a03d923026a2e5c316cf4cf306a81a8ae5ca39afcb72550972dbcba1",
+     "https_proxy": "ac7e0e0ef4153af2ddd3fffc5c116b539e1c0b216f61e10a03791f9a7232c683"
+    },
+    "agents-user-k1-a": {
+     "https_proxy": "3cc1ecf09692dd6258fb23fd68fdd5ade8467e49d7d47e249ab20c48af74c2c6"
+    },
+    "agents-user-k1-b": {
+     "ctl_https_proxy": "984556b18963ddebb69c361dd4b75c373fb7a15a7eccb93aa61456dc4e9a937b",
+     "https_proxy": "70a093f8671604fe2efc51c9c728f5238a0d2d8bf37b2403d62a47b3a95b2da9"
+    },
+    "agents-user-k1-c": {
+     "ctl_https_proxy": "21cff079e730ba6c969aeb9adeb503dd190454fa1e9626933f65b6b197057282",
+     "https_proxy": "6c7eaae6928a8de0a6f4c7adf813869710c511355f1d8e2e97e3ac173e8b2375"
+    },
+    "agents-user-k1-d": {
+     "ctl_https_proxy": "6ae60cc0eb156313fca4af6660fa310327da49351fbad9fc12c9a8cb040d8595",
+     "https_proxy": "51f9c715320efc9eddd5dca4c447ef1ddb88b12236dff97282e1a9dfb070b4f8"
+    },
+    "agents-user-k1-e": {
+     "https_proxy": "7f2ef8889795bcc30a6b2b3bfaaf2b42515858a7b0ba31b5254f1d428e7bbcd4"
+    },
+    "agents-user-k1-f": {
+     "ctl_https_proxy": "599e8ca412df1ed6a4d53a034a6ba5bb31b899c2f42769ef9b94bbef69071e8a",
+     "https_proxy": "725ef39e96762417a993e1a38cb6050f75e6ef09b61e7c6f30b6846a87721ac5"
+    },
+    "agents-user-k1-g": {
+     "https_proxy": "22636ad05960dd27acdd858ec1119d1148d0ecfaf8172ffd486f12be9dd8154b"
+    },
+    "agents-user-k1-new": {},
+    "switch-node-gate": {
+     "https_proxy": "f8976cf8bef6a917ba073c45d510b18067eab67f421d86cc550df78be4c8a815"
+    }
+   },
+   "logs": [
+    "INFO Egress: 10 boxes, 0 logins made, 0 skipped, 0 files changed, passwords unchanged"
+   ],
+   "passwd_users": [
+    "box-box-k1-0000000000000021",
+    "box-box-k1-0000000000000021-ctl",
+    "box-box-k1-0000000000000022",
+    "box-box-k1-0000000000000022-ctl",
+    "box-k1-a",
+    "box-k1-b",
+    "box-k1-b-ctl",
+    "box-k1-c",
+    "box-k1-c-ctl",
+    "box-k1-d",
+    "box-k1-d-ctl",
+    "box-k1-e",
+    "box-k1-f",
+    "box-k1-f-ctl",
+    "box-k1-g",
+    "gate-check"
+   ],
+   "result": [
+    10,
+    0,
+    0,
+    0,
+    false
+   ]
+  },
+  {
+   "calls": [
+    [
+     "boxes_files"
+    ],
+    [
+     "passwd"
+    ],
+    [
+     "login",
+     "agents-user-k1-b"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-b",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-c"
+    ],
+    [
+     "login",
+     "agents-user-k1-d"
+    ],
+    [
+     "login",
+     "agents-user-k1-e"
+    ],
+    [
+     "login",
+     "agents-user-k1-f"
+    ],
+    [
+     "login",
+     "agents-user-k1-g"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000021"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000022"
+    ],
+    [
+     "login",
+     "switch-node-gate"
+    ],
+    [
+     "login",
+     "agents-user-k1-new"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-new",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-nosecret"
+    ],
+    [
+     "patch_boxes_files",
+     [
+      "k1-a.conf",
+      "k1-b.conf",
+      "k1-b.ctl.list",
+      "k1-new.conf"
+     ],
+     [
+      "k1-a.conf",
+      "k1-b.ctl.list"
+     ]
+    ],
+    [
+     "set_passwd",
+     "7c24bac91354cb155c23a253b07ddced0dd701fb0731415bfbe901f50d7b96db"
+    ]
+   ],
+   "files": {
+    "_ai-providers.list": "ecd1c211c2d999183cdccfd450698dac99565b3e2b9e1deb812164969a94c589",
+    "_ai-refused.list": "77a80689bb31783e6d0cbd04930b6fa23c27839bd64fe082f64d70dab7fd1f9a",
+    "_categories.conf": "8512e2b0d9b43e1fd5439a695cc591ed89e199a953ea1867b6c3b2faac89085b",
+    "_gate.conf": "94243243b4ed68c39edb0445d2f2b50f641067625c38af742442a9e750091dbf",
+    "_gate.list": "6b4a7295bf4245a48e918bc34236226bd879ba48f02cfb919f935d1da6ad5f70",
+    "_rules-1.list": "754a683441a9fe8bb6658cba7d8f6d3ec2f43b9fd9df6c40675a5d1896071041",
+    "_rules-2.list": "7830217901c07597c20b55930e18f2f0c70075a0a88b919409d0c6e9cab98533",
+    "_rules-3.list": "f501e3c74311a7d142608a1b810141aa04c4c8d03787a2df72240fc5eb1691e2",
+    "_rules-4.list": "29ec405c32c931124f857343346555e0bb1d2864a8ec1aef64e28c37a91d0b8b",
+    "box-k1-0000000000000021.conf": "371aec575dd01b3e9634538102558bd1e7989e15c7e7d42f76950e9e906e02fe",
+    "box-k1-0000000000000021.ctl.list": "0a37e14079e0b92fe2ad2177d89a8d884ea55efb08d13bb275536150cd4563db",
+    "box-k1-0000000000000022.conf": "74a6bb7841e7a9ca60c958fca0d698b28b071853f2eea45b9d76d1da7a25e668",
+    "box-k1-0000000000000022.ctl.list": "9a8ad427d2359068fb772dfc7f0cd53e0591d7af476dc1d28315b034bb2daf08",
+    "k1-b.conf": "e30280b18d090c697ad51c9c9f6068a33455660fe6a16960fefed7d23886dd56",
+    "k1-c.conf": "d3b58672c1e7684ed1b1ae811a154079aef239743313142c51b37b8358a6062b",
+    "k1-c.ctl.list": "0a37e14079e0b92fe2ad2177d89a8d884ea55efb08d13bb275536150cd4563db",
+    "k1-d.conf": "19da2e9557edad8643f41d58c4bd2599799358924e3f041443546ce17061badf",
+    "k1-d.ctl.list": "d359e4f005049b955f734bc42c30710883b555c2558889196af015f0905f0fcd",
+    "k1-e.conf": "68776b3f5417d91bfbe2fae4a4a57ed742ed4e3bfb081e99dd67446c9651f764",
+    "k1-f.conf": "95d72613682cc4e91fce6380077ca68ac9a16f558a78fa8cd3b92a1223f22584",
+    "k1-f.ctl.list": "51051800ac978a92dd94b2f3cc03b04c4497b9b8b7e5f29d7bcb608cb859d175",
+    "k1-g.conf": "6f8db95dde17f65ef23303111f2868518d9bfd11f4be153a58dc2d87c021b4c3",
+    "k1-new.conf": "1aecab4f48a54129e9f43cc73d39aa1ddaa5d4cece53f98a003c871ee81d84e2"
+   },
+   "hash_lines_sha256": "7c24bac91354cb155c23a253b07ddced0dd701fb0731415bfbe901f50d7b96db",
+   "logins": {
+    "agents-box-k1-0000000000000021": {
+     "ctl_https_proxy": "4a4db347195eb5d0a76a88a50d6abe6d43c4bf61ed214c560032c284ed57e60c",
+     "https_proxy": "ad488eea48fa3f3e7ab5efa439da82e79d2718f70433183df31a4b8199c068fd"
+    },
+    "agents-box-k1-0000000000000022": {
+     "ctl_https_proxy": "24e5d671a03d923026a2e5c316cf4cf306a81a8ae5ca39afcb72550972dbcba1",
+     "https_proxy": "ac7e0e0ef4153af2ddd3fffc5c116b539e1c0b216f61e10a03791f9a7232c683"
+    },
+    "agents-user-k1-a": {
+     "https_proxy": "3cc1ecf09692dd6258fb23fd68fdd5ade8467e49d7d47e249ab20c48af74c2c6"
+    },
+    "agents-user-k1-b": {
+     "https_proxy": "70a093f8671604fe2efc51c9c728f5238a0d2d8bf37b2403d62a47b3a95b2da9"
+    },
+    "agents-user-k1-c": {
+     "ctl_https_proxy": "21cff079e730ba6c969aeb9adeb503dd190454fa1e9626933f65b6b197057282",
+     "https_proxy": "6c7eaae6928a8de0a6f4c7adf813869710c511355f1d8e2e97e3ac173e8b2375"
+    },
+    "agents-user-k1-d": {
+     "ctl_https_proxy": "6ae60cc0eb156313fca4af6660fa310327da49351fbad9fc12c9a8cb040d8595",
+     "https_proxy": "51f9c715320efc9eddd5dca4c447ef1ddb88b12236dff97282e1a9dfb070b4f8"
+    },
+    "agents-user-k1-e": {
+     "https_proxy": "7f2ef8889795bcc30a6b2b3bfaaf2b42515858a7b0ba31b5254f1d428e7bbcd4"
+    },
+    "agents-user-k1-f": {
+     "ctl_https_proxy": "599e8ca412df1ed6a4d53a034a6ba5bb31b899c2f42769ef9b94bbef69071e8a",
+     "https_proxy": "725ef39e96762417a993e1a38cb6050f75e6ef09b61e7c6f30b6846a87721ac5"
+    },
+    "agents-user-k1-g": {
+     "https_proxy": "22636ad05960dd27acdd858ec1119d1148d0ecfaf8172ffd486f12be9dd8154b"
+    },
+    "agents-user-k1-new": {
+     "https_proxy": "86769739f33db118bbd57ffda47e08ab3d5b1fd5ff85df7a7834c13f3f867fb9"
+    },
+    "switch-node-gate": {
+     "https_proxy": "f8976cf8bef6a917ba073c45d510b18067eab67f421d86cc550df78be4c8a815"
+    }
+   },
+   "logs": [
+    "WARNING Egress: could not read or write the login for agents-user-k1-c (HTTPError); its box keeps its current list",
+    "WARNING Egress: agents-user-k1-nosecret has no switch-proxy-login Secret yet; its box reaches nothing",
+    "INFO Egress: 11 boxes, 2 logins made, 2 skipped, 4 files changed, passwords changed"
+   ],
+   "passwd_users": [
+    "box-box-k1-0000000000000021",
+    "box-box-k1-0000000000000021-ctl",
+    "box-box-k1-0000000000000022",
+    "box-box-k1-0000000000000022-ctl",
+    "box-k1-b",
+    "box-k1-c",
+    "box-k1-c-ctl",
+    "box-k1-d",
+    "box-k1-d-ctl",
+    "box-k1-e",
+    "box-k1-f",
+    "box-k1-f-ctl",
+    "box-k1-g",
+    "box-k1-new",
+    "gate-check"
+   ],
+   "result": [
+    11,
+    2,
+    2,
+    4,
+    true
+   ]
+  }
+ ],
+ "open_web=True flagged=True": [
+  {
+   "calls": [
+    [
+     "boxes_files"
+    ],
+    [
+     "passwd"
+    ],
+    [
+     "login",
+     "agents-user-k1-a"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-a",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-b"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-b",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-c"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-c",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-d"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-d",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-e"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-e",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-f"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-f",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-g"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-g",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000021"
+    ],
+    [
+     "set_login",
+     "agents-box-k1-0000000000000021",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000022"
+    ],
+    [
+     "set_login",
+     "agents-box-k1-0000000000000022",
+     [
+      "ctl_https_proxy",
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "switch-node-gate"
+    ],
+    [
+     "set_login",
+     "switch-node-gate",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "patch_boxes_files",
+     [
+      "_ai-providers.list",
+      "_ai-refused.list",
+      "_categories.conf",
+      "_gate.conf",
+      "_gate.list",
+      "_rules-1.list",
+      "_rules-2.list",
+      "_rules-3.list",
+      "_rules-4.list",
+      "box-k1-0000000000000021.conf",
+      "box-k1-0000000000000021.ctl.list",
+      "box-k1-0000000000000022.conf",
+      "box-k1-0000000000000022.ctl.list",
+      "gone.conf",
+      "gone.list",
+      "k1-a.conf",
+      "k1-b.conf",
+      "k1-b.ctl.list",
+      "k1-c.conf",
+      "k1-c.ctl.list",
+      "k1-d.conf",
+      "k1-d.ctl.list",
+      "k1-e.conf",
+      "k1-f.conf",
+      "k1-f.ctl.list",
+      "k1-g.conf"
+     ],
+     [
+      "gone.conf",
+      "gone.list"
+     ]
+    ],
+    [
+     "set_passwd",
+     "a613c157a23b5ea2f1b00278e96298e1fceffc0e6df8aa006395cabfd3d0a659"
+    ]
+   ],
+   "files": {
+    "_ai-providers.list": "ecd1c211c2d999183cdccfd450698dac99565b3e2b9e1deb812164969a94c589",
+    "_ai-refused.list": "77a80689bb31783e6d0cbd04930b6fa23c27839bd64fe082f64d70dab7fd1f9a",
+    "_categories.conf": "8512e2b0d9b43e1fd5439a695cc591ed89e199a953ea1867b6c3b2faac89085b",
+    "_gate.conf": "94243243b4ed68c39edb0445d2f2b50f641067625c38af742442a9e750091dbf",
+    "_gate.list": "6b4a7295bf4245a48e918bc34236226bd879ba48f02cfb919f935d1da6ad5f70",
+    "_rules-1.list": "754a683441a9fe8bb6658cba7d8f6d3ec2f43b9fd9df6c40675a5d1896071041",
+    "_rules-2.list": "7830217901c07597c20b55930e18f2f0c70075a0a88b919409d0c6e9cab98533",
+    "_rules-3.list": "f501e3c74311a7d142608a1b810141aa04c4c8d03787a2df72240fc5eb1691e2",
+    "_rules-4.list": "29ec405c32c931124f857343346555e0bb1d2864a8ec1aef64e28c37a91d0b8b",
+    "box-k1-0000000000000021.conf": "371aec575dd01b3e9634538102558bd1e7989e15c7e7d42f76950e9e906e02fe",
+    "box-k1-0000000000000021.ctl.list": "04fcdcdf0ef69eee9aeb9caa1a470cd8954d063ae7a5230680638d0727b720cb",
+    "box-k1-0000000000000022.conf": "74a6bb7841e7a9ca60c958fca0d698b28b071853f2eea45b9d76d1da7a25e668",
+    "box-k1-0000000000000022.ctl.list": "12797cc651df70eda27c7b98269d4abb4e7d088bb11e90d8a925c114a5454ac7",
+    "k1-a.conf": "f4168f944b5281eba491f42acbaea3f6bf82f29ed7ac5c7f7d48155f9d71439d",
+    "k1-b.conf": "d27aa413dac7255df167f416a57bb6582377cae0af1abecd049200b43bedc3cc",
+    "k1-b.ctl.list": "774d59b435db4b01b956a942ff69ccb1d33404c9b56eb77dffe7a6e5b8620eed",
+    "k1-c.conf": "d3b58672c1e7684ed1b1ae811a154079aef239743313142c51b37b8358a6062b",
+    "k1-c.ctl.list": "04fcdcdf0ef69eee9aeb9caa1a470cd8954d063ae7a5230680638d0727b720cb",
+    "k1-d.conf": "19da2e9557edad8643f41d58c4bd2599799358924e3f041443546ce17061badf",
+    "k1-d.ctl.list": "a830473309c774edd13c69505c4016768b7f46aa5017bd66f47527fffc19f2cf",
+    "k1-e.conf": "68776b3f5417d91bfbe2fae4a4a57ed742ed4e3bfb081e99dd67446c9651f764",
+    "k1-f.conf": "95d72613682cc4e91fce6380077ca68ac9a16f558a78fa8cd3b92a1223f22584",
+    "k1-f.ctl.list": "462d9643bcd7a5a8accbaf24cc64786b35e37ce29867653b254d83263a8d7f83",
+    "k1-g.conf": "6f8db95dde17f65ef23303111f2868518d9bfd11f4be153a58dc2d87c021b4c3"
+   },
+   "hash_lines_sha256": "a613c157a23b5ea2f1b00278e96298e1fceffc0e6df8aa006395cabfd3d0a659",
+   "logins": {
+    "agents-box-k1-0000000000000021": {
+     "ctl_https_proxy": "4a4db347195eb5d0a76a88a50d6abe6d43c4bf61ed214c560032c284ed57e60c",
+     "https_proxy": "ad488eea48fa3f3e7ab5efa439da82e79d2718f70433183df31a4b8199c068fd"
+    },
+    "agents-box-k1-0000000000000022": {
+     "ctl_https_proxy": "24e5d671a03d923026a2e5c316cf4cf306a81a8ae5ca39afcb72550972dbcba1",
+     "https_proxy": "ac7e0e0ef4153af2ddd3fffc5c116b539e1c0b216f61e10a03791f9a7232c683"
+    },
+    "agents-user-k1-a": {
+     "https_proxy": "3cc1ecf09692dd6258fb23fd68fdd5ade8467e49d7d47e249ab20c48af74c2c6"
+    },
+    "agents-user-k1-b": {
+     "ctl_https_proxy": "984556b18963ddebb69c361dd4b75c373fb7a15a7eccb93aa61456dc4e9a937b",
+     "https_proxy": "70a093f8671604fe2efc51c9c728f5238a0d2d8bf37b2403d62a47b3a95b2da9"
+    },
+    "agents-user-k1-c": {
+     "ctl_https_proxy": "21cff079e730ba6c969aeb9adeb503dd190454fa1e9626933f65b6b197057282",
+     "https_proxy": "6c7eaae6928a8de0a6f4c7adf813869710c511355f1d8e2e97e3ac173e8b2375"
+    },
+    "agents-user-k1-d": {
+     "ctl_https_proxy": "6ae60cc0eb156313fca4af6660fa310327da49351fbad9fc12c9a8cb040d8595",
+     "https_proxy": "51f9c715320efc9eddd5dca4c447ef1ddb88b12236dff97282e1a9dfb070b4f8"
+    },
+    "agents-user-k1-e": {
+     "https_proxy": "7f2ef8889795bcc30a6b2b3bfaaf2b42515858a7b0ba31b5254f1d428e7bbcd4"
+    },
+    "agents-user-k1-f": {
+     "ctl_https_proxy": "599e8ca412df1ed6a4d53a034a6ba5bb31b899c2f42769ef9b94bbef69071e8a",
+     "https_proxy": "725ef39e96762417a993e1a38cb6050f75e6ef09b61e7c6f30b6846a87721ac5"
+    },
+    "agents-user-k1-g": {
+     "https_proxy": "22636ad05960dd27acdd858ec1119d1148d0ecfaf8172ffd486f12be9dd8154b"
+    },
+    "agents-user-k1-new": {},
+    "switch-node-gate": {
+     "https_proxy": "f8976cf8bef6a917ba073c45d510b18067eab67f421d86cc550df78be4c8a815"
+    }
+   },
+   "logs": [
+    "INFO Egress: 10 boxes, 10 logins made, 0 skipped, 26 files changed, passwords changed"
+   ],
+   "passwd_users": [
+    "box-box-k1-0000000000000021",
+    "box-box-k1-0000000000000021-ctl",
+    "box-box-k1-0000000000000022",
+    "box-box-k1-0000000000000022-ctl",
+    "box-k1-a",
+    "box-k1-b",
+    "box-k1-b-ctl",
+    "box-k1-c",
+    "box-k1-c-ctl",
+    "box-k1-d",
+    "box-k1-d-ctl",
+    "box-k1-e",
+    "box-k1-f",
+    "box-k1-f-ctl",
+    "box-k1-g",
+    "gate-check"
+   ],
+   "result": [
+    10,
+    10,
+    0,
+    26,
+    true
+   ]
+  },
+  {
+   "calls": [
+    [
+     "boxes_files"
+    ],
+    [
+     "passwd"
+    ],
+    [
+     "login",
+     "agents-user-k1-a"
+    ],
+    [
+     "login",
+     "agents-user-k1-b"
+    ],
+    [
+     "login",
+     "agents-user-k1-c"
+    ],
+    [
+     "login",
+     "agents-user-k1-d"
+    ],
+    [
+     "login",
+     "agents-user-k1-e"
+    ],
+    [
+     "login",
+     "agents-user-k1-f"
+    ],
+    [
+     "login",
+     "agents-user-k1-g"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000021"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000022"
+    ],
+    [
+     "login",
+     "switch-node-gate"
+    ]
+   ],
+   "files": {
+    "_ai-providers.list": "ecd1c211c2d999183cdccfd450698dac99565b3e2b9e1deb812164969a94c589",
+    "_ai-refused.list": "77a80689bb31783e6d0cbd04930b6fa23c27839bd64fe082f64d70dab7fd1f9a",
+    "_categories.conf": "8512e2b0d9b43e1fd5439a695cc591ed89e199a953ea1867b6c3b2faac89085b",
+    "_gate.conf": "94243243b4ed68c39edb0445d2f2b50f641067625c38af742442a9e750091dbf",
+    "_gate.list": "6b4a7295bf4245a48e918bc34236226bd879ba48f02cfb919f935d1da6ad5f70",
+    "_rules-1.list": "754a683441a9fe8bb6658cba7d8f6d3ec2f43b9fd9df6c40675a5d1896071041",
+    "_rules-2.list": "7830217901c07597c20b55930e18f2f0c70075a0a88b919409d0c6e9cab98533",
+    "_rules-3.list": "f501e3c74311a7d142608a1b810141aa04c4c8d03787a2df72240fc5eb1691e2",
+    "_rules-4.list": "29ec405c32c931124f857343346555e0bb1d2864a8ec1aef64e28c37a91d0b8b",
+    "box-k1-0000000000000021.conf": "371aec575dd01b3e9634538102558bd1e7989e15c7e7d42f76950e9e906e02fe",
+    "box-k1-0000000000000021.ctl.list": "04fcdcdf0ef69eee9aeb9caa1a470cd8954d063ae7a5230680638d0727b720cb",
+    "box-k1-0000000000000022.conf": "74a6bb7841e7a9ca60c958fca0d698b28b071853f2eea45b9d76d1da7a25e668",
+    "box-k1-0000000000000022.ctl.list": "12797cc651df70eda27c7b98269d4abb4e7d088bb11e90d8a925c114a5454ac7",
+    "k1-a.conf": "f4168f944b5281eba491f42acbaea3f6bf82f29ed7ac5c7f7d48155f9d71439d",
+    "k1-b.conf": "d27aa413dac7255df167f416a57bb6582377cae0af1abecd049200b43bedc3cc",
+    "k1-b.ctl.list": "774d59b435db4b01b956a942ff69ccb1d33404c9b56eb77dffe7a6e5b8620eed",
+    "k1-c.conf": "d3b58672c1e7684ed1b1ae811a154079aef239743313142c51b37b8358a6062b",
+    "k1-c.ctl.list": "04fcdcdf0ef69eee9aeb9caa1a470cd8954d063ae7a5230680638d0727b720cb",
+    "k1-d.conf": "19da2e9557edad8643f41d58c4bd2599799358924e3f041443546ce17061badf",
+    "k1-d.ctl.list": "a830473309c774edd13c69505c4016768b7f46aa5017bd66f47527fffc19f2cf",
+    "k1-e.conf": "68776b3f5417d91bfbe2fae4a4a57ed742ed4e3bfb081e99dd67446c9651f764",
+    "k1-f.conf": "95d72613682cc4e91fce6380077ca68ac9a16f558a78fa8cd3b92a1223f22584",
+    "k1-f.ctl.list": "462d9643bcd7a5a8accbaf24cc64786b35e37ce29867653b254d83263a8d7f83",
+    "k1-g.conf": "6f8db95dde17f65ef23303111f2868518d9bfd11f4be153a58dc2d87c021b4c3"
+   },
+   "hash_lines_sha256": "a613c157a23b5ea2f1b00278e96298e1fceffc0e6df8aa006395cabfd3d0a659",
+   "logins": {
+    "agents-box-k1-0000000000000021": {
+     "ctl_https_proxy": "4a4db347195eb5d0a76a88a50d6abe6d43c4bf61ed214c560032c284ed57e60c",
+     "https_proxy": "ad488eea48fa3f3e7ab5efa439da82e79d2718f70433183df31a4b8199c068fd"
+    },
+    "agents-box-k1-0000000000000022": {
+     "ctl_https_proxy": "24e5d671a03d923026a2e5c316cf4cf306a81a8ae5ca39afcb72550972dbcba1",
+     "https_proxy": "ac7e0e0ef4153af2ddd3fffc5c116b539e1c0b216f61e10a03791f9a7232c683"
+    },
+    "agents-user-k1-a": {
+     "https_proxy": "3cc1ecf09692dd6258fb23fd68fdd5ade8467e49d7d47e249ab20c48af74c2c6"
+    },
+    "agents-user-k1-b": {
+     "ctl_https_proxy": "984556b18963ddebb69c361dd4b75c373fb7a15a7eccb93aa61456dc4e9a937b",
+     "https_proxy": "70a093f8671604fe2efc51c9c728f5238a0d2d8bf37b2403d62a47b3a95b2da9"
+    },
+    "agents-user-k1-c": {
+     "ctl_https_proxy": "21cff079e730ba6c969aeb9adeb503dd190454fa1e9626933f65b6b197057282",
+     "https_proxy": "6c7eaae6928a8de0a6f4c7adf813869710c511355f1d8e2e97e3ac173e8b2375"
+    },
+    "agents-user-k1-d": {
+     "ctl_https_proxy": "6ae60cc0eb156313fca4af6660fa310327da49351fbad9fc12c9a8cb040d8595",
+     "https_proxy": "51f9c715320efc9eddd5dca4c447ef1ddb88b12236dff97282e1a9dfb070b4f8"
+    },
+    "agents-user-k1-e": {
+     "https_proxy": "7f2ef8889795bcc30a6b2b3bfaaf2b42515858a7b0ba31b5254f1d428e7bbcd4"
+    },
+    "agents-user-k1-f": {
+     "ctl_https_proxy": "599e8ca412df1ed6a4d53a034a6ba5bb31b899c2f42769ef9b94bbef69071e8a",
+     "https_proxy": "725ef39e96762417a993e1a38cb6050f75e6ef09b61e7c6f30b6846a87721ac5"
+    },
+    "agents-user-k1-g": {
+     "https_proxy": "22636ad05960dd27acdd858ec1119d1148d0ecfaf8172ffd486f12be9dd8154b"
+    },
+    "agents-user-k1-new": {},
+    "switch-node-gate": {
+     "https_proxy": "f8976cf8bef6a917ba073c45d510b18067eab67f421d86cc550df78be4c8a815"
+    }
+   },
+   "logs": [
+    "INFO Egress: 10 boxes, 0 logins made, 0 skipped, 0 files changed, passwords unchanged"
+   ],
+   "passwd_users": [
+    "box-box-k1-0000000000000021",
+    "box-box-k1-0000000000000021-ctl",
+    "box-box-k1-0000000000000022",
+    "box-box-k1-0000000000000022-ctl",
+    "box-k1-a",
+    "box-k1-b",
+    "box-k1-b-ctl",
+    "box-k1-c",
+    "box-k1-c-ctl",
+    "box-k1-d",
+    "box-k1-d-ctl",
+    "box-k1-e",
+    "box-k1-f",
+    "box-k1-f-ctl",
+    "box-k1-g",
+    "gate-check"
+   ],
+   "result": [
+    10,
+    0,
+    0,
+    0,
+    false
+   ]
+  },
+  {
+   "calls": [
+    [
+     "boxes_files"
+    ],
+    [
+     "passwd"
+    ],
+    [
+     "login",
+     "agents-user-k1-b"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-b",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-c"
+    ],
+    [
+     "login",
+     "agents-user-k1-d"
+    ],
+    [
+     "login",
+     "agents-user-k1-e"
+    ],
+    [
+     "login",
+     "agents-user-k1-f"
+    ],
+    [
+     "login",
+     "agents-user-k1-g"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000021"
+    ],
+    [
+     "login",
+     "agents-box-k1-0000000000000022"
+    ],
+    [
+     "login",
+     "switch-node-gate"
+    ],
+    [
+     "login",
+     "agents-user-k1-new"
+    ],
+    [
+     "set_login",
+     "agents-user-k1-new",
+     [
+      "https_proxy"
+     ]
+    ],
+    [
+     "login",
+     "agents-user-k1-nosecret"
+    ],
+    [
+     "patch_boxes_files",
+     [
+      "k1-a.conf",
+      "k1-b.conf",
+      "k1-b.ctl.list",
+      "k1-new.conf"
+     ],
+     [
+      "k1-a.conf",
+      "k1-b.ctl.list"
+     ]
+    ],
+    [
+     "set_passwd",
+     "7c24bac91354cb155c23a253b07ddced0dd701fb0731415bfbe901f50d7b96db"
+    ]
+   ],
+   "files": {
+    "_ai-providers.list": "ecd1c211c2d999183cdccfd450698dac99565b3e2b9e1deb812164969a94c589",
+    "_ai-refused.list": "77a80689bb31783e6d0cbd04930b6fa23c27839bd64fe082f64d70dab7fd1f9a",
+    "_categories.conf": "8512e2b0d9b43e1fd5439a695cc591ed89e199a953ea1867b6c3b2faac89085b",
+    "_gate.conf": "94243243b4ed68c39edb0445d2f2b50f641067625c38af742442a9e750091dbf",
+    "_gate.list": "6b4a7295bf4245a48e918bc34236226bd879ba48f02cfb919f935d1da6ad5f70",
+    "_rules-1.list": "754a683441a9fe8bb6658cba7d8f6d3ec2f43b9fd9df6c40675a5d1896071041",
+    "_rules-2.list": "7830217901c07597c20b55930e18f2f0c70075a0a88b919409d0c6e9cab98533",
+    "_rules-3.list": "f501e3c74311a7d142608a1b810141aa04c4c8d03787a2df72240fc5eb1691e2",
+    "_rules-4.list": "29ec405c32c931124f857343346555e0bb1d2864a8ec1aef64e28c37a91d0b8b",
+    "box-k1-0000000000000021.conf": "371aec575dd01b3e9634538102558bd1e7989e15c7e7d42f76950e9e906e02fe",
+    "box-k1-0000000000000021.ctl.list": "04fcdcdf0ef69eee9aeb9caa1a470cd8954d063ae7a5230680638d0727b720cb",
+    "box-k1-0000000000000022.conf": "74a6bb7841e7a9ca60c958fca0d698b28b071853f2eea45b9d76d1da7a25e668",
+    "box-k1-0000000000000022.ctl.list": "12797cc651df70eda27c7b98269d4abb4e7d088bb11e90d8a925c114a5454ac7",
+    "k1-b.conf": "e30280b18d090c697ad51c9c9f6068a33455660fe6a16960fefed7d23886dd56",
+    "k1-c.conf": "d3b58672c1e7684ed1b1ae811a154079aef239743313142c51b37b8358a6062b",
+    "k1-c.ctl.list": "04fcdcdf0ef69eee9aeb9caa1a470cd8954d063ae7a5230680638d0727b720cb",
+    "k1-d.conf": "19da2e9557edad8643f41d58c4bd2599799358924e3f041443546ce17061badf",
+    "k1-d.ctl.list": "a830473309c774edd13c69505c4016768b7f46aa5017bd66f47527fffc19f2cf",
+    "k1-e.conf": "68776b3f5417d91bfbe2fae4a4a57ed742ed4e3bfb081e99dd67446c9651f764",
+    "k1-f.conf": "95d72613682cc4e91fce6380077ca68ac9a16f558a78fa8cd3b92a1223f22584",
+    "k1-f.ctl.list": "462d9643bcd7a5a8accbaf24cc64786b35e37ce29867653b254d83263a8d7f83",
+    "k1-g.conf": "6f8db95dde17f65ef23303111f2868518d9bfd11f4be153a58dc2d87c021b4c3",
+    "k1-new.conf": "1aecab4f48a54129e9f43cc73d39aa1ddaa5d4cece53f98a003c871ee81d84e2"
+   },
+   "hash_lines_sha256": "7c24bac91354cb155c23a253b07ddced0dd701fb0731415bfbe901f50d7b96db",
+   "logins": {
+    "agents-box-k1-0000000000000021": {
+     "ctl_https_proxy": "4a4db347195eb5d0a76a88a50d6abe6d43c4bf61ed214c560032c284ed57e60c",
+     "https_proxy": "ad488eea48fa3f3e7ab5efa439da82e79d2718f70433183df31a4b8199c068fd"
+    },
+    "agents-box-k1-0000000000000022": {
+     "ctl_https_proxy": "24e5d671a03d923026a2e5c316cf4cf306a81a8ae5ca39afcb72550972dbcba1",
+     "https_proxy": "ac7e0e0ef4153af2ddd3fffc5c116b539e1c0b216f61e10a03791f9a7232c683"
+    },
+    "agents-user-k1-a": {
+     "https_proxy": "3cc1ecf09692dd6258fb23fd68fdd5ade8467e49d7d47e249ab20c48af74c2c6"
+    },
+    "agents-user-k1-b": {
+     "https_proxy": "70a093f8671604fe2efc51c9c728f5238a0d2d8bf37b2403d62a47b3a95b2da9"
+    },
+    "agents-user-k1-c": {
+     "ctl_https_proxy": "21cff079e730ba6c969aeb9adeb503dd190454fa1e9626933f65b6b197057282",
+     "https_proxy": "6c7eaae6928a8de0a6f4c7adf813869710c511355f1d8e2e97e3ac173e8b2375"
+    },
+    "agents-user-k1-d": {
+     "ctl_https_proxy": "6ae60cc0eb156313fca4af6660fa310327da49351fbad9fc12c9a8cb040d8595",
+     "https_proxy": "51f9c715320efc9eddd5dca4c447ef1ddb88b12236dff97282e1a9dfb070b4f8"
+    },
+    "agents-user-k1-e": {
+     "https_proxy": "7f2ef8889795bcc30a6b2b3bfaaf2b42515858a7b0ba31b5254f1d428e7bbcd4"
+    },
+    "agents-user-k1-f": {
+     "ctl_https_proxy": "599e8ca412df1ed6a4d53a034a6ba5bb31b899c2f42769ef9b94bbef69071e8a",
+     "https_proxy": "725ef39e96762417a993e1a38cb6050f75e6ef09b61e7c6f30b6846a87721ac5"
+    },
+    "agents-user-k1-g": {
+     "https_proxy": "22636ad05960dd27acdd858ec1119d1148d0ecfaf8172ffd486f12be9dd8154b"
+    },
+    "agents-user-k1-new": {
+     "https_proxy": "86769739f33db118bbd57ffda47e08ab3d5b1fd5ff85df7a7834c13f3f867fb9"
+    },
+    "switch-node-gate": {
+     "https_proxy": "f8976cf8bef6a917ba073c45d510b18067eab67f421d86cc550df78be4c8a815"
+    }
+   },
+   "logs": [
+    "WARNING Egress: could not read or write the login for agents-user-k1-c (HTTPError); its box keeps its current list",
+    "WARNING Egress: agents-user-k1-nosecret has no switch-proxy-login Secret yet; its box reaches nothing",
+    "INFO Egress: 11 boxes, 2 logins made, 2 skipped, 4 files changed, passwords changed"
+   ],
+   "passwd_users": [
+    "box-box-k1-0000000000000021",
+    "box-box-k1-0000000000000021-ctl",
+    "box-box-k1-0000000000000022",
+    "box-box-k1-0000000000000022-ctl",
+    "box-k1-b",
+    "box-k1-c",
+    "box-k1-c-ctl",
+    "box-k1-d",
+    "box-k1-d-ctl",
+    "box-k1-e",
+    "box-k1-f",
+    "box-k1-f-ctl",
+    "box-k1-g",
+    "box-k1-new",
+    "gate-check"
+   ],
+   "result": [
+    11,
+    2,
+    2,
+    4,
+    true
+   ]
+  }
+ ]
+}

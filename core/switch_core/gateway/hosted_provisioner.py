@@ -151,6 +151,19 @@ RolloutBlocked = Literal[
 ]
 # The most boxes a rollout count may say: well above any ceiling.
 MAX_ROLLOUT_BOXES = 100_000
+# The most box namespaces a claim's `boxes` or `rollout_movable` lists: the box
+# ceiling's limit (`hosted_box_ceiling`, 50,000) with a tenth more. Both lists
+# full are about 3.8 MB, under the 4 MiB every request is held to
+# (`request_max_bytes`).
+MAX_REPORTED_BOXES = 55_000
+# The most entries the remover's report lists. `box-removals` is sharded
+# (`list_shards`: the base Secret, then up to 15 smaller ones), so a
+# report can pass this. Past it Core refuses the report (422): the remover logs
+# that the pass wasn't reported and goes on deleting under its own check of
+# each entry, but Core's audit of the list (an alert for each entry it doesn't
+# back) and its `confirmed_gone` answer stop until the list is compacted below
+# it. Raise it, or send the report in parts, before the list nears it.
+MAX_LISTED_REMOVALS = 20_000
 
 
 def _rollout_count() -> int:
@@ -218,7 +231,7 @@ class ClaimRequest(BaseModel):
     # on the cluster that Core has no live machine for. Optional: a box map it
     # couldn't read is left out.
     boxes: list[Annotated[str, Field(max_length=63)]] | None = Field(
-        default=None, max_length=20_000
+        default=None, max_length=MAX_REPORTED_BOXES
     )
     # Its image update rollout, for the metrics. Optional: an operator from
     # before sends none, and then nothing is recorded for it.
@@ -228,7 +241,7 @@ class ClaimRequest(BaseModel):
     # the rollout, never in a metric. Optional: an operator from before
     # doesn't say, and then every box behind is put to sleep.
     rollout_movable: list[Annotated[str, Field(max_length=63)]] | None = Field(
-        default=None, max_length=20_000
+        default=None, max_length=MAX_REPORTED_BOXES
     )
     # Whether its rollout's canaries have run the target (or it has none):
     # an owner's Update is offered only then (`box_update_now`). Optional:
@@ -691,7 +704,7 @@ class ListedEntry(BaseModel):
 class ListedReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    entries: list[ListedEntry] = Field(max_length=20_000)
+    entries: list[ListedEntry] = Field(max_length=MAX_LISTED_REMOVALS)
 
 
 class ListedAnswer(BaseModel):

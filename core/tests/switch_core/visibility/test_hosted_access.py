@@ -819,6 +819,7 @@ async def test_the_clean_up_sweep_leaves_a_paused_box_as_it_is(
             retention_days=7,
             now=later,
             factory=rls_harness.owner,
+            owner_suspended=False,
         )
         await session.commit()
     machine = await _machine(rls_harness, machine_id)

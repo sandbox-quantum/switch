@@ -32,6 +32,7 @@ import argparse
 import base64
 import copy
 import hashlib
+import io
 import ipaddress
 import json
 import re
@@ -44,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from . import (
     box_image_update,
@@ -53,6 +54,7 @@ from . import (
     cluster_watch,
     drain_actions,
     egress_lists,
+    list_shards,
     migration_runner,
     reaper,
     remover,
@@ -361,6 +363,8 @@ class Cluster:
                     replicas = found.get("spec", {}).get("replicas", 0)
                     return {"spec": {"replicas": replicas}, "status": {"replicas": replicas}}
                 return copy.deepcopy(found)
+            if target.resource == "statefulsets" and not target.namespace:
+                return self._list_everywhere(path, target)
             prefix = urlsplit(path).path.rstrip("/") + "/"
             return {
                 "items": [copy.deepcopy(o) for p, o in self.objects.items() if p.startswith(prefix)]
@@ -414,6 +418,29 @@ class Cluster:
             return {}
         raise ValueError(method)
 
+    def _list_everywhere(self, path: str, target: Target) -> dict:
+        """A LIST across every namespace (the box StatefulSets'), with its label selector (`key=value`, comma
+        separated) and its pages (`limit`, `continue`), as the API server answers one."""
+        query = parse_qs(urlsplit(path).query)
+        wanted = [
+            tuple(term.split("=", 1))
+            for term in (query.get("labelSelector") or [""])[0].split(",")
+            if term
+        ]
+        items = []
+        for p, o in sorted(self.objects.items()):
+            t = parse_path(p)
+            labels = (o.get("metadata") or {}).get("labels") or {}
+            if (t.group, t.resource) == (target.group, target.resource) and all(
+                labels.get(k) == v for k, v in wanted
+            ):
+                items.append(copy.deepcopy(o))
+        start = int((query.get("continue") or ["0"])[0])
+        limit = int((query.get("limit") or [str(len(items) or 1)])[0])
+        page = items[start : start + limit]
+        more = start + limit < len(items)
+        return {"items": page, "metadata": {"continue": str(start + limit) if more else ""}}
+
     def _record(
         self, method: str, path: str, body: Any, target: Target, content_type: str | None = None
     ) -> None:
@@ -457,6 +484,10 @@ def _client(cls: type, cluster: Cluster, *args: Any) -> Any:
     client._server = "https://kubernetes.example"
     client._call = lambda method, path, body=None, content_type=None, **_: cluster.call(
         method, path, body, content_type
+    )
+    # A LIST's reply as a stream, from the same server (`box_listing`).
+    client.open_list = lambda path, timeout=None: io.BytesIO(
+        json.dumps(cluster.call("GET", path)).encode()
     )
     for name, value in args:
         setattr(client, name, value)
@@ -655,6 +686,10 @@ def run_services() -> Cluster:
     with cluster.acting(ACCOUNT["controller"], "scaler: the lists read"):
         scaler.box_map()
         scaler.box_removals()
+    with cluster.acting(ACCOUNT["controller"], "scaler: every box's StatefulSet listed"):
+        scaler.begin_round()
+        assert scaler.from_listing(base)
+        scaler.end_round()
     with cluster.acting(ACCOUNT["controller"], "scaler: a box looked at"):
         scaler.scale(base)
         scaler.box_pods(base)
@@ -704,6 +739,10 @@ def run_services() -> Cluster:
         (f"/api/v1/namespaces/egress-proxy/secrets/{egress_lists.PASSWD_SECRET}",
          {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
           "metadata": {"name": egress_lists.PASSWD_SECRET, "namespace": "egress-proxy"}, "data": {}}),
+        *((f"/api/v1/namespaces/egress-proxy/secrets/{egress_lists.passwd_shard_secret(n)}",
+           {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+            "metadata": {"name": egress_lists.passwd_shard_secret(n), "namespace": "egress-proxy"}, "data": {}})
+          for n in range(egress_lists.PASSWD_SHARDS)),
         (f"/api/v1/namespaces/egress-lists/secrets/{egress_lists.SETTINGS_SECRET}",
          {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
           "metadata": {"name": egress_lists.SETTINGS_SECRET, "namespace": "egress-lists"},
@@ -718,12 +757,22 @@ def run_services() -> Cluster:
         egress.settings()
         egress.boxes_files()
         egress.passwd()
+        for n in range(egress_lists.PASSWD_SHARDS):  # the sharded layout's login shards
+            egress.passwd_shard(n)
+        egress.squid_reads()  # what proves squid reads the login shards (`sharded_proven`)
+        # The one past the last login shard, checked not there (`shards_beyond`).
+        egress.passwd_shard_or_none(egress_lists.PASSWD_SHARDS)
     with cluster.acting(ACCOUNT["egress_lists"], "egress lists: squid's box files written"):
         egress.patch_boxes_files({"contract.conf": "# placeholder\n"})
     with cluster.acting(ACCOUNT["egress_lists"], "egress lists: squid's logins written"):
         egress.set_passwd(
             "x\n"
         )  # a placeholder, short: a real-looking hash would read as a credential
+    with cluster.acting(
+        ACCOUNT["egress_lists"], "egress lists: a login shard written (sharded layout)"
+    ):
+        for n in range(egress_lists.PASSWD_SHARDS):
+            egress.patch_passwd_shard(n, {f"passwd-{n}": "x\n"})
 
     # The drain worker: an agents node cordoned, a box evicted, a placeholder made and taken away.
     node = "contract-agents-node-1"
@@ -791,10 +840,14 @@ def run_services() -> Cluster:
 
     # A box moved to the next image (the update pass, while it's asleep): only its containers' images change. Late,
     # so no earlier sample's setup carries the new image.
+    images = box_image_update.BoxImageKubeApi(
+        lambda method, path, body=None, **_: cluster.call(method, path, body)
+    )
+    with cluster.acting(ACCOUNT["provisioner"], "provisioner: every box's StatefulSet listed"):
+        listed = images.statefulsets()
+        assert listed is not None and boxes[list(boxes)[-1]] in listed
     with cluster.acting(ACCOUNT["provisioner"], "provisioner: a box moved to the next image"):
-        box_image_update.BoxImageKubeApi(
-            lambda method, path, body=None, **_: cluster.call(method, path, body)
-        ).update_image(boxes[list(boxes)[-1]], IMAGE_NEXT)
+        images.update_image(boxes[list(boxes)[-1]], IMAGE_NEXT)
 
     _migration_copy(cluster, 6, box_keyed=False)
     _migration_copy(cluster, 7, box_keyed=True)
@@ -827,7 +880,168 @@ def run_services() -> Cluster:
             '{"image":""}', version, '{"image":"","namespaces":["agents-box-k1-0000000000000000"]}'
         )
 
+    # Last of all, so no earlier sample's setup carries a shard: each list's base full, and the next shard made.
+    _lists_past_their_base(cluster, core, op, scaler, egress)
+    _past_each_lists_last(cluster)
+
     return cluster
+
+
+@contextmanager
+def _small_seals() -> Iterator[None]:
+    """Every base sealed as soon as it holds anything, and no later shard sealed: the services make and use each
+    list's next shard as they will once a real base fills (`list_shards.BASE_SEAL_BYTES`), with samples that stay
+    small. A seal is the services' own choice; the cluster's rules don't depend on it."""
+    real = list_shards.BASE_SEAL_BYTES, list_shards.SHARD_SEAL_BYTES
+    list_shards.BASE_SEAL_BYTES, list_shards.SHARD_SEAL_BYTES = 1, list_shards.HARD_MAX_BYTES
+    try:
+        yield
+    finally:
+        list_shards.BASE_SEAL_BYTES, list_shards.SHARD_SEAL_BYTES = real
+
+
+def _lists_past_their_base(
+    cluster: Cluster,
+    core: _Core,
+    op: box_operator.BoxOperator,
+    scaler: InClusterKubeApi,
+    egress: egress_lists.EgressKubeApi,
+) -> None:
+    """Each list's base sealed: a box made, two pool boxes made and one bound, a box named for removal and removed,
+    and an unclaimed pool box reaped, each list's next shard made and then added to, and every reader reading
+    every shard."""
+
+    def laid_in(raw: dict[str, Any], pool: bool) -> box_operator.ProvisionAction:
+        # The box's own objects laid in as an administrator, so only what changes here (the lists) is recorded.
+        action = box_operator.ProvisionAction.parse(raw)
+        for _step, obj in box_operator.box_objects(action, operator_config()):
+            if not (
+                pool
+                and obj["kind"] == "NetworkPolicy"
+                and obj["metadata"]["name"] == "agent-egress"
+            ):
+                cluster.put(_path_of(obj), obj)
+        return action
+
+    with _small_seals():
+        box = {"action_id": "contract-10", "machine_id": _machine(10), "user_keyed_id": _keyed(10), "size": "base",
+               "claim_token": TOKEN, "box_keyed_id": _keyed(10 + 32), "namespace": box_namespace(_keyed(10 + 32))}  # fmt: skip
+        action = laid_in(box, False)
+        with cluster.acting(
+            ACCOUNT["provisioner"], "provisioner: a box made, the lists past their base"
+        ):
+            op.provision(action)
+        pools = []
+        for n in (8, 13):
+            pool = {"action_id": f"contract-pool-{n}", "machine_id": _machine(n), "user_keyed_id": None,
+                    "kind": "pool", "box_keyed_id": _keyed(n + 32), "namespace": box_namespace(_keyed(n + 32)),
+                    "size": "base", "claim_token": TOKEN}  # fmt: skip
+            action = laid_in(pool, True)
+            with cluster.acting(
+                ACCOUNT["provisioner"], "provisioner: a warm pool box, the lists past their base"
+            ):
+                op.pool(action)
+            pools.append(pool)
+        bind = {
+            **pools[0],
+            "action_id": "contract-bind-8",
+            "kind": "bind",
+            "user_keyed_id": _keyed(8),
+        }
+        with cluster.acting(
+            ACCOUNT["provisioner"], "provisioner: a pool box bound, the lists past their base"
+        ):
+            op.bind(box_operator.ProvisionAction.parse(bind))
+
+        core.removals.append(
+            {
+                "machine_id": _machine(10),
+                "namespace": box_namespace(_keyed(10 + 32)),
+                "claim_token": TOKEN,
+                "lease_seconds": 900,
+            }
+        )
+        with cluster.acting(
+            ACCOUNT["provisioner"],
+            "provisioner: a box named for removal, the lists past their base",
+        ):
+            op.removal_once()
+
+        class RemoverCore:
+            def removable(self, machine_id: str, namespace: str) -> bool:
+                return True
+
+            def listed(self, entries: list[dict[str, str]]) -> None:
+                return None
+
+        with cluster.acting(
+            ACCOUNT["remover"], "remover: a box listed in a later shard, its namespace deleted"
+        ):
+            remover.remove_once(RemoverCore(), _client(RemoverKubeApi, cluster))
+        with cluster.acting(
+            ACCOUNT["provisioner"],
+            "provisioner: a removed box confirmed gone, the lists past their base",
+        ):
+            op.removal_once()
+        # A second removal, added to the shard the first made.
+        core.removals.append(
+            {
+                "machine_id": _machine(8),
+                "namespace": pools[0]["namespace"],
+                "claim_token": TOKEN,
+                "lease_seconds": 900,
+            }
+        )
+        with cluster.acting(
+            ACCOUNT["provisioner"],
+            "provisioner: a second box named for removal, the lists past their base",
+        ):
+            op.removal_once()
+
+        class ReaperCore:
+            def retiring(self) -> list[dict[str, Any]]:
+                return [{"pool_box_id": _machine(13), "namespace": pools[1]["namespace"]}]
+
+            def gone(self, pool_box_id: str) -> bool:
+                return True
+
+        with cluster.acting(
+            ACCOUNT["reaper"],
+            "reaper: an unclaimed pool box in a later shard, its namespace deleted",
+        ):
+            reaper.reap_once(ReaperCore(), _client(ReaperKubeApi, cluster))
+
+        with cluster.acting(ACCOUNT["controller"], "scaler: the lists read, past their base"):
+            scaler.box_map()
+            scaler.box_removals()
+        with cluster.acting(
+            ACCOUNT["egress_lists"], "egress lists: the lists read, past their base"
+        ):
+            egress.box_map()
+            egress.box_owners()
+            egress.box_removals()
+
+
+def _past_each_lists_last(cluster: Cluster) -> None:
+    """Every service that reads a list also asks for the one name past its last shard (`<list>-16`), to check it isn't
+    there (`list_shards._none_past_the_last`). It asks only once it has read every shard before it, so it's stated
+    here for each list each service reads."""
+    readers = sorted(
+        {
+            (account, name)
+            for account, calls in cluster.calls.items()
+            for verb, _group, resource, _sub, namespace, name in calls
+            if verb == "get"
+            and resource == "secrets"
+            and namespace == HOME
+            and name in list_shards.LISTS
+        }
+    )
+    for account, base in readers:
+        with cluster.acting(account, "a list reader: the name past the list's last shard checked"):
+            list_shards._none_past_the_last(
+                base, lambda name: cluster.call("GET", f"/api/v1/namespaces/{HOME}/secrets/{name}")
+            )
 
 
 def _edit_list(cluster: Cluster, name: str, add: dict[str, str]) -> None:
@@ -1348,6 +1562,24 @@ CORDON = G + "drain-worker-an-agents-node-cordoned-patch-node-contract-agents-no
 EVICT = G + "drain-worker-a-box-evicted-post-pod-eviction-box-0.json"
 ROOM = G + "drain-worker-a-placeholder-made-post-pod-drain-room-contract1.json"
 RETRY_MAP = G + "provisioner-a-migration-retry-s-box-takes-over-its-machine-put-secret-box-map.json"
+_SH = G + "provisioner-a-"
+SH_POOL = _SH + "warm-pool-box-the-lists-past-their-base-post-secret-pool-map-1.json"
+SH_POOL_PUT = _SH + "warm-pool-box-the-lists-past-their-base-put-secret-pool-map-1.json"
+SH_MAP = _SH + "box-made-the-lists-past-their-base-post-secret-box-map-1.json"
+SH_MAP_PUT = _SH + "pool-box-bound-the-lists-past-their-base-put-secret-box-map-1.json"
+SH_OWNERS = _SH + "box-made-the-lists-past-their-base-post-secret-box-owners-1.json"
+SH_OWNERS_PUT = _SH + "pool-box-bound-the-lists-past-their-base-put-secret-box-owners-1.json"
+SH_REMOVALS_PUT = (
+    _SH + "second-box-named-for-removal-the-lists-past-their-base-put-secret-box-removals-1.json"
+)
+SH_REAP = (
+    G
+    + "reaper-an-unclaimed-pool-box-in-a-later-shard-its-namespace-deleted-delete-namespace-box-namespace.json"
+)
+SH_REMOVE = (
+    G
+    + "remover-a-box-listed-in-a-later-shard-its-namespace-deleted-delete-namespace-box-namespace.json"
+)
 EGRESS_PUT = (
     G
     + "provisioner-a-box-s-out-of-date-agent-egress-brought-up-to-date-put-networkpolicy-agent-egress.json"
@@ -1361,6 +1593,8 @@ P1, P2, P3C, P3N = (
 )
 P3Q, P3S, P4 = "switch-v0-p3-quota-disks-account", "switch-v0-p3-secrets", "switch-v0-p4-box-pod"
 P5, P5P, P5O = "switch-v0-p5-box-map", "switch-v0-p5-pool-map", "switch-v0-p5-box-owners"
+# A list's next shard made (`list_shards`): what it holds when it's made. The rules for writing to it are its list's.
+P5S = "switch-v0-p5-list-shards"
 ADD_ONLY, REAPER, REMOVER = (
     "switch-pool-lists-add-only",
     "switch-reaper-deletes-unclaimed-pool-boxes",
@@ -1597,6 +1831,87 @@ def _core_range(cidr: str) -> Callable[[dict], None]:
         _before_proxy(s)[1]["to"] = [{"ipBlock": {"cidr": cidr}}]
 
     return apply
+
+
+def _named(name: str) -> Callable[[dict], None]:
+    return lambda s: _body(s)["metadata"].__setitem__("name", name)
+
+
+def _in_a_later_owners_shard(name: str) -> Callable[[dict], None]:
+    """The reap aimed at `name`, whose owner is listed in `box-owners-1` only."""
+
+    def apply(s: dict) -> None:
+        s["setup"].append({"path": f"/api/v1/namespaces/{name}", "object": _ns_obj(name)})
+        s["setup"].append(
+            {
+                "path": f"/api/v1/namespaces/{HOME}/secrets/box-owners-1",
+                "object": _strip(_list_secret("box-owners-1", {name: _keyed(9)})),
+            }
+        )
+        _to(s, "DELETE", f"/api/v1/namespaces/{name}")
+
+    return apply
+
+
+def _in_a_later_box_map_shard(name: str) -> Callable[[dict], None]:
+    """The reap aimed at `name`, a person's box listed in `box-map-1` only."""
+
+    def apply(s: dict) -> None:
+        s["setup"].append({"path": f"/api/v1/namespaces/{name}", "object": _ns_obj(name)})
+        s["setup"].append(
+            {
+                "path": f"/api/v1/namespaces/{HOME}/secrets/box-map-1",
+                "object": _strip(_list_secret("box-map-1", {_machine(9): name})),
+            }
+        )
+        _to(s, "DELETE", f"/api/v1/namespaces/{name}")
+
+    return apply
+
+
+def _meta(key: str, value: Any) -> Callable[[dict], None]:
+    return lambda s: _body(s)["metadata"].__setitem__(key, value)
+
+
+def _an_id_the_base_holds(s: dict, base: str) -> tuple[str, str]:
+    (found,) = [m["object"] for m in s["setup"] if m["path"].endswith(f"/secrets/{base}")]
+    key, value = next(iter(found["data"].items()))
+    return key, value
+
+
+def _made_with_an_id_the_base_holds(base: str) -> Callable[[dict], None]:
+    """A new shard whose one entry is an id the list's base already holds."""
+
+    def apply(s: dict) -> None:
+        key, value = _an_id_the_base_holds(s, base)
+        _body(s)["data"] = {key: value}
+
+    return apply
+
+
+def _given_an_id_the_base_holds(base: str) -> Callable[[dict], None]:
+    """A shard's write adding an id the list's base already holds."""
+
+    def apply(s: dict) -> None:
+        key, value = _an_id_the_base_holds(s, base)
+        _body(s)["data"][key] = value
+
+    return apply
+
+
+#: A Secret the cluster fills with a service account's token: what a shard must never be, made or later.
+_TOKEN_TYPE = "kubernetes.io/service-account-token"
+_TOKEN_ANNOTATION = {"kubernetes.io/service-account.name": "switch-hosted-provisioner"}
+
+
+def _as_a_token(s: dict) -> None:
+    """A shard made as a service account's token Secret, naming the account the cluster would fill it for."""
+    _set(("type",), _TOKEN_TYPE)(s)
+    _meta("annotations", dict(_TOKEN_ANNOTATION))(s)
+
+
+_OWNER = [{"apiVersion": "v1", "kind": "ConfigMap", "name": "contract", "uid": "contract-uid"}]
+_FINALIZER = ["example.com/hold"]
 
 
 def _reap(name: str, in_owners: bool) -> Callable[[dict], None]:
@@ -1850,6 +2165,52 @@ BAD: list[Bad] = [
     Bad("add-only-a-removal-entry-value-changed", REMOVALS, _change_old_entry(_machine(10)), (ADD_ONLY,), "an entry in pool-map, box-owners or box-removals never changes or goes"),
     Bad("add-only-a-removal-entry-removed", REMOVALS, _drop_old_entry, (ADD_ONLY,), "an entry in pool-map, box-owners or box-removals never changes or goes"),
     # The reaper and the remover: one namespace delete each.
+    # The lists' later shards (`list_shards`): each is held to its list's rules, a new one is made with its first
+    # entry only, and only the fifteen names of each list's shards may be made at all.
+    Bad("p6-a-shard-past-the-last", SH_POOL, _named("pool-map-16"), (P6,), "the provisioner may only create a box's objects"),
+    Bad("p6-a-shard-named-out-of-form", SH_POOL, _named("pool-map-01"), (P6,), "the provisioner may only create a box's objects"),
+    Bad("p6-another-secret-in-the-home-namespace", SH_POOL, _named("contract-other"), (P6,), "the provisioner may only create a box's objects"),
+    Bad("p5s-a-shard-made-with-two-entries", SH_POOL, lambda s: _secret_data(s, _machine(4), box_namespace(_keyed(4 + 32))), (P5S,), "a new list shard is made with its first entry only"),
+    Bad("p5s-a-shard-made-empty", SH_POOL, lambda s: _body(s).__setitem__("data", {}), (P5S,), "a new list shard is made with its first entry only"),
+    Bad("p5s-a-shard-made-unlabelled", SH_POOL, _set(("metadata", "labels"), {}), (P5S,), "a new list shard is Opaque, labelled as the lists are, and mutable"),
+    Bad("p5s-a-shard-made-immutable", SH_POOL, _set(("immutable",), True), (P5S,), "a new list shard is Opaque, labelled as the lists are, and mutable"),
+    Bad("p5s-a-pool-map-shard-made-with-an-entry-out-of-form", SH_POOL, lambda s: _body(s).__setitem__("data", {_machine(8): base64.b64encode(user_namespace(_keyed(8)).encode()).decode()}), (P5S,), "a new entry is a pool box id (UUID) to its box-keyed namespace"),
+    Bad("p5s-a-box-map-shard-made-with-an-entry-out-of-form", SH_MAP, lambda s: _body(s).__setitem__("data", {"not-a-uuid": base64.b64encode(box_namespace(_keyed(8)).encode()).decode()}), (P5S,), "a new entry is a machine id (UUID) to a box namespace"),
+    Bad("p5s-a-box-owners-shard-made-with-an-entry-out-of-form", SH_OWNERS, lambda s: _body(s).__setitem__("data", {box_namespace(_keyed(8)): base64.b64encode(b"not-a-keyed-id").decode()}), (P5S,), "a new entry is a box-keyed namespace to its owner's keyed id"),
+    Bad("p5-pool-map-shard-deleted", SH_POOL_PUT, lambda s: _to(s, "DELETE", s["request"]["path"]), rbac=True),
+    Bad("p5-pool-map-shard-entry-removed", SH_POOL_PUT, _drop_old_entry, (P5P, ADD_ONLY), "an existing pool-map entry may never change or go"),
+    Bad("p5-pool-map-shard-entry-value-changed", SH_POOL_PUT, _change_old_entry(box_namespace(_keyed(10))), (P5P, ADD_ONLY), "an existing pool-map entry may never change or go"),
+    Bad("p5-pool-map-shard-entry-out-of-form", SH_POOL_PUT, lambda s: _secret_data(s, _machine(4), user_namespace(_keyed(4))), (P5P,), "a new entry is a pool box id (UUID) to its box-keyed namespace"),
+    Bad("p5-pool-map-shard-label-changed", SH_POOL_PUT, _label("example.com/extra", "x"), (P5P,), "the pool-map's labels, annotations and mutability"),
+    Bad("p5-box-map-shard-entry-removed", SH_MAP_PUT, _drop_old_entry, (P5,), "an existing box map entry may never change or go"),
+    Bad("p5-box-map-shard-entry-value-changed", SH_MAP_PUT, _change_old_entry(box_namespace(_keyed(4))), (P5,), "an existing box map entry may never change or go"),
+    Bad("p5-box-owners-shard-entry-removed", SH_OWNERS_PUT, _drop_old_entry, (P5O, ADD_ONLY), "an existing box-owners entry may never change or go"),
+    Bad("p5-box-owners-shard-entry-value-changed", SH_OWNERS_PUT, _change_old_entry(_keyed(4)), (P5O, ADD_ONLY), "an existing box-owners entry may never change or go"),
+    Bad("add-only-a-removal-shard-entry-value-changed", SH_REMOVALS_PUT, _change_old_entry(_machine(4)), (ADD_ONLY,), "an entry in pool-map, box-owners or box-removals never changes or goes"),
+    Bad("add-only-a-removal-shard-entry-removed", SH_REMOVALS_PUT, _drop_old_entry, (ADD_ONLY,), "an entry in pool-map, box-owners or box-removals never changes or goes"),
+    # A shard is never a Secret the cluster acts on (a service account's token, filled in for whoever may read it),
+    # never owned or held by anything, is made only after the one before it, and never holds an id another holds.
+    Bad("p5s-a-shard-made-as-a-service-account-token", SH_POOL, _set(("type",), _TOKEN_TYPE), (P5S,), "a new list shard is Opaque, labelled as the lists are, and mutable"),
+    Bad("p5s-a-shard-made-as-a-token-for-an-account", SH_POOL, _as_a_token, (P5S,), "a new list shard is Opaque, labelled as the lists are, and mutable"),
+    Bad("p5s-a-shard-made-with-a-service-account-annotation", SH_POOL, _meta("annotations", dict(_TOKEN_ANNOTATION)), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-shard-made-with-another-annotation", SH_POOL, _meta("annotations", {"example.com/note": "x"}), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-shard-made-with-an-owner", SH_POOL, _meta("ownerReferences", _OWNER), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-shard-made-with-a-finalizer", SH_POOL, _meta("finalizers", _FINALIZER), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-shard-made-before-the-one-before-it", SH_POOL, _named("pool-map-2"), (P5S,), "a list shard is made only after the one before it"),
+    Bad("p5s-a-shard-made-with-an-id-the-base-holds", SH_POOL, _made_with_an_id_the_base_holds("pool-map"), (P5S,), "an id is held in one shard of its list only"),
+    Bad("p5s-a-shard-given-an-owner", SH_POOL_PUT, _meta("ownerReferences", _OWNER), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-shard-given-a-finalizer", SH_POOL_PUT, _meta("finalizers", _FINALIZER), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-shard-given-an-id-the-base-holds", SH_POOL_PUT, _given_an_id_the_base_holds("pool-map"), (P5S,), "an id is held in one shard of its list only"),
+    # One rule for every list's later shards, whichever list: never an annotation, made or later.
+    Bad("p5s-a-box-map-shard-given-an-annotation", SH_MAP_PUT, _meta("annotations", dict(_TOKEN_ANNOTATION)), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-box-owners-shard-given-an-annotation", SH_OWNERS_PUT, _meta("annotations", dict(_TOKEN_ANNOTATION)), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-box-removals-shard-given-an-annotation", SH_REMOVALS_PUT, _meta("annotations", dict(_TOKEN_ANNOTATION)), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-pool-map-shard-given-an-annotation", SH_POOL_PUT, _meta("annotations", {"example.com/note": "x"}), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5-pool-map-shard-given-a-service-account-annotation", SH_POOL_PUT, _meta("annotations", dict(_TOKEN_ANNOTATION)), (P5P,), "the pool-map's labels, annotations and mutability"),
+    Bad("reaper-a-box-mapped-in-a-later-shard", REAP, _in_a_later_box_map_shard(box_namespace(_keyed(9))), (REAPER,), "never a box in the box map"),
+    Bad("reaper-makes-a-list-shard", SH_REAP, lambda s: _to(s, "POST", f"/api/v1/namespaces/{HOME}/secrets", _strip(_list_secret("pool-map-2", {_machine(4): box_namespace(_keyed(4))}))), rbac=True),
+    Bad("reaper-a-box-owned-in-a-later-shard", REAP, _in_a_later_owners_shard(box_namespace(_keyed(9))), (REAPER,), "never a box that has an owner"),
+    Bad("remover-a-box-in-no-shard", SH_REMOVE, _remove(box_namespace(_keyed(9)), False), (REMOVER,), "only a namespace listed in box-removals"),
     Bad("reaper-deletes-a-secret", REAP, lambda s: _to(s, "DELETE", f"/api/v1/namespaces/{HOME}/secrets/box-map"), rbac=True),
     Bad("remover-deletes-a-secret", REMOVE, lambda s: _to(s, "DELETE", f"/api/v1/namespaces/{HOME}/secrets/box-removals"), rbac=True),
     Bad("reaper-a-person-keyed-namespace", REAP, _reap(user_namespace(_keyed(9)), False), (REAPER,), "only a box-keyed namespace"),
@@ -1992,6 +2353,13 @@ LOG_LINES: list[dict[str, Any]] = [
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT", "source": "box_operator.py",
      "pages": True, "only_with_any_of": ["removal", "retired"]},
     {"service": "switch-egress-lists", "words": "egress-held ALERT", "source": "egress_lists.py", "pages": True},
+    # The box StatefulSet list failing for 10 minutes: the scaler's full rounds and the update pass wait on it.
+    {"service": "switch-hosted-workers", "words": "Box StatefulSets ALERT", "source": "box_listing.py", "pages": True},
+    {"service": "switch-hosted-provisioner", "words": "Box StatefulSets ALERT", "source": "box_listing.py",
+     "pages": True},
+    # The egress layouts: leaving `sharded` any way but `unsharding` with the login shards still holding logins, or
+    # `sharded` before squid has said it reads them (`squid-reads`); and the rest of the generator's alerts.
+    {"service": "switch-egress-lists", "words": "Egress ALERT", "source": "egress_lists.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: a pool box being bound already has another owner",
      "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: an existing box runs an image that isn't pinned or allowed",
@@ -2011,9 +2379,30 @@ LOG_LINES: list[dict[str, Any]] = [
      "source": "box_image_rollout.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the cluster refused bringing a box's agent-egress up to date",
      "source": "box_operator.py", "pages": True},
+    # The saved rollout progress: it can't be read (the rollout held), or doesn't fit its ConfigMap.
+    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the box image update progress",
+     "source": "box_operator.py", "pages": True},
+    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the claim with its box lists was too large",
+     "source": "box_operator.py", "pages": True},
+    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the claim was too large even without its box list",
+     "source": "box_operator.py", "pages": True},
+    {"service": "switch-hosted-workers", "words": "Cluster report ALERT: too large for Core or a proxy in front of it",
+     "source": "cluster_watch.py", "pages": True},
+    {"service": "switch-hosted-workers", "words": "Cluster report ALERT: Core refused it",
+     "source": "cluster_watch.py", "pages": True},
     {"service": "switch-egress-lists", "words": "box-owners ALERT", "source": "egress_lists.py", "pages": True},
     {"service": "switch-hosted-reaper", "words": "Reaper ALERT", "source": "reaper.py", "pages": True},
+    # The add-only lists' shards (`list_shards.py`), read by every service that reads a list: a conflict between
+    # shards, a list full, or the cluster refusing a shard its rules don't name yet.
+    {"service": "switch-hosted-provisioner", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
+    {"service": "switch-hosted-reaper", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
+    {"service": "switch-hosted-remover", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
+    {"service": "switch-egress-lists", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
+    {"service": "switch-hosted-workers", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
+    {"service": "switch-drain", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
     {"service": "switch-node-gate", "words": "Node gate ALERT", "source": "node_gate_main.py", "pages": True},
+    # The drain holding every step while its box map can't be read whole (`drain_main.BoxMap`).
+    {"service": "switch-drain", "words": "Drain ALERT", "source": "drain_main.py", "pages": True},
     # A threat-list hit the network reporter beside squid couldn't have Core halt (squid's pod carries the
     # egress proxy's service tag). Core's own security event pages for every hit it records.
     {"service": "switch-egress-proxy", "words": "Egress threat ALERT", "source": "network_report.py", "pages": True},
@@ -2126,6 +2515,9 @@ VARYING_NAMES = {
         "persistentvolumes",
         r"pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
     ),
+    # An add-only list's later shards (`list_shards`), `<list>-1` to `<list>-15`: RBAC can't grant a pattern, so
+    # the deployment names all fifteen of each.
+    **{f"({base}-shard)": ("secrets", rf"{base}-([1-9]|1[0-5])") for base in list_shards.LISTS},
 }
 
 
