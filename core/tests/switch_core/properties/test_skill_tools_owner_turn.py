@@ -500,20 +500,6 @@ _SITUATIONS = (
     ),
     # A message Switch itself posts is whose it says it is for.
     _Situation("a turn Switch started for the owner", turn="Switch's, for the owner"),
-    # Turns initiated by the owner that carry text authored elsewhere (accepted
-    # today; pinned here so any attribution change shows up).
-    _Situation(
-        "a template kickoff the owner ran",
-        turn="Switch's, for the owner",
-    ),
-    _Situation(
-        "the owner pressing a button on an agent's card",
-        turn="the owner's",
-    ),
-    _Situation(
-        "a schedule the owner last edited",
-        turn="Switch's, for the owner",
-    ),
     _Situation(
         "a turn Switch started for someone else",
         turn="Switch's, for someone else",

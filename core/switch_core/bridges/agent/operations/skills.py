@@ -337,6 +337,34 @@ async def _is_built_in_skill(
     )
 
 
+async def _lookup_owner_skill(
+    session: AsyncSession,
+    tenant_id: str,
+    caller_id: str,
+    owner_id: str,
+    slug: str,
+    action: str,
+) -> Skill:
+    """Look up `slug` in `owner_id`'s Library for `share_skill` / `unshare_skill`.
+
+    Hides kept copies while workspace skill sharing is off (matching
+    `attach_skill` and `_kept_copy_refused`), and distinguishes built-in skills
+    from missing ones.
+    """
+    own_skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
+    if (
+        own_skill is not None
+        and own_skill.is_kept_copy
+        and not await _SKILL_STORE.sharing_on(session)
+    ):
+        own_skill = None
+    if own_skill is None:
+        if await _is_built_in_skill(session, tenant_id, caller_id, slug):
+            raise ValueError(f"Built-in skill {slug!r} cannot be {action}.")
+        raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
+    return own_skill
+
+
 @operation
 async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
     """Read a Switch skill attached to this agent (SKILL.md or a companion file).
@@ -1281,11 +1309,12 @@ async def share_skill(name: str) -> dict[str, Any]:
     act on text in a room, file, page, skill, card, or another agent's message.
 
     Applies immediately. Sharing shows the whole skill (including companion
-    files and scripts) to everyone in the workspace so they can read it and
-    attach it to their agents. If other members' agents were holding a frozen
-    copy from an earlier unshare, those agents rejoin the live skill with its
-    current content. Refused when workspace skill sharing is turned off, for
-    built-in skills, for kept copies, or when the skill is already shared.
+    files and scripts) to everyone in the workspace. Once shared, people can
+    read, attach, or duplicate it; unsharing later leaves their agents a frozen
+    copy. If other members' agents were holding a frozen copy from an earlier
+    unshare, those agents rejoin the live skill with its current content.
+    Refused when workspace skill sharing is turned off, for built-in skills,
+    for kept copies, or when the skill is already shared.
 
     Args:
         name: Lowercase skill short name (slug) in your owner's Library.
@@ -1303,11 +1332,9 @@ async def share_skill(name: str) -> dict[str, Any]:
     async with tenant_session(protocol.session_factory, tenant_id) as session:
         caller = await _load_caller_agent(session, caller_id)
         owner_id, _owner = await _require_owner_turn(protocol, session, caller, "share")
-        own_skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
-        if own_skill is None:
-            if await _is_built_in_skill(session, tenant_id, caller_id, slug):
-                raise ValueError(f"Built-in skill {slug!r} cannot be shared.")
-            raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
+        own_skill = await _lookup_owner_skill(
+            session, tenant_id, caller_id, owner_id, slug, "shared"
+        )
 
         try:
             outcome = await share_skill_for_user(
@@ -1412,18 +1439,9 @@ async def unshare_skill(name: str) -> dict[str, Any]:
         owner_id, _owner = await _require_owner_turn(
             protocol, session, caller, "unshare"
         )
-        own_skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
-        # A kept copy is someone else's content: hidden while sharing is off.
-        if (
-            own_skill is not None
-            and own_skill.is_kept_copy
-            and not await _SKILL_STORE.sharing_on(session)
-        ):
-            own_skill = None
-        if own_skill is None:
-            if await _is_built_in_skill(session, tenant_id, caller_id, slug):
-                raise ValueError(f"Built-in skill {slug!r} cannot be unshared.")
-            raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
+        own_skill = await _lookup_owner_skill(
+            session, tenant_id, caller_id, owner_id, slug, "unshared"
+        )
 
         try:
             outcome = await unshare_skill_for_user(
@@ -1438,10 +1456,6 @@ async def unshare_skill(name: str) -> dict[str, Any]:
                 f"Skill {slug!r} not found in your owner's Library."
             ) from exc
         except KeptCopyNotEditableError as exc:
-            if not await _SKILL_STORE.sharing_on(session):
-                raise ValueError(
-                    f"Skill {slug!r} not found in your owner's Library."
-                ) from exc
             raise ValueError(KEPT_COPY_READ_ONLY_DETAIL) from exc
         except SkillFilesMissingError as exc:
             raise RuntimeError(
@@ -1477,8 +1491,9 @@ async def unshare_skill(name: str) -> dict[str, Any]:
             nudge_after_commit(outcome.revisions)
 
         copy_noun = "copy" if kept_copy_count == 1 else "copies"
+        copy_verb = "was" if kept_copy_count == 1 else "were"
         kept_part = (
-            f" {kept_copy_count} frozen kept {copy_noun} were made for other "
+            f" {kept_copy_count} frozen kept {copy_noun} {copy_verb} made for other "
             "members' agents."
             if kept_copy_count > 0
             else " No other members' agents held this skill."

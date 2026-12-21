@@ -1780,6 +1780,8 @@ async def test_share_and_unshare_skill_happy_path_audit_list_and_refusals(
             await session.commit()
 
         with pytest.raises(ValueError, match="not found in your owner's Library"):
+            await share_skill(name="bobs-kept")
+        with pytest.raises(ValueError, match="not found in your owner's Library"):
             await unshare_skill(name="bobs-kept")
 
         unshared = await unshare_skill(name="playbook")
@@ -1890,7 +1892,7 @@ async def test_unshare_save_share_chain_rejoins_other_members_agent_without_mana
             unshared = await unshare_skill(name="team-guide")
             assert unshared["shared"] is False
             assert unshared["kept_copy_count"] == 1
-            assert "1 frozen kept copy" in unshared["note"]
+            assert "1 frozen kept copy was made" in unshared["note"]
 
             # Edit while private -> v3 + script.
             edited_private = await save_skill(
