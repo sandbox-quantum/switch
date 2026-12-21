@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -158,7 +159,30 @@ _READ_BACK_SECONDS = 10.0
 # User group calls are rate-limited at roughly 20/minute, and the Slack client
 # retries connection errors but not throttling.
 _RATE_LIMIT_MAX_ATTEMPTS = 5
+_PROVISIONING_GAVE_UP = (
+    "Some agents may have no user group and so will not autocomplete; restart "
+    "the bridge to finish provisioning."
+)
 _RATE_LIMIT_DEFAULT_DELAY = 30
+
+# The group sweep (`SlackAdapter._sweep_agent_groups`): the pause between
+# disables, within Slack's `usergroups.disable` allowance; how often it runs
+# unasked; and how soon a failed pass is tried again.
+_GROUP_SWEEP_PACE_SECONDS = 3.0
+_GROUP_SWEEP_EVERY_SECONDS = 3600.0
+_GROUP_SWEEP_RETRY_SECONDS = 600.0
+
+# Slack's answers, to an org-wide token, that one workspace of the org is out
+# of its reach: the sweep skips that workspace until it is back, rather than
+# failing the pass and retrying every few minutes.
+_WORKSPACE_OUT_OF_REACH_ERRORS = {
+    "team_access_not_granted": (
+        "the org-wide app has not been granted this workspace; add it to the "
+        "workspace in the org's admin settings."
+    ),
+    "target_team_not_on_org": "this workspace is no longer part of the org.",
+    "invalid_team": "Slack does not know this workspace any more.",
+}
 
 # An org-wide install asks Slack which workspaces it was added to
 # (`auth.teams.list`) at start, and again when its answer is this old: an Org
@@ -348,6 +372,15 @@ def _rate_limit(error: SlackApiError) -> bool:
     )
 
 
+def _sweep_refusal(error: SlackApiError) -> str | None:
+    """Why the group sweep cannot work in a workspace, when Slack's refusal
+    says so (`SlackAdapter._sweep_workspace`); None for any other refusal."""
+    code = error.response.get("error", "")
+    return _USERGROUPS_UNAVAILABLE_ERRORS.get(
+        code, _WORKSPACE_OUT_OF_REACH_ERRORS.get(code)
+    )
+
+
 def _retry_after_seconds(error: SlackApiError) -> int:
     """Seconds Slack asked us to wait, falling back to a safe default."""
     headers = getattr(error.response, "headers", None) or {}
@@ -355,6 +388,11 @@ def _retry_after_seconds(error: SlackApiError) -> int:
         return max(1, int(headers.get("Retry-After", _RATE_LIMIT_DEFAULT_DELAY)))
     except (TypeError, ValueError):
         return _RATE_LIMIT_DEFAULT_DELAY
+
+
+class SlackKeptRateLimiting(RuntimeError):
+    """Slack answered `ratelimited` to every attempt `SlackAdapter._rate_limited`
+    made at a call."""
 
 
 class SlackStillRateLimited(SlackApiError, PlatformThrottled):
@@ -637,12 +675,13 @@ _SLACK_AUTH_ERROR_CODES = frozenset(
 )
 
 
-# A Markdown link's destination: no space, and parentheses only in balanced
-# pairs, as in an encyclopedia's `Mercury_(planet)`.
-_LINK_DESTINATION = r"(?:[^()\s]|\([^()\s]*\))+"
+# A Markdown link's destination: an http(s) or mailto URL with no space or `|`,
+# and parentheses only in balanced pairs, as in `Mercury_(planet)`.
+_LINK_DESTINATION = r"(?:https?://|mailto:)(?:[^()\s|]|\([^()\s|]*\))+"
 # Slack's error codes for a send that sending again will not change: the
-# channel is gone or closed to the app, the message itself is refused, or the
-# app may not post. https://api.slack.com/methods/chat.postMessage#errors
+# channel is gone or closed to the app, the message itself is refused, the
+# app may not post, or the message is not the app's to edit or delete.
+# https://api.slack.com/methods/chat.postMessage#errors
 _SLACK_REFUSED_FOR_GOOD = _SLACK_AUTH_ERROR_CODES | frozenset(
     {
         "channel_not_found",
@@ -659,6 +698,9 @@ _SLACK_REFUSED_FOR_GOOD = _SLACK_AUTH_ERROR_CODES | frozenset(
         "restricted_action_thread_only_channel",
         "restricted_action_non_threadable_channel",
         "cannot_reply_to_message",
+        "cant_update_message",
+        "cant_delete_message",
+        "edit_window_closed",
         "missing_scope",
         "ekm_access_denied",
         "team_access_not_granted",
@@ -873,13 +915,43 @@ def _prompt_button(prompt: DirectPrompt, position: int, label: str) -> dict[str,
     return button
 
 
-# Said, to the person alone, when a button press or a slash command reached
-# this app but could not be acted on. It says nothing of why: what went wrong
-# is in the server's log, and a reason shown here could carry what it must not.
-COULD_NOT_PROCESS = (
-    "Switch couldn't process that. Try again in a moment. If you were linking "
-    "your account, type `/link-account` with the code Switch Console shows you."
-)
+#: What the official Switch app's slash commands start with: `/switch-reset`
+#: for `!reset`. Every app in a Slack workspace shares one slash namespace, so
+#: an app installed into other people's workspaces cannot take `/help` or
+#: `/reset` (Slack's Marketplace asks for this too). An app a workspace made
+#: for itself keeps the bare names it was made with. Both forms are accepted
+#: from any app.
+OFFICIAL_COMMAND_PREFIX = "switch-"
+
+
+def slash_command(name: str, connection_config: Mapping[str, object]) -> str:
+    """How `!name` is written as a slash command on this connection's app.
+
+    Only the official app delivers events by webhook (Slack does not let a
+    distributed app use Socket Mode), which is what tells it apart.
+    """
+    if connection_config.get("event_delivery", "socket_mode") == "webhook":
+        return f"/{OFFICIAL_COMMAND_PREFIX}{name}"
+    return f"/{name}"
+
+
+def in_room_command(slash: str) -> str:
+    """The in-room command a slash command names: `/switch-reset` and
+    `/reset` are both `reset`."""
+    name = slash.lstrip("/")
+    return name.removeprefix(OFFICIAL_COMMAND_PREFIX)
+
+
+def could_not_process(connection_config: Mapping[str, object]) -> str:
+    """Said, to the person alone, when a button press or a slash command
+    reached this app but could not be acted on. It says nothing of why: what
+    went wrong is in the server's log, and a reason shown here could carry
+    what it must not."""
+    return (
+        "Switch couldn't process that. Try again in a moment. If you were "
+        f"linking your account, type `{slash_command('link-account', connection_config)}` "
+        "with the code Switch Console shows you."
+    )
 
 
 # The modal an agent's owner answers its secret request in. Slack caps a
@@ -1238,6 +1310,21 @@ class SlackAdapter(PlatformAdapter):
         self._group_handles: dict[str, str] = {}
         self._agent_groups_loaded = False
         self._bridge_id: str | None = None
+        # Set by the lifecycle (`set_tenant_bridges_reader`).
+        self._read_tenant_bridges: Callable[[], Awaitable[frozenset[str]]] | None = None
+        # The group sweep loop (`_run_group_sweeps`): `_group_sweep_wanted`
+        # asks it for a pass, and `_group_sweep_idle` is set while it waits for
+        # the next.
+        self._group_sweep: asyncio.Task[None] | None = None
+        self._group_sweep_requested = False
+        self._group_sweeps_stopped = False
+        self._group_sweep_wanted = asyncio.Event()
+        self._group_sweep_idle = asyncio.Event()
+        # Per workspace, the last pass's untraced count, and per workspace and
+        # step ("look for", "switch off") Slack's refusal, so each is logged
+        # loudly only when it changes.
+        self._untraced_groups: dict[str | None, int] = {}
+        self._sweep_refusals: dict[tuple[str | None, str], str] = {}
         # Set to Slack's error code once the workspace has told us it cannot
         # host user groups, so the bridge stops asking and says so only once.
         self._agent_usergroups_off_reason: str | None = None
@@ -1486,6 +1573,11 @@ class SlackAdapter(PlatformAdapter):
 
     async def stop(self) -> None:
         self._socket_connected = False
+        self._group_sweeps_stopped = True
+        sweep, self._group_sweep = self._group_sweep, None
+        if sweep is not None and not sweep.done():
+            sweep.cancel()
+            await asyncio.wait([sweep])
         if self._socket_client:
             try:
                 await self._socket_client.close()
@@ -1987,6 +2079,8 @@ class SlackAdapter(PlatformAdapter):
             activity.turn,
             elapsed_seconds=activity.elapsed_seconds,
             interrupt_turn_id=activity.interrupt_turn_id,
+            awaiting=activity.awaiting,
+            step_seconds=activity.step_seconds,
         )
 
     async def show_status_on_post(
@@ -2665,6 +2759,8 @@ class SlackAdapter(PlatformAdapter):
             content.turn,
             elapsed_seconds=content.elapsed_seconds,
             interrupt_turn_id=content.interrupt_turn_id,
+            awaiting=content.awaiting,
+            step_seconds=content.step_seconds,
         )
         blocks = drawn.blocks
         spent = drawn.spent_control
@@ -2673,6 +2769,15 @@ class SlackAdapter(PlatformAdapter):
             # turn ending is not enough to take the stop control away. It has to
             # be written over, and only this end knows it was ever there.
             blocks = [*blocks, spent]
+        # The same for any other block the stream holds and this draw does not:
+        # the sections and control an earlier release drew further down a long
+        # turn, which a stream adopted after a restart still shows.
+        drawn_ids = {block["block_id"] for block in blocks}
+        blocks += [
+            {"type": "divider", "block_id": block_id}
+            for block_id in stream.blocks
+            if block_id not in drawn_ids
+        ]
         moved = [
             block for block in blocks if stream.blocks.get(block["block_id"]) != block
         ]
@@ -2795,6 +2900,8 @@ class SlackAdapter(PlatformAdapter):
                     content.turn,
                     elapsed_seconds=content.elapsed_seconds,
                     interrupt_turn_id=content.interrupt_turn_id,
+                    awaiting=content.awaiting,
+                    step_seconds=content.step_seconds,
                 )
                 if not content.status_only
                 else render_activity(
@@ -3104,7 +3211,7 @@ class SlackAdapter(PlatformAdapter):
     ) -> str:
         # Slack runs a slash command typed or pasted as the whole message, and
         # passes its tail through as free text.
-        return f"/{name} {argument}"
+        return f"{slash_command(name, connection_config)} {argument}"
 
     @classmethod
     def link_code_instructions(
@@ -3113,8 +3220,9 @@ class SlackAdapter(PlatformAdapter):
         # A slash command reaches the app from any conversation, including a
         # person's message to themselves, and is answered only to them. The
         # typed form is for a workspace whose app predates the command.
+        link = slash_command("link-account", connection_config)
         instructions = (
-            f"Type `/link-account {code}` from that account anywhere in Slack: "
+            f"Type `{link} {code}` from that account anywhere in Slack: "
             "a message to yourself works, and only you see the reply. If Slack "
             f"doesn't know the command, post `!link-account {code}` in a "
             "channel Switch is in."
@@ -3136,10 +3244,8 @@ class SlackAdapter(PlatformAdapter):
     def unlink_account_instructions(
         cls, name: str, connection_config: Mapping[str, object]
     ) -> str:
-        return (
-            f"type `/unlink-account {name}` anywhere in Slack (a message to "
-            "yourself works)"
-        )
+        unlink = slash_command("unlink-account", connection_config)
+        return f"type `{unlink} {name}` anywhere in Slack (a message to yourself works)"
 
     def adapt_icon_url(self, icon_url: str) -> str:
         # Overridden for Slack alone: it flattens a transparent avatar onto
@@ -3150,7 +3256,10 @@ class SlackAdapter(PlatformAdapter):
     def slash_invite_hint(self, channel_id: str) -> str:
         # Slack passes a slash command's whole tail through as free text, so the
         # invocation reads exactly like the `!` form.
-        return "`/invite-agent @agent-name` — the Slack slash command"
+        invite = slash_command(
+            "invite-agent", {"event_delivery": self._config.event_delivery}
+        )
+        return f"`{invite} @agent-name` — the Slack slash command"
 
     @classmethod
     def unlinkable_account_reason(cls, external_user_id: str) -> str | None:
@@ -4249,6 +4358,7 @@ class SlackAdapter(PlatformAdapter):
         member of a big channel.
         """
         assert self._web_client is not None
+        client = self._web_client
 
         def learn(user: dict[str, Any]) -> None:
             user_id = str(user.get("id", ""))
@@ -4278,8 +4388,12 @@ class SlackAdapter(PlatformAdapter):
                 if index:
                     await asyncio.sleep(self._DESCRIBE_PAUSE)
                 try:
-                    result = await self._web_client.users_info(user=user_id)
-                except SlackApiError as e:
+                    result = await self._rate_limited(
+                        lambda: client.users_info(user=user_id),
+                        what=f"describe Slack user {user_id}",
+                        gave_up="They are not known to be a person or a bot.",
+                    )
+                except (SlackApiError, SlackKeptRateLimiting) as e:
                     logger.warning("Could not describe Slack user %s: %s", user_id, e)
                     ok = False
                     continue
@@ -4309,6 +4423,17 @@ class SlackAdapter(PlatformAdapter):
 
     def set_bridge_id(self, bridge_id: str) -> None:
         self._bridge_id = bridge_id
+
+    def set_tenant_bridges_reader(
+        self, read: Callable[[], Awaitable[frozenset[str]]]
+    ) -> None:
+        self._read_tenant_bridges = read
+
+    def tenant_bridge_removed(self) -> None:
+        """Switch off the groups a removed connection left behind. Before the
+        first sync there is nothing to do: that sync starts a pass anyway."""
+        if self._group_sweep_requested:
+            self._request_group_sweep()
 
     async def create_agent_identity(self, agent: AgentIdentity) -> None:
         """Give the agent a Slack user group so its name completes on `@`.
@@ -4426,6 +4551,8 @@ class SlackAdapter(PlatformAdapter):
         at the time. Only groups carrying this bridge's mark are retired: a
         group another Switch installation made in the same workspace, or one
         from before groups carried ids, is never touched.
+
+        The first sync also starts the group sweep (`_sweep_agent_groups`).
         """
         if not self._agent_usergroups_available():
             return []
@@ -4473,24 +4600,8 @@ class SlackAdapter(PlatformAdapter):
             except Exception as exc:
                 failures.append((label, exc))
 
-        unclaimed = [
-            group
-            for group in self._groups.values()
-            if group.ours and not group.disabled and group.agent_id is None
-        ]
-        if unclaimed:
-            # Said on every bridge start, and the list grows with every agent
-            # ever deleted elsewhere: the count at info, the handles at debug.
-            logger.info(
-                "%d Slack user group(s) marked as Switch agents belong to no agent "
-                "here and were left alone, as they may belong to another Switch "
-                "installation. Disable them in Slack if they are not needed.",
-                len(unclaimed),
-            )
-            logger.debug(
-                "Slack user groups belonging to no agent here: %s",
-                ", ".join(f"@{group.handle}" for group in unclaimed),
-            )
+        if not self._group_sweep_requested:
+            self._request_group_sweep()
         return failures
 
     async def _handle_subteam_updated(self, subteam: dict[str, Any]) -> None:
@@ -4564,7 +4675,7 @@ class SlackAdapter(PlatformAdapter):
         return self._web_client
 
     async def _rate_limited(
-        self, call: Callable[[], Awaitable[Any]], *, what: str
+        self, call: Callable[[], Awaitable[Any]], *, what: str, gave_up: str
     ) -> Any:
         """Run a Slack call, waiting out rate limits rather than losing it.
 
@@ -4573,20 +4684,19 @@ class SlackAdapter(PlatformAdapter):
         agents mentionable and some not — and the caller only logs, so nothing
         would say which. Waiting keeps the backfill whole; giving up after a
         bounded number of attempts keeps a persistently throttled workspace
-        from hanging startup, and says so rather than continuing quietly.
+        from hanging startup, and says so rather than continuing quietly:
+        `gave_up` says what giving up leaves undone.
         """
         for attempt in range(_RATE_LIMIT_MAX_ATTEMPTS):
             try:
                 return await call()
             except SlackApiError as e:
-                if e.response.get("error") != "ratelimited":
+                if not _rate_limit(e):
                     raise
                 if attempt == _RATE_LIMIT_MAX_ATTEMPTS - 1:
-                    raise RuntimeError(
+                    raise SlackKeptRateLimiting(
                         f"Slack kept rate-limiting the attempt to {what} after "
-                        f"{_RATE_LIMIT_MAX_ATTEMPTS} tries. Some agents may have "
-                        "no user group and so will not autocomplete; restart the "
-                        "bridge to finish provisioning."
+                        f"{_RATE_LIMIT_MAX_ATTEMPTS} tries. {gave_up}"
                     ) from e
                 delay = _retry_after_seconds(e)
                 logger.warning(
@@ -4700,6 +4810,7 @@ class SlackAdapter(PlatformAdapter):
                     usergroup=group_id, team_id=self._group_team_id
                 ),
                 what=f"re-enable the user group for agent '{agent.name}'",
+                gave_up=_PROVISIONING_GAVE_UP,
             )
             group.disabled = False
             logger.info(
@@ -4731,6 +4842,7 @@ class SlackAdapter(PlatformAdapter):
                         team_id=self._group_team_id,
                     ),
                     what=f"update the user group for agent '{agent.name}'",
+                    gave_up=_PROVISIONING_GAVE_UP,
                 )
                 break
             except SlackApiError as e:
@@ -4774,6 +4886,7 @@ class SlackAdapter(PlatformAdapter):
             result = await self._rate_limited(
                 lambda: self._create_usergroup(agent, name, handle, description),
                 what=f"create a Slack user group for agent '{agent.name}'",
+                gave_up=_PROVISIONING_GAVE_UP,
             )
         except SlackApiError as e:
             error = e.response.get("error", "")
@@ -4885,6 +4998,7 @@ class SlackAdapter(PlatformAdapter):
                         team_id=self._group_team_id,
                     ),
                     what=f"free the user group handle of agent '{agent_name}'",
+                    gave_up=_PROVISIONING_GAVE_UP,
                 )
                 group.name = retired_name
                 group.handle = retired_handle
@@ -4903,6 +5017,7 @@ class SlackAdapter(PlatformAdapter):
                     usergroup=group_id, team_id=self._group_team_id
                 ),
                 what=f"disable the user group of agent '{agent_name}'",
+                gave_up=_PROVISIONING_GAVE_UP,
             )
         except SlackApiError as e:
             # Another copy of the bridge, or a person in Slack, got there first.
@@ -4920,6 +5035,311 @@ class SlackAdapter(PlatformAdapter):
             self._directory_tenant(), self._group_workspace(), group_id
         )
         logger.info("Retired Slack user group %s for agent %s", group_id, agent_name)
+
+    def _request_group_sweep(self) -> None:
+        """Ask for a sweep pass, starting the loop if it is not running. Asked
+        during a pass, another follows it, so a connection removed meanwhile
+        is seen."""
+        if self._read_tenant_bridges is None:
+            raise RuntimeError("set_tenant_bridges_reader was not called before start")
+        if self._group_sweeps_stopped:
+            logger.debug(
+                "Not sweeping Slack agent user groups: bridge %s has stopped",
+                self._bridge_id,
+            )
+            return
+        self._group_sweep_requested = True
+        self._group_sweep_idle.clear()
+        self._group_sweep_wanted.set()
+        if self._group_sweep is None or self._group_sweep.done():
+            self._group_sweep = asyncio.create_task(
+                self._run_group_sweeps(), name=f"slack-group-sweep-{self._bridge_id}"
+            )
+
+    async def _run_group_sweeps(self) -> None:
+        """Run `_sweep_agent_groups` when asked and every
+        `_GROUP_SWEEP_EVERY_SECONDS`, and again `_GROUP_SWEEP_RETRY_SECONDS`
+        after a pass that failed. The hourly pass catches what no request
+        does: a connection deleted while nothing ran it, or a leftover someone
+        turned back on in Slack."""
+        while True:
+            self._group_sweep_wanted.clear()
+            wait = _GROUP_SWEEP_EVERY_SECONDS
+            try:
+                await self._sweep_agent_groups()
+            except Exception:
+                logger.warning(
+                    "Could not finish switching off leftover Slack agent user "
+                    "groups; trying again in %d minutes",
+                    _GROUP_SWEEP_RETRY_SECONDS // 60,
+                    exc_info=True,
+                )
+                wait = _GROUP_SWEEP_RETRY_SECONDS
+            if self._group_sweep_wanted.is_set():
+                continue
+            self._group_sweep_idle.set()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._group_sweep_wanted.wait(), timeout=wait)
+            self._group_sweep_idle.clear()
+
+    def _sweep_verdict(
+        self, group: _AgentGroup, mine: str, live_marks: set[str]
+    ) -> Literal["leftover", "stays", "untraced"]:
+        """What the sweep does with one of our groups that is on.
+
+        - leftover, switched off: a second group for an agent that keeps
+          another, made here or by a connection that is gone; or this
+          connection's group for an agent the tenant no longer has.
+        - stays: the agent's own group, one whose connection still exists, or
+          a gone connection's group that is an agent's only one.
+        - untraced: one naming no agent or connection, or an agent the tenant
+          does not have.
+
+        The agent's group is read as it is now, so one made during a long
+        pass is not taken for a second.
+        """
+        if group.agent_id is None or group.bridge_mark is None:
+            return "untraced"
+        keeps = self._agent_group_by_agent.get(group.agent_id)
+        if keeps is not None:
+            if keeps == group.group_id:
+                return "stays"
+            if group.bridge_mark == mine or group.bridge_mark not in live_marks:
+                return "leftover"
+            return "stays"
+        if group.bridge_mark == mine:
+            return "stays" if group.agent_id in self._known_agents else "leftover"
+        if group.bridge_mark in live_marks or group.agent_id in self._known_agents:
+            return "stays"
+        return "untraced"
+
+    async def _sweep_agent_groups(self) -> None:
+        """Switch off the groups left behind for the tenant's agents in every
+        workspace the token reaches (`_sweep_verdict`).
+
+        Slack's `@` menu shows the groups of every workspace in the org, so a
+        gone connection's group shows its agent a second time. That
+        connection cannot clear its own: Slack allows about twenty changes a
+        minute, and once its app is uninstalled its token is gone. So the
+        connection that stays does, at Slack's pace.
+
+        The tenant's connections are read after each workspace is listed: a
+        group is made after its connection is stored, so a listed group whose
+        connection exists is always seen as live.
+        """
+        read_tenant_bridges = self._read_tenant_bridges
+        if read_tenant_bridges is None:
+            raise RuntimeError("set_tenant_bridges_reader was not called before start")
+        mine = self._bridge_mark()
+        if mine is None or not self._agent_usergroups_available():
+            return
+        if not self.still_holds():
+            # Every hour on each process that once held the bridge.
+            logger.debug(
+                "Not switching off Slack agent user groups: this process does "
+                "not hold the bridge"
+            )
+            return
+        failures: list[Exception] = []
+        for team in await self._listing_teams():
+            where = f"workspace {team}" if team else "the workspace"
+            if self._stopped_holding(where):
+                break
+            try:
+                await self._sweep_workspace(team, where, mine, read_tenant_bridges)
+            except Exception as exc:
+                exc.add_note(f"while switching off left-behind groups in {where}")
+                failures.append(exc)
+        if failures:
+            raise ExceptionGroup(
+                f"Could not finish switching off the Slack agent user groups left "
+                f"behind in {len(failures)} workspace(s)",
+                failures,
+            )
+
+    def _stopped_holding(self, where: str) -> bool:
+        """Whether this process no longer holds the bridge, said once where a
+        pass stops for it."""
+        if self.still_holds():
+            return False
+        logger.info(
+            "Stopped switching off Slack agent user groups at %s: this process "
+            "no longer holds the bridge, and whichever does takes it from here",
+            where,
+        )
+        return True
+
+    async def _sweep_workspace(
+        self,
+        team: str | None,
+        where: str,
+        mine: str,
+        read_tenant_bridges: Callable[[], Awaitable[frozenset[str]]],
+    ) -> None:
+        """One workspace's part of `_sweep_agent_groups`."""
+        client = self._require_web_client()
+        try:
+            result = await self._rate_limited(
+                lambda: client.usergroups_list(team_id=team),
+                what=f"list the user groups of {where}",
+                gave_up="The sweep tries again later.",
+            )
+        except SlackApiError as e:
+            reason = _sweep_refusal(e)
+            if reason is None:
+                raise
+            self._report_refusal(team, where, "look for", reason)
+            return
+        self._sweep_refusals.pop((team, "look for"), None)
+        live_marks = {bridge_id[:8] for bridge_id in await read_tenant_bridges()}
+        live_marks.discard(mine)
+        leftovers: list[_AgentGroup] = []
+        untraced: list[_AgentGroup] = []
+        for raw in result.get("usergroups") or []:
+            group = _AgentGroup.from_slack(raw)
+            if group is None or not group.ours or group.disabled:
+                continue
+            verdict = self._sweep_verdict(group, mine, live_marks)
+            if verdict == "leftover":
+                leftovers.append(group)
+            elif verdict == "untraced":
+                untraced.append(group)
+        self._report_untraced(team, where, untraced)
+        if not leftovers:
+            return
+        logger.info(
+            "Switching off %d Slack agent user group(s) in %s that deleted "
+            "Switch connections or agents left behind; each agent keeps "
+            "this connection's group. About %d minute(s) at Slack's pace.",
+            len(leftovers),
+            where,
+            math.ceil(len(leftovers) * _GROUP_SWEEP_PACE_SECONDS / 60),
+        )
+        switched_off = await self._switch_off_leftovers(
+            team, where, leftovers, mine, live_marks
+        )
+        logger.info(
+            "Switched off %d of %d Slack agent user group(s) left behind in %s",
+            switched_off,
+            len(leftovers),
+            where,
+        )
+
+    def _report_refusal(
+        self, team: str | None, where: str, step: str, reason: str
+    ) -> None:
+        """Log that a workspace refused a step of the sweep: at warning when
+        Slack's answer to that step there is new, at debug while it stays the
+        same."""
+        new = self._sweep_refusals.get((team, step)) != reason
+        self._sweep_refusals[(team, step)] = reason
+        logger.log(
+            logging.WARNING if new else logging.DEBUG,
+            "Could not %s Slack agent user groups left behind by deleted "
+            "connections in %s: %s",
+            step,
+            where,
+            reason,
+        )
+
+    def _report_untraced(
+        self, team: str | None, where: str, untraced: list[_AgentGroup]
+    ) -> None:
+        """Log how many groups a pass left alone in a workspace: at info when
+        the count changed, at debug otherwise, with the handles at debug."""
+        if not untraced:
+            self._untraced_groups.pop(team, None)
+            return
+        changed = self._untraced_groups.get(team) != len(untraced)
+        self._untraced_groups[team] = len(untraced)
+        logger.log(
+            logging.INFO if changed else logging.DEBUG,
+            "%d Slack user group(s) marked as Switch agents in %s cannot be "
+            "traced to an agent and connection this workspace has, and were left "
+            "alone: they may be another Switch's, from before groups named "
+            "their connection, or a deleted agent's. Disable them in Slack if "
+            "they are not needed.",
+            len(untraced),
+            where,
+        )
+        logger.debug(
+            "Slack user groups in %s that cannot be traced: %s",
+            where,
+            ", ".join(f"@{group.handle}" for group in untraced),
+        )
+
+    async def _switch_off_leftovers(
+        self,
+        team: str | None,
+        where: str,
+        leftovers: list[_AgentGroup],
+        mine: str,
+        live_marks: set[str],
+    ) -> int:
+        """Disable `leftovers` in `team` at Slack's pace while this process
+        holds the bridge, judging each again first, as groups can change in
+        the minutes this takes. Refusals are raised together at the end.
+        Returns how many are off."""
+        client = self._require_web_client()
+        switched_off = 0
+        sent = False
+        failures: list[Exception] = []
+        for group in leftovers:
+            if sent:
+                await asyncio.sleep(_GROUP_SWEEP_PACE_SECONDS)
+            if not self.still_holds():
+                break
+            if self._sweep_verdict(group, mine, live_marks) != "leftover":
+                logger.debug(
+                    "Slack user group @%s (%s) in %s is no longer left behind; "
+                    "keeping it",
+                    group.handle,
+                    group.group_id,
+                    where,
+                )
+                continue
+            sent = True
+            try:
+                await self._rate_limited(
+                    lambda: client.usergroups_disable(
+                        usergroup=group.group_id, team_id=team
+                    ),
+                    what=f"switch off the user group @{group.handle} in {where}",
+                    gave_up="The sweep tries again later.",
+                )
+            except SlackApiError as e:
+                error = e.response.get("error", "")
+                reason = _sweep_refusal(e)
+                if reason is not None:
+                    self._report_refusal(team, where, "switch off", reason)
+                    break
+                if error != "already_disabled":
+                    e.add_note(f"switching off the user group @{group.handle}")
+                    failures.append(e)
+                    continue
+            except Exception as e:
+                e.add_note(f"switching off the user group @{group.handle}")
+                failures.append(e)
+                continue
+            switched_off += 1
+            self._sweep_refusals.pop((team, "switch off"), None)
+            known = self._groups.get(group.group_id)
+            if known is not None:
+                known.disabled = True
+            logger.debug(
+                "Switched off Slack user group @%s (%s) in %s, left behind (%s)",
+                group.handle,
+                group.group_id,
+                where,
+                group.bridge_mark,
+            )
+        if failures:
+            raise ExceptionGroup(
+                f"Slack refused switching off {len(failures)} of {len(leftovers)} "
+                f"left-behind user group(s) in {where}",
+                failures,
+            )
+        return switched_off
 
     def _remember_agent_group(self, group_id: str, agent: AgentIdentity) -> None:
         previous = self._agent_group_names.get(group_id)
@@ -4960,9 +5380,8 @@ class SlackAdapter(PlatformAdapter):
             raise RuntimeError("Cannot load Slack user groups: Slack not connected")
 
         if self._org_install:
-            # Slack makes a user group in one workspace, and only that
-            # workspace's composer offers it: in the org's other workspaces an
-            # agent is addressed by typing its name.
+            # One group per agent, in Home workspace: Slack's `@` menu already
+            # shows the groups of every workspace in the org.
             try:
                 self._group_team_id = await self._home_team("keep agent user groups")
             except BridgeOperationError as e:
@@ -4981,6 +5400,7 @@ class SlackAdapter(PlatformAdapter):
                     include_disabled=True, team_id=self._group_team_id
                 ),
                 what="list Slack user groups",
+                gave_up=_PROVISIONING_GAVE_UP,
             )
         except SlackApiError as e:
             error = e.response.get("error", "")
@@ -4993,16 +5413,20 @@ class SlackAdapter(PlatformAdapter):
             raise
 
         listed: list[dict[str, Any]] = result.get("usergroups") or []
+        # Own groups last, so an agent with a group left by a deleted
+        # connection keeps this one, and the sweep switches the other off.
+        mine = self._bridge_mark()
+        groups = sorted(
+            (group for raw in listed if (group := _AgentGroup.from_slack(raw))),
+            key=lambda group: group.bridge_mark == mine,
+        )
 
         self._groups = {}
         self._group_handles = {}
         self._agent_group_ids = {}
         self._agent_group_names = {}
         self._agent_group_by_agent = {}
-        for raw in listed:
-            group = _AgentGroup.from_slack(raw)
-            if group is None:
-                continue
+        for group in groups:
             self._groups[group.group_id] = group
             if group.handle:
                 self._group_handles[group.group_id] = group.handle
@@ -5055,12 +5479,10 @@ class SlackAdapter(PlatformAdapter):
         """Escape Slack's own channel-wide syntax; defuse the words as prose.
 
         `<!channel>`, `<!here>`, `<!everyone>` and the legacy `<!group>` page
-        a channel from any text Slack parses, and this runs on the finished
-        mrkdwn because the translation can write one: a Markdown link to
-        `!channel` comes out of it as `<!channel|…>`. Escaping shows the token
-        as written rather than hiding it. The words themselves page nobody on
-        Slack, so they are defused only where that leaves code and links
-        exact."""
+        a channel from any text Slack parses, so this runs on the finished
+        mrkdwn as defense in depth. Escaping shows the token as written rather
+        than hiding it. The words themselves page nobody on Slack, so they are
+        defused only where that leaves code and links exact."""
         return defuse_mass_mention_words_in_prose(
             _SLACK_MASS_MENTION.sub(r"&lt;\1&gt;", text), keep=CODE_AND_URLS
         )
@@ -5420,7 +5842,11 @@ class SlackAdapter(PlatformAdapter):
                     failure_without_message(error),
                 )
                 await self.tell_actor(
-                    channel_id, user_id, user.name, thread_ref, COULD_NOT_PROCESS
+                    channel_id,
+                    user_id,
+                    user.name,
+                    thread_ref,
+                    could_not_process({"event_delivery": self._config.event_delivery}),
                 )
             finally:
                 if card_ref is not None:
@@ -5455,6 +5881,27 @@ class SlackAdapter(PlatformAdapter):
             return
 
         if self._on_user_joined is None:
+            return
+
+        # A bot is not a person, as in `list_channel_members`. Asked again
+        # unless already known as a person: a deactivated account can be
+        # turned back on. Someone Slack will not describe is still taken in.
+        if self._not_a_person.get(user_id) is not False and not (
+            await self._describe_users([user_id])
+        ):
+            logger.warning(
+                "Could not tell whether Slack user %s, who joined channel %s, "
+                "is a person or a bot; taking them into the room as a person",
+                user_id,
+                channel_id,
+            )
+        if self._not_a_person.get(user_id):
+            logger.debug(
+                "Slack user %s joined channel %s, but is a bot or a deactivated "
+                "account, not a person",
+                user_id,
+                channel_id,
+            )
             return
 
         user = await self._resolve_user_name(user_id)
@@ -5586,9 +6033,12 @@ class SlackAdapter(PlatformAdapter):
                 user_id,
             )
             return
+        prefix = (
+            OFFICIAL_COMMAND_PREFIX if self._config.event_delivery == "webhook" else ""
+        )
         try:
             await self._web_client.views_publish(
-                user_id=user_id, view=home_view(self._bot_user_id)
+                user_id=user_id, view=home_view(self._bot_user_id, prefix)
             )
         except SlackApiError as exc:
             logger.error(
@@ -5962,7 +6412,8 @@ class SlackAdapter(PlatformAdapter):
         A `/reset @agent` invocation is mapped 1:1 to the in-room `!reset @agent`
         command: the slash name IS the in-room command name, so it flows through
         the same command dispatcher as a typed `!`-command. Slack strips the
-        leading `/`, so `/reset` arrives as `reset`.
+        leading `/`, so `/reset` arrives as `reset`. The official app's
+        `/switch-reset` arrives as `reset` too.
 
         Slash commands are invisible to everyone and produce no channel post of
         their own, so we first post a visible "Running …" message (as the app)
@@ -5971,7 +6422,8 @@ class SlackAdapter(PlatformAdapter):
         back to it and the result threads underneath rather than landing at the
         channel root.
         """
-        command = str(payload.get("command", "")).lstrip("/")
+        typed = str(payload.get("command", "")).lstrip("/")
+        command = in_room_command(typed)
         channel_id = str(payload.get("channel_id", ""))
         if not command or not channel_id:
             return
@@ -5982,18 +6434,22 @@ class SlackAdapter(PlatformAdapter):
             # is otherwise answered with nothing at all.
             logger.error(
                 "Could not act on /%s from %s in %s: %s",
-                command,
+                typed,
                 payload.get("user_id", ""),
                 channel_id,
                 failure_without_message(error),
             )
             response_url = str(payload.get("response_url", ""))
             if response_url:
-                await self._answer_by_response_url(response_url, COULD_NOT_PROCESS)
+                await self._answer_by_response_url(
+                    response_url,
+                    could_not_process({"event_delivery": self._config.event_delivery}),
+                )
 
     async def _run_slash_command(self, payload: dict[str, object]) -> None:
         """Run a slash command (`_handle_slash_command`)."""
-        command = str(payload.get("command", "")).lstrip("/")
+        typed = str(payload.get("command", "")).lstrip("/")
+        command = in_room_command(typed)
         text = str(payload.get("text", ""))
         channel_id = str(payload.get("channel_id", ""))
         user_id = str(payload.get("user_id", ""))
@@ -6039,7 +6495,7 @@ class SlackAdapter(PlatformAdapter):
         # thread root for the command's result. If it fails to post, fall back
         # to a root-level result (message_ref=None) rather than dropping the
         # command.
-        shown = f"/{command}" + (f" {text}" if text else "")
+        shown = f"/{typed}" + (f" {text}" if text else "")
         try:
             running_ref = await self.admin_message(
                 channel_id, f"⚙️ Running `{shown}` — result will appear in this thread."
@@ -6049,7 +6505,7 @@ class SlackAdapter(PlatformAdapter):
                 raise
             logger.info(
                 "/%s from %s in %s, a channel the Slack app is not in",
-                command,
+                typed,
                 user_id,
                 channel_id,
             )
@@ -6060,12 +6516,12 @@ class SlackAdapter(PlatformAdapter):
                     if self._bot_user_id
                     else "the Switch app"
                 )
-                typed = f"!{command} {args}".rstrip()
+                fallback = f"!{command} {args}".rstrip()
                 await self._answer_by_response_url(
                     response_url,
-                    f"Add {app} to this channel to use /{command} here. If "
-                    f"another Switch app is in it, type `{typed}` instead: "
-                    f"Slack sends /{command} to the Switch app installed most "
+                    f"Add {app} to this channel to use /{typed} here. If "
+                    f"another Switch app is in it, type `{fallback}` instead: "
+                    f"Slack sends /{typed} to the Switch app installed most "
                     "recently, which may not be the one in this channel.",
                 )
             return

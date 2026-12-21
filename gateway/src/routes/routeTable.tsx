@@ -13,6 +13,7 @@ import {
   everyone,
   organizationAdmins,
   organizationAdminsOnly,
+  plugins,
   skills,
   workspaceAdmins,
 } from "../data/capabilities";
@@ -54,6 +55,7 @@ import PrivateChannelRoomsPage from "../pages/workspace/PrivateChannelRoomsPage"
 import WorkspaceConnectorsPage from "../pages/workspace/WorkspaceConnectorsPage";
 import WorkspaceGeneralPage from "../pages/workspace/WorkspaceGeneralPage";
 import WorkspaceUsersPage from "../pages/workspace/WorkspaceUsersPage";
+import PluginsPage from "../pages/workspace/PluginsPage";
 import MessageRoutingPage from "../pages/workspace/MessageRoutingPage";
 import { BuddyFrameBackdrop } from "../pages/onboarding/BuddyFrame";
 
@@ -265,6 +267,7 @@ export const ROUTES: readonly AppRoute[] = [
   settingsPage("/settings/room-groups", "workspace", "Room groups", everyone, <GroupsPage />),
   settingsPage("/settings/guardrails", "workspace", "Guardrails", everyone, <WorkspaceGuardrailsPage />),
   settingsPage("/settings/message-routing", "workspace", "Message routing", workspaceAdmins, <MessageRoutingPage />),
+  settingsPage("/settings/plugins", "workspace", "Plug-ins", plugins, <PluginsPage />),
   // Usage & budget (pages/usage) is off until it is offered.
   redirect("/usage", "/settings"),
   personalSettingsPage("/settings/account", "Your account", everyone, <AccountPage />),

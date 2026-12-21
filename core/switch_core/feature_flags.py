@@ -154,6 +154,37 @@ def skills_enabled(flags: Mapping[str, bool]) -> bool:
     return flags.get(SKILLS, False)
 
 
+# Agent secrets: people keep secrets in Switch Console, sealed to a machine's
+# key, and give them to their agents, and agents ask their owner for one
+# (`request_secret`). Off, the gateway's `/agent-secrets` routes and the
+# agent's `secret-deliveries` route are not mounted, an agent's
+# `secret-grants` lists none, the tools refuse, and a chat platform's Answer
+# form gives nothing. Nothing saved is deleted.
+AGENT_SECRETS = "agent_secrets"
+
+
+def agent_secrets_enabled(flags: Mapping[str, bool]) -> bool:
+    """Whether this deployment turned agent secrets on: every gate asks this."""
+    return flags.get(AGENT_SECRETS, False)
+
+
+# Plug-ins: what a workspace installs on top of Switch from one manifest (a
+# store keeping items in rooms, a web app's screens, room kinds and their
+# actions, agents, settings). Off, the gateway's `/plugins` and room-item
+# routes and the stores' change notices are not mounted (`gateway/app.py`,
+# `main.py`), the agent tools for plug-ins and room items are not offered
+# (`bridges/agent/app.py`), a plug-in's screens are no place for sign-in to
+# hand back to (`plugins/urls.py`), and declaring one in SWITCH_PLUGINS stops
+# the server. Nothing saved is deleted, and rooms of a plug-in's kind still
+# refuse to be made any other way.
+PLUGINS = "plugins"
+
+
+def plugins_enabled(flags: Mapping[str, bool]) -> bool:
+    """Whether this deployment turned plug-ins on: every plug-in gate asks this."""
+    return flags.get(PLUGINS, False)
+
+
 # Flags a machine's agent controller acts on itself, what it looks for and
 # runs on the machine: every status answer carries each one's value
 # (`management/service.py`). A controller treats one it is not sent as off.
@@ -233,5 +264,7 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         GROK_BUILD,
         CUSTOM_CONNECTORS,
         SKILLS,
+        AGENT_SECRETS,
+        PLUGINS,
     }
 )

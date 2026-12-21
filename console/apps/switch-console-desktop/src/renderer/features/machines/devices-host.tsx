@@ -61,6 +61,7 @@ function deviceAgent(agent: ManagedAgentView, rest: MachineRest | null): DeviceA
     state: { tone: AGENT_TONE[state.tone], label: state.label, detail: state.detail ?? null },
     folder: agent.status?.directory ?? agent.definition.directory,
     provider: providerDisplayName(agent.definition.provider) ?? agent.definition.provider,
+    providerId: agent.definition.provider,
   };
 }
 
@@ -95,7 +96,7 @@ export function useDevicesHost(
 ): DevicesHost {
   const { navigate } = useNavigate();
   const showAddAgentModal = useShowModal('addAgentModal');
-  const showMoveModal = useShowModal('moveAgentModal');
+  const showPlacement = useShowModal('agentPlacementModal');
   // One component per server, so a page's avatars are not drawn anew on each render.
   const avatar = useMemo(
     () =>
@@ -131,7 +132,7 @@ export function useDevicesHost(
       }),
     moveAgent: (agent) => {
       const found = view(agent);
-      if (found) showMoveModal({ agent: found });
+      if (found) showPlacement({ agent: found });
     },
     newAgent: (machine) =>
       showAddAgentModal({

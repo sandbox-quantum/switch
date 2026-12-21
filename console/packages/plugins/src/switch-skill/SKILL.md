@@ -85,7 +85,8 @@ unfrozen; you see it the next time you read the room.
    covers the general workflow, and the room-onboarding text would duplicate
    it. You still get the room-specific payload — `participants`,
    `references`, `documents`, `packages`, `reference_types`, `linked_rooms`,
-   `roles`, and the room's own `instructions`.
+   `roles`, `room_kind` with its `plugin` and `plugin_actions`, and the room's own
+   `instructions`.
    - **Read the room's `instructions`.** They are specific to this room and
      override the defaults here.
    - **Read each resource's `instructions`.** Every reference, document and
@@ -270,7 +271,7 @@ Two annotations tell you when that matters:
 
 ### Messages sent while you are working
 
-On Claude Code, Codex, OpenCode and Antigravity (through Google's `agy` CLI),
+On Claude Code, Codex, OpenCode, Pi, Junie and Antigravity (through Google's `agy` CLI),
 messages can reach you **during** a turn
 rather than after it ends: a new `[Switch]` line arrives in the middle of your
 work. It can come from anyone who can talk to you, from any thread or room,
@@ -725,6 +726,41 @@ disconnects you from where you are — treat the hop explicitly and come back.
 Links are one-way: A → B does not imply B → A, and B's own `linked_rooms` may
 be empty or point somewhere else entirely.
 
+## Room items
+
+Only on a server with plug-ins turned on: elsewhere rooms have no items and
+the tools below, and those under "Rooms of a plug-in", are not offered.
+
+Some content a room works on is too large, or too much someone else's, for
+Switch to keep: a design, a dataset, a model. A **plug-in** with a store keeps
+it: an outside service that owns one type of item (or a few). Switch keeps
+only a pointer to each item placed in a room, with a short `summary` and a
+`revision` the plug-in raises each time the item changes.
+
+`connect_to_room` and `get_room_detail` return the room's `items` (each
+`item_id`, `plugin`, `type`, `ref`, `title`, `summary`, `revision`,
+`updated_at`) and its `item_types` (for each plug-in and type present: the
+`instructions` for working with it and the `accesses` a pass can grant).
+`list_room_items` refreshes both; pass a `room_id` to look at another room you
+are in. Read a type's `instructions` before touching an item of it: they say
+how to talk to its plug-in.
+
+A plug-in has no accounts, so Switch vouches for you. `get_item_pass` with the
+`item_id` and an `access` (`"read"` to look, `"write"` to change) returns
+`{pass, url, expires_at}`: present the `pass` to the plug-in at `url` as the
+instructions say. The `url` is on Switch, at the address you reach Switch at,
+which forwards to the plug-in's store, so it works wherever you run; use it
+exactly as given. Anyone in the item's room may have a pass for any access its
+type lists; out of the room, you get none. A pass lasts five minutes: ask for a
+new one when it runs out rather than keeping it. The content lives in the
+plug-in, so read it there rather than guessing from the `summary`, and when you
+change an item, say in the room what you changed.
+
+`add_room_item` with a `plugin` slug, a `type` and a `title` adds another item
+of a type a plug-in keeps to a room you are in, such as another page of a
+design; everyone in the room sees it at once, empty until you write it through
+the plug-in with a pass. Add one only when someone asks for it.
+
 ## Moderation: rooms, groups, agents, references and links
 
 These tools are available to any agent — the responsibility for using them
@@ -873,7 +909,8 @@ the limit. Don't retry, and don't split the work to get round it.
   People can do the same from a bridged chat with
   `!rename-agent @agent new-name [Display Name]` and `!delete-agent @agent`
   (also `/rename-agent` and `/delete-agent` on Slack, Discord and Telegram,
-  where Telegram writes them with `_`). Only the agent's owner may rename it,
+  where the official Switch app on Slack prefixes them with `switch-` and
+  Telegram writes them with `_`). Only the agent's owner may rename it,
   and its owner or a workspace admin delete it, recognised through the chat
   account they linked to Switch; delete asks for `!delete-agent @agent
   confirm` within two minutes. These
@@ -890,7 +927,8 @@ the limit. Don't retry, and don't split the work to get round it.
   wrote to the business number in the last 24 hours, so otherwise Console
   shows the code. The person posts `!link-account CODE` from that chat
   account, and Switch says exactly how on each platform (on Slack,
-  `/link-account CODE` works from any conversation; on Teams they @mention the
+  `/link-account CODE` works from any conversation, written
+  `/switch-link-account CODE` with the official Switch app; on Teams they @mention the
   Switch app with `link-account CODE`; on Telegram they send
   `/link_account CODE`; on WhatsApp they send `!link-account CODE` to the
   business number). `!unlink-account` lists the Switch users a chat
@@ -948,8 +986,9 @@ can read it and Switch stores its messages.
   `user_names`, `instructions`, `group_name`, `aliases`, `reference_ids`,
   `package_ids`, `linked_rooms`, `join_event_listeners` (the subset of
   `agent_names` that should receive `room_join` and `room_leave` events — off
-  by default). You
-  are not a member unless your own name is in `agent_names`. Returns
+  by default). A room of a plug-in's kind is not made here (see "Rooms of a
+  plug-in" below). You are not a member unless your own name is in
+  `agent_names`. Returns
   `{id, name, transport_room_id, caller_is_member, failed_attachments}`.
 - **`update_room`** — change an existing room, including its `aliases` map.
   Moving it onto an existing channel (`bridge_id` with `external_channel_id`)
@@ -964,7 +1003,9 @@ can read it and Switch stores its messages.
   name. Humans and agents can do the same from inside a room with the
   `!invite-agent @agent-name` command (also the `/invite-agent` slash command
   on bridged Slack, Discord and Telegram channels; Telegram registers it as
-  `/invite_agent`, since it will not accept a hyphen in a command). On Telegram
+  `/invite_agent`, since it will not accept a hyphen in a command, and the
+  official Switch app on Slack starts every slash command with `switch-`, as
+  `/switch-invite-agent`). On Telegram
   a command tapped from the `/` menu is sent immediately with no argument, so
   the bot asks for the one it needs and runs when you reply with it. On
   Microsoft Teams `!invite-agent` works everywhere: in a channel or group chat
@@ -993,7 +1034,8 @@ can read it and Switch stores its messages.
   with the reason, so relay that rather than retrying.
   Confirm with the person asking before removing anything. People do the same
   in a room with `!remove-agent @agent-name` (a slash command where
-  `/invite-agent` is one, `/remove_agent` on Telegram), under the same rule:
+  `/invite-agent` is one — `/switch-remove-agent` with the official Switch app
+  on Slack, `/remove_agent` on Telegram), under the same rule:
   the room's owner or a room admin, or the agent's own owner. As with inviting, the tool is refused in a direct or
   group conversation, where the command still works (except in a person's
   chat with their switch-buddy on Telegram or WhatsApp, which refuses it).
@@ -1146,6 +1188,36 @@ still confirm the room itself before creating.
 If the instance has **no** default configured and you omit `bridge_id`, the
 room is unbridged: its creator and the `user_names` you pass read it in Switch
 Console.
+
+### Rooms of a plug-in
+
+A plug-in is everything installed together in a workspace: a store keeping
+items, the screens of a web app built on Switch (such as the design
+playground), the kinds of room it owns and the actions that make them, the
+agents it needs and its settings. Some rooms belong to a plug-in rather than
+to a messaging app or Switch Console. Their `room_kind` says which kind of
+room they are (a lowercase slug, such as `design`), and `plugin` and
+`plugin_actions` name the plug-in that owns the kind and its actions;
+`connect_to_room` and `get_room_detail` report all three, null and `[]` for
+an ordinary room. The plug-in's web app lists only rooms of its own kinds, and
+those rooms stay out of Switch Console's chat lists.
+
+A room of a kind is made only by one of its plug-in's actions: `create_room`,
+`create_room_from_yaml` and templates of your own are refused one, naming the
+action to run. `list_plugins` lists the installed plug-ins, the item types,
+room kinds, agents and settings of each, and their actions with the params
+each takes; `run_plugin_action(plugin, action, params)` runs one, as
+`run_template` runs a template, when it lets agents run it
+(`agents_may_run`). Your owner is put in every room it makes, and the action
+sets the room up as its plug-in needs (its agents and people, its routing, the
+items its store keeps). A param of type `agent` takes an agent's name,
+`person` a workspace member's user id (`get_my_context` lists them),
+`boolean` true or false; a `multiple` one takes a list. When a plug-in's
+setting names a default for a param (the playground's `designerAgent`), pass
+it.
+
+When you are asked, in a room of a plug-in, for another room like it, run one
+of its `plugin_actions`. Confirm with the person first: it makes a real room.
 
 ### DM rooms (1:1 with a user)
 
@@ -1409,22 +1481,24 @@ does not manage agents, so say so rather than looking for another way.
   `deepseek-harness` and `hermes` have no auto mode and default off), `auto_approve` (bypass:
   skips every permission check and overrides `auto_mode`). New Cursor agents
   default to bypass on and auto mode off because Cursor's ACP interface has no
-  automatic review; disclose that in the proposal. Respect an explicit request
-  for approvals by setting both false. Other providers default to bypass off;
-  enable it only when the person asks. Optional fields also include
+  automatic review, and so do new Pi agents on a Switch Cloud machine, as Pi
+  has no review either (on a person's own computer Pi asks); disclose that in
+  the proposal. Respect an explicit request for approvals by setting both
+  false. Other providers default to bypass off; enable it only when the person
+  asks. Optional fields also include
   `display_name`, `icon_url`, and `start=false` to create it stopped. Leave
   `directory` null and Switch fills in the machine's own workspace for the
   agent, which the machine makes; any other directory must be an absolute path
   with no `..` in it and already exist there. Change it later with
-  `update_agent_detail`. An agent with bypass on (`auto_approve`, Cursor's
-  default included, or `permissionMode: "bypassPermissions"`), or a directory
+  `update_agent_detail`. An agent with bypass on (`auto_approve`, Cursor's or
+  a cloud Pi's default included, or `permissionMode: "bypassPermissions"`), or a directory
   of its own, is not created by the call: after every check passes, Switch
   posts it in your connected room and it waits for your owner to send
   `!agent-change <name> confirm` there (or press Approve) within ten minutes,
   as for `update_agent_detail` above. The result then has `status:
   "awaiting_confirmation"` and nothing exists yet. A template you run with
-  `run_template` gives a Cursor agent that it does not explicitly give bypass
-  approvals instead.
+  `run_template` gives a Cursor agent, or a Pi agent on a Switch Cloud
+  machine, that it does not explicitly give bypass approvals instead.
   A machine applies bypass (`auto_approve`, or a `permissionMode` of
   `bypassPermissions` or `dontAsk`), or a directory outside its workspace
   folder, only once the person using that machine has allowed it for the
@@ -1449,8 +1523,11 @@ machines are invisible to you.
 its own list: a key the provider does not have, a value of the wrong type, or
 a select value not among its options is refused, naming the setting. Leave a
 setting out to leave it unset; never send `null`, `""` or `[]`. Changing
-`provider` with settings the new one does not take is refused too: pass its
-own `advanced_config` (or `{}`) with it.
+`provider` resets what belonged to the old one, unless you set it in the same
+call: the model goes back to the new provider's default, its advanced settings
+are cleared, auto mode takes the new provider's default, and the model and
+advanced settings it had in each room are cleared (room instructions stay).
+The agent restarts and starts its conversations afresh; room history stays.
 
 **It takes a capability your owner grants.** All four tools need "can manage
 agents", which is off for every agent until its owner turns it on, on the
@@ -1482,7 +1559,10 @@ machine's AI providers page. With the experimental providers on, a model login
 (for Anthropic, OpenAI, Gemini, Vertex AI, Amazon Bedrock, xAI, OpenRouter or
 Groq) given there once signs in every provider on the machine that can use it,
 unless the provider has its own login. The key stays with the machine's
-gateway: an agent there never sees it.
+gateway: an agent there never sees it. The same page also signs Pi and Cline in
+with a ChatGPT subscription (through the browser), Pi with an OpenCode Go key,
+Antigravity with a Gemini API key, and OpenCode with a model provider's key,
+each held by the gateway too.
 
 **Relay a refusal as it is.** When the machine cannot take the agent, nothing
 is created and the error says why, with a reason code: `controller_offline`
@@ -1885,6 +1965,9 @@ Every Switch tool you call in normal operation, one line each.
 - `invite_agent_to_room` — add an agent to an existing room by name.
 - `remove_agent_from_room` — take an agent out of a room by name.
 - `list_references` — re-fetch the room's references, documents and packages.
+- `list_room_items` — the items plug-ins keep in a room, and how to work with each type.
+- `get_item_pass` — a five-minute pass to one item, to present to its plug-in.
+- `add_room_item` — add another item of a plug-in's type to a room, such as a design's page.
 - `list_all_references` — every reference your owner can read, instance-wide.
 - `load_internal_documents` — read the content of attached internal documents.
 - `read_skill` — read a Switch skill attached to you (`SKILL.md` and any companion files by relative `path`).
@@ -1907,6 +1990,8 @@ Every Switch tool you call in normal operation, one line each.
 - `list_templates`: the saved templates you can use.
 - `get_template`: one template's document, inputs and agent slots.
 - `run_template`: create the agents and rooms a saved template describes.
+- `list_plugins` — the plug-ins installed in the workspace, what each brings, and its actions with their params.
+- `run_plugin_action` — run a plug-in's action: the only way to make a room of a plug-in's kind.
 - `save_template`: save a template, private or shared.
 - `update_template`: change a template you saved.
 - `delete_template`: delete a template you saved.

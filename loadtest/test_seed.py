@@ -11,7 +11,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from seed import Admin, NoWorkspace, RequestIds  # noqa: E402
+import seed  # noqa: E402
+from seed import Admin, NoWorkspace, RequestIds, prefix  # noqa: E402
 
 HOME = {"id": "home", "slug": "home", "name": "Main"}
 LOAD = {"id": "load", "slug": "load-tests", "name": "load-tests"}
@@ -114,3 +115,54 @@ def test_refuses_a_workspace_with_an_active_bridge() -> None:
     with pytest.raises(RuntimeError, match="slack 'Team'"):
         asyncio.run(_admin(Gateway([HOME], [slack, paused])).refuse_bridges())
     asyncio.run(_admin(Gateway([HOME], [paused])).refuse_bridges())
+
+
+class BusyGateway:
+    """One unrevoked controller of run `r1`, behind a server that turns the
+    first `busy` requests away as a busy one does."""
+
+    def __init__(self, busy: int) -> None:
+        self.busy = busy
+        self.revoked = False
+        self.answers = [429, 503]
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if self.busy:
+            self.busy -= 1
+            self.answers.reverse()
+            return httpx.Response(self.answers[0], json={"detail": "Try again."})
+        path = request.url.path.removeprefix("/gateway")
+        if (request.method, path) == ("GET", "/management/controllers"):
+            at = "2026-12-17T00:00:00Z" if self.revoked else None
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "c1",
+                        "name": prefix("r1") + "c001",
+                        "description": "load test r1, removed when the run ends",
+                        "revoked_at": at,
+                    }
+                ],
+            )
+        if (request.method, path) == ("DELETE", "/management/controllers/c1"):
+            self.revoked = True
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+
+def test_teardown_waits_out_a_busy_server(monkeypatch) -> None:
+    # A run tears down right after the step that broke the server.
+    monkeypatch.setattr(seed, "BUSY_WAITS", (0, 0, 0))
+    gateway = BusyGateway(busy=3)
+
+    done = asyncio.run(seed.revoke_controllers(_admin(gateway), "r1"))
+
+    assert done == {"controllers_revoked": 1, "errors": 0, "left_controllers": 0}
+
+
+def test_teardown_gives_up_on_a_server_that_stays_busy(monkeypatch) -> None:
+    monkeypatch.setattr(seed, "BUSY_WAITS", (0, 0))
+
+    with pytest.raises(RuntimeError, match="listing controllers: HTTP"):
+        asyncio.run(seed.revoke_controllers(_admin(BusyGateway(busy=99)), "r1"))

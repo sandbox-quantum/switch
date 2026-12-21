@@ -1,12 +1,15 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import { MemoryRouter, RouterProvider, createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SkillDetail, SkillSummary } from "../../data/api";
+import type { SkillDetail, SkillSummary } from "@switch-console/switch-client/contracts/skills";
 import { type Answer, answerFetch as answer } from "../../test/answerFetch";
 import AgentSkillsSection from "../agents/AgentSkillsSection";
 import AttachSkillDialog from "./AttachSkillDialog";
 import SkillDetailPage from "./SkillDetailPage";
 import SkillsTab from "./SkillsTab";
+import { useRemoveFromWorkspace } from "./skillSharingParts";
 
 const auth = vi.hoisted(() => ({ admin: false }));
 vi.mock("../../data/AuthContext", () => ({
@@ -54,6 +57,7 @@ const theirs = (over: Partial<SkillDetail> = {}) =>
   });
 
 function openSkill(id = "s1") {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
     [
       { path: "/resources/skills/:id", element: <SkillDetailPage /> },
@@ -61,13 +65,19 @@ function openSkill(id = "s1") {
     ],
     { initialEntries: [`/resources/skills/${id}`] },
   );
-  render(<RouterProvider router={router} />);
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
   return router;
 }
 
-const accessSelect = () => screen.getByRole("combobox", { name: /^Access/ });
 const shortName = () => screen.getByRole<HTMLInputElement>("textbox", { name: /^Short name/ });
 const save = () => screen.getByRole<HTMLButtonElement>("button", { name: "Save changes" });
+const openMoreMenu = async () => {
+  fireEvent.click(await screen.findByRole("button", { name: "More actions" }));
+};
 
 afterEach(() => {
   cleanup();
@@ -83,8 +93,7 @@ describe("a skill's page, for its owner", () => {
     });
     openSkill();
 
-    fireEvent.mouseDown(await waitFor(accessSelect));
-    fireEvent.click(await screen.findByRole("option", { name: "Shared" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Shared" }));
     const dialog = await screen.findByRole("dialog", { name: 'Share "Release notes"?' });
     // Nothing is shared until the question is answered.
     expect(calls.some((call) => call.method === "POST")).toBe(false);
@@ -104,7 +113,7 @@ describe("a skill's page, for its owner", () => {
       target: { value: CONTENT.replace("name: release-notes", "name: notes") },
     });
     expect(shortName().value).toBe("release-notes");
-    expect(screen.getByText(/The name in SKILL\.md must stay/)).toBeTruthy();
+    expect(screen.getAllByText(/The name in SKILL\.md must stay/).length).toBeGreaterThanOrEqual(1);
     expect(save().disabled).toBe(true);
   });
 
@@ -116,8 +125,7 @@ describe("a skill's page, for its owner", () => {
     });
     openSkill();
 
-    fireEvent.mouseDown(await waitFor(accessSelect));
-    fireEvent.click(await screen.findByRole("option", { name: "Private (only me)" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Private" }));
     const dialog = await screen.findByRole("dialog", { name: 'Make "Release notes" private?' });
     expect(dialog.textContent).toContain("It's on 5 agents of 3 other people. They keep the version they have now");
     fireEvent.click(within(dialog).getByRole("button", { name: "Make private" }));
@@ -141,7 +149,7 @@ describe("a skill's page, for everyone else", () => {
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
     expect(shortName().readOnly).toBe(true);
-    screen.getByRole("button", { name: "Attach to agent…" });
+    screen.getByRole("button", { name: /Attach to agents/ });
     // The server's sentence tells the owner how to fix it. A reader is told who can.
     screen.getByText("This skill can't reach agents right now. Its owner needs to fix it.");
     expect(screen.queryByText(warning)).toBeNull();
@@ -152,7 +160,8 @@ describe("a skill's page, for everyone else", () => {
       "Duplicated to your Library. \"Release notes\" is now yours and private. It won't get Ada Lovelace's updates. Tool permissions and hooks from its header aren't copied: edit it to add them.",
     );
     expect(shortName().value).toBe("release-notes-copy");
-    save();
+    expect(shortName().readOnly).toBe(false);
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
   });
 
   it("opens a kept copy from the Library with Detach on each agent, and no Attach", async () => {
@@ -170,9 +179,9 @@ describe("a skill's page, for everyone else", () => {
     const router = openSkill();
 
     await screen.findByText(/If Ada Lovelace shares it again, your agents go back to the live skill\./);
-    expect(screen.queryByRole("button", { name: "Attach to agent…" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Detach from scout" }));
-    const dialog = await screen.findByRole("dialog", { name: 'Detach "Release notes"?' });
+    expect(screen.queryByRole("button", { name: /Attach/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove from scout" }));
+    const dialog = await screen.findByRole("dialog", { name: "Detach \u201cRelease notes\u201d?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Detach" }));
     // Off its last agent the copy is gone: back to the list.
     await waitFor(() => expect(router.state.location.pathname).toBe("/resources"));
@@ -197,7 +206,7 @@ describe("a skill's page, for everyone else", () => {
     await first;
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(shortName().value).toBe("triage");
-    save();
+    expect(shortName().readOnly).toBe(false);
   });
 
   it("says a skill isn't available once its owner stopped sharing it", async () => {
@@ -210,6 +219,11 @@ describe("a skill's page, for everyone else", () => {
 });
 
 describe("attaching a shared skill to several agents", () => {
+  const renderAttach = (ui: React.ReactElement) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+  };
+
   it("names the agents that got it when it stops being shared partway", async () => {
     const agent = (agent_id: string, name: string) => ({
       agent_id,
@@ -219,6 +233,7 @@ describe("attaching a shared skill to several agents", () => {
       can_edit: true,
     });
     answer({
+      "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: false }],
       "GET /management/agents": [200, [agent("a1", "Scout"), agent("a2", "Triage")]],
       "GET /agents/a1/skills": [200, []],
       "GET /agents/a2/skills": [200, []],
@@ -227,12 +242,13 @@ describe("attaching a shared skill to several agents", () => {
     });
     const onDone = vi.fn();
     const onClose = vi.fn();
-    render(<AttachSkillDialog skill={theirs()} onClose={onClose} onDone={onDone} />);
+    renderAttach(<AttachSkillDialog skill={theirs()} onClose={onClose} onDone={onDone} />);
 
+    const input = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
+    await waitFor(() => expect(input.disabled).toBe(false));
     for (const name of ["Scout", "Triage"]) {
-      const box = await screen.findByRole<HTMLInputElement>("checkbox", { name });
-      await waitFor(() => expect(box.disabled).toBe(false));
-      fireEvent.click(box);
+      fireEvent.change(input, { target: { value: name } });
+      fireEvent.click(await screen.findByRole("option", { name: new RegExp(name) }));
     }
     fireEvent.click(screen.getByRole("button", { name: "Attach to 2 agents" }));
 
@@ -276,7 +292,7 @@ describe("an agent's Skills section", () => {
     fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
 
     fireEvent.click(screen.getByRole("button", { name: "Detach Release notes", hidden: true }));
-    const dialog = await screen.findByRole("dialog", { name: 'Detach "Release notes"?' });
+    const dialog = await screen.findByRole("dialog", { name: "Detach \u201cRelease notes\u201d?" });
     expect(dialog.textContent).toContain("you won't be able to attach it again");
     expect(calls.some((call) => call.method === "DELETE")).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: "Detach" }));
@@ -359,7 +375,7 @@ describe("with the workspace's skill sharing off", () => {
     answer({ ...off, "GET /skills/s1": [200, skill()] });
     openSkill();
     await screen.findByText("Your workspace admin has turned off skill sharing.");
-    expect(accessSelect().getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Shared" }).disabled).toBe(true);
   });
 
   it("tells the owner of a shared skill that nobody else has it right now", async () => {
@@ -369,7 +385,7 @@ describe("with the workspace's skill sharing off", () => {
       "Skill sharing is off for this workspace, so nobody else can see or use this skill right now.",
     );
     // Making it private is still theirs to do.
-    expect(accessSelect().getAttribute("aria-disabled")).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Private" }).disabled).toBe(false);
   });
 
   it("shows an admin a hidden skill to remove, and nothing to attach or copy", async () => {
@@ -377,8 +393,9 @@ describe("with the workspace's skill sharing off", () => {
     answer({ ...off, "GET /skills/s1": [200, theirs({ hidden_by_sharing_off: true })] });
     openSkill();
     await screen.findByText("Hidden while skill sharing is off. Only workspace admins can see this page.");
-    expect(screen.getByRole("button", { name: "Delete for everyone…" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Attach to agent/ })).toBeNull();
+    await openMoreMenu();
+    expect(await screen.findByRole("menuitem", { name: "Delete for everyone…" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Attach/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Duplicate to my Library/ })).toBeNull();
   });
 });
@@ -392,7 +409,8 @@ describe("Delete for everyone", () => {
       "POST /skills/s1/remove-from-workspace": [200, { agents_count: 1, people_count: 1, source_deleted: true }],
     });
     const router = openSkill();
-    fireEvent.click(await screen.findByRole("button", { name: "Delete for everyone…" }));
+    await openMoreMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete for everyone…" }));
     const dialog = await screen.findByRole("dialog", { name: 'Delete "Release notes" for everyone?' });
     expect(dialog.textContent).toContain(
       "It will be deleted for its owner and taken off 1 agent belonging to 1 person, including any frozen copies. This can't be undone.",
@@ -408,22 +426,24 @@ describe("Delete for everyone", () => {
     auth.admin = true;
     answer({ "GET /skills/s1": [200, skill({ read_visibility: "public" })] });
     openSkill();
-    await screen.findByRole("button", { name: "Delete" });
-    expect(screen.queryByRole("button", { name: "Delete for everyone…" })).toBeNull();
+    await openMoreMenu();
+    await screen.findByRole("menuitem", { name: "Delete skill" });
+    expect(screen.queryByRole("menuitem", { name: "Delete for everyone…" })).toBeNull();
     cleanup();
 
     answer({
       "GET /skills/s1": [200, skill({ read_visibility: "public", others_agents_count: 2, others_people_count: 1 })],
     });
     openSkill();
-    expect(await screen.findByRole("button", { name: "Delete for everyone…" })).toBeTruthy();
+    await openMoreMenu();
+    expect(await screen.findByRole("menuitem", { name: "Delete for everyone…" })).toBeTruthy();
   });
 
   it("is not offered to a member", async () => {
     answer({ "GET /skills/s1": [200, theirs()] });
     openSkill();
-    await screen.findByRole("button", { name: /Attach to agent/ });
-    expect(screen.queryByRole("button", { name: "Delete for everyone…" })).toBeNull();
+    await screen.findByRole("button", { name: /Attach to agents/ });
+    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
   });
 
   it("leaves a page that says an admin removed the skill", async () => {
@@ -468,8 +488,8 @@ describe("when the sharing state can't be read", () => {
   });
 });
 
-describe("attaching from the skill page (picker and + Attach chip)", () => {
-  it("offers Attach to agent on your own skill and attaches an old-controller agent with a warning", async () => {
+describe("attaching from the skill page", () => {
+  it("offers Attach to agents on your own skill and attaches an old-controller agent with a warning", async () => {
     const calls = answer({
       "GET /skills/s1": [200, skill()],
       "GET /management/agents": [
@@ -486,81 +506,33 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
           },
         ],
       ],
+      "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: false }],
       "GET /agents/a-old/skills": [200, []],
       "POST /agents/a-old/skills/s1": [201, skill()],
     });
     openSkill();
-    const attachBtn = await screen.findByRole("button", { name: /Attach to agent/ });
-    expect(screen.getByText("None of your agents yet.")).toBeTruthy();
+    const attachBtn = await screen.findByRole("button", { name: /Attach to agents/ });
+    expect(screen.getByText("None of your agents have this skill yet.")).toBeTruthy();
     fireEvent.click(attachBtn);
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Yours. Changes you save reach these agents automatically.")).toBeTruthy();
-    expect(
-      within(dialog).getByText(
-        "Switch Console on Studio Mac is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated.",
-      ),
-    ).toBeTruthy();
+    expect(within(dialog).queryByRole("status")).toBeNull();
 
-    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Ops helper/ }));
+    const input = within(dialog).getByRole<HTMLInputElement>("combobox", { name: "Add agents" });
+    await waitFor(() => expect(input.disabled).toBe(false));
+    const listbox = await within(dialog).findByRole("listbox", { name: "Your agents" });
+    expect(dialog.contains(listbox)).toBe(true);
+    fireEvent.click(await within(dialog).findByRole("option", { name: /Ops helper/ }));
+    expect(within(dialog).getByRole("listbox", { name: "Your agents" })).toBeTruthy();
+    expect(within(dialog).getByRole("status").textContent).toContain(
+      "Ops helper won't use it until Switch Console on Studio Mac is updated. It'll still be attached now.",
+    );
     fireEvent.click(within(dialog).getByRole("button", { name: "Attach to 1 agent" }));
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/agents/a-old/skills/s1")).toBe(true));
     await screen.findByText(
       "Attached to Ops helper. Ops helper gets it once Switch Console on Studio Mac is updated.",
     );
-  });
-
-  it("uses the + Attach chip on a shared skill to omit attached agents, show blocks/scripts, and attach in one tap", async () => {
-    const shared = theirs({
-      id: "s1",
-      slug: "triage",
-      title: "Triage",
-      has_scripts: true,
-      attached_agents: [{ id: "a1", name: "scout", display_name: "Scout", controller_supports_skills: true }],
-    });
-    const calls = answer({
-      "GET /skills/s1": [200, shared],
-      "GET /management/agents": [
-        200,
-        [
-          { agent_id: "a1", name: "scout", display_name: "Scout", can_edit: true, controller_supports_skills: true },
-          { agent_id: "a2", name: "clash", display_name: "Clash", can_edit: true, controller_supports_skills: true },
-          {
-            agent_id: "a3",
-            name: "helper",
-            display_name: "Helper",
-            can_edit: true,
-            controller_supports_skills: false,
-            controller_kind: "ec2",
-          },
-        ],
-      ],
-      "GET /agents/a1/skills": [200, [shared]],
-      "GET /agents/a2/skills": [200, [{ id: "s-other", slug: "triage" }]],
-      "GET /agents/a3/skills": [200, []],
-      "POST /agents/a3/skills/s1": [201, shared],
-    });
-    openSkill();
-    const chip = await screen.findByRole("button", { name: "Attach to an agent" });
-    fireEvent.click(chip);
-
-    const list = await screen.findByRole("list", { name: "Your agents" });
-    expect(screen.getByText(/includes scripts/)).toBeTruthy();
-    expect(within(list).queryByText("Scout")).toBeNull();
-    expect(within(list).getByText("already has a skill called triage")).toBeTruthy();
-    expect(within(list).getByText("needs an update")).toBeTruthy();
-
-    fireEvent.click(within(list).getByRole("button", { name: /Helper/ }));
-    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/agents/a3/skills/s1")).toBe(true));
-    await screen.findByText(
-      "Attached to Helper. Helper gets it once your Switch Cloud device updates by itself.",
-    );
-
-    // Picker dialog on a shared skill with scripts also discloses "includes scripts".
-    fireEvent.click(screen.getByRole("button", { name: /Attach to agent/ }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/includes scripts/)).toBeTruthy();
-    expect(within(dialog).getByText(/Updates reach these agents automatically\./)).toBeTruthy();
   });
 
   it("does not clobber a concurrent save when refreshAgents resolves with stale skill fields", async () => {
@@ -582,6 +554,7 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
         200,
         [{ agent_id: "a1", name: "helper", display_name: "Helper", can_edit: true, controller_supports_skills: true }],
       ],
+      "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: false }],
       "GET /agents/a1/skills": [200, []],
       "POST /agents/a1/skills/s1": [201, staleRefresh],
       "PATCH /skills/s1": [200, saved],
@@ -602,10 +575,12 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
       }),
     );
     openSkill();
-    const chip = await screen.findByRole("button", { name: "Attach to an agent" });
-    fireEvent.click(chip);
-    const list = await screen.findByRole("list", { name: "Your agents" });
-    fireEvent.click(within(list).getByRole("button", { name: /Helper/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Attach to agents/ }));
+    const input = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.change(input, { target: { value: "Helper" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Helper/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Attach to 1 agent" }));
     await waitFor(() => expect(getSkillCount).toBe(2));
 
     // Save a title change while refreshAgents's GET is still in flight.
@@ -617,7 +592,7 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
     releaseStaleRefresh();
     await screen.findByText("Helper");
     expect(screen.getByRole("heading", { name: "Release notes v2" })).toBeTruthy();
-    expect(save().disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
   });
 
   it("drops out-of-order refreshAgents responses and picks up updated content when clean", async () => {
@@ -650,6 +625,7 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
           { agent_id: "a2", name: "scout", display_name: "Scout", can_edit: true, controller_supports_skills: true },
         ],
       ],
+      "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: false }],
       "GET /agents/a1/skills": [200, []],
       "GET /agents/a2/skills": [200, []],
       "POST /agents/a1/skills/s1": [201, firstRefresh],
@@ -673,15 +649,21 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
       }),
     );
     openSkill();
-    fireEvent.click(await screen.findByRole("button", { name: "Attach to an agent" }));
-    const list1 = await screen.findByRole("list", { name: "Your agents" });
-    fireEvent.click(within(list1).getByRole("button", { name: /Helper/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Attach to agents/ }));
+    const input1 = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
+    await waitFor(() => expect(input1.disabled).toBe(false));
+    fireEvent.change(input1, { target: { value: "Helper" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Helper/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Attach to 1 agent" }));
     await waitFor(() => expect(getSkillCount).toBe(2));
 
     // Trigger a second refresh via a second attach while the first refresh is still in flight.
-    fireEvent.click(screen.getByRole("button", { name: "Attach to an agent" }));
-    const list2 = await screen.findByRole("list", { name: "Your agents" });
-    fireEvent.click(within(list2).getByRole("button", { name: /Scout/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Attach to agents/ }));
+    const input2 = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
+    await waitFor(() => expect(input2.disabled).toBe(false));
+    fireEvent.change(input2, { target: { value: "Scout" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Scout/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Attach to 1 agent" }));
     await screen.findByRole("heading", { name: "Release notes (latest)" });
     expect(screen.getByText("Scout")).toBeTruthy();
 
@@ -736,10 +718,11 @@ describe("when something the page does in place fails", () => {
       "GET /skills/s1/removal-preview": [404, { detail: "Skill not found" }],
     });
     openSkill();
-    const button = await screen.findByRole("button", { name: "Delete for everyone…" });
-    fireEvent.click(button);
+    const more = await screen.findByRole("button", { name: "More actions" });
+    fireEvent.click(more);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete for everyone…" }));
     const alert = await screen.findByText("Skill not found");
-    expect(button.parentElement?.contains(alert)).toBe(false);
+    expect(more.parentElement?.contains(alert)).toBe(false);
   });
 
   it("says the skill couldn't be read again after attaching it", async () => {
@@ -752,15 +735,443 @@ describe("when something the page does in place fails", () => {
         200,
         [{ agent_id: "a1", name: "Scout", display_name: null, controller_supports_skills: true, can_edit: true }],
       ],
+      "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: false }],
       "GET /agents/a1/skills": [200, []],
       "POST /agents/a1/skills/s1": [200, theirs()],
     });
     openSkill();
-    fireEvent.click(await screen.findByRole("button", { name: "Attach to agent…" }));
-    const box = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Scout" });
-    await waitFor(() => expect(box.disabled).toBe(false));
-    fireEvent.click(box);
+    fireEvent.click(await screen.findByRole("button", { name: /Attach to agents/ }));
+    const input = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.change(input, { target: { value: "Scout" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Scout/ }));
     fireEvent.click(screen.getByRole("button", { name: "Attach to 1 agent" }));
     await screen.findByText("Server error");
+  });
+});
+
+describe("sticky save bar on own skill", () => {
+  it("stays hidden when clean, discards edits, surfaces save failure, and shows saved state", async () => {
+    answer({
+      "GET /skills/s1": [200, skill()],
+      "PATCH /skills/s1": [
+        [500, { detail: "Save failed" }],
+        [200, skill({ title: "Updated notes" })],
+      ],
+    });
+    openSkill();
+    const titleInput = await screen.findByRole<HTMLInputElement>("textbox", { name: /^Title/ });
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+
+    // Editing reveals the bar; Discard asks first, Stay keeps edits, confirming restores and hides bar.
+    fireEvent.change(titleInput, { target: { value: "Temporary title" } });
+    expect(save()).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    const confirmDialog = await screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "Stay" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(titleInput.value).toBe("Temporary title");
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    const confirmDialog2 = await screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+    fireEvent.click(within(confirmDialog2).getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(titleInput.value).toBe("Release notes");
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+
+    // A failed save shows the error inside the bar; editing back to the original hides the error bar.
+    fireEvent.change(titleInput, { target: { value: "Updated notes" } });
+    fireEvent.click(save());
+    expect(await screen.findByText("Save failed")).toBeTruthy();
+    fireEvent.change(titleInput, { target: { value: "Release notes" } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull());
+    expect(screen.queryByText("Save failed")).toBeNull();
+
+    // Re-editing and saving succeeds and shows All changes saved.
+    fireEvent.change(titleInput, { target: { value: "Updated notes" } });
+    fireEvent.click(save());
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain("All changes saved"),
+    );
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  });
+
+  it("shows a device-details error in the agents panel when /management/agents fails", async () => {
+    answer({
+      "GET /skills/s1": [
+        200,
+        skill({ attached_agents: [{ id: "a1", name: "scout", display_name: "Scout" }], attached_agents_count: 1 }),
+      ],
+      "GET /management/agents": [500, { detail: "Backend down" }],
+    });
+    openSkill();
+    await screen.findByText("Scout");
+    expect(await screen.findByText("Could not load device details.")).toBeTruthy();
+  });
+
+  it("disables Title, Short name, and description while a save is in flight", async () => {
+    let releaseSave!: () => void;
+    const saveResponse = new Promise<Response>((resolve) => {
+      releaseSave = () =>
+        resolve(new Response(JSON.stringify(skill({ title: "Updated" })), { status: 200 }));
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "PATCH") return saveResponse;
+        if (String(input).includes("/skills/s1")) {
+          return new Response(JSON.stringify(skill()), { status: 200 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }),
+    );
+    openSkill();
+    const titleInput = await screen.findByRole<HTMLInputElement>("textbox", { name: /^Title/ });
+    const descInput = screen.getByRole<HTMLInputElement>("textbox", {
+      name: /^When should an agent use this skill/,
+    });
+
+    fireEvent.change(titleInput, { target: { value: "Updated" } });
+    fireEvent.click(save());
+
+    await waitFor(() => expect(titleInput.disabled).toBe(true));
+    expect(shortName().disabled).toBe(true);
+    expect(descInput.disabled).toBe(true);
+
+    releaseSave();
+    await waitFor(() => expect(titleInput.disabled).toBe(false));
+    expect(shortName().disabled).toBe(false);
+    expect(descInput.disabled).toBe(false);
+  });
+
+  it("drops a stale detach refresh when navigating from skill A to skill B before detach completes", async () => {
+    let releaseDetach!: () => void;
+    const detachDone = new Promise<Response>((resolve) => {
+      releaseDetach = () => resolve(new Response(null, { status: 204 }));
+    });
+    let getS1Calls = 0;
+    const skillA = skill({
+      id: "s1",
+      slug: "alpha-skill",
+      title: "Alpha skill",
+      attached_agents: [{ id: "a1", name: "scout", display_name: "Scout" }],
+      attached_agents_count: 1,
+    });
+    const skillB = skill({
+      id: "s2",
+      slug: "beta-skill",
+      title: "Beta skill",
+      attached_agents: [],
+      attached_agents_count: 0,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "DELETE" && url.includes("/agents/a1/skills/s1")) {
+          return detachDone;
+        }
+        if (url.includes("/skills/s1")) {
+          getS1Calls += 1;
+          return new Response(JSON.stringify(skillA), { status: 200 });
+        }
+        if (url.includes("/skills/s2")) {
+          return new Response(JSON.stringify(skillB), { status: 200 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }),
+    );
+
+    const router = openSkill("s1");
+    await screen.findByText("Scout");
+    fireEvent.click(screen.getByRole("button", { name: "Remove from Scout" }));
+    const confirmDlg = await screen.findByRole("dialog", { name: "Remove \u201cAlpha skill\u201d from Scout?" });
+    fireEvent.click(within(confirmDlg).getByRole("button", { name: "Remove" }));
+
+    // Navigate to skill B while skill A's detach is still in flight.
+    await router.navigate("/resources/skills/s2");
+    await waitFor(() => expect(shortName().value).toBe("beta-skill"));
+
+    // Now skill A's detach resolves; it must NOT re-fetch s1 or overwrite skill B.
+    await act(async () => {
+      releaseDetach();
+      await detachDone;
+    });
+    expect(getS1Calls).toBe(1);
+    expect(shortName().value).toBe("beta-skill");
+    expect(screen.getByRole("heading", { name: "Beta skill" })).toBeTruthy();
+  });
+
+  it("links each attached agent row to its agent page in both own-skill and read-only views", async () => {
+    const owned = skill({
+      attached_agents: [{ id: "a1", name: "scout", display_name: "Scout" }],
+      attached_agents_count: 1,
+    });
+    answer({
+      "GET /skills/s1": [200, owned],
+      "GET /management/agents": [200, []],
+    });
+    openSkill("s1");
+    const ownLink = await screen.findByRole("link", { name: "Scout" });
+    expect(ownLink.getAttribute("href")).toBe("/chats/agents/a1");
+
+    cleanup();
+    const shared = theirs({
+      attached_agents: [{ id: "a2", name: "helper", display_name: "Helper" }],
+      attached_agents_count: 1,
+    });
+    answer({
+      "GET /skills/s1": [200, shared],
+      "GET /management/agents": [200, []],
+    });
+    openSkill("s1");
+    const readOnlyLink = await screen.findByRole("link", { name: "Helper" });
+    expect(readOnlyLink.getAttribute("href")).toBe("/chats/agents/a2");
+  });
+
+  it("discloses includes scripts in AttachSkillDialog for a shared skill with scripts", async () => {
+    const shared = theirs({
+      id: "s1",
+      slug: "triage",
+      title: "Triage",
+      has_scripts: true,
+      attached_agents: [],
+    });
+    answer({
+      "GET /skills/s1": [200, shared],
+      "GET /management/agents": [
+        200,
+        [{ agent_id: "a1", name: "scout", display_name: "Scout", can_edit: true, controller_supports_skills: true }],
+      ],
+      "GET /agents/a1/skills": [200, []],
+    });
+    openSkill("s1");
+    fireEvent.click(await screen.findByRole("button", { name: /Attach to agents/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/includes scripts/)).toBeTruthy();
+    expect(within(dialog).getByText(/Updates reach these agents automatically\./)).toBeTruthy();
+  });
+
+  it("caps the SKILL.md editor to a fixed 14-row scrollable box in both own-skill and read-only views", async () => {
+    const longContent = `${CONTENT}\n${Array.from({ length: 560 }, (_, i) => `Line ${i + 1}`).join("\n")}`;
+    answer({
+      "GET /skills/s1": [200, skill({ content: longContent, files: { "notes.md": "hello" }, file_count: 2 })],
+      "GET /management/agents": [200, []],
+    });
+    openSkill("s1");
+    const ownBox = (await screen.findByRole("textbox", { name: /^SKILL\.md/ })) as HTMLTextAreaElement;
+    expect(ownBox.getAttribute("rows")).toBe("14");
+
+    cleanup();
+    answer({
+      "GET /skills/s1": [200, theirs({ content: longContent, files: { "notes.md": "hello" }, file_count: 2 })],
+      "GET /management/agents": [200, []],
+    });
+    openSkill("s1");
+    const readOnlyBox = (await screen.findByRole("textbox", { name: /^SKILL\.md/ })) as HTMLTextAreaElement;
+    expect(readOnlyBox.getAttribute("rows")).toBe("14");
+  });
+
+  it("shows the validation reason in the save bar when Save is disabled", async () => {
+    answer({
+      "GET /skills/s1": [200, skill()],
+      "GET /management/agents": [200, []],
+    });
+    openSkill("s1");
+    await waitFor(shortName);
+
+    fireEvent.change(shortName(), { target: { value: "BAD NAME" } });
+    const bar = screen.getByRole("status");
+    expect(within(bar).getByText(/Use lowercase letters, digits, hyphens/i)).toBeTruthy();
+    expect(save().disabled).toBe(true);
+  });
+
+  it("asks to confirm before removing an agent via ×, does nothing on Cancel, and detaches on Remove", async () => {
+    const owned = skill({
+      attached_agents: [{ id: "a1", name: "scout", display_name: "Scout" }],
+      attached_agents_count: 1,
+    });
+    const calls = answer({
+      "GET /skills/s1": [
+        [200, owned],
+        [200, skill({ attached_agents: [], attached_agents_count: 0 })],
+      ],
+      "GET /management/agents": [200, []],
+      "DELETE /agents/a1/skills/s1": [204, null],
+    });
+    openSkill("s1");
+    await screen.findByText("Scout");
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove from Scout" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove \u201cRelease notes\u201d from Scout?",
+    });
+    expect(dialog.textContent).toContain("Scout stops getting this skill from its next message.");
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+
+    // Cancel leaves the agent attached.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+
+    // Confirming detaches the agent.
+    fireEvent.click(screen.getByRole("button", { name: "Remove from Scout" }));
+    const dialog2 = await screen.findByRole("dialog", {
+      name: "Remove \u201cRelease notes\u201d from Scout?",
+    });
+    fireEvent.click(within(dialog2).getByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === "DELETE" && c.path === "/agents/a1/skills/s1")).toBe(
+        true,
+      ),
+    );
+  });
+
+  it("guards Delete for everyone against stale previews, open dialogs, and wrong skill IDs across :id route changes", async () => {
+    auth.admin = true;
+    const skillA = skill({
+      id: "s1",
+      slug: "alpha-skill",
+      title: "Alpha skill",
+      read_visibility: "public",
+      others_agents_count: 2,
+    });
+    const skillB = skill({
+      id: "s2",
+      slug: "beta-skill",
+      title: "Beta skill",
+      read_visibility: "public",
+      others_agents_count: 2,
+    });
+    let releasePreview!: () => void;
+    let deferPreview = true;
+    const previewDone = new Promise<Response>((resolve) => {
+      releasePreview = () =>
+        resolve(
+          new Response(
+            JSON.stringify({ title: "Alpha skill", agents_count: 3, people_count: 2 }),
+            { status: 200 },
+          ),
+        );
+    });
+    const deleteCalls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "GET" && url.includes("/skills/s1/removal-preview")) {
+          if (deferPreview) return previewDone;
+          return new Response(
+            JSON.stringify({ title: "Alpha skill", agents_count: 3, people_count: 2 }),
+            { status: 200 },
+          );
+        }
+        if (method === "GET" && url.includes("/skills/s1")) {
+          return new Response(JSON.stringify(skillA), { status: 200 });
+        }
+        if (method === "GET" && url.includes("/skills/s2")) {
+          return new Response(JSON.stringify(skillB), { status: 200 });
+        }
+        if (method === "POST" && url.includes("/remove-from-workspace")) {
+          deleteCalls.push(url);
+          return new Response(
+            JSON.stringify({ agents_count: 0, people_count: 0, source_deleted: true }),
+            { status: 200 },
+          );
+        }
+        if (method === "GET" && url.includes("/skills/limits")) {
+          return new Response(JSON.stringify({}), { status: 200 });
+        }
+        if (method === "GET" && url.includes("/skills/sharing-setting")) {
+          return new Response(JSON.stringify({ allow_sharing: true }), { status: 200 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }),
+    );
+
+    // 1. Stale in-flight preview on editable own-skill page: navigating to B before preview returns
+    //    must not open A's dialog on B or delete anything.
+    const router = openSkill("s1");
+    await screen.findByRole("heading", { name: "Alpha skill" });
+
+    await openMoreMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete for everyone…" }));
+
+    await router.navigate("/resources/skills/s2");
+    await screen.findByRole("heading", { name: "Beta skill" });
+
+    await act(async () => {
+      releasePreview();
+      await previewDone;
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deleteCalls).toEqual([]);
+
+    // 2. Open dialog on A, then navigate to B: the dialog must close with no POST.
+    cleanup();
+    deferPreview = false;
+    const router2 = openSkill("s1");
+    await screen.findByRole("heading", { name: "Alpha skill" });
+
+    await openMoreMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete for everyone…" }));
+    await screen.findByRole("dialog", { name: 'Delete "Alpha skill" for everyone?' });
+
+    await router2.navigate("/resources/skills/s2");
+    await screen.findByRole("heading", { name: "Beta skill" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deleteCalls).toEqual([]);
+
+    // 3. Even on the pre-effect render where skillId has changed from s1 to s2 while question is
+    //    still for s1, onConfirm must delete question.skillId (s1), never the new route's skillId (s2).
+    cleanup();
+    let capturedOnConfirm: (() => Promise<void>) | null = null;
+    function Harness({ skillId }: { skillId: string }) {
+      const { open, dialog } = useRemoveFromWorkspace({
+        skillId,
+        onRemoved: () => {},
+        onError: () => {},
+      });
+      useLayoutEffect(() => {
+        if (skillId === "s2" && dialog) {
+          capturedOnConfirm = (dialog as { props: { onConfirm: () => Promise<void> } }).props.onConfirm;
+        }
+      });
+      return (
+        <div>
+          <button type="button" onClick={open}>
+            Open
+          </button>
+          {dialog}
+        </div>
+      );
+    }
+    const { rerender } = render(<Harness skillId="s1" />);
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    await screen.findByRole("dialog", { name: 'Delete "Alpha skill" for everyone?' });
+
+    rerender(<Harness skillId="s2" />);
+    expect(capturedOnConfirm).not.toBeNull();
+    await act(async () => {
+      await capturedOnConfirm!();
+    });
+    expect(deleteCalls).toHaveLength(1);
+    expect(deleteCalls[0]).toContain("/skills/s1/remove-from-workspace");
+  });
+
+  it("marks the skill dirty when an unnamed companion file is added", async () => {
+    answer({
+      "GET /skills/s1": [200, skill()],
+      "GET /management/agents": [200, []],
+    });
+    openSkill("s1");
+    await waitFor(shortName);
+    expect(screen.queryByRole("status")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /New file/i }));
+    const bar = await screen.findByRole("status");
+    expect(within(bar).getByRole("button", { name: "Discard" })).toBeTruthy();
+    expect(within(bar).getByText(/Fix the file errors above before saving/i)).toBeTruthy();
   });
 });

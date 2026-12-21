@@ -242,6 +242,9 @@ class TurnActivity:
     # without this a status reads as running the very thing it is waiting to
     # be allowed to run.
     awaiting: Literal["approval", "answer"] | None = None
+    # How long each tool call has run, or ran, by item id, measured when this
+    # was drawn. Empty where nobody measured.
+    step_seconds: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -2965,6 +2968,19 @@ class PlatformAdapter(ABC):
         creates as this bridge's, so clean-up never touches a group another
         Switch installation made in the same workspace.
         """
+        return None
+
+    def set_tenant_bridges_reader(
+        self, read: Callable[[], Awaitable[frozenset[str]]]
+    ) -> None:
+        """How the adapter reads the ids of every connection its tenant has
+        stored, this one included. A no-op by default; Slack uses it to tell
+        which connections are gone."""
+        return None
+
+    def tenant_bridge_removed(self) -> None:
+        """Another of the tenant's connections was removed. A no-op by
+        default; Slack switches off the user groups it left behind."""
         return None
 
     def set_tenant_id(self, tenant_id: str) -> None:

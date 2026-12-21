@@ -11,13 +11,13 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect, useState } from "react";
-import {
-  type ConnectorApp,
-  type ConnectorAppField,
-  ConnectorAppRefusal,
-  type SavedConnectorApp,
-  saveConnectorApp,
-} from "../../data/api";
+import { refusedConnectorAppField } from "@switch-console/switch-client/contracts/connectors";
+import type {
+  ConnectorApp,
+  ConnectorAppField,
+  SavedConnectorApp,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import { menuLabel, secretFields, UPDATE_SECRET_NOTE } from "./connectorApps";
 import { useConnectorAppScope } from "./scope";
 import { SecretInputs, SIDE_PANEL_PAPER } from "./SetupDialog";
@@ -61,7 +61,7 @@ export default function UpdateSecretDialog({
     setField(null);
     try {
       onSaved(
-        await saveConnectorApp(scope, app.slug, {
+        await connectorsClient.saveConnectorApp(scope, app.slug, {
           client_id: app.client_id,
           ...given,
           replace: false,
@@ -69,7 +69,7 @@ export default function UpdateSecretDialog({
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-      setField(err instanceof ConnectorAppRefusal ? err.field : null);
+      setField(refusedConnectorAppField(err));
     } finally {
       setBusy(false);
     }

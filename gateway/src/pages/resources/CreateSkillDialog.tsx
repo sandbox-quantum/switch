@@ -9,7 +9,7 @@ import {
   TextField,
 } from "@mui/material";
 import { useState } from "react";
-import { createSkill } from "../../data/api";
+import { skillsClient } from "../../data/clients";
 import { MONO_SX } from "../../theme/format";
 import {
   parseSkillFrontmatter,
@@ -111,7 +111,7 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
     setError(null);
     setSubmitting(true);
     try {
-      const created = await createSkill({
+      const created = await skillsClient.create({
         slug: slug.trim(),
         title: title.trim() || slug.trim(),
         description: description.trim(),

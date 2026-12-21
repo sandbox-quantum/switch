@@ -18,13 +18,13 @@ import {
 } from "@mui/material";
 import { useEffect, useState } from "react";
 import {
-  createEnrollmentCode,
-  type EnrollmentCode,
   enrollCommand,
   installCommand,
   MAX_MACHINE_DESCRIPTION,
   MAX_MACHINE_NAME,
 } from "../../data/management";
+import type { EnrollmentCode } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import { MONO_SX, formatDate } from "../../theme/format";
 
 function CopyBlock({ text, label }: { text: string; label: string }) {
@@ -98,7 +98,7 @@ export default function AddMachineDialog({
     setOtherWays(false);
     setName("");
     setDescription("");
-    createEnrollmentCode()
+    managementClient.createEnrollmentCode()
       .then((issued) => {
         if (!cancelled) setEnrollment(issued);
       })

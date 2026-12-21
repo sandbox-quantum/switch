@@ -461,13 +461,13 @@ async def test_a_secret_request_gets_an_answer_button_only_where_a_form_opens(
             (with_answer_button(text), parse_ui_spec(answer_card("req-1")), text, None)
         ]
         assert adapter.card_calls[0][0].endswith(
-            "Only Ada can answer: press Answer to give it here, or use Switch Console."
+            "Only Ada can answer: press Answer to give it here, or use Switch Console or the dashboard."
         )
         assert adapter.admin_calls == []
     else:
         assert adapter.card_calls == []
         assert adapter.admin_calls == [text]
-        assert text.endswith("Only Ada can answer, in Switch Console.")
+        assert text.endswith("Only Ada can answer, in Switch Console or the dashboard.")
 
 
 @pytest.mark.parametrize(

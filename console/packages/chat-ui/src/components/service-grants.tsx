@@ -1,3 +1,4 @@
+import { failureText } from '@switch-console/switch-client/model/failures';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
@@ -21,7 +22,6 @@ import type {
 } from '../contracts/service-grants';
 import { levelLabel, onOffGrantLabel } from '../model/agent-connections';
 import { cn } from '../model/cn';
-import { failureText } from '../model/failures';
 import {
   accountChangedNote,
   grantCardNote,

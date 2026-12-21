@@ -56,6 +56,7 @@ async def _create(chats: _Harness, agent: Agent, **overrides: Any) -> RoomCreate
         "bridge_id": None,
         "internal_only": True,
         "include_owner": True,
+        "room_kind": None,
     }
     args.update(overrides)
     return await AgentCore.create_moderation_room(_protocol(chats), **args)  # type: ignore[arg-type]

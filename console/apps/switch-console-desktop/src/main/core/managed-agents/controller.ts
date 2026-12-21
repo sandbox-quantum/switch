@@ -27,6 +27,7 @@ import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '@switch-console/chat-ui/contracts/machine-logins';
+import type { KiroSignInChoice } from '@switch-console/chat-ui/contracts/machine-logins';
 import {
   boxModelLoginSupport,
   boxModelProviders,
@@ -181,7 +182,7 @@ async function sealingKeyFor(
 }
 
 export const CANNOT_DELIVER_SECRETS =
-  'This machine cannot deliver secrets yet: it runs agents as separate users (cloud machines included). A controller older than agent secrets does not say it can either; update it.';
+  "This machine's agent controller is too old to deliver secrets; update it.";
 
 /** `sealingKeyFor`, refused for a machine whose controller does not report delivering secrets. */
 async function secretSealingKeyFor(
@@ -620,9 +621,18 @@ export const managedAgentsController = createRPCController({
     serverId: string;
     machineId: string;
     provider: AgentProviderId;
+    /** Kiro: the account to sign in with; its default, a Builder ID, without. */
+    kiro?: KiroSignInChoice;
   }): Promise<{ operationId: string }> =>
     withReachableServerWorkspaceSession(params.serverId, (server) =>
-      inSwitchsWords(() => startMachineBrowserSignIn(server, params.machineId, params.provider))
+      inSwitchsWords(() =>
+        startMachineBrowserSignIn(
+          server,
+          params.machineId,
+          params.provider,
+          params.kiro ? { kiro: params.kiro } : {}
+        )
+      )
     ),
 
   /** Where a browser sign-in `startMachineBrowserSignIn` started stands: the page to open, or how it ended. */

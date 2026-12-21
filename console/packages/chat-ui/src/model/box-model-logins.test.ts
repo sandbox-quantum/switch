@@ -6,6 +6,8 @@ import {
   boxLoginNote,
   boxLoginRemoval,
   boxLoginRemovalDescription,
+  boxLoginTakeover,
+  boxModelLoginNote,
   boxModelLogins,
   boxModelLoginsOffered,
   boxModelLoginSupport,
@@ -15,9 +17,11 @@ import {
   modelProviderOfLogin,
   ownLogins,
   reportedBoxLogin,
+  unlistedModelsNote,
 } from './box-model-logins';
 import type { ModelProvider } from './model-key-login';
 import { noProviderSupport, type ProviderSupport } from './provider-catalogue';
+import { registeredSupport } from './registered-provider-support.testing';
 
 function onCloud(id: string, modelProviders: ModelProvider[]): ProviderSupport {
   return {
@@ -81,6 +85,23 @@ describe('box model logins', () => {
     expect(boxLoginInUse(['anthropic'], 'amazon-bedrock')).toBe('anthropic');
     expect(boxLoginInUse([])).toBeNull();
     expect(boxLoginNote('anthropic')).toBe("Uses the box's Anthropic login");
+  });
+
+  it('take over a provider whose own login is removed: the first that fits it, else none', () => {
+    const logins = boxModelLogins(listed);
+    expect(boxLoginTakeover(goose, logins)).toBe('anthropic');
+    expect(boxLoginTakeover(qwen, logins)).toBe('amazon-bedrock');
+    expect(boxLoginTakeover(claude, [])).toBeNull();
+    expect(boxLoginTakeover(noProviderSupport('kiro'), logins)).toBeNull();
+  });
+
+  it('say on a model field that Switch lists no models, naming the box login a provider uses', () => {
+    expect(unlistedModelsNote('Switch Cloud', 'amazon-bedrock')).toBe(
+      "Enter a model ID; Switch Cloud doesn't list models for the box's Amazon Bedrock login."
+    );
+    expect(unlistedModelsNote('laptop', null)).toBe(
+      "Enter a model alias or ID; Switch doesn't list laptop's models here, so it isn't checked."
+    );
   });
 
   it('say on removal which providers it signs out, and which move to another', () => {
@@ -194,5 +215,17 @@ describe('box model logins', () => {
       signedOut: ['Claude Code'],
       moved: [{ name: 'Cline', to: 'amazon-bedrock' }],
     });
+  });
+});
+
+describe('the box model login form’s note', () => {
+  it('says Antigravity uses a box Vertex AI login only at global, where it uses one', () => {
+    const antigravity = registeredSupport('antigravity');
+    expect(boxModelLoginNote([goose, antigravity])).toBe(
+      "Antigravity on Switch Cloud runs on Vertex AI at location global only, where Google serves its Gemini models. It doesn't use a Vertex AI login in any other region."
+    );
+    const notOnVertex = { ...antigravity, cloud: { ...antigravity.cloud!, modelProviders: [] } };
+    expect(boxModelLoginNote([goose, notOnVertex])).toBeNull();
+    expect(boxModelLoginNote([onCloud('claude', ['vertex'])])).toBeNull();
   });
 });

@@ -95,6 +95,20 @@ export function toolNameForItem(toolName: string, input: Record<string, unknown>
   return toolName;
 }
 
+/**
+ * What a call is for, in the agent's own words: the `description` Claude gives
+ * a shell command or a subagent. Other tools' `description` inputs are content
+ * (an issue's body, a commit message), not a description of the call.
+ */
+export function toolDescription(
+  toolName: string,
+  input: Record<string, unknown>
+): string | undefined {
+  if (!COMMAND_TOOLS.has(toolName) && !SUBAGENT_TOOLS.has(toolName)) return undefined;
+  const description = stringField(input, 'description')?.trim();
+  return description ? truncate(description) : undefined;
+}
+
 export function toolTitle(toolName: string, input: Record<string, unknown>): string {
   if (COMMAND_TOOLS.has(toolName)) {
     const command = stringField(input, 'command') ?? stringField(input, 'description');

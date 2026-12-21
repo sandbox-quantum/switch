@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
+from datetime import datetime
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +23,7 @@ from switch_core.db.models import Agent, Skill, require_tenant_id
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.skill_store import (
     KeptCopyNotAttachable,
+    SkillBundle,
     SkillStore,
     built_in_skill_names,
 )
@@ -35,6 +38,13 @@ from switch_core.skill_limits import get_skill_limits
 from switch_core.skill_validation import (
     compute_skill_bundle_sha256,
     is_executable_skill_file,
+)
+from switch_core.telemetry.service import TelemetryService
+from switch_core.telemetry.skills import (
+    report_skill_attached,
+    report_skill_created,
+    report_skill_detached,
+    report_skill_updated,
 )
 
 _SKILL_STORE = SkillStore()
@@ -115,6 +125,69 @@ def nudge_after_commit(
     skill_delivery.nudge_controllers(
         tenant_id if tenant_id is not None else require_tenant_id(), revisions
     )
+
+
+async def store_new_skill(
+    session: AsyncSession,
+    skill: Skill,
+    *,
+    content: str,
+    files: dict[str, str] | None = None,
+    telemetry: TelemetryService | None,
+    store: SkillStore = _SKILL_STORE,
+) -> SkillBundle:
+    """Create a skill with its files and schedule `skill_created` on commit."""
+    bundle = await store.create_with_files(session, skill, content=content, files=files)
+    report_skill_created(
+        session,
+        telemetry,
+        bundle.skill,
+        file_count=bundle.file_count,
+        file_paths=bundle.files,
+    )
+    return bundle
+
+
+async def store_skill_changes(
+    session: AsyncSession,
+    skill_id: str,
+    *,
+    slug: str | None = None,
+    title: str | None = None,
+    description: str | None = None,
+    content: str | None = None,
+    files: dict[str, str] | None = None,
+    source_kind: str | None = None,
+    imported_content_sha256: str | None = None,
+    imported_at: datetime | None = None,
+    update_source: bool = False,
+    change: Literal["edit", "reimport"],
+    updated_by_kind: Literal["user", "agent"],
+    telemetry: TelemetryService | None,
+    store: SkillStore = _SKILL_STORE,
+) -> SkillBundle:
+    """Update an existing skill and schedule `skill_updated` on commit."""
+    bundle = await store.update_fields(
+        session,
+        skill_id,
+        slug=slug,
+        title=title,
+        description=description,
+        content=content,
+        files=files,
+        source_kind=source_kind,
+        imported_content_sha256=imported_content_sha256,
+        imported_at=imported_at,
+        update_source=update_source,
+    )
+    report_skill_updated(
+        session,
+        telemetry,
+        bundle.skill,
+        change=change,
+        updated_by_kind=updated_by_kind,
+    )
+    return bundle
 
 
 async def check_attach_skill_to_agent(
@@ -229,6 +302,8 @@ async def attach_skill_for_user(
     user_id: str,
     agent_id: str,
     skill_id: str,
+    attached_by_kind: Literal["user", "agent"],
+    telemetry: TelemetryService | None,
     store: SkillStore = _SKILL_STORE,
     definition_store: AgentDefinitionStore = _DEFINITION_STORE,
     hold_shared_extra_files: bool = False,
@@ -326,4 +401,33 @@ async def attach_skill_for_user(
         store=store,
         definition_store=definition_store,
     )
+    if added:
+        report_skill_attached(
+            session,
+            telemetry,
+            agent=locked_agent,
+            skill=locked_skill,
+            attached_by_kind=attached_by_kind,
+        )
     return locked_skill, added
+
+
+async def remove_skill_from_agent(
+    session: AsyncSession,
+    agent: Agent,
+    skill_id: str,
+    *,
+    detached_by_kind: Literal["user", "agent"],
+    telemetry: TelemetryService | None,
+    store: SkillStore = _SKILL_STORE,
+) -> bool:
+    """Detach `skill_id` from `agent` and schedule `skill_detached` on commit."""
+    removed = await store.detach_from_agent(session, agent.id, skill_id)
+    if removed:
+        report_skill_detached(
+            session,
+            telemetry,
+            agent=agent,
+            detached_by_kind=detached_by_kind,
+        )
+    return removed

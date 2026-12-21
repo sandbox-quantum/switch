@@ -1752,19 +1752,26 @@ export class HostedSession {
     // A turn whose every post was refused ended in silence as far as the room
     // could tell: it is told that, once, unless the turn failed and says so already.
     const provider = this.config.session.provider;
+    const scrubbedDetail =
+      detail !== null && this.config.redactions ? this.config.redactions.text(detail) : detail;
+    const scrubbedFailedPost =
+      failedPost !== null && this.config.redactions
+        ? this.config.redactions.text(failedPost)
+        : failedPost;
     const failure =
       source === 'provider'
-        ? explainTurnFailure({ provider, message: detail, errorKind, usageLimit })
-        : unexplainedFailure(detail);
-    const body =
+        ? explainTurnFailure({ provider, message: scrubbedDetail, errorKind, usageLimit })
+        : unexplainedFailure(scrubbedDetail);
+    const rawBody =
       usageLimit !== null
         ? usageLimitReply(failure, provider)
-        : failedPost !== null && outcome !== 'error'
-          ? postFailedReply(failedPost)
+        : scrubbedFailedPost !== null && outcome !== 'error'
+          ? postFailedReply(scrubbedFailedPost)
           : (acted || unasked) && outcome === 'completed'
             ? null
-            : unpostedReply(outcome, detail, failure, provider);
-    if (body === null) return;
+            : unpostedReply(outcome, scrubbedDetail, failure, provider);
+    if (rawBody === null) return;
+    const body = this.config.redactions ? this.config.redactions.text(rawBody) : rawBody;
     await this.inbox.append({ type: 'room-reply', commandId: turnId });
     this.roomReplies.add(turnId);
     void reply({ roomId, threadId: origin.threadId, body })
@@ -1780,7 +1787,10 @@ export class HostedSession {
                 : `The turn ended without the agent posting to room ${roomId}, so the host posted there for it.`,
           }),
         async (error: unknown) => {
-          const reason = error instanceof Error ? error.message : String(error);
+          const rawReason = error instanceof Error ? error.message : String(error);
+          const reason = this.config.redactions
+            ? this.config.redactions.text(rawReason)
+            : rawReason;
           console.warn(
             `Could not tell room ${roomId} that turn ${turnId} ended without a reply: ${reason}`
           );
@@ -1912,6 +1922,13 @@ export class HostedSession {
       if (errorKind !== null) this.noteErrorKind(event.turnId, errorKind);
     }
     await this.publishAll(this.projector.ingest(event, Date.now()));
+    if (event.type === 'turn.completed' && event.unreadSteered)
+      await this.publish({
+        type: 'notice',
+        level: 'warning',
+        code: 'STEERED_UNREAD',
+        message: unreadSteeredNotice(event.unreadSteered),
+      });
     if (event.type === 'turn.completed') {
       // Box mode: interrupted without anyone asking, so the provider was killed
       // under it, as when the whole box gets SIGTERM on a clean stop. Owe the
@@ -2189,6 +2206,13 @@ function withDetails(headline: string, failure: TurnFailure, provider: string): 
 }
 
 /** What the host posts for a turn whose every post to the room was refused. */
+/** The notice for messages steered into a turn that stopped or failed before reading them. */
+export function unreadSteeredNotice(count: number): string {
+  const what = count === 1 ? '1 message sent' : `${String(count)} messages sent`;
+  const verb = count === 1 ? "wasn't" : "weren't";
+  return `${what} while I was working ${verb} read before the turn stopped; send ${count === 1 ? 'it' : 'them'} again if ${count === 1 ? 'it still matters' : 'they still matter'}.`;
+}
+
 export function postFailedReply(reason: string): string {
   return `I couldn't post my reply here: ${cap(reason.trim(), 1000)}`;
 }

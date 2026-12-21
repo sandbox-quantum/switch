@@ -770,12 +770,14 @@ async def _connect(
     account, signed_in = exchange.account, exchange.signed_in
     # The entries that sign in through the same app reach the same account
     # at the vendor (and, at Google, the same grant): one Switch user holds it.
-    app = app_owner(broker.catalog[service].definition)
+    app = app_owner(broker.definition(service))
     same_app = [
         slug
         for slug, entry in broker.catalog.items()
         if app_owner(entry.definition) == app
     ]
+    if service not in same_app:
+        same_app.append(service)
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": f"service-link:{require_tenant_id()}:{app}"},
@@ -798,7 +800,7 @@ async def _connect(
             + (
                 ""
                 if holder.service == service
-                else f", through {broker.catalog[holder.service].definition.name}"
+                else f", through {broker.definition(holder.service).name}"
             )
             + ". Remove that link first."
         )

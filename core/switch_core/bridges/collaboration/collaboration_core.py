@@ -46,6 +46,7 @@ from switch_core.agent_secrets.forms import (
     waiting_request,
 )
 from switch_core.agent_secrets.requests import with_answer_button
+from switch_core.agent_secrets.schemas import SECRETS_OFF
 from switch_core.attachments import parse_attachment_group
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.agent_change_requests import (
@@ -175,6 +176,7 @@ from switch_core.db.tenant_lookup import tenant_of_room
 from switch_core.delivery.addressing import AddressingResolver
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
 from switch_core.events import typed_command
+from switch_core.feature_flags import agent_secrets_enabled
 from switch_core.invite_offers import (
     INVITE_OFFERS_KEY,
     InviteOffer,
@@ -2310,7 +2312,9 @@ class CollaborationCore:
         bridge bot with username == agent name, so a bridged agent's bot
         account resolves here — letting us keep it out of the external-user
         path while leaving third-party bots and humans alone."""
-        async with self._session_factory() as session:
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
             agent = await self._agent_store.get_by_name(session, name)
         return agent is not None
 
@@ -3918,7 +3922,9 @@ class CollaborationCore:
 
     async def _handle_agent_joined_channel_locked(self, join: InboundAgentJoin) -> None:
         logger.debug("Handling agent join to channel %s", join.channel_id)
-        async with self._session_factory() as session:
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
             agent = await self._agent_store.get_by_name(session, join.agent_name)
         if agent is None:
             # Agent joins can arrive for a name we no longer recognise (e.g. a
@@ -3942,7 +3948,9 @@ class CollaborationCore:
             except IntegrityError:
                 # Deleted since it was read above, on another process or by a
                 # request here: there is no agent left to add.
-                async with self._session_factory() as session:
+                async with tenant_session(
+                    self._session_factory, self._bridge_tenant_id
+                ) as session:
                     if await self._agent_store.get_by_name(session, join.agent_name):
                         raise
                 logger.warning(
@@ -4988,7 +4996,9 @@ class CollaborationCore:
                     taken.room_id,
                     self._bridge_display_name,
                 )
-        await self._room_service.let_go_of_people(taken.room_id, taken.people)
+        await self._room_service.let_go_of_people(
+            taken.room_id, bridge_id=taken.from_bridge_id
+        )
         return carried, links
 
     async def _say_in_channel(
@@ -5175,7 +5185,9 @@ class CollaborationCore:
     ) -> list[str]:
         agent_names = await self._adapter.get_channel_agent_names(channel_id)
 
-        async with self._session_factory() as session:
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
             if agent_names:
                 agents = await self._agent_store.get_all(session)
                 agent_by_name = {a.name: a.id for a in agents}
@@ -5762,6 +5774,9 @@ class CollaborationCore:
                 text,
             )
 
+        if not agent_secrets_enabled(self._adapter.feature_flags):
+            await tell(SECRETS_OFF)
+            return
         async with tenant_session(
             self._session_factory, self._bridge_tenant_id
         ) as session:
@@ -5830,6 +5845,8 @@ class CollaborationCore:
         """What to tell the submitter, having given the secret or not. The
         press's checks are made again: the form's fields are the platform's
         word for what was submitted, not that the submitter may."""
+        if not agent_secrets_enabled(self._adapter.feature_flags):
+            return f"{SECRETS_OFF} Nothing was kept."
         async with tenant_session(
             self._session_factory, self._bridge_tenant_id
         ) as session:

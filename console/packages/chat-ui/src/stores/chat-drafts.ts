@@ -1,4 +1,4 @@
-import type { MentionToken } from '../model/mentions';
+import type { MentionToken } from '@switch-console/switch-client/model/mentions';
 
 /**
  * An unsent message: its text and the mentions picked in it, with who each names.

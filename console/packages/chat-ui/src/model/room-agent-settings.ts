@@ -1,9 +1,7 @@
-/** What an agent runs with in one room in place of its own settings, as the server gives it. */
-export type RoomAgentSettings = {
-  model?: string | null;
-  advanced_config?: Record<string, unknown>;
-  instructions?: string | null;
-};
+import type {
+  RoomAgentSettings,
+  RoomSettingField,
+} from '@switch-console/switch-client/contracts/room-settings';
 
 /**
  * An agent's settings of its own in a room as labelled values, in the order a
@@ -22,17 +20,6 @@ export function roomSettingsRows(settings: RoomAgentSettings | undefined): [stri
   if (settings.instructions) rows.push(['Instructions', settings.instructions]);
   return rows;
 }
-
-/** One advanced setting a provider takes for a room, as the server describes it. */
-export type RoomSettingField = {
-  key: string;
-  label: string;
-  type: string;
-  help?: string | null;
-  placeholder?: string | null;
-  /** A select's choices, the unset one (`""`) among them. */
-  options?: { value: string; label: string }[] | null;
-};
 
 /** The fields a room's form can offer as one control each: a choice, text or a number. */
 export function offeredFields(fields: RoomSettingField[]): RoomSettingField[] {

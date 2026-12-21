@@ -1,6 +1,7 @@
 import {
+  defaultModel,
   type GoogleCredentials,
-  mantleModelId,
+  qwenMantleModel,
   type ModelKeyLogin,
   parseBedrockLogin,
   parseModelKeyLogin,
@@ -25,15 +26,26 @@ import { TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
  *
  * Codex's status check only says a key is there, never whether OpenAI takes
  * it. So the box lists OpenAI's models with it (`GET /v1/models`, which costs
- * nothing), through its own proxy as the provider gateway's calls go. An
+ * nothing), through its own proxy as the provider gateway's calls go. A
+ * restricted key whose Models permission is None is refused that (403,
+ * "Missing scopes: api.model.read") though Codex, which calls only
+ * Responses, runs on it: so a 403 there is asked again of Responses with an
+ * empty request (`POST /v1/responses` with `{}`), which costs nothing either.
+ * OpenAI checks the key and its permissions before the request, so a key
+ * Responses takes is answered 400 for the missing model, and one it doesn't
+ * 401 or 403. An
  * OpenCode Go key is asked for its usage the same way (`GET
  * /inference/go/v1/usage` on opencode.ai), which also says whether its
- * account has the OpenCode Go subscription.
+ * account has the OpenCode Go subscription. Antigravity's Gemini API key
+ * lists the Gemini API's models, as a Gemini API model key does.
  *
  * - `ok`: Google gave a token, or the login isn't a Vertex one.
  * - `rejected`: Google refused the key, or it can't be used to ask at all.
  * - `unsubscribed`: the key is good, but its account lacks the subscription
  *   the login needs (OpenCode Go answers 403).
+ * - `no_model`: Amazon Bedrock (or its Mantle API) has no such model in the
+ *   login's region (404), so the key could not be tried on it; refused like
+ *   `rejected`, but saying the model is the trouble.
  * - `unreachable`: no answer from Google (or a passing error on its side), so
  *   nothing is known about the key: never reported as ok.
  *
@@ -41,8 +53,9 @@ import { TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
  * are tried once with their model provider the same way: xAI, Groq, OpenAI,
  * Anthropic and the Gemini API list their models; OpenRouter, whose model
  * list is public, describes the key (`GET /api/v1/key`); Amazon Bedrock runs a
- * one-token Converse on the login's model (its model list is on a control
- * host the box can't reach), Bedrock's Mantle API one-token Messages; a
+ * one-token Converse on the model the agent will run on, the login's or with
+ * none the region's default (its model list is on a control host the box
+ * can't reach), Bedrock's Mantle API one-token Messages; a
  * Vertex AI key gets a token from Google, as Claude's Vertex AI login does.
  * A key the model provider refuses is `rejected`; anything it says that isn't
  * about the key is `unreachable`, and the login is kept unconfirmed.
@@ -54,7 +67,7 @@ import { TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
  * `keyVerdict` say `rejected`; the reason each answer gave is already read,
  * as `KeyAnswer.reason`.)
  */
-export type LoginVerdict = 'ok' | 'rejected' | 'unsubscribed' | 'unreachable';
+export type LoginVerdict = 'ok' | 'rejected' | 'unsubscribed' | 'no_model' | 'unreachable';
 
 export type LoginCheck = (login: GivenLogin) => Promise<LoginVerdict>;
 
@@ -81,7 +94,8 @@ export function givenLoginCheck(
     new VertexTokens(credentials),
   openAiModels: KeyStatus = proxiedOpenAiModels(),
   openCodeGoUsage: KeyStatus = proxiedOpenCodeGoUsage(),
-  ask: AskProvider = proxiedAsk()
+  ask: AskProvider = proxiedAsk(),
+  openAiResponses: KeyStatus = proxiedOpenAiResponses()
 ): LoginCheck {
   const vertexToken = async (credentials: () => GoogleCredentials): Promise<LoginVerdict> => {
     let source: Pick<VertexTokens, 'token'>;
@@ -99,11 +113,17 @@ export function givenLoginCheck(
   };
   return async (login) => {
     if (login.provider === 'codex' && login.kind === 'api-key')
-      return keyVerdict(login.credential, openAiModels, 'rejected');
-    if (login.provider === 'opencode' && login.kind === 'api-key')
+      return codexKeyVerdict(login.credential, openAiModels, openAiResponses);
+    // An OpenCode Go key, OpenCode's or Pi's.
+    if ((login.provider === 'opencode' || login.provider === 'pi') && login.kind === 'api-key')
       return keyVerdict(login.credential, openCodeGoUsage, 'unsubscribed');
     if (login.provider === 'muse' && login.kind === 'api-key')
       return museKeyVerdict(login.credential, ask);
+    // Antigravity's Gemini API key, listed with as a Gemini API model key is.
+    if (login.provider === 'antigravity' && login.kind === 'api-key') {
+      const key: ModelKeyLogin = { v: 1, provider: 'google', key: login.credential };
+      return modelKeyVerdict('google', modelKeyAsk(login.provider, key), ask);
+    }
     if (login.kind === 'model-key' || (login.provider === 'claude' && login.kind === 'bedrock')) {
       let key: ModelKeyLogin;
       try {
@@ -117,7 +137,7 @@ export function givenLoginCheck(
         const { serviceAccount } = key;
         return vertexToken(() => serviceAccount as GoogleCredentials);
       }
-      let request: KeyAsk | null;
+      let request: KeyAsk;
       try {
         request = modelKeyAsk(login.provider, key);
       } catch {
@@ -126,12 +146,13 @@ export function givenLoginCheck(
       }
       return modelKeyVerdict(key.provider, request, ask);
     }
-    if (login.provider !== 'claude' || login.kind !== 'vertex') return 'ok';
+    // Claude Code's and Antigravity's own Vertex AI login: Google mints it a token.
+    if (login.kind !== 'vertex') return 'ok';
     return vertexToken(() => parseVertexLogin(login.credential).credentials);
   };
 }
 
-/** The request that tries a Muse Code API key (`META_API_KEY`) against Meta's model catalog. */
+/** The request that tries Muse Code's Meta API key (`META_API_KEY`) against Meta's model catalog. */
 export function museKeyAsk(key: string): KeyAsk {
   return {
     url: `${upstreamFor('muse')}/muse-code/models`,
@@ -140,7 +161,7 @@ export function museKeyAsk(key: string): KeyAsk {
   };
 }
 
-/** Verdict on a Muse Code API key from Meta's model catalog answer: 401/403 is rejected, anything else non-2xx is unreachable. */
+/** Verdict on Muse Code's Meta API key from Meta's model catalog answer: 401/403 is rejected, anything else non-2xx is unreachable. */
 export async function museKeyVerdict(key: string, ask: AskProvider): Promise<LoginVerdict> {
   let answer: KeyAnswer;
   try {
@@ -188,12 +209,12 @@ export type AskProvider = (ask: KeyAsk) => Promise<KeyAnswer>;
 const ONE_TOKEN_PROMPT = 'Reply with OK.';
 
 /**
- * The request that tries `key` for a CLI provider's login, or null when there
- * is nothing to try it with (a Bedrock key with no model: the first agent
- * call tries it). Each goes to the host the gateway would send the agents'
- * calls to: the region's for Bedrock and Mantle, which Qwen Code uses.
+ * The request that tries `key` for a CLI provider's login. Each goes to the
+ * host the gateway would send the agents' calls to: the region's for Bedrock
+ * and Mantle, which Qwen Code uses. A Bedrock key that names no model is
+ * tried on the one its agents run on instead (`defaultModel`).
  */
-export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk | null {
+export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk {
   const json = { 'content-type': 'application/json', accept: 'application/json' };
   switch (key.provider) {
     case 'anthropic':
@@ -232,8 +253,8 @@ export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk | null
         headers: { 'x-goog-api-key': key.key, accept: 'application/json' },
       };
     case 'amazon-bedrock': {
-      if (!key.model) return null;
       const region = key.region ?? '';
+      const model = key.model ?? defaultModel('amazon-bedrock', region);
       if (provider === 'qwen')
         return {
           url: `${upstreamFor('bedrock-mantle', { region })}/anthropic/v1/messages`,
@@ -244,13 +265,13 @@ export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk | null
             'anthropic-version': '2023-06-01',
           },
           body: JSON.stringify({
-            model: mantleModelId(key.model),
+            model: qwenMantleModel(key.model),
             max_tokens: 1,
             messages: [{ role: 'user', content: ONE_TOKEN_PROMPT }],
           }),
         };
       return {
-        url: `${upstreamFor('bedrock', { region })}/model/${encodeURIComponent(key.model)}/converse`,
+        url: `${upstreamFor('bedrock', { region })}/model/${encodeURIComponent(model)}/converse`,
         method: 'POST',
         headers: { ...json, authorization: `Bearer ${key.key}` },
         body: JSON.stringify({
@@ -269,14 +290,13 @@ export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk | null
  * (401, 403; Gemini's 400 naming the key invalid; xAI's 400 `invalid-argument`; Bedrock's or Mantle's 400
  * or 404, which say the login's model can't be called with it), or nothing
  * known about the key (a passing fault, a slow-down, no answer, anything
- * else). A null `ask` has nothing to try: ok, as the CLI's own check stands.
+ * else).
  */
 export async function modelKeyVerdict(
   modelProvider: ModelKeyLogin['provider'],
-  request: KeyAsk | null,
+  request: KeyAsk,
   ask: AskProvider
 ): Promise<LoginVerdict> {
-  if (request === null) return 'ok';
   let answer: KeyAnswer;
   try {
     answer = await ask(request);
@@ -288,7 +308,9 @@ export async function modelKeyVerdict(
   if (status >= 200 && status < 300) return 'ok';
   if (status === 401 || status === 403) return 'rejected';
   if (passing(status)) return 'unreachable';
-  if (modelProvider === 'amazon-bedrock' && (status === 400 || status === 404)) return 'rejected';
+  // Bedrock's or Mantle's 404: the login's model isn't served in its region, whatever the key.
+  if (modelProvider === 'amazon-bedrock' && status === 404) return 'no_model';
+  if (modelProvider === 'amazon-bedrock' && status === 400) return 'rejected';
   if (modelProvider === 'google' && status === 400 && reason === 'API_KEY_INVALID')
     return 'rejected';
   // xAI answers a key it doesn't take with 400 `invalid-argument` ("Incorrect API key provided"):
@@ -391,6 +413,14 @@ export function proxiedOpenAiModels(
   return proxiedKeyStatus(`${upstreamFor('openai')}/v1/models`, send, timeoutMs);
 }
 
+/** `KeyStatus` for an empty Responses request: 400 from a key Responses takes, as it names no model. */
+export function proxiedOpenAiResponses(
+  send = proxiedUpstreamSend(),
+  timeoutMs = KEY_CHECK_TIMEOUT_MS
+): KeyStatus {
+  return proxiedKeyStatus(`${upstreamFor('openai')}/v1/responses`, send, timeoutMs, '{}');
+}
+
 /** `KeyStatus` for OpenCode Go's usage. */
 export function proxiedOpenCodeGoUsage(
   send = proxiedUpstreamSend(),
@@ -399,19 +429,61 @@ export function proxiedOpenCodeGoUsage(
   return proxiedKeyStatus(`${upstreamFor('opencode-go')}/inference/go/v1/usage`, send, timeoutMs);
 }
 
-/** A `GET` of `url` with the key as the bearer, through the box's proxy, reading only the status: error text can echo the key. */
-function proxiedKeyStatus(url: string, send: UpstreamSend, timeoutMs: number): KeyStatus {
+/**
+ * A `GET` of `url` with the key as the bearer, or a `POST` of `body`, through
+ * the box's proxy, reading only the status: error text can echo the key.
+ */
+function proxiedKeyStatus(
+  url: string,
+  send: UpstreamSend,
+  timeoutMs: number,
+  body?: string
+): KeyStatus {
   return async (key) => {
+    const headers = { authorization: `Bearer ${key}`, accept: 'application/json' };
     const { request, response } = await send(new URL(url), {
-      method: 'GET',
-      headers: { authorization: `Bearer ${key}`, accept: 'application/json' },
+      method: body === undefined ? 'GET' : 'POST',
+      headers:
+        body === undefined
+          ? headers
+          : {
+              ...headers,
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(body),
+            },
       timeoutMs,
     });
-    request.end();
+    if (body === undefined) request.end();
+    else request.end(body);
     const answer = await response;
     answer.resume();
     return answer.statusCode ?? 0;
   };
+}
+
+/**
+ * The verdict on a Codex API key: OpenAI's model list, and where that is
+ * forbidden (a key without the Models permission), an empty Responses
+ * request, the one API Codex calls. Its 400 says the key got past OpenAI's
+ * sign-in and permission checks to the request itself.
+ */
+export async function codexKeyVerdict(
+  key: string,
+  models: KeyStatus,
+  responses: KeyStatus
+): Promise<LoginVerdict> {
+  let status: number;
+  try {
+    status = await models(key);
+    if (status === 403) {
+      status = await responses(key);
+      if (status === 400) return 'ok';
+    }
+  } catch {
+    // Never the error: it could carry what was sent.
+    return 'unreachable';
+  }
+  return statusVerdict(status, 'rejected');
 }
 
 /** The verdict on a key from the status the provider answered; `forbidden` is what a 403 means. */
@@ -427,6 +499,11 @@ async function keyVerdict(
     // Never the error: it could carry what was sent.
     return 'unreachable';
   }
+  return statusVerdict(status, forbidden);
+}
+
+/** The verdict on a key from an HTTP status; `forbidden` is what a 403 means. */
+function statusVerdict(status: number, forbidden: 'rejected' | 'unsubscribed'): LoginVerdict {
   if (status >= 200 && status < 300) return 'ok';
   if (status === 401) return 'rejected';
   if (status === 403) return forbidden;

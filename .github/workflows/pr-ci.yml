@@ -78,6 +78,7 @@ jobs:
       chart: ${{ steps.filter.outputs.chart }}
       deploy_hardening: ${{ steps.filter.outputs.deploy_hardening }}
       decision: ${{ steps.filter.outputs.decision }}
+      loadtest: ${{ steps.filter.outputs.loadtest }}
       hosted_controller: ${{ steps.filter.outputs.hosted_controller }}
       e2e: ${{ steps.filter.outputs.e2e }}
       e2e_browser: ${{ steps.filter.outputs.e2e_browser }}
@@ -128,6 +129,12 @@ jobs:
             decision:
               - *shared
               - 'decision/**'
+            # The load test harness (loadtest/), run nightly against staging. Its
+            # tests need no server. They ran nowhere until a cleanup that read
+            # one page of a paged list went unnoticed.
+            loadtest:
+              - *shared
+              - 'loadtest/**'
             # The hosted agents v2 cluster services (the box operator, scaler,
             # placer and gates), tested on their own. Their tests read the
             # manifests and the box image's files beside them, so any change
@@ -148,9 +155,11 @@ jobs:
             gateway:
               - *shared
               - 'gateway/**'
-              # The chat UI the gateway compiles from Console's package, and
-              # the AI providers' icons it takes from Console's plugins.
+              # The chat UI and client library the gateway compiles from
+              # Console's packages, and the AI providers' icons it takes from
+              # Console's plugins.
               - 'console/packages/chat-ui/**'
+              - 'console/packages/switch-client/**'
               - 'console/packages/plugins/src/agents/impl/*/icon.ts'
               # The dashboard pages Switch Console opens, which the gateway's
               # tests check it still routes.
@@ -185,6 +194,7 @@ jobs:
               - *shared
               - 'gateway/**'
               - 'console/packages/chat-ui/**'
+              - 'console/packages/switch-client/**'
               - 'console/packages/plugins/src/agents/impl/*/icon.ts'
               - 'core/**'
               - 'console/tooling-e2e/**'
@@ -230,6 +240,7 @@ jobs:
               - 'scripts/pin_chart_images.py'
               - 'scripts/release_charts.sh'
               - 'scripts/check_chart_decision.py'
+              - 'scripts/check_chart_plugins.py'
               - 'scripts/check_chart_sign_in.py'
               - 'scripts/check_chart_skill_storage.py'
               - 'core/switch_core/config.py'
@@ -382,6 +393,46 @@ jobs:
           --splitting-algorithm least_duration
           --timeout 300
 
+  backend-test-selection-dry-run:
+    name: Backend (core) test selection (dry run)
+    needs: changes
+    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.backend == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore core coverage map
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/test-suite/coverage-map.json.gz
+          key: core-coverage-map-v2-${{ github.event.pull_request.base.sha }}
+          restore-keys: |
+            core-coverage-map-v2-
+
+      - name: Compute PR test selection (dry run)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          python3 scripts/test_suite/select_tests.py select
+          --map build/test-suite/coverage-map.json.gz
+          --base "$BASE_SHA"
+          --head "$HEAD_SHA"
+          --summary "$GITHUB_STEP_SUMMARY"
+          --json-out build/test-suite/selection-dry-run.json
+
+      - name: Upload dry-run selection report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: core-test-selection-dry-run
+          path: build/test-suite/selection-dry-run.json
+          retention-days: 7
+          if-no-files-found: ignore
+
   decision:
     name: Decision service
     needs: changes
@@ -404,6 +455,30 @@ jobs:
       - name: pytest
         working-directory: decision
         run: uv run pytest -q
+
+  loadtest:
+    name: Load test harness
+    needs: changes
+    if: ${{ needs.changes.outputs.loadtest == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: '3.12'
+          enable-cache: true
+
+      # The harness has no project of its own: it runs with switch-core's
+      # dependencies, as the nightly job does.
+      - name: Sync dependencies
+        run: uv sync --project core
+
+      - name: pytest
+        run: uv run --project core pytest -c core/pyproject.toml -q loadtest
 
   hosted-controller:
     name: Hosted controller (deploy/hosted)
@@ -687,6 +762,11 @@ jobs:
         # Off renders nothing; on runs it, points switch-core at it and admits
         # only switch-core; an endpoint elsewhere is wired without it.
         run: python3 scripts/check_chart_decision.py
+
+      - name: Plug-ins run elsewhere are declared to switch-core
+        # plugins.declared lands in SWITCH_PLUGINS with each one's secret
+        # from the Secret named, and plugins.ingressFrom reaches the API port.
+        run: python3 scripts/check_chart_plugins.py
 
       - name: Sign-in settings render as configured
         # WorkOS mode signs in through AuthKit with the password form off by

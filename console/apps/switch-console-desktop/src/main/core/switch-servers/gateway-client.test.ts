@@ -5012,6 +5012,29 @@ describe('agent management calls', () => {
     ]);
   });
 
+  it('reads whether a box runs Antigravity on Vertex AI, and not knowing from a server that does not say', async () => {
+    const base = {
+      description: null,
+      kind: 'ec2',
+      state: 'online',
+      last_seen_at: null,
+      revoked_at: null,
+    };
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        { ...base, id: 'new', name: 'new', antigravity_vertex: true },
+        { ...base, id: 'old-box', name: 'old-box', antigravity_vertex: false },
+        { ...base, id: 'old-server', name: 'old-server' },
+      ])
+    );
+    const machines = await fetchManagementControllers(SERVER);
+    expect(machines.map((machine) => [machine.id, machine.antigravityVertex])).toEqual([
+      ['new', true],
+      ['old-box', false],
+      ['old-server', null],
+    ]);
+  });
+
   it('lists the logins Switch holds for a machine, box model logins with them', async () => {
     fetchMock.mockImplementation(async () =>
       respond(200, [
@@ -5051,6 +5074,26 @@ describe('agent management calls', () => {
       'https://switch.example.com/gateway/management/controllers/controller-1/provider-logins/claude/browser'
     );
     expect(init.method).toBe('POST');
+    expect(init.body).toBeUndefined();
+    // Kiro's account choice goes as the body.
+    await startMachineBrowserSignIn(SERVER, 'controller-1', 'kiro', {
+      kiro: {
+        via: 'identity-center',
+        start_url: 'https://my-org.awsapps.com/start',
+        region: 'eu-west-1',
+      },
+    });
+    [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe(
+      'https://switch.example.com/gateway/management/controllers/controller-1/provider-logins/kiro/browser'
+    );
+    expect(JSON.parse(String(init.body))).toEqual({
+      kiro: {
+        via: 'identity-center',
+        start_url: 'https://my-org.awsapps.com/start',
+        region: 'eu-west-1',
+      },
+    });
 
     fetchMock.mockImplementation(async () =>
       respond(200, [

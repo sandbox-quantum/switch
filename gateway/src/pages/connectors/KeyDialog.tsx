@@ -13,7 +13,8 @@ import {
   TextField,
 } from "@mui/material";
 import { useState } from "react";
-import { type ServiceConnection, connectServiceWithKey } from "../../data/api";
+import type { ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import { sharesIntegrationIdentity } from "../agents/ServiceAccessSection";
 
 /**
@@ -44,7 +45,7 @@ export default function KeyDialog({
     setBusy(true);
     setError(null);
     try {
-      const { warning } = await connectServiceWithKey(connection.slug, values);
+      const { warning } = await connectorsClient.connectServiceWithKey(connection.slug, values);
       onSaved(warning);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

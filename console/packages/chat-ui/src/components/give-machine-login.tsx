@@ -6,6 +6,20 @@ import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '../contracts/machine-logins';
+import { copilotHostOf, copilotLoginCredential } from '../model/copilot-host';
+import {
+  EMPTY_JUNIE_SERVICE_ACCOUNT,
+  junieServiceAccountCredential,
+  junieServiceAccountReady,
+} from '../model/junie-service-account';
+import {
+  KIRO_ACCOUNTS,
+  KIRO_SIGN_IN_DRAFT,
+  kiroAccountName,
+  type KiroAccount,
+  type KiroSignInDraft,
+  kiroSignInOptions,
+} from '../model/kiro-sign-in';
 import type { ModelKeySupport } from '../model/model-key-login';
 import {
   browserAlternative,
@@ -14,7 +28,14 @@ import {
   loginHint,
 } from '../model/provider-catalogue';
 import { signInFileCredential } from '../model/seal-login';
-import { VERTEX_DEFAULT_REGION } from '../model/vertex-login';
+import {
+  googleCredentialsAs,
+  ownSignInWarning,
+  VERTEX_DEFAULT_REGION,
+  VERTEX_SOURCES,
+  type VertexSource,
+  vertexFrom,
+} from '../model/vertex-login';
 import { Button } from '../primitives/button';
 import { Input } from '../primitives/input';
 import { SegmentedControl } from '../primitives/segmented-control';
@@ -22,6 +43,8 @@ import { Spinner } from '../primitives/spinner';
 import { Textarea } from '../primitives/textarea';
 import { BrowserSignInPanel } from './browser-sign-in';
 import {
+  BedrockModelDefault,
+  bedrockModelPlaceholder,
   keyIsServiceAccount,
   ModelKeyDetails,
   type ModelKeyDraft,
@@ -30,6 +53,7 @@ import {
   ModelKeyProvider,
 } from './model-key-fields';
 import { isOpenCodeKey, OpenCodeKeySteps } from './opencode-key-steps';
+import { WithCode } from './with-code';
 
 /** Where an operation sent to a machine stands: still being worked on, done, or why not. */
 export type OperationOutcome =
@@ -39,13 +63,6 @@ export type OperationOutcome =
 
 /** The code a machine fails a login with when its provider turned it down, rather than leaving it unchecked. */
 export const LOGIN_REJECTED = 'login_rejected';
-
-type VertexSource = 'key' | 'this-computer';
-
-const VERTEX_SOURCES: { value: VertexSource; label: string }[] = [
-  { value: 'key', label: 'Service account key (recommended)' },
-  { value: 'this-computer', label: "This computer's Google sign-in" },
-];
 
 /**
  * Gives a machine a provider login, on demand, and says whether the provider
@@ -79,6 +96,7 @@ export function GiveMachineLogin({
   title,
   hint,
   succeededText,
+  vertexRegion,
 }: {
   machineName: string;
   provider: string;
@@ -89,7 +107,7 @@ export function GiveMachineLogin({
   kinds: LoginKindOption[];
   /** How the provider takes a model provider's key, where `kinds` offers one; else null. */
   modelKey: ModelKeySupport | null;
-  /** The app runs on a computer whose own Google sign-in it can send (Console), not in a browser. */
+  /** The app runs on a computer whose own Google sign-in it reads and sends (Console); in a browser that sign-in's file is given instead. */
   thisComputer: boolean;
   /** How the app runs a browser sign-in on the machine, when `kinds` offers one; else null. */
   browser: BrowserSignInHost | null;
@@ -111,43 +129,59 @@ export function GiveMachineLogin({
   hint?: string;
   /** Said once the machine took the login up, in place of "<provider> signs in on <machine>". */
   succeededText?: string;
+  /** The one region a Vertex AI login may name here, and why (`fixedVertexRegion`); absent where any may. */
+  vertexRegion?: { region: string; why: string } | null;
 }) {
   const queryClient = useQueryClient();
   const [kind, setKind] = useState<LoginKind>(kinds[0]!.value);
   const [credential, setCredential] = useState('');
   const [vertexSource, setVertexSource] = useState<VertexSource>('key');
   const [project, setProject] = useState('');
-  const [region, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const [typedRegion, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const region = vertexRegion ? vertexRegion.region : typedRegion;
   const [modelLogin, setModelLogin] = useState<ModelKeyDraft | null>(() =>
     modelKey ? modelKeyDraft(modelKey) : null
   );
   const [bedrock, setBedrock] = useState({ region: '', model: '' });
+  // Junie's API key login can hold a JetBrains service account instead.
+  const [junieAccount, setJunieAccount] = useState<typeof EMPTY_JUNIE_SERVICE_ACCOUNT | null>(null);
   const [pickedFile, setPickedFile] = useState<string | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [operationId, setOperationId] = useState<string | null>(null);
   const announced = useRef<string | null>(null);
   const [signInId, setSignInId] = useState<string | null>(null);
+  const [kiro, setKiro] = useState<KiroSignInDraft>(KIRO_SIGN_IN_DRAFT);
+  // A Copilot token's GHE.com tenant, where it was made in one; empty for github.com.
+  const [copilotHost, setCopilotHost] = useState('');
+  const gheTenant = provider === 'copilot' && kind === 'api-key' ? copilotHostOf(copilotHost) : '';
   const name = providerName;
+  // Kiro signs in with the account a person's Kiro account was made with, chosen here.
+  const kiroChoice = provider === 'kiro' && kind === 'browser' ? kiroSignInOptions(kiro) : null;
+  const signInAccount = provider === 'kiro' ? kiroAccountName(kiro.via) : account;
   const alternative = browserAlternative(provider, kinds);
   if (kinds.some((each) => each.value === 'browser') && !browser)
     throw new Error('A browser sign-in is offered without a way to run it.');
   if (kinds.some((each) => each.value === 'model-key') && !modelKey)
     throw new Error('A model provider key is offered without the model providers it can be for.');
 
+  // A Vertex AI login's Google credential given in the form, rather than read from this computer.
+  const googleJson =
+    kind === 'vertex' && vertexFrom(vertexSource, thisComputer) !== 'this-computer';
+
   const giving = useMutation({
     mutationFn: () => {
       if (kind === 'browser') throw new Error('A browser sign-in is started, not given.');
+      if (googleJson) googleCredentialsAs(credential, vertexSource);
       const login: MachineLoginInput =
         kind === 'vertex'
           ? {
               source: 'vertex',
               project,
               region,
-              credentials:
-                vertexSource === 'key'
-                  ? { from: 'key', json: credential }
-                  : { from: 'this-computer' },
+              credentials: googleJson
+                ? { from: 'key', json: credential }
+                : { from: 'this-computer' },
             }
           : kind === 'this-computer'
             ? { source: 'this-computer' }
@@ -155,7 +189,19 @@ export function GiveMachineLogin({
               ? { source: 'model-key', key: credential, ...modelLogin! }
               : kind === 'bedrock'
                 ? { source: 'bedrock', key: credential, ...bedrock }
-                : { source: 'typed', kind, credential };
+                : junieAccount && kind === 'api-key'
+                  ? {
+                      source: 'typed',
+                      kind,
+                      credential: junieServiceAccountCredential(junieAccount),
+                    }
+                  : {
+                      source: 'typed',
+                      kind,
+                      credential: gheTenant
+                        ? copilotLoginCredential(credential, gheTenant)
+                        : credential,
+                    };
       return give(login);
     },
     // The login stays in its field while the machine checks it, to correct if it is refused.
@@ -170,7 +216,10 @@ export function GiveMachineLogin({
   });
 
   const starting = useMutation({
-    mutationFn: () => browser!.start(),
+    mutationFn: () => {
+      if (kiroChoice && 'problem' in kiroChoice) throw new Error(kiroChoice.problem);
+      return browser!.start(kiroChoice?.options);
+    },
     onSuccess: (id) => setSignInId(id),
   });
   const signIn = useQuery({
@@ -205,6 +254,7 @@ export function GiveMachineLogin({
     if (!signedInWithLogin) return;
     setCredential('');
     setPickedFile(null);
+    setJunieAccount((draft) => draft && EMPTY_JUNIE_SERVICE_ACCOUNT);
   }, [signedInWithLogin]);
   // The machine now reports the provider ready: show it without waiting for the next poll.
   useEffect(() => {
@@ -214,18 +264,25 @@ export function GiveMachineLogin({
   }, [succeeded, settledId, queryClient, queryKey]);
   const waiting =
     giving.isPending || (operationId !== null && (!result || result.state === 'pending'));
+  const junieServiceAccount = junieAccount !== null && kind === 'api-key';
   const needsCredential =
-    kind === 'vertex' ? vertexSource === 'key' : kind !== 'this-computer' && kind !== 'browser';
-  // Pasted or picked as JSON: a Vertex AI login's service account key.
+    kind === 'vertex'
+      ? googleJson
+      : kind !== 'this-computer' && kind !== 'browser' && !junieServiceAccount;
+  // Pasted or picked as JSON: a Vertex AI login's Google credential, or a box model login's service account key.
   const serviceAccountKey =
-    (kind === 'vertex' && vertexSource === 'key') ||
+    googleJson ||
     (kind === 'model-key' && modelLogin !== null && keyIsServiceAccount(modelLogin.provider));
+  const ownSignIn = kind === 'vertex' && vertexSource === 'own';
+  const jsonName = ownSignIn ? 'Google sign-in' : 'Service account key';
   const ready =
     (sealing === null || sealing.ready) &&
     (!needsCredential || credential.trim() !== '') &&
     (kind !== 'vertex' || (project.trim() !== '' && region.trim() !== '')) &&
     (kind !== 'model-key' || (modelKey !== null && modelKeyDraftReady(modelKey, modelLogin!))) &&
-    (kind !== 'bedrock' || bedrock.region.trim() !== '');
+    (kind !== 'bedrock' || bedrock.region.trim() !== '') &&
+    (!junieServiceAccount || junieServiceAccountReady(junieAccount)) &&
+    gheTenant !== null;
 
   const chooseKind = (next: LoginKind) => {
     setKind(next);
@@ -234,11 +291,14 @@ export function GiveMachineLogin({
     setPickError(null);
     setModelLogin(modelKey ? modelKeyDraft(modelKey) : null);
     setBedrock({ region: '', model: '' });
+    setJunieAccount(null);
     giving.reset();
     setOperationId(null);
     resetTakeBack();
     starting.reset();
     setSignInId(null);
+    setKiro(KIRO_SIGN_IN_DRAFT);
+    setCopilotHost('');
   };
 
   const pickKey = async (file: File | undefined) => {
@@ -246,7 +306,7 @@ export function GiveMachineLogin({
     setPickError(null);
     if (file.size > 16384) {
       setPickError(
-        `${file.name} is too large to be a ${kind === 'auth-json' ? 'sign-in file' : 'service account key'}.`
+        `${file.name} is too large to be a ${kind === 'auth-json' ? 'sign-in file' : ownSignIn ? 'Google sign-in' : 'service account key'}.`
       );
       return;
     }
@@ -282,7 +342,7 @@ export function GiveMachineLogin({
               ariaLabel={`${name} login`}
             />
           )}
-          {kind === 'vertex' && thisComputer && (
+          {kind === 'vertex' && (
             <SegmentedControl
               value={vertexSource}
               onChange={(next) => {
@@ -305,7 +365,18 @@ export function GiveMachineLogin({
             <OpenCodeKeySteps />
           ) : (
             <p className="text-xs text-foreground-muted">
-              {hint ?? loginHint(provider, name, kind, vertexSource, modelKey?.baseUrl === true)}
+              <WithCode
+                text={
+                  hint ??
+                  loginHint(
+                    provider,
+                    name,
+                    kind,
+                    vertexFrom(vertexSource, thisComputer),
+                    modelKey?.baseUrl === true
+                  )
+                }
+              />
             </p>
           )}
           {kind === 'model-key' && modelKey && modelLogin && (
@@ -327,6 +398,48 @@ export function GiveMachineLogin({
               }}
             />
           )}
+          {kiroChoice && !succeeded && (
+            <div className="space-y-2">
+              <SegmentedControl<KiroAccount>
+                value={kiro.via}
+                onChange={(via) => {
+                  setKiro({ ...kiro, via });
+                  starting.reset();
+                  setSignInId(null);
+                }}
+                options={KIRO_ACCOUNTS.map((each) => ({ ...each, disabled: signingIn }))}
+                ariaLabel="Kiro account"
+              />
+              <p className="text-xs text-foreground-muted">
+                Choose the one your Kiro account was made with: signing in with another makes a new,
+                empty Kiro account.
+              </p>
+              {kiro.via === 'identity-center' && (
+                <div className="flex gap-2">
+                  <label className="flex-1 space-y-1 text-xs text-foreground-muted">
+                    <span>Start URL</span>
+                    <Input
+                      aria-label="Identity Center start URL"
+                      placeholder="https://my-org.awsapps.com/start"
+                      value={kiro.startUrl}
+                      onChange={(event) => setKiro({ ...kiro, startUrl: event.target.value })}
+                      disabled={signingIn}
+                    />
+                  </label>
+                  <label className="w-32 space-y-1 text-xs text-foreground-muted">
+                    <span>Region</span>
+                    <Input
+                      aria-label="Identity Center region"
+                      placeholder="us-east-1"
+                      value={kiro.region}
+                      onChange={(event) => setKiro({ ...kiro, region: event.target.value })}
+                      disabled={signingIn}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
           {kind === 'browser' && alternative && !succeeded && (
             <p className="text-xs text-foreground-muted">
               {alternative.question}{' '}
@@ -339,20 +452,21 @@ export function GiveMachineLogin({
               </button>
             </p>
           )}
-          {kind === 'vertex' && vertexSource === 'this-computer' && (
+          {ownSignIn && (
             <p className="flex items-start gap-2 text-xs" role="note">
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
-              This gives {machineName} all of your Google Cloud access, and agents there run any
-              command they choose. A key for a Vertex-only service account gives it only Vertex AI.
+              {ownSignInWarning(machineName)}
             </p>
           )}
           {serviceAccountKey && (
             <div className="space-y-2">
               <Textarea
-                aria-label="Service account key"
+                aria-label={jsonName}
                 autoComplete="off"
                 spellCheck={false}
-                placeholder='{"type": "service_account", …}'
+                placeholder={
+                  ownSignIn ? '{"type": "authorized_user", …}' : '{"type": "service_account", …}'
+                }
                 className="max-h-32 font-mono text-xs [-webkit-text-security:disc]"
                 value={credential}
                 onChange={(event) => {
@@ -367,7 +481,7 @@ export function GiveMachineLogin({
                   type="file"
                   accept=".json,application/json"
                   className="hidden"
-                  aria-label="Service account key file"
+                  aria-label={`${jsonName} file`}
                   onChange={(event) => {
                     void pickKey(event.target.files?.[0]);
                     event.target.value = '';
@@ -389,26 +503,29 @@ export function GiveMachineLogin({
             </div>
           )}
           {kind === 'vertex' && (
-            <div className="flex gap-2">
-              <label className="flex-1 space-y-1 text-xs text-foreground-muted">
-                <span>Google Cloud project</span>
-                <Input
-                  aria-label="Google Cloud project"
-                  placeholder="my-gcp-project"
-                  value={project}
-                  onChange={(event) => setProject(event.target.value)}
-                  disabled={waiting}
-                />
-              </label>
-              <label className="w-32 space-y-1 text-xs text-foreground-muted">
-                <span>Region</span>
-                <Input
-                  aria-label="Region"
-                  value={region}
-                  onChange={(event) => setRegion(event.target.value)}
-                  disabled={waiting}
-                />
-              </label>
+            <div className="space-y-1">
+              <div className="flex gap-2">
+                <label className="flex-1 space-y-1 text-xs text-foreground-muted">
+                  <span>Google Cloud project</span>
+                  <Input
+                    aria-label="Google Cloud project"
+                    placeholder="my-gcp-project"
+                    value={project}
+                    onChange={(event) => setProject(event.target.value)}
+                    disabled={waiting}
+                  />
+                </label>
+                <label className="w-32 space-y-1 text-xs text-foreground-muted">
+                  <span>Region</span>
+                  <Input
+                    aria-label="Region"
+                    value={region}
+                    onChange={(event) => setRegion(event.target.value)}
+                    disabled={waiting || Boolean(vertexRegion)}
+                  />
+                </label>
+              </div>
+              {vertexRegion && <p className="text-xs text-foreground-muted">{vertexRegion.why}</p>}
             </div>
           )}
           {kind === 'auth-json' && (
@@ -444,7 +561,7 @@ export function GiveMachineLogin({
               machineName={machineName}
               provider={provider}
               providerName={name}
-              account={account}
+              account={signInAccount}
               state={signInState}
               sendCode={(code) => browser!.sendCode(signInId!, code)}
               openPage={browser!.openPage}
@@ -458,10 +575,66 @@ export function GiveMachineLogin({
               {failureText(starting.error, `The sign-in could not be started on ${machineName}.`)}
             </p>
           )}
+          {provider === 'junie' && kind === 'api-key' && (
+            <SegmentedControl
+              value={junieServiceAccount ? 'service-account' : 'key'}
+              onChange={(next) =>
+                setJunieAccount(next === 'service-account' ? EMPTY_JUNIE_SERVICE_ACCOUNT : null)
+              }
+              options={[
+                { value: 'key', label: 'Junie API key' },
+                { value: 'service-account', label: 'JetBrains service account' },
+              ]}
+              ariaLabel="Junie API key or service account"
+            />
+          )}
+          {junieServiceAccount && (
+            <div className="flex flex-wrap gap-2">
+              <label className="min-w-40 flex-1 space-y-1 text-xs text-foreground-muted">
+                <span>Client ID</span>
+                <Input
+                  aria-label="Client ID"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={junieAccount.id}
+                  onChange={(event) => setJunieAccount({ ...junieAccount, id: event.target.value })}
+                  disabled={waiting}
+                />
+              </label>
+              <label className="min-w-40 flex-1 space-y-1 text-xs text-foreground-muted">
+                <span>Client secret</span>
+                <Input
+                  type="password"
+                  aria-label="Client secret"
+                  autoComplete="off"
+                  value={junieAccount.secret}
+                  onChange={(event) =>
+                    setJunieAccount({ ...junieAccount, secret: event.target.value })
+                  }
+                  disabled={waiting}
+                />
+              </label>
+              <label className="min-w-40 flex-1 space-y-1 text-xs text-foreground-muted">
+                <span>Workspace ID (optional)</span>
+                <Input
+                  aria-label="Workspace ID"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="The account's default"
+                  value={junieAccount.workspace}
+                  onChange={(event) =>
+                    setJunieAccount({ ...junieAccount, workspace: event.target.value })
+                  }
+                  disabled={waiting}
+                />
+              </label>
+            </div>
+          )}
           {kind !== 'this-computer' &&
             kind !== 'vertex' &&
             kind !== 'auth-json' &&
             kind !== 'browser' &&
+            !junieServiceAccount &&
             !serviceAccountKey && (
               <Input
                 type="password"
@@ -481,8 +654,31 @@ export function GiveMachineLogin({
                 disabled={waiting}
               />
             )}
+          {provider === 'copilot' && kind === 'api-key' && (
+            <label className="block space-y-1 text-xs text-foreground-muted">
+              <span>
+                GHE.com host (only for a token made in GitHub Enterprise Cloud with data residency)
+              </span>
+              <Input
+                aria-label="GHE.com host"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="octocorp.ghe.com"
+                value={copilotHost}
+                onChange={(event) => setCopilotHost(event.target.value)}
+                disabled={waiting}
+              />
+              {gheTenant === null && (
+                <span className="block text-amber-600" role="alert">
+                  Give the tenant&apos;s host, such as octocorp.ghe.com, or leave it empty for
+                  github.com.
+                </span>
+              )}
+            </label>
+          )}
           {kind === 'model-key' && modelKey && modelLogin && (
             <ModelKeyDetails
+              cli={provider}
               support={modelKey}
               draft={modelLogin}
               disabled={waiting}
@@ -497,11 +693,12 @@ export function GiveMachineLogin({
                   aria-label="Model"
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder="eu.anthropic.claude-sonnet-5"
+                  placeholder={bedrockModelPlaceholder(bedrock.region)}
                   value={bedrock.model}
                   onChange={(event) => setBedrock({ ...bedrock, model: event.target.value })}
                   disabled={waiting}
                 />
+                <BedrockModelDefault model={bedrock.model} region={bedrock.region} />
               </label>
               <label className="w-36 space-y-1 text-xs text-foreground-muted">
                 <span>AWS region</span>
@@ -564,6 +761,8 @@ export function GiveMachineLogin({
         {kind === 'browser' && !succeeded && !signingIn && (
           <Button
             size="sm"
+            disabled={kiroChoice !== null && 'problem' in kiroChoice}
+            title={kiroChoice && 'problem' in kiroChoice ? kiroChoice.problem : undefined}
             onClick={() => {
               setSignInId(null);
               starting.mutate();

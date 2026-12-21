@@ -1,5 +1,5 @@
 {
-  "revision": 20,
+  "revision": 22,
   "bodies": {
     "switch_core.agent_secrets.schemas.CreateSecretRequest": [
       "expires_at",
@@ -167,6 +167,9 @@
     "switch_core.gateway.organization_services.SettingBody": [
       "enabled",
       "locked"
+    ],
+    "switch_core.gateway.plugins.RunActionRequest": [
+      "params"
     ],
     "switch_core.gateway.rooms.TemplateAgentBody": [
       "addressing",
@@ -343,6 +346,11 @@
       "provider",
       "skills"
     ],
+    "switch_core.management.schemas.KiroSignInChoice": [
+      "region",
+      "start_url",
+      "via"
+    ],
     "switch_core.management.schemas.PatchManagedAgentRequest": [
       "controller_id",
       "definition",
@@ -357,6 +365,9 @@
       "content",
       "files",
       "name"
+    ],
+    "switch_core.management.schemas.StartBrowserLoginRequest": [
+      "kiro"
     ],
     "switch_core.management.schemas.UpdateControllerRequest": [
       "description",

@@ -105,6 +105,7 @@ from switch_core.delivery.addressing import AddressingResolver
 from switch_core.logging_context import bind_log_context, log_context
 from switch_core.session_activity.bridge_turns import (
     TurnView,
+    shown_turn,
     status_state,
     turn_view,
 )
@@ -898,10 +899,42 @@ class AgentSessionActivityPublisher:
                 )
             self._retries.clear(key)
             return
+        removal_owed = False
         if getattr(self._adapter, "removes_answered_cards", False) and decided(
             approval_request(row, decided_by)
         ):
-            if await self._remove_card(key, post):
+            try:
+                await self._remove_card(post)
+            except RemovalFailed as refusal:
+                reason = self._give_up_on(key, refusal)
+                if reason is not None:
+                    logger.warning(
+                        "Card %s for request %s was answered but could not be "
+                        "taken back, and %s: %s. Replying under it in channel %s "
+                        "with the outcome instead, and leaving the card there.",
+                        post.handle,
+                        post.request_id,
+                        reason,
+                        refusal,
+                        post.external_channel_id,
+                    )
+                    await self._post_outcome(
+                        row, post, target, decided_by=decided_by, responder=responder
+                    )
+                    return
+                logger.warning(
+                    "Card %s for request %s was answered but %s would not take it "
+                    "back: %s. It stays in channel %s showing the decision; trying "
+                    "again after a wait.",
+                    post.handle,
+                    post.request_id,
+                    self._adapter.platform_name,
+                    refusal,
+                    post.external_channel_id,
+                )
+                removal_owed = True
+            else:
+                self._retries.clear(key)
                 return
         await self._refresh_card(
             row,
@@ -911,7 +944,12 @@ class AgentSessionActivityPublisher:
             responder=responder,
             unavailable_reason=unavailable,
         )
-        self._retries.clear(key)
+        if removal_owed:
+            # One wait for the round, however many of its calls were refused:
+            # a wait of its own for each doubles the attempts every round.
+            self._retry_later(key)
+        else:
+            self._retries.clear(key)
 
     async def _post_card(
         self,
@@ -1062,36 +1100,18 @@ class AgentSessionActivityPublisher:
             raise
         self._card_edit_failures.pop(post.token, None)
 
-    async def _remove_card(self, key: _Key, post: ApprovalRequestPost) -> bool:
-        """Take an answered card off the platform. True once it is gone.
+    async def _remove_card(self, post: ApprovalRequestPost) -> None:
+        """Take an answered card off the platform, and record that it is gone.
 
         Nothing is written until the platform says the card is gone; a
         deletion whose acknowledgement was lost is settled by asking again,
-        which the platform answers as already gone. A refusal leaves the card
-        settled and readable, and is tried again later.
+        which the platform answers as already gone. A refusal raises
+        `RemovalFailed` and leaves the card settled and readable.
         """
         assert post.external_post_id is not None
-        try:
-            await self._adapter.remove_publication(
-                post.external_channel_id, post.external_post_id
-            )
-        except RichContentThrottled:
-            raise
-        except RemovalFailed as refusal:
-            delay = self._retries.next(key)
-            logger.warning(
-                "Card %s for request %s was answered but %s would not take it "
-                "back: %s. It stays in channel %s showing the decision; trying "
-                "again in %.0fs.",
-                post.handle,
-                post.request_id,
-                self._adapter.platform_name,
-                refusal,
-                post.external_channel_id,
-                delay,
-            )
-            self._enqueue_later(key, delay, _SOON)
-            return False
+        await self._adapter.remove_publication(
+            post.external_channel_id, post.external_post_id
+        )
         async with tenant_session(self._sessions, self._tenant_id) as db, db.begin():
             stored = await self._card_posts.get(
                 db,
@@ -1103,8 +1123,6 @@ class AgentSessionActivityPublisher:
             )
             if stored is not None and stored.removed_at is None:
                 stored.removed_at = datetime.now(UTC)
-        self._retries.clear(key)
-        return True
 
     async def _reserve(
         self, row: ApprovalRequest, target: _Target
@@ -1268,8 +1286,9 @@ class AgentSessionActivityPublisher:
         decided_by: DecidedBy | None,
         responder: str | None,
     ) -> None:
-        """Reply under a settled card with what became of it, once, on a
-        platform that cannot redraw the card.
+        """Reply under a settled card with what became of it, once, where the
+        card cannot be redrawn: on a platform that edits nothing, or a card
+        the platform will not let this bridge take back.
 
         The row is claimed before the reply is sent, so neither a restart nor
         a second process sends it again. A refusal lets the claim go and
@@ -1392,7 +1411,7 @@ class AgentSessionActivityPublisher:
             running = await self._running_turn(db, agent_id, session_id)
             open_kinds = (
                 set()
-                if view.ended
+                if view.settled
                 else await self._approvals.open_kinds_for_turn(
                     db, agent_id, session_id, turn_id
                 )
@@ -1421,10 +1440,11 @@ class AgentSessionActivityPublisher:
         )
         content = TurnActivity(
             view.items,
-            view.turn,
+            shown_turn(view),
             elapsed,
             interrupt_turn_id=interrupt_turn_id,
             awaiting=awaiting,
+            step_seconds=view.step_seconds(now),
         )
         state = status_state(
             view,
@@ -1451,17 +1471,17 @@ class AgentSessionActivityPublisher:
             # where finished ones come down: its mark says how it ended.
             post = (
                 None
-                if view.ended and self._finished_well(view)
+                if view.settled and self._finished_well(view)
                 else await self._begin_turn(
                     key, view, target, unposted, content, state, drawn
                 )
             )
-            if post is not None or (view.ended and unposted.mark is None):
+            if post is not None or (view.settled and unposted.mark is None):
                 self._unposted.pop(key, None)
         elif not self._adapter.edits_messages:
             # No message to redraw: the marks are all the turn shows here.
             drawn.status_state = state
-            drawn.final = view.ended
+            drawn.final = view.settled
             await self._marks(key, post, view, target, waiting_behind=bool(unended))
         elif post.removed_at is None:
             if self._finished_well(view):
@@ -1476,7 +1496,7 @@ class AgentSessionActivityPublisher:
             await self._attention(
                 key, post, view, target, error_summary, recipient, drawn
             )
-        if post is not None and not view.ended:
+        if post is not None and not view.settled:
             self._live_turns[key] = agent_id
             drawn.clock_due = self._redraw_due(drawn, elapsed)
         else:
@@ -1549,7 +1569,7 @@ class AgentSessionActivityPublisher:
                 running = await self._running_turn(db, agent_id, session_id)
                 open_kinds = (
                     set()
-                    if view.ended
+                    if view.settled
                     else await self._approvals.open_kinds_for_turn(
                         db, agent_id, session_id, turn_id
                     )
@@ -1562,7 +1582,7 @@ class AgentSessionActivityPublisher:
                         channel_id=target.channel_id,
                         agent_client_id=target.agent.client_id,
                         turn_row=view.row,
-                        ended=view.ended,
+                        ended=view.settled,
                     )
                     if target.agent.client_id
                     else None
@@ -1607,6 +1627,7 @@ class AgentSessionActivityPublisher:
             elapsed,
             interrupt_turn_id=interrupt_turn_id,
             awaiting=awaiting,
+            step_seconds=view.step_seconds(now),
         )
         shown = status_state(
             view,
@@ -1638,7 +1659,7 @@ class AgentSessionActivityPublisher:
             reply is not None
             and anchor == reply.ref
             and drawing.drawn_on not in (None, anchor)
-            and not view.ended
+            and not view.settled
             and now - reply.sent_at < MOVE_AFTER
         ):
             # The agent may follow it with another at once: the status stays
@@ -1648,7 +1669,7 @@ class AgentSessionActivityPublisher:
                 key, (MOVE_AFTER - (now - reply.sent_at)).total_seconds() + 0.2, _NOW
             )
         if anchor is None:
-            if view.ended:
+            if view.settled:
                 if marked.mark is None:
                     self._unposted.pop(key, None)
                 self._live_turns.pop(key, None)
@@ -1694,7 +1715,10 @@ class AgentSessionActivityPublisher:
                 drawing.alone = None
 
         state = f"{anchor}|{shown}"
-        if self._finished_well(view):
+        # A turn still at work in the background keeps its status, and its
+        # clock, until the last of that work ends.
+        settled = view.settled
+        if settled and self._finished_well(view):
             if drawing.drawn_on == anchor and post.removed_at is None:
                 await self._adapter.show_status_on_post(channel, anchor, None)
                 drawing.drawn_on = None
@@ -1703,9 +1727,9 @@ class AgentSessionActivityPublisher:
             await self._adapter.show_status_on_post(channel, anchor, activity)
             drawn.status_state = state
             drawing.drawn_on = anchor
-            if view.ended:
+            if settled:
                 await self._stamp_drawn(post)
-        if view.ended:
+        if settled:
             self._live_turns.pop(key, None)
             self._on_posts.pop(key, None)
         else:
@@ -1850,7 +1874,7 @@ class AgentSessionActivityPublisher:
                 db.expunge(post)
             self._retries.clear(key)
             drawn.status_state = state
-            drawn.final = view.ended
+            drawn.final = view.settled
             return post
         drew = True
         try:
@@ -1910,14 +1934,14 @@ class AgentSessionActivityPublisher:
         if drew:
             self._retries.clear(key)
             drawn.status_state = state
-            drawn.final = view.ended
+            drawn.final = view.settled
         return post
 
     async def _nudge(
         self, view: TurnView, target: _Target, post: TurnStatusPost, drawn: _TurnDrawn
     ) -> None:
         """Tell the platform the agent has started, once per turn, where it was asked."""
-        if view.ended or drawn.nudged:
+        if view.settled or drawn.nudged:
             return
         drawn.nudged = True
         await self._adapter.notify_working(
@@ -1944,7 +1968,7 @@ class AgentSessionActivityPublisher:
         assert post.external_post_id is not None
         if drawn.wedged:
             return
-        if drawn.status_state == state and (not view.ended or drawn.final):
+        if drawn.status_state == state and (not view.settled or drawn.final):
             return
         try:
             await self._adapter.update_rich(
@@ -1975,7 +1999,7 @@ class AgentSessionActivityPublisher:
             )
             return
         drawn.status_state = state
-        drawn.final = view.ended
+        drawn.final = view.settled
         self._retries.clear(key)
 
     async def _say_wedged(
@@ -2037,7 +2061,7 @@ class AgentSessionActivityPublisher:
             or post.reaction_message_ref is None
         ):
             return
-        if view.ended:
+        if view.settled:
             if post.mark is not None and not await self._release_mark(
                 post, target.agent_name
             ):
@@ -2146,6 +2170,8 @@ class AgentSessionActivityPublisher:
         """Whether the turn's status comes down now (`removes_finished_status`)."""
         if not self._adapter.removes_finished_status:
             return False
+        if view.in_background:
+            return False
         if view.turn.status == "interrupted":
             return not self._adapter.keeps_stopped_status
         return view.turn.status == "completed"
@@ -2219,7 +2245,7 @@ class AgentSessionActivityPublisher:
         if not self._adapter.supports_activity_reactions:
             return
         held = {mark.message_id: mark for mark in stored}
-        if view.ended:
+        if view.settled:
             for mark in held.values():
                 if mark.marked and not await self._release_steered_mark(
                     mark, target.agent_name
@@ -2608,7 +2634,7 @@ class AgentSessionActivityPublisher:
             now: datetime = (await db.execute(select(func.now()))).scalar_one()
         return ActivitySnapshot(
             items=view.items,
-            turn=view.turn,
+            turn=view.turn if self._on_replies else shown_turn(view),
             elapsed_seconds=view.elapsed_seconds(now),
             read_at=now,
         )
@@ -2707,7 +2733,7 @@ def _until_the_clock_moves(elapsed: float | None, step: float) -> float:
 def _ended(view: TurnView) -> str | None:
     """Why no change to the turn is coming, for `_retry_stalled_turn`: it has
     ended. None while it runs."""
-    return "The turn has ended" if view.ended else None
+    return "The turn has ended" if view.settled else None
 
 
 def _known_root_turn(turn_row: AgentSessionActivityItem | None) -> bool:

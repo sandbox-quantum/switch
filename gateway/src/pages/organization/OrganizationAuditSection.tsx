@@ -5,8 +5,8 @@ import DataTable, { TableEmptyState } from "../../components/DataTable";
 import {
   ORGANIZATION_AUDIT_PAGE,
   type OrganizationAuditEvent,
-  fetchOrganizationAuditEvents,
-} from "../../data/api";
+} from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import { formatDate } from "../../theme/format";
 
 const ACTION_LABELS: Record<string, string> = {
@@ -154,7 +154,7 @@ export default function OrganizationAuditSection({
   const loadPage = useCallback(async (before: string | null) => {
     setLoading(true);
     try {
-      const page = await fetchOrganizationAuditEvents(before);
+      const page = await workspaceClient.organizationAuditEvents(before);
       setEvents((shown) => (before === null ? page : [...shown, ...page]));
       setMore(page.length === ORGANIZATION_AUDIT_PAGE);
       setError(null);

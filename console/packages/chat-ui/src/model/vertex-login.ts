@@ -72,6 +72,57 @@ export function googleCredentialsOf(
   return fields;
 }
 
+/**
+ * Where a Vertex AI login's Google credential comes from: the key of a
+ * service account that can use only Vertex AI, which forms recommend, or the
+ * person's own Google Cloud sign-in, which gives the machine all of their
+ * Google Cloud access.
+ */
+export type VertexSource = 'key' | 'own';
+
+/** The two ways every Vertex AI login form offers, the recommended one first. */
+export const VERTEX_SOURCES: { value: VertexSource; label: string }[] = [
+  { value: 'key', label: 'Service account key (recommended)' },
+  { value: 'own', label: 'Your Google Cloud sign-in' },
+];
+
+/**
+ * Where a form reads a Vertex AI login's credential: a service account key
+ * given in the form, the person's own sign-in on this computer (Console,
+ * `thisComputer`), or, in a browser, which cannot read it, the file that sign-in
+ * is kept in, given in the form.
+ */
+export type VertexFrom = 'key' | 'this-computer' | 'sign-in-file';
+
+export function vertexFrom(source: VertexSource, thisComputer: boolean): VertexFrom {
+  return source === 'key' ? 'key' : thisComputer ? 'this-computer' : 'sign-in-file';
+}
+
+/** Said beside a Vertex AI login that is the person's own sign-in: what it gives `machine`. */
+export function ownSignInWarning(machine: string): string {
+  return `This gives ${machine} all of your Google Cloud access, and agents there run any command they choose. A key for a Vertex-only service account gives it only Vertex AI.`;
+}
+
+/**
+ * A Google credential's JSON given as `source`, checked as
+ * `googleCredentialsOf` checks it and to be what the person chose, so the
+ * warning an own sign-in carries is never skipped by giving one as a key.
+ * Throws, saying which to choose instead.
+ */
+export function googleCredentialsAs(text: string, source: VertexSource): Record<string, unknown> {
+  const credentials = googleCredentialsOf(text);
+  const key = credentials.type === 'service_account';
+  if (source === 'key' && !key)
+    throw new Error(
+      'This is a Google sign-in, not a service account key. Choose Your Google Cloud sign-in to give it.'
+    );
+  if (source === 'own' && key)
+    throw new Error(
+      'This is a service account key, not your own Google sign-in. Choose Service account key to give it.'
+    );
+  return credentials;
+}
+
 /** The credential of a `vertex` login; throws, saying what is wrong. */
 export function vertexLoginCredential(input: {
   project: string;

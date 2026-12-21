@@ -15,6 +15,7 @@ import {
   ProviderConversationUnavailableError,
   ProviderSessionError,
   SteerNotSentError,
+  withoutProviderTag,
 } from '../adapter';
 import type {
   ApprovalDecision,
@@ -141,6 +142,8 @@ interface PendingQuestion {
 interface State {
   id: string;
   cwd: string;
+  /** The environment the session's agent runs with, which `explainFailure` reads. */
+  env: Record<string, string>;
   nativeId: string;
   client: StdioJsonRpcClient;
   turn: string | null;
@@ -187,6 +190,14 @@ interface State {
   interrupted: boolean;
   /** Whether someone cancelled or declined one of this turn's approval requests. */
   refusedRequest: boolean;
+  /**
+   * Whether a message was steered into the turn (`hooks.steerMethod`): Junie
+   * drops the tool call it is making when it takes the message, one it
+   * started as the message came included, and never closes it, so a call
+   * still open at the end of such a turn is closed as dropped rather than
+   * failing the turn.
+   */
+  steered: boolean;
   context: string;
   /** The session's skills folder (`noAskSkillsDir`), or null for none. */
   skillsDir: string | null;
@@ -277,7 +288,7 @@ type Emittable<T = ProviderRuntimeEvent> = T extends ProviderRuntimeEvent
  * option); what differs between CLIs comes from {@link AcpProviderHooks}.
  */
 /** Format `read_skill` MCP calls across ACP providers with the skill name and optional path. */
-function readSkillToolTitle(call: AcpToolCall): string | undefined {
+export function readSkillToolTitle(call: AcpToolCall): string | undefined {
   const title = call.title?.trim() ?? '';
   if (title !== 'read_skill' && !/(?:__|[_/:.])read_skill$/.test(title)) return undefined;
   const input = call.rawInput;
@@ -362,6 +373,7 @@ export class AcpAdapter implements ProviderAdapter {
     const state: State = {
       id: input.sessionId,
       cwd,
+      env: input.env,
       nativeId: '',
       client,
       turn: null,
@@ -384,6 +396,7 @@ export class AcpAdapter implements ProviderAdapter {
       stopping: false,
       interrupted: false,
       refusedRequest: false,
+      steered: false,
       context: input.systemContext ?? '',
       skillsDir,
       runtimeMode: input.runtimeMode,
@@ -496,6 +509,7 @@ export class AcpAdapter implements ProviderAdapter {
           `${hooks.label} offered no models for this session, so it cannot run ${input.model.id}.`
         );
       if (input.model) await this.setModel(state.id, input.model);
+      else await this.selectLaunchModel(state, hooks.launchModel?.(input.env));
       const nativeSessionId = `${prefix?.prefix ?? ''}${state.nativeId}`;
       this.emit(state, { type: 'session.started', nativeSessionId });
       this.emit(state, { type: 'session.state.changed', status: 'ready' });
@@ -518,12 +532,15 @@ export class AcpAdapter implements ProviderAdapter {
         SIGNED_OUT_ERROR.test(cause.message)
           ? `. ${signInWith(loginCommandOf(hooks, binaryPath))}`
           : '';
-      const said = `${String(cause)}${details ? `: ${details}` : ''}`;
-      const explained = hooks.explainFailure?.(`${said}\n${client.stderr}`);
+      // The cause's own words: never its class, nor the `[provider:session]` tag a provider error carries.
+      const reason = cause instanceof Error ? withoutProviderTag(cause.message) : String(cause);
+      const said = `${reason || String(cause)}${details ? `: ${details}` : ''}`;
+      const stderr = withoutNoise(client.stderr, hooks.stderrNoise);
+      const explained = hooks.explainFailure?.(`${said}\n${stderr}`, input.env);
       throw new ProviderSessionError(
         hooks.provider,
         state.id,
-        `Could not start ${hooks.label}: ${said}${signIn}${explained ? `\n${explained}` : ''}${client.stderr ? `\n${client.stderr}` : ''}`,
+        `Could not start ${hooks.label}: ${said}${signIn}${explained ? `\n${explained}` : ''}${stderr ? `\n${stderr}` : ''}`,
         { cause }
       );
     }
@@ -563,22 +580,29 @@ export class AcpAdapter implements ProviderAdapter {
         throw new SteerNotSentError(`Not steered into the running turn: ${blocked}`);
       if (running && !blocked) {
         const context = state.context;
-        const answer = await state.client.request<{ outcome?: unknown }>(steerMethod, {
-          sessionId: state.nativeId,
-          prompt: await this.promptContent(state, input, context),
-        });
-        if (answer.outcome === 'injected') {
+        const prompt = await this.promptContent(state, input, context);
+        // An agent that refuses the request (a build without it) has taken
+        // nothing: the message queues, or the host queues it.
+        const answer = await state.client
+          .request<{ outcome?: unknown }>(steerMethod, { sessionId: state.nativeId, prompt })
+          .catch((cause: unknown) => ({ refused: errorText(cause) }));
+        if ('refused' in answer) {
+          if (input.expectedTurnId)
+            throw new SteerNotSentError(`${this.hooks.label} refused the steer: ${answer.refused}`);
+        } else if (answer.outcome === 'injected') {
           if (state.context === context) state.context = '';
+          state.steered = true;
           return { turnId: input.turnId, steeredInto: running };
+        } else {
+          if (answer.outcome !== 'promptRequired')
+            throw new ProviderSessionError(
+              this.hooks.provider,
+              state.id,
+              `${this.hooks.label} answered a steer with ${JSON.stringify(answer)}.`
+            );
+          if (input.expectedTurnId)
+            throw new SteerNotSentError(`${this.hooks.label} had no running turn to steer.`);
         }
-        if (answer.outcome !== 'promptRequired')
-          throw new ProviderSessionError(
-            this.hooks.provider,
-            state.id,
-            `${this.hooks.label} answered a steer with ${JSON.stringify(answer)}.`
-          );
-        if (input.expectedTurnId)
-          throw new SteerNotSentError(`${this.hooks.label} had no running turn to steer.`);
       }
     } else if (state.steering) {
       const turnId = state.turn;
@@ -640,6 +664,7 @@ export class AcpAdapter implements ProviderAdapter {
     state.undelivered = [];
     state.interrupted = false;
     state.refusedRequest = false;
+    state.steered = false;
     state.messageId = randomUUID();
     state.thought = null;
     state.usage = [];
@@ -743,7 +768,7 @@ export class AcpAdapter implements ProviderAdapter {
         return;
       }
       const said = promptErrorText(answer.error);
-      const explained = this.hooks.explainFailure?.(said);
+      const explained = this.hooks.explainFailure?.(said, state.env);
       this.complete(state, 'error', explained ? `${said}\n${explained}` : said);
       return;
     }
@@ -760,6 +785,9 @@ export class AcpAdapter implements ProviderAdapter {
     // someone cancelled or declined; an agent that cancels unasked (Junie,
     // when every model refuses it) has failed.
     const interrupted = state.interrupted || (reason === 'cancelled' && state.refusedRequest);
+    // What it was saying when it gave up is its reason (Junie writes a model
+    // call's error as its reply, then cancels), else the turn would end bare.
+    const said = state.messageText.trim();
     this.complete(
       state,
       interrupted ? 'interrupted' : reason === 'end_turn' ? 'completed' : 'error',
@@ -768,7 +796,7 @@ export class AcpAdapter implements ProviderAdapter {
         : reason === 'end_turn'
           ? undefined
           : reason === 'cancelled'
-            ? `${this.hooks.label} cancelled the turn itself, without being interrupted.`
+            ? `${this.hooks.label} cancelled the turn itself, without being interrupted${said ? `: ${said}` : '.'}`
             : `${this.hooks.label} stopped: ${reason}`
     );
   }
@@ -968,16 +996,17 @@ export class AcpAdapter implements ProviderAdapter {
    */
   async setModel(id: string, model: ModelSelection): Promise<void> {
     const state = this.require(id);
+    const modelId = this.sessionModelId(state, model);
     if (!modelConfigOption(state.configOptions)) {
       await state.client.request('session/set_model', {
         sessionId: state.nativeId,
-        modelId: model.id,
+        modelId,
       });
-      state.currentModelId = model.id;
+      state.currentModelId = modelId;
     } else {
-      if (!state.models.some((choice) => choice.id === model.id))
+      if (!state.models.some((choice) => choice.id === modelId))
         throw new ProviderSessionError(this.provider, id, `Unavailable model: ${model.id}`);
-      await this.requestConfigOption(state, 'model', model.id);
+      await this.requestConfigOption(state, 'model', modelId);
     }
     for (const [key, value] of Object.entries(model.options ?? {})) {
       const configId = this.optionConfigId(key);
@@ -991,15 +1020,37 @@ export class AcpAdapter implements ProviderAdapter {
     }
   }
 
+  /**
+   * `hooks.launchModel`'s model, where the session started on another and
+   * lists none by that id: selected as the agent's own picker would, without
+   * the check that it is offered.
+   */
+  private async selectLaunchModel(state: State, model: string | undefined): Promise<void> {
+    if (!model || state.models.some((choice) => choice.id === model)) return;
+    const current = modelConfigOption(state.configOptions)?.currentValue ?? state.currentModelId;
+    if (current === model) return;
+    if (modelConfigOption(state.configOptions)) {
+      await this.requestConfigOption(state, 'model', model);
+      return;
+    }
+    await state.client.request('session/set_model', { sessionId: state.nativeId, modelId: model });
+    state.currentModelId = model;
+  }
+
   /** The session config option a saved model option key sets. */
   private optionConfigId(key: string): string {
     return this.hooks.modelOptionAliases?.[key] ?? key;
   }
 
   /** Whether `model` is what the session runs now, options included. */
+  /** The session's own id for `model` (`hooks.sessionModelId`). */
+  private sessionModelId(state: State, model: ModelSelection): string {
+    return this.hooks.sessionModelId?.(model.id, state.models, state.env) ?? model.id;
+  }
+
   private isCurrentModel(state: State, model: ModelSelection): boolean {
     const current = modelConfigOption(state.configOptions)?.currentValue ?? state.currentModelId;
-    if (current !== model.id) return false;
+    if (current !== this.sessionModelId(state, model)) return false;
     return Object.entries(model.options ?? {}).every(
       ([key, value]) =>
         state.configOptions.find((option) => option.id === this.optionConfigId(key))
@@ -1367,8 +1418,9 @@ export class AcpAdapter implements ProviderAdapter {
         output.rejected === true ||
         output.permissionDenied === true ||
         (typeof output.exitCode === 'number' && output.exitCode !== 0));
-    const resultText = output ? JSON.stringify(output, null, 2) : '';
-    const toolText = [text, resultText].filter(Boolean).join('\n');
+    const toolText =
+      this.hooks.toolResultText?.(update, text) ??
+      [text, output ? JSON.stringify(output, null, 2) : ''].filter(Boolean).join('\n');
     const item: ProviderItem = {
       id: update.toolCallId,
       type:
@@ -1446,17 +1498,21 @@ export class AcpAdapter implements ProviderAdapter {
     this.finishMessage(state, outcome === 'completed' ? 'completed' : 'failed');
     for (const item of state.items.values())
       if (item.status === 'in_progress') {
-        if (outcome === 'completed') {
+        const dropped = state.steered
+          ? `${this.hooks.label} dropped this call when a message was steered into the turn.`
+          : undefined;
+        if (outcome === 'completed' && !dropped) {
           outcome = 'error';
           message = `${this.hooks.label} ended the turn without confirming a pending tool result.`;
         }
+        const note = dropped ?? message;
         this.emit(state, {
           type: 'item.completed',
           turnId,
           item: {
             ...item,
             status: 'failed',
-            ...(message ? { text: [item.text, message].filter(Boolean).join('\n') } : {}),
+            ...(note ? { text: [item.text, note].filter(Boolean).join('\n') } : {}),
           },
         });
       }
@@ -1640,6 +1696,16 @@ function readsOnlySkills(skillsDir: string | null, named: NamedByToolCall): bool
  * error thrown in their handler with "Internal error" and the real message in
  * `data.details`, which is then all that is worth saying.
  */
+/** `stderr` without the lines `noise` matches. */
+export function withoutNoise(stderr: string, noise: RegExp | undefined): string {
+  if (!noise) return stderr;
+  return stderr
+    .split('\n')
+    .filter((line) => !noise.test(line))
+    .join('\n')
+    .trim();
+}
+
 export function promptErrorText(error: unknown): string {
   if (!(error instanceof JsonRpcError))
     return error instanceof Error ? error.message : String(error);

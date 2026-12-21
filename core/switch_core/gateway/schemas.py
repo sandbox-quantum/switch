@@ -567,6 +567,10 @@ class AgentSummary(BaseModel):
     # exactly that, and per-agent reads would make it a request storm.
     addressing_policy: AddressingPolicy | None = None
     mid_turn_delivery: Literal["steer", "queue"] = "steer"
+    # Whether the agent's CLI can take a message into a running turn at all:
+    # false where `mid_turn_delivery` changes nothing (every such message
+    # waits for the turn to end), null for an agent of no known provider.
+    steers_mid_turn: bool | None = None
 
 
 class AgentToolSummary(BaseModel):
@@ -2303,6 +2307,12 @@ class AuthConfigResponse(BaseModel):
     # can tell Switch Cloud from a server someone runs.
     telemetry_enabled: bool
     deployment_kind: DeploymentKind
+    # The web apps besides the dashboard that a single sign-on started with
+    # `next` set to an address under one of them lands back in: every URL an
+    # plug-in installed in any workspace is served at (`plugins/urls.py`), so an app
+    # not listed can say signing in that way lands on the dashboard. Where
+    # each app is served, not secret.
+    client_app_urls: list[str]
 
 
 class ContractRangeResponse(BaseModel):

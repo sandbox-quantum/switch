@@ -8,13 +8,6 @@ import {
   defaultRoutingFromJson,
   type DefaultRoutingJson,
 } from '@switch-console/chat-ui/client/decision-routing-wire';
-import {
-  roomRouting,
-  type RoomAutoRouteJson,
-  type RoomRoutingJson,
-  roomRoutingState,
-  roomTriageState,
-} from '@switch-console/chat-ui/client/room-settings-client';
 import type {
   AgentSecret,
   AgentSecretDelivery,
@@ -30,12 +23,7 @@ import type {
   DecisionTestOutcome,
   DefaultRouting,
 } from '@switch-console/chat-ui/contracts/decision-routing';
-import type {
-  DefaultRoutingMode,
-  RoomRoutingChange,
-  RoomRoutingState,
-  RoomTriageState,
-} from '@switch-console/chat-ui/contracts/room-settings';
+import type { BrowserSignInOptions } from '@switch-console/chat-ui/contracts/machine-logins';
 import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
   type CloudUpdateOutcome,
@@ -57,11 +45,24 @@ import type {
 } from '@switch-console/chat-ui/model/custom-connectors';
 import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
 import { roomAccessForChannel } from '@switch-console/chat-ui/model/room-access';
+import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
+import {
+  roomRouting,
+  type RoomAutoRouteJson,
+  type RoomRoutingJson,
+  roomRoutingState,
+  roomTriageState,
+} from '@switch-console/switch-client/client/room-settings-client';
+import type {
+  DefaultRoutingMode,
+  RoomRoutingChange,
+  RoomRoutingState,
+  RoomTriageState,
+} from '@switch-console/switch-client/contracts/room-settings';
 import type {
   RoomAgentSettings,
   RoomSettingField,
-} from '@switch-console/chat-ui/model/room-agent-settings';
-import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
+} from '@switch-console/switch-client/contracts/room-settings';
 import { z } from 'zod';
 import type { KnownAgentType } from '@main/core/agents/known-agent-type';
 import {
@@ -2236,6 +2237,7 @@ type AgentSummaryJson = {
   known_agent_options?: Record<string, unknown> | null;
   addressing_policy?: AddressingPolicy | null;
   mid_turn_delivery?: 'steer' | 'queue';
+  steers_mid_turn?: boolean | null;
   icon_url?: string | null;
   created_at: string;
 };
@@ -2256,6 +2258,7 @@ function toRemoteAgentSummary(json: AgentSummaryJson): RemoteAgentSummary {
     knownAgentOptions: json.known_agent_options ?? null,
     addressingPolicy: json.addressing_policy ?? null,
     midTurnDelivery: json.mid_turn_delivery,
+    steersMidTurn: json.steers_mid_turn ?? null,
     iconUrl: json.icon_url ?? null,
     createdAt: json.created_at,
   };
@@ -6381,6 +6384,12 @@ export type ManagementController = {
    * server's `model_logins`); null, or absent, from a server too old to say.
    */
   modelLogins?: boolean | null;
+  /**
+   * It is a Switch Cloud box whose controller runs Antigravity on a Vertex AI
+   * login (the server's `antigravity_vertex`); null, or absent, from a server
+   * too old to say.
+   */
+  antigravityVertex?: boolean | null;
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
@@ -6500,6 +6509,7 @@ type ManagementControllerJson = {
   version?: string | null;
   browser_sign_in?: boolean;
   model_logins?: boolean;
+  antigravity_vertex?: boolean;
   /**
    * Whether its controller restarts itself when asked: true from one listing
    * `controller.restart`, false from one listing `controller.unsupervised`,
@@ -6650,6 +6660,8 @@ export async function fetchManagementControllers(
     browserSignIn: typeof json.browser_sign_in === 'boolean' ? json.browser_sign_in : null,
     deliversSecrets: reportsFeature(json.status, 'agent.secrets'),
     modelLogins: typeof json.model_logins === 'boolean' ? json.model_logins : null,
+    antigravityVertex:
+      typeof json.antigravity_vertex === 'boolean' ? json.antigravity_vertex : null,
     connection: json.connection
       ? {
           connectedAt: json.connection.connected_at,
@@ -6799,12 +6811,18 @@ export async function fetchMachineOperation(
 export async function startMachineBrowserSignIn(
   server: SwitchServer,
   controllerId: string,
-  provider: string
+  provider: string,
+  options: BrowserSignInOptions = {}
 ): Promise<{ operationId: string }> {
   const res = await managementFetch(
     server,
     `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}/browser`,
-    { method: 'POST', authenticated: true }
+    {
+      method: 'POST',
+      authenticated: true,
+      // Kiro's account choice; a body only where there is one, as before it.
+      ...(options.kiro ? { body: { kiro: options.kiro } } : {}),
+    }
   );
   const body = z.object({ operation: z.object({ id: z.string() }) }).parse(await res.json());
   return { operationId: body.operation.id };

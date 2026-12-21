@@ -22,6 +22,7 @@ export const CONSOLE_FEATURE_FLAGS = [
   'decision_routing',
   'custom_connectors',
   'skills',
+  'agent_secrets',
 ] as const;
 
 export type FeatureFlagKey = (typeof CONSOLE_FEATURE_FLAGS)[number];

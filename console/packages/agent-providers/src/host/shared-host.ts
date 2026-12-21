@@ -585,8 +585,30 @@ export async function runSharedHost(
     };
     // Retry new optional fields independently: a server may predate either
     // usage or child progress. Preserve the tool row and its terminal status.
+    // Fields sent on every running turn's row: once refused, left out from
+    // then on rather than refused, and warned about, every two seconds.
+    let refusesDescription = false;
+    let refusesTool = false;
+    let refusesTokenCount = false;
+    let refusesBackground = false;
     const sendCompatible = async (item: Report): Promise<void> => {
       let report = item;
+      if (
+        report.kind === 'activity' &&
+        (refusesDescription || refusesTool || refusesTokenCount || refusesBackground)
+      ) {
+        const { description, tool, output_tokens, background, ...row } = report.row;
+        report = {
+          kind: 'activity',
+          row: {
+            ...row,
+            ...(description !== undefined && !refusesDescription ? { description } : {}),
+            ...(tool !== undefined && !refusesTool ? { tool } : {}),
+            ...(output_tokens !== undefined && !refusesTokenCount ? { output_tokens } : {}),
+            ...(background !== undefined && !refusesBackground ? { background } : {}),
+          },
+        };
+      }
       for (;;) {
         try {
           await send(report);
@@ -614,6 +636,34 @@ export async function runSharedHost(
             const { delivery, ...row } = report.row;
             console.warn(
               `Switch refused how message ${row.item_id} was delivered, so platforms do not say it was ${delivery}: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.description !== undefined) {
+            const { description: _description, ...row } = report.row;
+            refusesDescription = true;
+            console.warn(
+              `Switch refused the agent's description of ${row.item_id}, so platforms show none: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.tool !== undefined) {
+            const { tool: _tool, ...row } = report.row;
+            refusesTool = true;
+            console.warn(
+              `Switch refused the name of the tool ${row.item_id} called, so platforms show none: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.output_tokens !== undefined) {
+            const { output_tokens: _outputTokens, ...row } = report.row;
+            refusesTokenCount = true;
+            console.warn(
+              `Switch refused turn ${row.turn_id}'s token count, so platforms show no token counts: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.background !== undefined) {
+            const { background: _background, ...row } = report.row;
+            refusesBackground = true;
+            console.warn(
+              `Switch refused turn ${row.turn_id}'s background work, so platforms show none: ${error.message}`
             );
             report = { kind: 'activity', row };
           } else if (report.row.subagent) {

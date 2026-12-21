@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
-from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
+from switch_core.bridges.agent.agent_change_requests import notice_card
 from switch_core.bridges.collaboration.adapter import (
     CardRefused,
     CardRejectedError,
@@ -661,56 +661,6 @@ async def test_a_notice_where_the_app_is_not_says_so_rather_than_posting_text() 
         await _notice(adapter)
 
     assert refused.value.channel_reachable is False
-
-
-async def test_updating_a_notice_to_how_it_ended_takes_its_buttons_off() -> None:
-    adapter, connector, _ = _handled()
-    ref = await _notice(adapter)
-    assert ref is not None
-
-    await adapter.update_admin_card(
-        CHANNEL, ref, "asks\n\n✅ Approved by ada", None, None
-    )
-
-    [update] = connector.updates
-    assert (update["activity_id"], update["conversation_id"]) == (ref, CONVERSATION)
-    card = _card(update["activity"])
-    assert [e["text"] for e in card["body"]] == ["asks", "✅ Approved by ada"]
-    assert all(e["type"] == "TextBlock" for e in card["body"])
-    assert card["version"] == "1.4"
-
-
-async def test_updating_a_notice_draws_the_buttons_of_its_new_state() -> None:
-    adapter, connector, _ = _handled()
-    ref = await _notice(adapter)
-    assert ref is not None
-
-    await adapter.update_admin_card(
-        CHANNEL, ref, "Expired", parse_ui_spec(again_card("n-1")), None
-    )
-    await adapter.update_admin_card(CHANNEL, ref, "Waiting", NOTICE, EXPIRES)
-
-    expired, waiting = (_card(u["activity"])["body"] for u in connector.updates)
-    assert [a["title"] for a in expired[-1]["actions"]] == ["Ask again"]
-    assert [e["type"] for e in waiting] == ["TextBlock", "TextBlock", "ActionSet"]
-    assert waiting[1]["text"] == "Expires at {{TIME(2027-01-15T08:00:00Z)}}"
-    assert [a["title"] for a in waiting[2]["actions"]] == ["Approve", "Drop"]
-
-
-async def test_a_notice_teams_will_not_update_stays_as_it_was(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """The room has already been answered, so the update never raises."""
-    adapter, connector, _ = _handled()
-    ref = await _notice(adapter)
-    assert ref is not None
-    connector.fail_update = BotConnectorRefused("no", status=400, retry_after=None)
-
-    with caplog.at_level(logging.WARNING):
-        await adapter.update_admin_card(CHANNEL, ref, "done", None, None)
-
-    assert connector.updates == []
-    assert "so it stays as it was" in caplog.text
 
 
 def test_notices_draw_buttons_only_where_presses_go_somewhere() -> None:

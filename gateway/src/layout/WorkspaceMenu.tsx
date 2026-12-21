@@ -9,7 +9,8 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect, useState } from "react";
-import { type WorkspaceCounts, fetchWorkspaceCounts } from "../data/api";
+import type { WorkspaceCounts } from "@switch-console/switch-client/contracts/account";
+import { accountClient } from "../data/clients";
 import { useAuth } from "../data/AuthContext";
 import {
   type OrganizationName,
@@ -57,7 +58,7 @@ export default function WorkspaceMenu({
     if (!open) return;
     let cancelled = false;
     setCounts({ status: "loading" });
-    fetchWorkspaceCounts().then(
+    accountClient.workspaceCounts().then(
       (rows) => {
         if (!cancelled) setCounts({ status: "loaded", byId: new Map(rows.map((r) => [r.id, r])) });
       },

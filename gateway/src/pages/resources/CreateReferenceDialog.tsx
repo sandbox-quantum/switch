@@ -11,11 +11,13 @@ import {
   TextField,
 } from "@mui/material";
 import { useState } from "react";
-import { createReference, loadReferenceTypes } from "../../data/api";
+import { resourcesClient } from "../../data/clients";
 import { AccessSelect } from "../../components/AccessControls";
 import { type AccessLevel, LISTED_RESOURCE_HELPERS, fromAccessLevel } from "../../data/visibility";
 import { useLoad } from "../workspace/useLoad";
 import UrlsValueForm from "./value_forms/UrlsValueForm";
+
+const listReferenceTypes = () => resourcesClient.referenceTypes();
 
 interface Props {
   open: boolean;
@@ -24,7 +26,7 @@ interface Props {
 }
 
 export default function CreateReferenceDialog({ open, onClose, onCreated }: Props) {
-  const { data: types, error: typesError, loading: typesLoading } = useLoad(loadReferenceTypes);
+  const { data: types, error: typesError, loading: typesLoading } = useLoad(listReferenceTypes);
   const [type, setType] = useState<string>("");
   const [value, setValue] = useState<Record<string, unknown>>({});
   const [name, setName] = useState("");
@@ -54,7 +56,7 @@ export default function CreateReferenceDialog({ open, onClose, onCreated }: Prop
     setSubmitting(true);
     setError(null);
     try {
-      const created = await createReference({
+      const created = await resourcesClient.createReference({
         type,
         value,
         name,

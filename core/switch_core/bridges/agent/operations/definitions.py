@@ -41,6 +41,7 @@ from switch_core.bridges.agent.operations.agent_management import (
 from switch_core.bridges.agent.operations.context import (
     bound_rooms,
     caller_session,
+    caller_switch_url,
     client_txn_id,
     connected_room,
     counting_reader,
@@ -50,7 +51,7 @@ from switch_core.bridges.agent.operations.context import (
     session_key,
     sole_connected_room,
 )
-from switch_core.bridges.agent.operations.registry import operation
+from switch_core.bridges.agent.operations.registry import gated_operation, operation
 from switch_core.bridges.agent.protocol.agent_connections import (
     ConnectionError_,
     evicted_session_warning,
@@ -68,13 +69,25 @@ from switch_core.bridges.agent.protocol.agent_management import ManagedAgentChan
 from switch_core.bridges.agent.protocol.instructions import build_room_instructions
 from switch_core.bridges.agent.protocol.types import IntegrationProfile, TrustFeedback
 from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
+from switch_core.chats import require_room_kind
 from switch_core.clients.agent_admin import CONFIRM_SECONDS
 from switch_core.db.models import CollaborationBridge, User, require_tenant_id
 from switch_core.db.session_scope import shared_tenant_session
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.names import refuse_hidden_characters
+from switch_core.plugins.actions import action_params
+from switch_core.plugins.manifest import PluginError
+from switch_core.plugins.service import Plugins
 from switch_core.providers.registry import offered_provider_ids
-from switch_core.rooms_yaml import GroupSpec, RoomReader, template_json_schema
+from switch_core.rooms_yaml import (
+    GroupSpec,
+    PluginRun,
+    RoomReader,
+    brief_of,
+    check_room_setup,
+    room_specs_of,
+    template_json_schema,
+)
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.session_activity.reply_status import HOST_SESSION_STARTING_LINE
 from switch_core.telemetry.milestones import making_from_template
@@ -107,6 +120,10 @@ from switch_core.text_limits import (
 from switch_core.ui_spec import parse_ui_spec
 
 logger = logging.getLogger(__name__)
+
+# The agent tools for plug-ins and the items they keep in rooms, offered only
+# while the `plugins` feature flag is on (`bridges/agent/app.py`).
+PLUGIN_OPERATIONS = "plugins"
 
 
 def claim_room_on_caller_connection(
@@ -301,7 +318,15 @@ async def connect_to_room(
     Returns:
         {agent_id, room_id, name, description, participants, instructions,
          reference_types, references, documents, packages, linked_rooms,
-         roles, warning}.
+         roles, room_kind, plugin, plugin_actions, items, item_types, warning}.
+        `room_kind` is the plug-in's kind of room this is (a lowercase slug),
+        or null for an ordinary room. `plugin` is the slug of the plug-in that
+        owns that kind and `plugin_actions` the names of its actions (null and
+        [] for an ordinary room): a room of a kind is made only by one of its
+        plug-in's actions, so to start another, call `run_plugin_action` with
+        them (`list_plugins` says what each takes).
+        `items` and `item_types` are the room's items, kept by plugins, as
+        `list_room_items` returns them.
         `warning` is normally null. It is set when connecting took the room off
         another live session of this same agent — only one session of an agent
         may act in a room, so that session was disconnected from it to let this
@@ -356,6 +381,7 @@ async def connect_to_room(
         protocol, agent_id, resources["linked_rooms"]
     )
     roles = await protocol.list_room_roles(agent_id, room.id)
+    items = await protocol.list_room_items(agent_id, room.id)
 
     key = session_key()
     if not key:
@@ -443,6 +469,10 @@ async def connect_to_room(
         "packages": resources["packages"],
         "linked_rooms": linked_rooms,
         "roles": roles,
+        "room_kind": room.room_kind,
+        **await _room_plugin(room.room_kind),
+        "items": items["items"],
+        "item_types": items["item_types"],
         "warning": _eviction_warning(
             room.id, displaced_session_id, evicted_connection_id
         ),
@@ -541,6 +571,89 @@ async def list_references() -> dict[str, Any]:
     protocol = get_protocol()
     await protocol.require_room_member(agent_id, room_id)
     return await protocol.list_room_resources(agent_id, room_id)
+
+
+@gated_operation(PLUGIN_OPERATIONS)
+async def list_room_items(room_id: str | None = None) -> dict[str, Any]:
+    """List the items in a room: content kept by plugins, outside services
+    that each own a type of item (a design, a dataset, ...). Switch holds only
+    a pointer to each item, a short summary and its revision; the content
+    itself lives in the plugin, which you reach with a pass from
+    `get_item_pass`.
+
+    Args:
+        room_id: The Switch room id (UUID string). Omit for the room this
+            session is connected to. You must be in the room.
+
+    Returns:
+        {items, item_types}.
+        `items`: each `{item_id, plugin, type, ref, title, summary, revision,
+        updated_at}`. `plugin` is the plugin's slug, `type` the item's type,
+        `ref` the plugin's own id for the item, `summary` a small JSON object
+        the plugin keeps up to date, and `revision` goes up each time the
+        plugin reports a change.
+        `item_types`: for each plugin and type present in the room, `{plugin,
+        type, instructions, accesses}`. Read a type's `instructions` before
+        working with an item of it: they say how to use its plugin with a
+        pass. `accesses` are what a pass for it can grant (always `read` and
+        `write`).
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    resolved = room_id if room_id is not None else await require_connected_room()
+    return await protocol.list_room_items(agent_id, resolved)
+
+
+@gated_operation(PLUGIN_OPERATIONS)
+async def add_room_item(
+    plugin: str, type: str, title: str, room_id: str | None = None
+) -> dict[str, Any]:
+    """Add a new item to a room: one more of a type a plugin keeps there, such
+    as another page of a design. Switch makes the pointer and the room's
+    people see it at once; its content is empty until you write it through
+    the plugin with a pass from `get_item_pass`.
+
+    Args:
+        plugin: The plugin's slug, as `list_room_items` names it.
+        type: The item's type, one the plugin keeps.
+        title: What people see the item called, such as the page's name.
+        room_id: The Switch room id (UUID string). Omit for the room this
+            session is connected to. You must be in the room.
+
+    Returns:
+        The new item, shaped like an entry of `list_room_items`'s `items`,
+        with `revision` 0.
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    resolved = room_id if room_id is not None else await require_connected_room()
+    return await protocol.add_room_item(agent_id, resolved, plugin, type, title)
+
+
+@gated_operation(PLUGIN_OPERATIONS)
+async def get_item_pass(item_id: str, access: str) -> dict[str, Any]:
+    """Get a pass to one of a room's items, to hand to the plugin that keeps
+    it. You must be in the item's room; any participant of the room may have
+    a pass for any access the item's type lists.
+
+    Args:
+        item_id: The item's `item_id` from `list_room_items` (or the `items`
+            of `connect_to_room` / `get_room_detail`).
+        access: What the pass allows, one of the type's `accesses`: "read" to
+            look at the item, "write" to change it.
+
+    Returns:
+        {pass, url, expires_at}. `url` is where you reach the plug-in's store
+        (through Switch, at the address you reach Switch at) and `pass` the
+        token to present there, as the item type's `instructions` describe.
+        The pass lasts five minutes (`expires_at`, ISO 8601); ask for a new
+        one rather than keeping it.
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    return await protocol.get_item_pass(
+        agent_id, item_id, access, switch_url=caller_switch_url()
+    )
 
 
 @operation
@@ -1036,6 +1149,7 @@ async def create_room(
     join_event_listeners: list[str] | None = None,
     aliases: dict[str, str] | None = None,
     include_owner: bool = False,
+    room_kind: str | None = None,
 ) -> dict[str, Any]:
     """Create a new Switch room.
 
@@ -1130,6 +1244,12 @@ async def create_room(
             `internal_only=True`, no `bridge_id`, and a channel_type other
             than "direct". As in any group chat, their messages reach an
             agent they @-mention (or a follow-up to one).
+        room_kind: Leave it out. A room of a kind is made only by an action
+            of the plug-in that owns the kind: asked for a room in a plug-in,
+            call `run_plugin_action` (`connect_to_room` and `get_room_detail`
+            name the room's `plugin` and `plugin_actions`). Given, it is
+            refused, naming the action to run instead, or saying no plug-in
+            here owns the kind.
 
     Returns:
         `{"id", "name", "matrix_room_id", "caller_is_member",
@@ -1142,6 +1262,8 @@ async def create_room(
     refuse_hidden_characters(name)
     check_length("description", description, DESCRIPTION_MAX_CHARS)
     check_length("instructions", instructions, INSTRUCTIONS_MAX_CHARS)
+    if room_kind is not None:
+        require_room_kind(room_kind)
     agent_id = get_agent_id()
     protocol = get_protocol()
     async with _refusals_reported("create_room"):
@@ -1167,6 +1289,7 @@ async def create_room(
             aliases=aliases,
             from_room_id=await connected_room(),
             include_owner=include_owner,
+            room_kind=room_kind,
         )
     async with protocol.session_factory() as session:
         caller_is_member = agent_id in await protocol.room_store.get_agent_ids(
@@ -2036,10 +2159,15 @@ async def create_room_from_yaml(
     async with _refusals_reported("create_room_from_yaml"):
         if is_v2_text(yaml):
             return await _run_document(
-                yaml, inputs, {}, template_name=None, source=None
+                yaml, inputs, {}, template_name=None, source=None, plugin_run=None
             )
         return await _provision_as_agent(
-            yaml, inputs, template_name=None, new_agents=[], room_addressing={}
+            yaml,
+            inputs,
+            template_name=None,
+            new_agents=[],
+            room_addressing={},
+            plugin_run=None,
         )
 
 
@@ -2089,10 +2217,12 @@ async def _provision_as_agent(
     template_name: str | None,
     new_agents: Sequence[NewAgentPlan],
     room_addressing: dict[str, list[str]],
+    plugin_run: PluginRun | None,
 ) -> dict[str, Any]:
     """Create the agents and rooms a document describes, as the calling
-    agent: the one path for a document an agent writes and a template it
-    runs, so the run guards in ``agent_runs`` apply the same to both.
+    agent: the one path for a document an agent writes, a template it runs
+    and a plug-in's action (``plugin_run``), so the run guards in ``agent_runs`` apply
+    the same to all.
 
     ``new_agents`` are created first, as managed agents of the owner, once
     every check of the agents and the rooms has passed; when the rooms then
@@ -2152,10 +2282,13 @@ async def _provision_as_agent(
         require_group_filing(False)
     await rooms_yaml.check_entity_params(parsed, reader=reader)
     await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
+    check_room_setup(
+        room_specs_of(parsed), kickoff=parsed.kickoff, plugin_run=plugin_run
+    )
     room_specs = (
-        [(r, r.kickoff) for r in parsed.spec.rooms]
+        [(r, r.kickoff or brief_of(r)) for r in parsed.spec.rooms]
         if isinstance(parsed.spec, GroupSpec)
-        else [(parsed.spec, parsed.kickoff)]
+        else [(parsed.spec, parsed.kickoff or brief_of(parsed.spec))]
     )
     await _require_agents_exist(
         [n for spec, _ in room_specs for n in spec.agents if n not in created_names]
@@ -2190,6 +2323,7 @@ async def _provision_as_agent(
                     origin=origin,
                     template_name=template_name,
                     on_room_made=room_made,
+                    plugin_run=plugin_run,
                 )
                 result = group_result.model_dump()
             else:
@@ -2203,6 +2337,7 @@ async def _provision_as_agent(
                     origin=origin,
                     template_name=template_name,
                     on_room_made=room_made,
+                    plugin_run=plugin_run,
                 )
                 result = room_result.model_dump()
             if creator is not None and room_addressing:
@@ -2274,6 +2409,126 @@ async def get_template_guide() -> dict[str, Any]:
         ``{guide, schema}``.
     """
     return {"guide": TEMPLATE_GUIDE, "schema": template_json_schema()}
+
+
+async def _room_plugin(room_kind: str | None) -> dict[str, Any]:
+    """The plug-in that owns a room's kind and its actions' names: what an
+    agent in the room needs to make another room like it."""
+    if room_kind is None:
+        return {"plugin": None, "plugin_actions": []}
+    async with get_protocol().session_factory() as session:
+        owner = await _plugins().owner_of_kind(session, room_kind)
+    if owner is None:
+        return {"plugin": None, "plugin_actions": []}
+    return {"plugin": owner.slug, "plugin_actions": [a["name"] for a in owner.actions]}
+
+
+def _plugins() -> Plugins:
+    plugins = get_protocol().plugins
+    if plugins is None:
+        raise RuntimeError("Plug-ins are not wired on this server")
+    return plugins
+
+
+@gated_operation(PLUGIN_OPERATIONS)
+async def list_plugins() -> list[dict[str, Any]]:
+    """List the plug-ins installed in this workspace: what each brings and the
+    actions it offers.
+
+    A plug-in may keep items in rooms (its ``item_types``), serve screens of
+    its own, own kinds of room that only its actions make (a design room is
+    made by the design playground's action, never by ``create_room``), and
+    name the agents it needs. Run an action with ``run_plugin_action``.
+
+    Returns:
+        ``[{slug, name, description, item_types: [{name, accesses}],
+        room_kinds, agents: [{key, description}], settings, actions: [{name,
+        title, agents_may_run, params: [{name, type, multiple, required,
+        default, description}]}]}]``, by slug. ``agents_may_run`` false
+        means only a person may run it, from the plug-in's screens. A param
+        of type ``agent`` takes an agent's name, ``person`` a member's user
+        id (``get_my_context`` lists them), ``boolean`` true or false; a
+        ``multiple`` one takes a list. ``settings`` are the plug-in's own,
+        such as which agent plays each of its ``agents``; an action's
+        description says when one fills a param.
+    """
+    async with get_protocol().session_factory() as session:
+        installed = await _plugins().list_plugins(session)
+    return [
+        {
+            "slug": plugin.slug,
+            "name": plugin.name,
+            "description": plugin.description,
+            "item_types": [
+                {"name": t["name"], "accesses": list(t["accesses"])}
+                for t in plugin.item_types
+            ],
+            "room_kinds": list(plugin.room_kinds),
+            "agents": [
+                {"key": a["key"], "description": a["description"]}
+                for a in plugin.agents
+            ],
+            "settings": dict(plugin.settings),
+            "actions": [
+                {
+                    "name": action["name"],
+                    "title": action["title"],
+                    "agents_may_run": action["agentsMayRun"],
+                    "params": action_params(action["template"]),
+                }
+                for action in plugin.actions
+            ],
+        }
+        for plugin in installed
+    ]
+
+
+@gated_operation(PLUGIN_OPERATIONS)
+async def run_plugin_action(
+    plugin: str, action: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """Run a plug-in's action: the rooms (and any agents) it describes are
+    made as you, the way ``run_template`` runs a template, with your owner
+    put in every room it makes.
+
+    Only an action that lets agents run it (``agents_may_run`` in
+    ``list_plugins``) is run for you; anything ``run_template`` refuses is
+    refused here too, and the call is refused, making nothing, when a param
+    is missing or names something that is not here. A room's brief is
+    posted as your kickoff, with your authority.
+
+    Args:
+        plugin: The plug-in's slug, from ``list_plugins`` (or a room's
+            ``plugin``).
+        action: The action's name, from ``list_plugins`` (or a room's
+            ``plugin_actions``).
+        params: Values for the action's params, by name; ``{}`` when it
+            takes none or every one has a default.
+
+    Returns:
+        As ``run_template``: for a room ``{room_id, room_name, ...}``, for a
+        group ``{group_id, group_name, rooms, errors}``, plus
+        ``created_agents`` when it created agents.
+    """
+    protocol = get_protocol()
+    async with _refusals_reported("run_plugin_action"):
+        async with protocol.session_factory() as session:
+            runnable = await _plugins().runnable(session, plugin, action)
+        if not runnable.agents_may_run:
+            raise PluginError(
+                403,
+                "ACTION_NOT_FOR_AGENTS",
+                f"Action {action!r} of plug-in {plugin!r} is run by a person, "
+                "from the plug-in's screens; ask your owner to run it.",
+            )
+        return await _run_document(
+            runnable.text,
+            params,
+            {},
+            template_name=runnable.template_name,
+            source=None,
+            plugin_run=runnable.run,
+        )
 
 
 @operation
@@ -2407,6 +2662,7 @@ async def run_template(
             agents or {},
             template_name=name,
             source=source_of(template),
+            plugin_run=None,
         )
         report_template_run(
             protocol.telemetry,
@@ -2437,10 +2693,12 @@ async def _run_document(
     *,
     template_name: str | None,
     source: InstallSource | None,
+    plugin_run: PluginRun | None,
 ) -> dict[str, Any]:
     """Work a template's agents and rooms out of its document and create
     them, as the calling agent. With a `source`, the agents it creates are
-    recorded as that template's install, to be updated from it."""
+    recorded as that template's install, to be updated from it.
+    `plugin_run` is the plug-in whose action this is."""
     protocol = get_protocol()
     acting = await _acting_for()
     rooms_yaml = protocol.room_yaml_service()
@@ -2486,6 +2744,7 @@ async def _run_document(
                 template_name=template_name,
                 new_agents=plan.new_agents,
                 room_addressing=plan.room_addressing,
+                plugin_run=plugin_run,
             )
         if source is not None:
             await record_install(
@@ -3054,7 +3313,12 @@ async def get_room_detail(room_id: str) -> dict[str, Any]:
         {id, name, description, channel_type, admin_mode, instructions,
         matrix_room_id, created_at, bridge_id, bridge_display_name,
         external_channel_id, channel_url (an https link that opens the room's
-        channel on its app, or null), group_id, group_name, group_path (the group's
+        channel on its app, or null), room_kind (the plug-in's kind of room
+        this is, a lowercase slug, or null), plugin and plugin_actions (the
+        slug of the plug-in that owns that kind and its actions' names, which
+        `run_plugin_action` runs; null and [] for an ordinary room), group_id,
+        group_name,
+        group_path (the group's
         root-first ancestry, e.g. "Parent / Child"; null when standalone),
         agent_names, agent_statuses (keyed by agent name), connected_user_names,
         aliases (per-room agent aliases, keyed by agent name → alias),
@@ -3064,12 +3328,14 @@ async def get_room_detail(room_id: str) -> dict[str, Any]:
         does everywhere is absent),
         roles (the room's assumable roles, mirroring list_roles: each entry has
         name, exclusive, instructions_preview, held_by (holder objects with
-        presence), and assumable_by_me)}.
+        presence), and assumable_by_me),
+        items and item_types (the room's items, kept by plugins, as
+        list_room_items returns them)}.
     """
     agent_id = get_agent_id()
     protocol = get_protocol()
     detail = await protocol.get_room_detail(agent_id, room_id)
-    return detail.model_dump()
+    return {**detail.model_dump(), **await _room_plugin(detail.room_kind)}
 
 
 @operation

@@ -851,7 +851,7 @@ describe('CodexAdapter', () => {
   });
 
   it('refuses an authorized steer Codex declines instead of starting a turn of its own', async () => {
-    const { adapter, server } = await start();
+    const { adapter, server, events } = await start();
     server.replyAlways('turn/start', () => ({ turn: { id: 'native-a', status: 'inProgress' } }));
     server.on('message', (message: FakeJsonRpcMessage) => {
       if (message.method !== 'turn/steer' || message.id === undefined) return;
@@ -869,6 +869,8 @@ describe('CodexAdapter', () => {
       })
     ).rejects.toBeInstanceOf(SteerNotSentError);
     expect(server.received.filter((message) => message.method === 'turn/start')).toHaveLength(1);
+    // The host queues it and posts its own notice: Codex's warning would say it twice.
+    expect(eventsOf(events, 'runtime.warning')).toEqual([]);
   });
 
   it('interrupts the active turn, not a turn that was queued behind it', async () => {

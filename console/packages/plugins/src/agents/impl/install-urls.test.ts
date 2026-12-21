@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { pluginRegistry } from '../registry';
+import { MUSE_BUILDS, museDownloadUrl } from './muse/index';
 import { OPENCODE_LATEST_URL, opencodeWindowsReleaseUrl } from './opencode/index';
 
 // Installers fetched by a command and run as a script. A vendor that moves its
@@ -19,6 +20,9 @@ function installerUrls(): Map<string, string[]> {
           // a release download named by the version it looks up first.
           if (/^['"]\s*\+/.test(opt.command.slice(found.index + found[0].length))) continue;
           const url = found[0];
+          // Or one the shell finishes, naming the file for the machine
+          // (Muse Code's `$f`): checked file by file below.
+          if (url.includes('$')) continue;
           const users = urls.get(url) ?? [];
           users.push(`${d.metadata.id} (${platform})`);
           urls.set(url, users);
@@ -54,6 +58,19 @@ describe('provider installer URLs', () => {
         const body = (await res.text()).trimStart().slice(0, 200).toLowerCase();
         expect(type, `${url} content-type`).not.toMatch(/html/);
         expect(body.startsWith('<'), `${url} body starts with markup: ${body}`).toBe(false);
+      },
+      30_000
+    );
+
+    it.each(Object.values(MUSE_BUILDS).map((build) => [build.file]))(
+      'the Muse Code install finds %s at the pinned version',
+      async (file) => {
+        const url = museDownloadUrl(file);
+        const res = await fetch(url, {
+          headers: { 'user-agent': 'muse-code/launcher-4', range: 'bytes=0-3' },
+        });
+        expect([200, 206], url).toContain(res.status);
+        expect(res.headers.get('content-type') ?? '', `${url} content-type`).not.toMatch(/html/);
       },
       30_000
     );

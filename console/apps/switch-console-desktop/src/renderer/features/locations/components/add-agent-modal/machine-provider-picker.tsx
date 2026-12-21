@@ -13,9 +13,9 @@ import {
 } from '@switch-console/chat-ui/model/box-model-logins';
 import type { ModelProvider } from '@switch-console/chat-ui/model/model-key-login';
 import {
+  keptOffCloud,
   type MachineProviderOption,
   machineProviderOptions as optionsOnMachine,
-  offCloudTag,
 } from '@switch-console/chat-ui/model/provider-catalogue';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -30,6 +30,7 @@ import {
   type AgentProviderId,
   providerDisplayName,
   providerSupportOn,
+  providerSupportOnMachine,
 } from '@shared/core/providers/agent-provider-registry';
 import { autoSelectedAgentType } from './agent-type-auto-selection';
 import { GiveMachineLogin, machineLoginKinds } from './give-machine-login';
@@ -90,12 +91,12 @@ export function MachineProviderPicker({
     (provider: AgentProviderId): readonly ModelProvider[] => {
       if (!modelLogins || !listed.data) return [];
       return fittingBoxLogins(
-        providerSupportOn(provider, flags),
+        providerSupportOnMachine(machine, provider, flags),
         boxModelLogins(listed.data),
         ownLogins(listed.data).includes(provider)
       );
     },
-    [modelLogins, listed.data, flags]
+    [modelLogins, listed.data, flags, machine]
   );
   // What the machine reported of a provider: the box model login it runs on, past one refused.
   const reportFor = (provider: AgentProviderId): BoxLoginReport | null => {
@@ -133,7 +134,7 @@ export function MachineProviderPicker({
         acceptsLogins={machine.acceptsLogins}
         loginOffered={(id) => machineLoginKinds(machine, id, flags).kinds.length > 0}
         loginInCard={false}
-        offCloud={(id) => offCloudTag(providerSupportOn(id, flags))}
+        keptOffCloud={(id) => keptOffCloud(providerSupportOn(id, flags))}
         giveLogin={(provider, onClose) => (
           <GiveMachineLogin
             serverId={serverId}

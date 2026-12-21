@@ -17,12 +17,12 @@ import {
   moveChatDraft,
   readChatDraft,
 } from '@switch-console/chat-ui/stores/chat-drafts';
+import { stubChatHost } from '@switch-console/chat-ui/testing';
 import {
   ChatTimeline,
   ChatTimelines,
   type TimelineApi,
-} from '@switch-console/chat-ui/stores/chat-timeline-store';
-import { stubChatHost } from '@switch-console/chat-ui/testing';
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 
 const agent = {
   id: 'a2',

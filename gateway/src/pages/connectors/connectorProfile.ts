@@ -17,9 +17,9 @@ import type {
   ServicePasteMethod,
   SignInOutcome,
   UnavailableCode,
-} from "../../data/api";
-import { githubThroughApp } from "../../data/api";
+} from "@switch-console/switch-client/contracts/connectors";
 import type { Capabilities } from "../../data/capabilities";
+import { githubThroughApp } from "@switch-console/switch-client/contracts/connectors";
 
 /** Connected in any state: a connection that needs a fresh sign-in is still theirs. */
 export function isConnected(connection: Pick<ServiceConnection, "status">): boolean {
@@ -505,4 +505,12 @@ function stateCardView(
   const way = connectWay(connection);
   if (way === "console") return { ...base, badge, detail: CONSOLE_CONNECT_CARD, quick: null };
   return { ...base, badge, detail: limit, quick: way === null ? null : "connect" };
+}
+
+/** The query that opens a connector page's Add agent as it arrives, just connected elsewhere. */
+export const ADD_AGENTS = "addAgents";
+
+/** A connector's page, opening its Add agent: where connecting it from elsewhere leads. */
+export function connectedPath(slug: string): string {
+  return `/connectors/${slug}?${ADD_AGENTS}=1`;
 }

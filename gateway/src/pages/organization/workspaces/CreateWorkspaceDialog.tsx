@@ -11,7 +11,8 @@ import {
   TextField,
 } from "@mui/material";
 import { useId, useState } from "react";
-import { WORKSPACE_NAME_MAX, createOrganizationWorkspace } from "../../../data/api";
+import { WORKSPACE_NAME_MAX } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../../data/clients";
 import { duplicateWorkspaceNameError } from "./copy";
 
 interface Props {
@@ -59,7 +60,7 @@ export default function CreateWorkspaceDialog({
     setBusy(true);
     setError(null);
     try {
-      const created = await createOrganizationWorkspace(trimmed);
+      const created = await workspaceClient.createOrganizationWorkspace(trimmed);
       setName("");
       onCreated(created.name);
     } catch (err) {

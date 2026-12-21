@@ -1,10 +1,10 @@
-import { Archive, FileText, Lock } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
 import type {
   RoomPermissions,
-  RoomSettingsHost,
   RoomSettingsRoom,
-} from '../contracts/room-settings';
+} from '@switch-console/switch-client/contracts/room-settings';
+import { Archive, FileText, Lock } from 'lucide-react';
+import { type ReactNode, useState } from 'react';
+import type { RoomSettingsHost } from '../contracts/room-settings';
 import { cn } from '../model/cn';
 import { channelOnDeleteSummary } from '../model/room-delete-wording';
 import { Button } from '../primitives/button';

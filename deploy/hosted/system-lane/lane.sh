@@ -6,7 +6,7 @@
 #   ./lane.sh up        # make (or refresh) the cluster, build and push the images, apply, wait
 #   ./lane.sh down      # delete the cluster and the registry
 #   ./lane.sh state     # print the state directory (tokens, CA, images.json)
-#   ./lane.sh rollout CANARY   # roll the boxes to the second stub image, as a critical update past its deadline
+#   ./lane.sh rollout   # roll the boxes to the second stub image, as a critical update past its deadline
 #   ./lane.sh check     # the history check (properties/history/hosted.py) on what the lane holds now
 #   ./lane.sh logs DIR  # every lane service's log, the pods and the events, into DIR (no Secret's contents)
 #
@@ -160,19 +160,18 @@ apply() {
   uv run --quiet --project "$repo/core" python -I "$here/manifests.py" "$state" apply | kctl apply -f - >/dev/null
 }
 
-rollout() { # canary-namespace
+rollout() {
   need kubectl; need uv
   local_only
-  [ -n "${1:-}" ] || fail "rollout needs the canary box's namespace"
   [ ! -e "$state/rollout.json" ] || fail "a rollout was already applied to this lane; ./lane.sh down and up for another"
   # Critical (deadline 0), published a minute ago: past its deadline, so Core stops every idle box on the old image at
   # once, and inside the 15 minutes (CUT_IN) before it would stop a box mid-turn.
   python3 -I -c '
-import datetime, json, sys
+import datetime, json
 published = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=1)
-json.dump({"urgency": "critical", "published_at": published.isoformat(), "canary": [sys.argv[1]]}, sys.stdout)
-' "$1" > "$state/rollout.json"
-  say "rolling the boxes to the next stub image (canary $1)"
+json.dump({"urgency": "critical", "published_at": published.isoformat()}, sys.stdout)
+' > "$state/rollout.json"
+  say "rolling the boxes to the next stub image"
   apply
   kctl -n switch-core rollout restart deployment/switch-core >/dev/null
   kctl -n switch-hosted rollout restart deployment/switch-box-operator >/dev/null
@@ -244,7 +243,7 @@ case "${1:-}" in
   up) up ;;
   down) down ;;
   state) echo "$state" ;;
-  rollout) rollout "${2:-}" ;;
+  rollout) rollout ;;
   check) check ;;
   logs) logs "${2:-}" ;;
   *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;

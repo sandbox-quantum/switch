@@ -1,3 +1,4 @@
+import type { DefaultRoutingMode } from '@switch-console/switch-client/contracts/room-settings';
 import type {
   DecisionBackend,
   DecisionRefusal,
@@ -6,7 +7,6 @@ import type {
   DecisionTestInput,
   DecisionTestOutcome,
 } from '../contracts/decision-routing';
-import type { DefaultRoutingMode } from '../contracts/room-settings';
 import { ROUTING_MODE_HINTS, ROUTING_MODE_LABELS } from './room-routing';
 
 /** The Message routing form's values: where decisions come from, and the own endpoint's fields. */

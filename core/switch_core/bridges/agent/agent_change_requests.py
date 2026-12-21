@@ -92,6 +92,7 @@ from switch_core.skills_service import (
     nudge_after_commit,
     skill_attach_digest,
 )
+from switch_core.telemetry.attribution import attributed
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.ui_spec import UI_CONTENT_KEY
 
@@ -591,7 +592,11 @@ def addressing_widens(current: dict[str, Any] | None, choice: str) -> bool:
 def _own_workspace(placement: CheckedPlacement, name: str) -> set[str]:
     """The folder the machine makes for an agent named `name`, written either
     way round, or nothing when the machine has not said where it keeps them."""
-    if placement.workspaces_dir is None:
+    if (
+        placement.workspaces_dir is None
+        or not VALID_AGENT_NAME_RE.match(name)
+        or ".." in name
+    ):
         return set()
     root = placement.workspaces_dir.rstrip("/\\")
     return {f"{root}/{name}", f"{root}\\{name}"}
@@ -1204,14 +1209,17 @@ async def _apply_skill_attach(
                 "agent; nothing was changed."
             )
         try:
-            skill, added = await attach_skill_for_user(
-                session,
-                user_id=request.owner_id,
-                agent_id=agent_id,
-                skill_id=skill_id,
-                store=skill_store,
-                expected_digest=expected_digest,
-            )
+            with attributed("agent", person=None):
+                skill, added = await attach_skill_for_user(
+                    session,
+                    user_id=request.owner_id,
+                    agent_id=agent_id,
+                    skill_id=skill_id,
+                    attached_by_kind="agent",
+                    telemetry=protocol.telemetry,
+                    store=skill_store,
+                    expected_digest=expected_digest,
+                )
         except AttachAgentNotFound as exc:
             raise ValueError(
                 f"Agent {_code(request.agent_name)} was not found; nothing was changed."

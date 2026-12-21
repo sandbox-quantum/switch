@@ -7,17 +7,14 @@ import type { CustomConnectorChecks } from "@switch-console/chat-ui/model/custom
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { useState } from "react";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
-import {
-  type ServiceConnection,
-  createCustomConnector,
-  fetchCustomConnectorIcon,
-  inspectCustomConnector,
-  testCustomConnector,
-  updateCustomConnector,
-} from "../../data/api";
+import type { ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import ConnectorIcon from "./ConnectorIcon";
 
-const siteIcon = async (url: string) => (await fetchCustomConnectorIcon(url)).icon_data_url;
+const inspectCustomConnector = (...args: Parameters<typeof connectorsClient.inspectCustomConnector>) => connectorsClient.inspectCustomConnector(...args);
+const testCustomConnector = (...args: Parameters<typeof connectorsClient.testCustomConnector>) => connectorsClient.testCustomConnector(...args);
+
+const siteIcon = async (url: string) => (await connectorsClient.customConnectorIcon(url)).icon_data_url;
 
 const CHECKS: CustomConnectorChecks = { inspect: inspectCustomConnector, test: testCustomConnector, icon: siteIcon };
 
@@ -47,7 +44,7 @@ export default function CustomConnectorDialog({
           checks={CHECKS}
           admin={admin}
           workspaceName={workspaceName}
-          onAdd={async (connector) => onAdded(await createCustomConnector(connector))}
+          onAdd={async (connector) => onAdded(await connectorsClient.createCustomConnector(connector))}
           onClose={onClose}
           onBusyChange={setBusy}
         />
@@ -78,7 +75,7 @@ export function CustomConnectorEditDialog({
           workspaceName={workspaceName}
           siteIcon={siteIcon}
           onSave={async (edit) => {
-            await updateCustomConnector(connector.slug, edit);
+            await connectorsClient.updateCustomConnector(connector.slug, edit);
             onSaved();
           }}
           onClose={onClose}

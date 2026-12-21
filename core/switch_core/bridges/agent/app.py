@@ -15,6 +15,9 @@ from switch_core.bridges.agent.api.activity_routes import router as activity_rou
 from switch_core.bridges.agent.api.handlers import router as api_router
 from switch_core.bridges.agent.api.operations import router as operations_router
 from switch_core.bridges.agent.api.service_routes import router as service_router
+from switch_core.bridges.agent.api.service_routes import (
+    secrets_router as agent_secrets_router,
+)
 from switch_core.bridges.agent.api.version_routes import router as version_router
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.auth import (
@@ -24,6 +27,7 @@ from switch_core.bridges.agent.auth import (
 from switch_core.bridges.agent.deeplink import router as deeplink_router
 from switch_core.bridges.agent.dependencies import get_protocol, init_dependencies
 from switch_core.bridges.agent.mcp import create_mcp_app
+from switch_core.bridges.agent.operations.definitions import PLUGIN_OPERATIONS
 from switch_core.bridges.agent.operations.registry import (
     disable_operation_group,
     enable_operation_group,
@@ -47,7 +51,11 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableError
 from switch_core.db.stores.skill_store import SkillFilesMissingError
-from switch_core.feature_flags import skills_enabled
+from switch_core.feature_flags import (
+    agent_secrets_enabled,
+    plugins_enabled,
+    skills_enabled,
+)
 from switch_core.gateway.admission import WAIT_S
 from switch_core.gateway.ui import GatewayUi, GatewayUiMiddleware, dashboard_home
 from switch_core.logging_context import log_context
@@ -220,6 +228,10 @@ def create_agent_bridge_app(
     app.include_router(activity_router, tags=["session activity"])
     app.include_router(api_router, prefix="/agents", tags=["api"])
     app.include_router(service_router, prefix="/agents", tags=["service connections"])
+    if agent_secrets_enabled(config.feature_flags):
+        app.include_router(
+            agent_secrets_router, prefix="/agents", tags=["service connections"]
+        )
     app.include_router(operations_router)
     app.include_router(deeplink_router, tags=["deeplink"])
     app.include_router(version_router, tags=["version"])
@@ -310,6 +322,10 @@ def create_agent_bridge_app(
         enable_operation_group(SKILL_LIBRARY_OPERATIONS)
     else:
         disable_operation_group(SKILL_LIBRARY_OPERATIONS)
+    if plugins_enabled(config.feature_flags):
+        enable_operation_group(PLUGIN_OPERATIONS)
+    else:
+        disable_operation_group(PLUGIN_OPERATIONS)
     # Outermost, so an oversize body is refused before any layer reads it:
     # the refusal breaker reads a token exchange's body to name its caller.
     configure_skill_storage(config, session_factory)
@@ -318,6 +334,7 @@ def create_agent_bridge_app(
         request_max_bytes=config.request_max_bytes,
         upload_max_bytes=config.upload_max_bytes,
         skill_import_max_bytes=config.skill_limits.import_body_max_bytes,
+        plugin_relay_max_bytes=config.plugin_relay_max_bytes,
     )
 
     return app, protocol

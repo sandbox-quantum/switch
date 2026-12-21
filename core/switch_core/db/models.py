@@ -25,7 +25,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSON, JSONB
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column
 
 from switch_core.db.agent_event_notify_ddl import (
@@ -826,6 +826,17 @@ class HostedOperatorReport(Base):
     rollout_target_since: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    # When a report last carried the boxes its rollout would move now
+    # (`rollout["movable"]`): Core holds update stops while an operator that
+    # has named them before goes quiet or reports without them.
+    rollout_movable_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    # The operator's hold-and-resume count for its target (by short digest,
+    # `rollout_generation_image`): each resume of a stopped or paused
+    # rollout makes every box's turn and notice start again.
+    rollout_generation: Mapped[int | None] = mapped_column(Integer)
+    rollout_generation_image: Mapped[str | None] = mapped_column(Text)
 
 
 class CloudMachine(Base):
@@ -873,6 +884,21 @@ class CloudMachine(Base):
             "owner_id",
             unique=True,
             postgresql_where=text("state <> 'deleted' AND backend = 'box'"),
+        ),
+        # The few boxes whose wake is held for a critical update's move.
+        Index(
+            "ix_cloud_machines_wake_held_at",
+            "wake_held_at",
+            postgresql_where=text("wake_held_at IS NOT NULL"),
+        ),
+        # The few boxes stuck, moved back or waiting for room (`box_rollback`).
+        *(
+            Index(
+                f"ix_cloud_machines_{name}",
+                name,
+                postgresql_where=text(f"{name} IS NOT NULL"),
+            )
+            for name in ("stuck_at", "rolled_back_at", "no_room_retry_at")
         ),
     )
 
@@ -922,6 +948,30 @@ class CloudMachine(Base):
     #: When the machine first became ready, at any revision. Telemetry tells a
     #: new machine from one starting again by it.
     first_ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When Core held a wake of this box, asleep and behind on a critical box
+    #: image update, so it's moved first and never starts on the old image
+    #: (`visibility.box_updates.hold_for_critical`). Null: no wake held.
+    wake_held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When a held wake ran out and the box was woken on its old image anyway:
+    #: the update sweep leaves it awake for `CUT_IN` from then, so the message
+    #: that woke it gets its reply before the box is stopped for the update.
+    woken_old_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the box operator said this box is stuck on its update's target (it
+    #: never came ready there): its wakes are held until it's moved back
+    #: (`visibility.box_rollback`). Null: not stuck.
+    stuck_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the operator moved it back from a target it was stuck on, and that
+    #: target's short digest: a box held back on a critical update is listed
+    #: until it runs that target or a newer one.
+    rolled_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rolled_back_target: Mapped[str | None] = mapped_column(Text)
+    #: Moved back, and not ready on its old image either: listed in its target's
+    #: alert (`BOX_ROLLBACK_FAILED`) until it comes ready.
+    rollback_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Core's own retries of a start the cluster had no room for, and when the
+    #: next is due (`visibility.box_rollback.retry_no_room`).
+    no_room_retries: Mapped[int | None] = mapped_column(Integer)
+    no_room_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When its owner last claimed it, new or brought back (`claim`): the
     # onboarding grace runs from here while it has no agents yet.
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1024,6 +1074,47 @@ class BoxUpdateRecord(Base):
     stop_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     woken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When Core first saw the box awake behind the target with the operator
+    # naming it movable: a `low` or `high` deadline counts from then.
+    movable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The generation of the rollout (`hosted_operator_reports.
+    # rollout_generation`) `movable_at` and the notice belong to: a hold and
+    # resume since makes both count for nothing. Null: generation 0.
+    generation: Mapped[int | None] = mapped_column(Integer)
+    # When its owner was emailed about this update: at most once per box and
+    # image, however often its notice time (`notified_at`) is set again.
+    emailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BoxUpdateTarget(Base):
+    """One box image update target Core has seen, from `HOSTED_BOX_UPDATE`
+    or the operator's reported target: its short digest (`digest`, `sha256:`
+    and 12 hex characters), the image as first named, its urgency, when it
+    was published, and when Core first saw it (the order updates came in).
+    A box behind on several is handled with the highest urgency among those
+    it hasn't received (`visibility.box_updates`). Global, as the boxes it
+    is about are. Only the latest `MAX_TARGETS` are kept."""
+
+    __tablename__ = "box_update_targets"
+    __table_args__ = (
+        CheckConstraint(
+            "severity IN ('critical', 'high', 'low')",
+            name="ck_box_update_target_severity",
+        ),
+    )
+
+    digest: Mapped[str] = mapped_column(Text, primary_key=True)
+    image: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(Text, nullable=False)
+    published_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # Who named its urgency: `config` (`HOSTED_BOX_UPDATE`, which wins),
+    # `operator` (its `rollout.urgency`), or `seen` (low, by default).
+    named_by: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class BoxUpdateRequest(Base):
@@ -1109,7 +1200,7 @@ class BoxUpdateRequest(Base):
     # starts later was never warned of, and is waited for.
     forced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Since when the rollout has been reported closed to presses for no
-    # explicit reason (canaries not yet proven again, say): it ends the
+    # explicit reason (no pass yet on a new target, say): it ends the
     # request only once that has lasted, never on one report.
     closed_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The team's alert its end owes (`raise` or `clear`), until raised:
@@ -4109,6 +4200,17 @@ class Message(TenantScoped, Base):
             postgresql_where=text("thread_root_event_id IS NOT NULL"),
         ),
         UniqueConstraint("id", "tenant_id", name="uq_messages_id_tenant"),
+        # Deleting a client clears `sender_client_id` on what it sent
+        # (`fk_messages_sender_client`), which finds those rows by this pair.
+        # Without it each deleted client scanned the whole table: seconds a
+        # client once messages are in the millions. The unique index below
+        # covers only rows with a `client_txn_id`, so it cannot serve that.
+        Index(
+            "ix_messages_tenant_sender_client",
+            "tenant_id",
+            "sender_client_id",
+            postgresql_where=text("sender_client_id IS NOT NULL"),
+        ),
         # A sender's retry of the same part is the same row, never a second one.
         Index(
             "uq_messages_sender_client_txn",
@@ -5368,6 +5470,18 @@ class AgentSessionActivityItem(TenantScoped, Base):
     # On a user message sent while another turn ran: "steered" into that turn,
     # or "queued" behind it. Null on every other row.
     delivery: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # On a tool call: what it is for, in the agent's own words. Null where the
+    # agent did not say, and on every other row.
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # On a tool call: the name of the tool the agent called.
+    tool: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # On the turn's own row: tokens the agent has written so far, where its
+    # host counts them. Null where it does not, and on every other row.
+    output_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # On the turn's own row: the agent's live background work, `[{task_id,
+    # description, kind}]`, as it stands now. Null where its host does not
+    # report it.
+    background: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
@@ -7071,6 +7185,139 @@ class AgentSecretDelivery(TenantScoped, Base):
     grant_revision: Mapped[int] = mapped_column(Integer, nullable=False)
     session_id: Mapped[str] = mapped_column(Text, nullable=False)
     delivered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class Plugin(TenantScoped, Base):
+    """A plug-in installed in a workspace (`plugins/`): everything installed
+    together, each part optional.
+
+    Its store: `base_url`, the outside service that keeps one or more types
+    of item for the workspace's rooms, `encrypted_secret`, the secret the two
+    share (the service signs its change notices with it, Switch signs the
+    passes it hands out), and `item_types`, `{name, instructions, accesses}`
+    for each type it keeps; the first two are both set or both None. Agents
+    reach the store through Switch's relay (`plugins/relay.py`): `relay_url`
+    is where Switch reaches it when that is not `base_url`, `open_paths` the
+    GET paths it serves with no pass, and `self_checked_paths` the GET path
+    prefixes it checks a token of its own on. Its screens: `urls`, where its web app is served, each an origin and a path.
+    Its rooms: `room_kinds`, the kinds of room only its `actions` make (a kind
+    belongs to at most one plug-in in a workspace), each action `{name,
+    title, agentsMayRun, template}` with a version 2 template. `agents`, the
+    agents it needs, `{key, description, instructions}`, and `settings`, its
+    own configuration.
+
+    `slug` names it within the workspace; `id` is what its store names
+    itself by when it tells Switch an item changed, and what Switch's passes
+    name it by. `created_by` is the admin who installed or last changed it;
+    None for one the server's configuration installs (`SWITCH_PLUGINS`).
+    """
+
+    __tablename__ = "plugins"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint("tenant_id", "slug", name="uq_plugins_slug"),
+        CheckConstraint("slug ~ '^[a-z][a-z0-9-]{0,39}$'", name="ck_plugins_slug"),
+        CheckConstraint(
+            "(base_url IS NULL) = (encrypted_secret IS NULL)", name="ck_plugins_store"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    base_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    encrypted_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
+    item_types: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    relay_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    open_paths: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    self_checked_paths: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    urls: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    room_kinds: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    # `json`, not `jsonb`: a template's keys keep the order they are written
+    # in, which is the order its params are asked and its resources made.
+    actions: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, server_default=text("'[]'::json")
+    )
+    settings: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    agents: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    created_by: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_plugins_created_by", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class RoomItem(TenantScoped, Base):
+    """An item a plugin keeps, placed in a room.
+
+    Switch holds a pointer and no content: which plugin, the item's type, the
+    plugin's own id for it (`ref`), a title, a small `summary` and the
+    `revision` the plugin last reported. Goes with its room and its plugin.
+    """
+
+    __tablename__ = "room_items"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint(
+            "tenant_id", "plugin_id", "type", "ref", name="uq_room_items_ref"
+        ),
+        Index("ix_room_items_room", "tenant_id", "room_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "room_id"],
+            ["rooms.tenant_id", "rooms.id"],
+            name="fk_room_items_room",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "plugin_id"],
+            ["plugins.tenant_id", "plugins.id"],
+            name="fk_room_items_plugin",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("revision >= 0", name="ck_room_items_revision"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
+    room_id: Mapped[str] = mapped_column(Text, nullable=False)
+    plugin_id: Mapped[str] = mapped_column(Text, nullable=False)
+    type: Mapped[str] = mapped_column(Text, nullable=False)
+    ref: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    summary: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_by: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_room_items_created_by", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 

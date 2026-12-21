@@ -18,15 +18,10 @@ import {
 import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import {
-  ApiError,
-  type LeavePreview,
-  type LeaveWorkspace,
-  type OwnedBelongings,
-  fetchLeavePreview,
-  leaveOrganization,
-  ownedRefusal,
-} from "../../data/api";
+import type { LeavePreview, LeaveWorkspace } from "@switch-console/switch-client/contracts/account";
+import { type OwnedBelongings, ownedRefusal } from "@switch-console/switch-client/contracts/workspace";
+import { accountClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { handedOverSummary } from "../workspace/memberRemoval";
 
 interface Props {
@@ -117,7 +112,7 @@ export default function LeaveOrganizationDialog({ organization, onLeft, onClose 
 
   useEffect(() => {
     let current = true;
-    fetchLeavePreview(organization.id)
+    accountClient.leavePreview(organization.id)
       .then((found) => current && setPreview({ state: "ready", preview: found }))
       .catch((err) => current && setPreview({ state: "failed", error: messageOf(err) }));
     return () => {
@@ -144,7 +139,7 @@ export default function LeaveOrganizationDialog({ organization, onLeft, onClose 
     setError(null);
     wasCurrent.current = session?.tenant?.organization_id === organization.id;
     try {
-      const result = await leaveOrganization(organization.id, needsDeletion && deleting);
+      const result = await accountClient.leaveOrganization(organization.id, needsDeletion && deleting);
       await refresh();
       if (result.warning !== null) {
         setRun({ state: "left", warning: result.warning });
@@ -167,7 +162,7 @@ export default function LeaveOrganizationDialog({ organization, onLeft, onClose 
         // Something confirmed for deletion may already be gone: what stands
         // now is read again, and the deletion asked for again if still due.
         setDeleting(false);
-        fetchLeavePreview(organization.id)
+        accountClient.leavePreview(organization.id)
           .then((found) => setPreview({ state: "ready", preview: found }))
           .catch((reread) =>
             setError(

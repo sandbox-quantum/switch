@@ -39,7 +39,12 @@ from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableEr
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import CUSTOM_CONNECTORS, skills_enabled
+from switch_core.feature_flags import (
+    CUSTOM_CONNECTORS,
+    agent_secrets_enabled,
+    plugins_enabled,
+    skills_enabled,
+)
 from switch_core.gateway.admission import GatewayAdmission, controller_bearers
 from switch_core.gateway.agent_key_rotation import router as agent_key_rotation_router
 from switch_core.gateway.agent_secrets import router as agent_secrets_router
@@ -56,7 +61,7 @@ from switch_core.gateway.connection_catalog import router as connection_catalog_
 from switch_core.gateway.connector_apps import router as connector_apps_router
 from switch_core.gateway.custom_connectors import router as custom_connectors_router
 from switch_core.gateway.decision_settings import router as decision_settings_router
-from switch_core.gateway.dependencies import init_dependencies
+from switch_core.gateway.dependencies import init_dependencies, set_app_urls
 from switch_core.gateway.documents import router as documents_router
 from switch_core.gateway.ecosystem import router as ecosystem_router
 from switch_core.gateway.email_verification import router as email_verification_router
@@ -98,9 +103,12 @@ from switch_core.gateway.origin_check import (
 )
 from switch_core.gateway.ownership import router as ownership_router
 from switch_core.gateway.packages import router as packages_router
+from switch_core.gateway.plugins import plugin_error_response
+from switch_core.gateway.plugins import router as plugins_router
 from switch_core.gateway.providers import router as providers_router
 from switch_core.gateway.references import router as references_router
 from switch_core.gateway.room_groups import router as room_groups_router
+from switch_core.gateway.room_items import router as room_items_router
 from switch_core.gateway.room_links import router as room_links_router
 from switch_core.gateway.room_schedules import router as room_schedules_router
 from switch_core.gateway.rooms import auto_route_router as room_auto_route_router
@@ -129,6 +137,8 @@ from switch_core.gateway.workspace_services import (
 )
 from switch_core.keys import Purpose
 from switch_core.organization_directory import OrganizationDirectory
+from switch_core.plugins.manifest import PluginError
+from switch_core.plugins.urls import installed_app_urls
 from switch_core.providers.hosted import (
     load_hosted_settings,
     log_operator_overlaps,
@@ -221,6 +231,13 @@ def create_gateway_app(
 
     app = FastAPI(title="Switch Gateway API")
     app.state.chat_service = chat_service
+    # Read by the Origin check, sign-in and `GET /auth/config` before a
+    # workspace is known; the plug-ins service forgets it on each write.
+    app_urls = installed_app_urls(
+        session_factory, enabled=plugins_enabled(config.feature_flags)
+    )
+    app.state.app_urls = app_urls
+    set_app_urls(app_urls)
     app.state.hosted_controller_settings = load_hosted_settings(
         config.hosted_controller_config_path
     )
@@ -296,7 +313,8 @@ def create_gateway_app(
         apps_in_review(CATALOG, config.service_apps_in_review),
     )
     app.include_router(service_connections_router, tags=["service-connections"])
-    app.include_router(agent_secrets_router, tags=["agent-secrets"])
+    if agent_secrets_enabled(config.feature_flags):
+        app.include_router(agent_secrets_router, tags=["agent-secrets"])
     app.include_router(service_flows_router, tags=["service-connections"])
     if config.feature_flags[CUSTOM_CONNECTORS]:
         app.include_router(custom_connectors_router, tags=["service-connections"])
@@ -324,7 +342,9 @@ def create_gateway_app(
     # `X-Frame-Options: DENY` on every answer.
     origins = allowed_origins(config)
     check_origin_setup(config, origins)
-    app.add_middleware(OriginCheckMiddleware, allowed=origins)
+    app.add_middleware(
+        OriginCheckMiddleware, allowed=origins, installed=app_urls.origins
+    )
     # Outside everything but admission, which lets streams through: a stream
     # refused here does no other work.
     app.add_middleware(
@@ -351,6 +371,7 @@ def create_gateway_app(
     app.add_exception_handler(RequestValidationError, validation_error_response)
     app.add_exception_handler(SessionError, session_error_response)
     app.add_exception_handler(ChatError, chat_error_response)
+    app.add_exception_handler(PluginError, plugin_error_response)
 
     async def _skill_storage_unavailable_response(
         _request: Request, _exc: Exception
@@ -384,6 +405,9 @@ def create_gateway_app(
     app.include_router(moderation_router, tags=["moderation"])
     app.include_router(changes_router, tags=["changes"])
     app.include_router(chats_router, prefix="/chats", tags=["chats"])
+    if plugins_enabled(config.feature_flags):
+        app.include_router(room_items_router, prefix="/chats", tags=["chats"])
+        app.include_router(plugins_router, prefix="/plugins", tags=["plugins"])
     app.include_router(room_groups_router, prefix="/room-groups", tags=["room-groups"])
     app.include_router(agents_router, prefix="/agents", tags=["agents"])
     app.include_router(

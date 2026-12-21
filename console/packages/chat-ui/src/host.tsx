@@ -1,9 +1,14 @@
+import type {
+  ChatAgent,
+  ChatAttachment,
+  ChatCommand,
+  ChatSummary,
+} from '@switch-console/switch-client/contracts/chats';
+import type { AgentActivities } from '@switch-console/switch-client/stores/chat-activity-store';
+import type { ChatsStore } from '@switch-console/switch-client/stores/chats-store';
 import { createContext, type ComponentType, type ReactNode, useContext } from 'react';
 import type { RequestAsker } from './components/chat-approval-card';
 import type { SecretRequestAnswer } from './components/secret-request-card';
-import type { ChatAgent, ChatAttachment, ChatCommand, ChatSummary } from './contracts/chats';
-import type { AgentActivities } from './stores/chat-activity-store';
-import type { ChatsStore } from './stores/chats-store';
 
 export type ChatPerson = { userId: string; name: string; email: string | null };
 
@@ -94,6 +99,11 @@ export type ChatHost = {
   ) => { members: ChatPerson[]; known: ChatPerson[] };
   /** Whether the server has group chats: mentioning people and several agents. */
   useGroupChats: (serverId: string) => boolean;
+  /**
+   * The display name of the custom connector `slug` (`custom-<8 hex>`, how its
+   * tools are named in a call), null while unknown or when `slug` is null.
+   */
+  useConnectorName: (serverId: string, slug: string | null) => string | null;
   useDarkMode: () => boolean;
   /** An agent's avatar colour, or null until it is known or when there is none. */
   useAgentAccent: (agent: ChatAgent | null, serverId: string) => string | null;

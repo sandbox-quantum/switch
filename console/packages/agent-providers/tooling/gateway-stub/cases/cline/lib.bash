@@ -16,9 +16,11 @@
 # The key never goes in the file: CLINE_API_KEY is sent to the provider as its
 # key (x-api-key, Bearer or x-goog-api-key, as the provider takes it). Cline
 # lists models from its bundled catalog (`session/new` makes no request), so
-# these cases have no `models` phase. It runs only on a model its catalog lists
-# for the provider and otherwise falls back to the provider's default without
-# a word (clineModelInstead). Each run also tries data.cline.bot (its own
+# these cases have no `models` phase. It starts only on a model its catalog
+# lists for the provider and otherwise on the provider's default without a
+# word; a model then selected with `session/set_config_option` it runs as
+# given, which is what Switch does (`launchModel`) and what cline_acp_prompt
+# does here. Each run also tries data.cline.bot (its own
 # telemetry; CLINE_TELEMETRY_DISABLED=1 does not stop it), which the box's
 # egress refuses; the turn goes on.
 
@@ -41,6 +43,7 @@ cline_settings() {
 }
 
 # One turn over ACP, as a Switch session runs it: initialize, session/new,
+# the login's model selected when the session started on another, then
 # session/prompt. Prints the reply, the model the session is on, and the
 # stop reason or error.
 cline_acp_prompt() {
@@ -78,6 +81,11 @@ child.stdout.on('data', (chunk) => {
     await send('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
     const session = await send('session/new', { cwd: process.env.HOME, mcpServers: [] });
     console.log(`acp session model: ${session?.models?.currentModelId} (${session?.models?.availableModels?.length ?? 0} listed)`);
+    const model = process.env.CLINE_MODEL?.trim();
+    if (model && session?.models?.currentModelId !== model) {
+      const selected = await send('session/set_config_option', { sessionId: session.sessionId, configId: 'model', value: model });
+      console.log(`acp selected model: ${selected?.configOptions?.find((o) => o.id === 'model')?.currentValue}`);
+    }
     const result = await send('session/prompt', { sessionId: session.sessionId, prompt: [{ type: 'text', text: prompt }] });
     console.log(`acp reply: ${reply.trim()}`);
     console.log(`acp stopReason: ${result?.stopReason}`);

@@ -4,7 +4,7 @@ import type { ChatHost } from "@switch-console/chat-ui/host";
 import { withChatHost } from "@switch-console/chat-ui/testing";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TemplateSummary } from "../../data/api";
+import type { TemplateSummary } from "@switch-console/switch-client/contracts/templates";
 import { useAuth } from "../../data/AuthContext";
 import { ALL_OFF, type FeatureFlags } from "../../data/featureFlags";
 import TemplatesPage from "./TemplatesPage";

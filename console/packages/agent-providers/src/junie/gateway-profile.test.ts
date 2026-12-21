@@ -31,6 +31,24 @@ describe("Junie's model profile at the provider gateway", () => {
     dir = null;
   });
 
+  it('blanks a service account and inline proxies a machine has, so only the gateway signs Junie in', () => {
+    for (const provider of ['openai', 'amazon-bedrock', 'vertex'] as const)
+      expect(
+        junieGatewayEnvironment({
+          provider,
+          endpoint: ENDPOINT,
+          token: TOKEN,
+          region: 'us-east-1',
+          project: 'example-project',
+        })
+      ).toMatchObject({
+        JUNIE_API_KEY: '',
+        JUNIE_SERVICE_ACCOUNT_ID: '',
+        JUNIE_SERVICE_ACCOUNT_SECRET: '',
+        JUNIE_PROXY_CONFIG: '',
+      });
+  });
+
   it('runs every model provider on a profile, a faster model beside the one asked for', () => {
     const profile = (provider: string, model?: string) =>
       JSON.parse(
@@ -79,7 +97,7 @@ describe("Junie's model profile at the provider gateway", () => {
       apiType: 'Anthropic',
       baseUrl: `${ENDPOINT}/t/${TOKEN}/v1/projects/example-project/locations/europe-west1/publishers/anthropic/models/claude-sonnet-5:rawPredict`,
       extraBody: { anthropic_version: 'vertex-2023-10-16' },
-      fasterModel: { id: 'claude-haiku-4-5' },
+      fasterModel: { id: 'claude-haiku-5-5' },
     });
     expect(claude.apiKey).toBeUndefined();
     expect(vertex('gemini-2.5-pro').baseUrl).toMatch(
@@ -100,10 +118,7 @@ describe("Junie's model profile at the provider gateway", () => {
       name: 'switch-bedrock',
       kind: 'Bedrock',
       'api-url': ENDPOINT,
-      'available-models': [
-        'eu.anthropic.claude-sonnet-5',
-        'eu.anthropic.claude-haiku-4-5-20251001-v1:0',
-      ],
+      'available-models': ['eu.anthropic.claude-opus-5-5', 'eu.anthropic.claude-haiku-5-5'],
       headers: [`Authorization: Bearer ${TOKEN}`],
     });
   });

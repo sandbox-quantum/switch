@@ -16,15 +16,16 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { agentPath } from "../../data/agentPaths";
-import {
-  type AgentDetail,
-  type AgentRoomMembership,
-  type AgentSessionDetail,
-  type AgentSummary,
-  updateAgentOptions,
-} from "../../data/api";
+import type {
+  AgentDetail,
+  AgentRoomMembership,
+  AgentSession,
+  AgentSummary,
+} from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
 import { useAgent, useKnownAgentTypes } from "../../data/hooks";
 import { useManagedAgent } from "../../data/useManagedAgent";
+import { cantStartLine } from "@switch-console/chat-ui/model/agent-start-failure";
 import {
   EM_DASH,
   MONO_SX,
@@ -171,6 +172,12 @@ export default function AgentDetailPage() {
             You can see this agent, but only its owner can change it.
           </PageBanner>
         </Box>
+      )}
+
+      {managedAgent && cantStartLine(managedAgent.desired_state, managedAgent.status) && (
+        <Alert severity="warning" sx={{ mb: 2, overflowWrap: "anywhere" }}>
+          {cantStartLine(managedAgent.desired_state, managedAgent.status)}
+        </Alert>
       )}
 
       {renameNotice && (
@@ -393,7 +400,7 @@ function OptionsSection({
     setSubmitting(true);
     setError(null);
     try {
-      await updateAgentOptions(agent.id, values);
+      await agentDirectory.setOptions(agent.id, values);
       onUpdated();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Update failed.");
@@ -457,7 +464,7 @@ function OptionsSection({
   );
 }
 
-export function SessionsSection({ sessions }: { sessions: AgentSessionDetail[] }) {
+export function SessionsSection({ sessions }: { sessions: AgentSession[] }) {
   // Live sessions are the agent's real current presence — surface them first.
   const ordered = [...sessions].sort(
     (a, b) => Number(b.state === "live") - Number(a.state === "live"),
@@ -483,7 +490,7 @@ export function SessionsSection({ sessions }: { sessions: AgentSessionDetail[] }
   );
 }
 
-function SessionRow({ session }: { session: AgentSessionDetail }) {
+function SessionRow({ session }: { session: AgentSession }) {
   const navigate = useNavigate();
   const meta = SESSION_STATE_META[session.state] ?? {
     label: sentenceCase(session.state),

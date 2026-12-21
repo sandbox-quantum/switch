@@ -104,6 +104,7 @@ async def _both(
         principal=_principal(controller),
         protocol=harness.protocol,
         authenticator=harness.management.authenticator,
+        switch_url="http://test",
     )
     assert answer["event"] == "call.result"
     assert answer["data"]["id"] == "c-1"
@@ -242,6 +243,7 @@ async def test_a_call_that_cannot_be_run_as_sent_is_a_400(
         principal=_principal(controller),
         protocol=harness.protocol,
         authenticator=harness.management.authenticator,
+        switch_url="http://test",
     )
 
     assert answer["data"]["status"] == 400
@@ -264,6 +266,7 @@ async def test_a_call_that_fails_is_still_answered() -> None:
         ),
         protocol=cast(Any, None),
         authenticator=cast(Any, _Failing()),
+        switch_url="http://test",
     )
 
     assert answer["data"] == {

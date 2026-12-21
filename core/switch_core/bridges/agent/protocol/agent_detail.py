@@ -175,12 +175,20 @@ def agent_summary(
         if isinstance(known_agent_options, dict)
         else None,
         mid_turn_delivery="queue" if agent.mid_turn_delivery == "queue" else "steer",
+        steers_mid_turn=_steers_mid_turn(known_agent_type),
         addressing_policy=(
             AddressingPolicy.model_validate(agent.addressing_policy)
             if isinstance(agent.addressing_policy, dict)
             else None
         ),
     )
+
+
+def _steers_mid_turn(known_agent_type: object) -> bool | None:
+    """Whether the provider an agent registered through can take a message
+    into a running turn; None for an agent of no provider Switch knows."""
+    spec = known_agent(known_agent_type) if isinstance(known_agent_type, str) else None
+    return None if spec is None else spec.provider.steers_mid_turn
 
 
 def agent_suspension(agent: Agent) -> AgentSuspension | None:

@@ -60,12 +60,19 @@ from . import (
     STEERED_MARKER,
     RequestReference,
     example_value,
+    format_clock,
     surface_label,
     turn_state,
     unanswerable,
 )
 from .neutral import SAID_MARKER, in_activity_log
-from .subagents import is_subagent, is_tool_call, subagent_lines, subagent_state
+from .subagents import (
+    background_work,
+    is_subagent,
+    is_tool_call,
+    subagent_lines,
+    subagent_state,
+)
 
 # Slack's own limits. Exceeding one is rejected at the API, so it is caught here
 # where the offending value can still be named.
@@ -139,7 +146,6 @@ _MAX_ACTIVITY_LINES = 12
 # limit, and a card is read at a glance.
 _MAX_PLAN_TASKS = 50
 # What a section spends on the turn, the remaining row being the session card.
-_MAX_SECTION_ITEMS = _MAX_PLAN_TASKS - 1
 _MAX_PLAN_TITLE = 150
 _MAX_PLAN_TASK_TITLE = 200
 _MAX_PLAN_TASK_DETAILS = 200
@@ -243,10 +249,6 @@ STREAM_SLOTS = (
     "switch-steps-middle",
     "switch-steps-bottom",
 )
-
-# The first card of every section. The same id in both sections is deliberate
-# and Slack takes it.
-_SESSION_CARD = "switch-session"
 
 # Slack's three task states against the contract's four. `declined` is not an
 # error — the call did what it was told, and what it was told was no — but
@@ -1137,12 +1139,13 @@ def render_activity(
     just said.
     """
     if status_only:
-        state = turn_state(
-            items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds
-        )
+        state = status_line(
+            items, turn, elapsed_seconds=elapsed_seconds, awaiting=None
+        ) or turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
+        escaped = escape_mrkdwn(state)
         if turn.status not in TURN_ENDED:
             return SlackMessage(
-                text=state,
+                text=escaped,
                 blocks=[
                     {
                         "type": "task_card",
@@ -1152,7 +1155,7 @@ def render_activity(
                     },
                 ],
             )
-        return SlackMessage(text=state, blocks=[_context(state)])
+        return SlackMessage(text=escaped, blocks=[_context(escaped)])
     said = [item for item in items if item.kind == "assistant-message"]
     did = [
         item
@@ -1175,7 +1178,7 @@ def render_activity(
         state = turn_state(
             items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds
         )
-        blocks.append(_context(f"_{state}_"))
+        blocks.append(_context(f"_{escape_mrkdwn(state)}_"))
     return SlackMessage(
         text=render_activity_text(items, turn, elapsed_seconds=elapsed_seconds),
         blocks=blocks,
@@ -1245,7 +1248,9 @@ def render_activity_text(
     lines += _activity_lines(did)
     lines += subagent_lines(items, fit=lambda text, size: _fit(text, size))
     lines.append(
-        turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
+        escape_mrkdwn(
+            turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
+        )
     )
     return "\n".join(_within(lines, _MAX_TEXT))
 
@@ -1307,51 +1312,20 @@ def render_activity_plan(
     *,
     elapsed_seconds: float | None = None,
     interrupt_turn_id: str | None = None,
+    awaiting: str | None = None,
+    step_seconds: dict[str, float] | None = None,
 ) -> SlackMessage:
-    """A turn's activity as one plan block: the header, and the steps behind it.
+    """A turn's status as one plan block, for a top-level post, where Slack
+    does not stream.
 
-    What a stream draws, drawn as an ordinary message instead, for a thread a
-    stream could not be opened in. The two have to agree — a reader should not
-    be able to tell which transport carried their turn — so both take their
-    header from `_activity_title` and settle their cards the same way.
-
-    What the agent said goes in here too, interleaved with the calls in the
-    order the session produced it. The plan is the only part of this message a
-    reader opens rather than is shown, so it is the only place prose can go
-    without putting it in the channel: nothing else here is collapsed. Prose
-    reaches a Slack channel no other way — an agent's console narration is not
-    posted to the room unless the agent posts it — so without this the turn's
-    reasoning is simply not available to a reader who wants it.
-
-    One section and no more, which is the one place this path cannot follow the
-    streamed one: `chat.postMessage` refuses a message holding two plan blocks
-    outright, where a stream accepts any number of them. So a long turn shows
-    its newest section and says in the header what it dropped, rather than the
-    previous section a streamed turn keeps.
-
-    A turn that has neither called nor said anything still draws the section,
-    because the session card in it is a card — this one message stands in for
-    both of the two it replaced, and the second of those was a status line that
-    appeared before the turn had done anything.
+    The header says what the agent is doing and how long the turn has run
+    (`status_line`); opened, the block is the turn step by step (`_status`):
+    each call under its name with how it ended and how long it took, what the
+    agent said between them, and its subagents. A stream draws the same block
+    (`render_activity_stream`), so a reader cannot tell which transport
+    carried their turn.
     """
-    shown = [item for item in items if in_activity_log(item)]
-    kept = shown[len(shown) - _MAX_SECTION_ITEMS :]
-    title = _truncate(
-        _activity_title(
-            items, turn, elapsed_seconds=elapsed_seconds, omitted=len(shown) - len(kept)
-        ),
-        _MAX_PLAN_TITLE,
-    )
-    blocks: list[dict[str, Any]] = [
-        {
-            "type": "plan",
-            "title": title,
-            "tasks": [
-                _session_card(live=turn.status not in TURN_ENDED),
-                *(_settled(_plan_task(item), item, turn) for item in kept),
-            ],
-        }
-    ]
+    blocks = [_status_plan(items, turn, elapsed_seconds, awaiting, step_seconds)]
     _fit_details(blocks, _MAX_POST_BYTES)
     # After the fit, and never part of it: the control is a fixed few hundred
     # bytes that must survive whatever trimming the steps need, and a message
@@ -1360,7 +1334,7 @@ def render_activity_plan(
     control = _interrupt_block(interrupt_turn_id, turn, STREAM_SLOTS[len(blocks)])
     if control is not None:
         blocks.append(control)
-    return SlackMessage(text=escape_mrkdwn(title), blocks=blocks)
+    return SlackMessage(text=escape_mrkdwn(blocks[0]["title"]), blocks=blocks)
 
 
 @dataclass
@@ -1394,38 +1368,24 @@ def render_activity_stream(
     *,
     elapsed_seconds: float | None = None,
     interrupt_turn_id: str | None = None,
+    awaiting: str | None = None,
+    step_seconds: dict[str, float] | None = None,
 ) -> StreamedActivity:
-    """The same turn as `render_activity_plan`, shaped for `chat.appendStream`.
+    """The same turn as `render_activity_plan`, shaped for `chat.appendStream`:
+    the plan block in the first slot, addressed by `block_id` and replaced
+    whole on every append, then the stop control.
 
-    Sections and nothing else. A stream can carry its own plan, addressed with
-    chunks, and that is what used to hold the status line — but a plan that
-    grows cannot take a card back, so it could never hold the steps, and it
-    cost the message a line of its own above them. The whole turn is drawn
-    instead in ordinary `plan` blocks carried inside the stream, addressed by
-    `block_id` and replaced whole, which can hold a different fifty than they
-    held a minute ago.
-
-    So the message collapses to the heading of its newest section: where the
-    turn got to and how long it has been there, on the section a reader would
-    open to watch it carry on. A settled section above it is headed by the range
-    it holds, which is what makes it legible as history rather than as a second
-    thing to read.
-
-    Measured before it was built: a stream with no plan chunks at all still
-    draws its blocks, and the title of a plan with no cards in it draws nothing
-    — so there is no invisible header left behind by dropping it.
+    A stream adopted after a restart may still hold blocks an earlier release
+    drew in the other slots; the adapter writes over those.
     """
-    shown = [item for item in items if in_activity_log(item)]
-    blocks = _step_blocks(
-        [_settled(_plan_task(item), item, turn) for item in shown],
-        _running(shown, turn),
-        turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds),
-        turn.status not in TURN_ENDED,
-    )
+    blocks = [
+        {
+            "block_id": STREAM_SLOTS[0],
+            **_status_plan(items, turn, elapsed_seconds, awaiting, step_seconds),
+        }
+    ]
     _fit_details(blocks, _MAX_STREAM_BYTES)
-    # Read off the last section before the control is appended: the title is the
-    # heading of the newest plan block, and the control has no title at all.
-    title = blocks[-1]["title"]
+    title = blocks[0]["title"]
     slot = STREAM_SLOTS[len(blocks)]
     control = _interrupt_block(interrupt_turn_id, turn, slot)
     if control is None:
@@ -1434,6 +1394,18 @@ def render_activity_stream(
         )
     blocks.append(control)
     return StreamedActivity(title=title, blocks=blocks, spent_control=None)
+
+
+def _status_plan(
+    items: list[Item],
+    turn: TurnUpsert,
+    elapsed_seconds: float | None,
+    awaiting: str | None,
+    step_seconds: dict[str, float] | None,
+) -> dict[str, Any]:
+    """The plan block holding a turn's status: `_status`'s header and cards."""
+    header, cards = _status(items, turn, elapsed_seconds, awaiting, step_seconds or {})
+    return {"type": "plan", "title": _truncate(header, _MAX_PLAN_TITLE), "tasks": cards}
 
 
 def _spent_control(block_id: str) -> dict[str, Any]:
@@ -1451,30 +1423,15 @@ def _spent_control(block_id: str) -> dict[str, Any]:
     problem and simply stops drawing the control, so this is the streamed path's
     alone.
 
-    Only ever the slot the sections stop at. A control the turn has since grown
-    past is already gone: the section that took its place wrote over it, which
-    is how the control moves down at all.
+    Only ever the slot after the plan, where the control was drawn.
     """
     return {"type": "divider", "block_id": block_id}
 
 
-def _session_card(*, live: bool) -> dict[str, Any]:
-    """The first card of a section, which holds the section's glyph.
-
-    `live` rather than the turn's status, because only the section holding the
-    live end of the turn should spin: Slack draws a block's glyph from the cards
-    in it, and a settled section showing a spinner would point at a place where
-    nothing is happening. On the live section it is this card that guarantees
-    the spinner, which the steps cannot — between two calls every step card is
-    settled, and the heading would show a check beside "Working…". A section is
-    still drawn for a turn that has not done anything yet, and this card is what
-    it holds.
-    """
-    return {
-        "task_id": _SESSION_CARD,
-        "title": "Switch session",
-        "status": "in_progress" if live else "complete",
-    }
+def _live(items: list[Item], turn: TurnUpsert) -> bool:
+    """Whether the turn's status is still moving: it runs, or work it started
+    carries on in the background."""
+    return turn.status not in TURN_ENDED or bool(background_work(items, turn))
 
 
 def _interrupt_block(
@@ -1537,179 +1494,355 @@ def _interrupt_block(
     }
 
 
-def _step_blocks(
-    steps: list[dict[str, Any]],
-    running: tuple[int, str] | None,
-    header: str,
-    live: bool,
-) -> list[dict[str, Any]]:
-    """The turn as the three blocks that hold it: what is gone, then two sections.
-
-    Sections are cut on fixed boundaries — the first forty-nine, the next
-    forty-nine — so a step never moves between them once it has landed in one,
-    which keeps a settled section from being rewritten under a reader who has it
-    open. Forty-nine rather than fifty because Slack caps a plan block at fifty
-    cards and the session card takes the first of them.
-
-    Only the newest two sections are drawn, and everything before them is gone
-    from the message. That is said on one line of its own above them, naming the
-    whole range rather than only the most recent thing dropped, so the reader is
-    never left to add up several disclosures to find out what is missing. Below
-    two sections there is nothing to disclose and no line: a turn that has not
-    overflowed twice collapses to a single heading.
-
-    The line has to be the first of the three blocks written, because Slack
-    fixes a block where it was created and one made later would render *below*
-    the sections it is describing. So the top block starts life as the first
-    section and is replaced by the line when there is finally something to
-    disclose — a substitution in place, which keeps its position. There is no
-    call that removes a block, and this needs none.
-    """
-    first, second, third = STREAM_SLOTS[:3]
-    last = max(len(steps) - 1, 0) // _MAX_SECTION_ITEMS
-    if last < 2:
-        pages = (first, second)
-        return [
-            _step_page(steps, page, pages[page], running, header, live, last)
-            for page in range(last + 1)
-        ]
-    gone = (last - 1) * _MAX_SECTION_ITEMS
-    return [
-        {
-            "type": "context",
-            "block_id": first,
-            "elements": [
-                {"type": "mrkdwn", "text": f"_Activity 1–{gone} no longer shown_"}
-            ],
-        },
-        _step_page(steps, last - 1, second, running, header, live, last),
-        _step_page(steps, last, third, running, header, live, last),
-    ]
-
-
-def _step_page(
-    steps: list[dict[str, Any]],
-    page: int,
-    block_id: str,
-    running: tuple[int, str] | None,
-    header: str,
-    live: bool,
-    newest: int,
-) -> dict[str, Any]:
-    """One section as the plan block that draws it.
-
-    A section holds the turn as it happened, so a card in it is a call or a
-    thing the agent said. It is headed "Activity" rather than "Steps" because
-    half of what can be in there is not a step.
-
-    The newest section carries the header instead: the turn's state and its
-    clock. That is where a reader looking for the live end of the turn should be
-    sent, and putting it on the section rather than on a line above them is what
-    says which of two sections is still moving.
-
-    The live step is named on the section actually holding it, which is usually
-    but not always that one — a call left open while the agent talks past it
-    stays where it landed. Naming it on the newest section regardless would
-    point a reader at a section they can see it is not in.
-    """
-    start = page * _MAX_SECTION_ITEMS
-    shown = steps[start : start + _MAX_SECTION_ITEMS]
-    title = header if page == newest else f"Activity {start + 1}–{start + len(shown)}"
-    if running and start <= running[0] < start + len(shown):
-        title += f" · {running[1]}"
-    return {
-        "type": "plan",
-        "block_id": block_id,
-        "title": _truncate(title, _MAX_PLAN_TITLE),
-        "tasks": [_session_card(live=live and page == newest), *shown],
-    }
-
-
-def _settled(task: dict[str, Any], item: Item, turn: TurnUpsert) -> dict[str, Any]:
-    """A card's status as the log shows it, rather than as the item stands.
-
-    A historical call that finished unsuccessfully keeps its warning in the
-    title but not in its status, because one failed step does not make the
-    whole plan a failed plan. A call still open when the turn stopped will
-    never close, so the title says so rather than leaving a step spinning for
-    good.
-
-    None of that is about what the agent said. A host opens a prose item and
-    fills it token by token, so it is routinely still in progress when the turn
-    stops — marking that "Unfinished" would put the word on the one line of the
-    turn where nothing was left undone.
-    """
-    if item.kind == "assistant-message":
-        return task
-    if is_subagent(item) and item.status == "in-progress":
-        # A subagent can outlive its turn: still at work is still running.
-        return task
-    if item.status != "in-progress" or turn.status in TURN_ENDED:
-        task["status"] = "complete"
-    if item.status == "in-progress" and turn.status in TURN_ENDED:
-        task["title"] = _truncate("Unfinished: " + task["title"], _MAX_PLAN_TASK_TITLE)
-    return task
-
-
 def _activity_title(
     items: list[Item],
     turn: TurnUpsert,
     *,
-    elapsed_seconds: float | None = None,
-    omitted: int = 0,
+    elapsed_seconds: float | None,
+    awaiting: str | None,
 ) -> str:
     """The one line a reader gets with the plan collapsed.
 
-    This message replaced a pair — a status line that ticked, and a tool log
-    that did not — so its header has to carry both jobs: where the turn got to
-    and how long it has been there, then the step it is on. A running turn
-    names that step, because "Working… 40s" alone does not say whether
-    anything is happening. An ended one does not: `turn_state` already counts
-    what it did, and the last step it ran is no longer news.
-
-    What is not being shown is said here for the same reason — the header is
-    the only part of a collapsed block, so a cut nobody is told about is a cut
-    nobody can see.
+    While the agent works it is the `status_line`. Otherwise it is where the
+    turn got to, which `turn_state` words for every platform.
     """
-    title = turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
-    running = _running(items, turn)
-    if running:
-        title += f" · {running[1]}"
-    if omitted:
-        line = "line" if omitted == 1 else "lines"
-        title += f" · {omitted} earlier {line} not shown"
-    return title
+    live = status_line(items, turn, elapsed_seconds=elapsed_seconds, awaiting=awaiting)
+    if live is not None:
+        return live
+    return turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
 
 
-def _running(drawn: list[Item], turn: TurnUpsert) -> tuple[int, str] | None:
-    """Where the live step is and what to call it, or nothing for an ended turn.
+# What each kind of tool call is doing, then what it did, by the tool's name.
+_TOOL_KINDS: dict[str, tuple[str, str]] = {
+    "Bash": ("Running a command", "Ran a command"),
+    "BashOutput": ("Reading a command's output", "Read a command's output"),
+    "KillShell": ("Stopping a command", "Stopped a command"),
+    "KillBash": ("Stopping a command", "Stopped a command"),
+    "Monitor": ("Watching for events", "Watched for events"),
+    "Task": ("Running a sub-agent", "Ran a sub-agent"),
+    "Agent": ("Running a sub-agent", "Ran a sub-agent"),
+    "Read": ("Reading a file", "Read a file"),
+    "Write": ("Writing a file", "Wrote a file"),
+    "Edit": ("Editing a file", "Edited a file"),
+    "MultiEdit": ("Editing a file", "Edited a file"),
+    "NotebookEdit": ("Editing a notebook", "Edited a notebook"),
+    "Glob": ("Finding files", "Found files"),
+    "Grep": ("Searching files", "Searched files"),
+    "LS": ("Listing files", "Listed files"),
+    "WebFetch": ("Fetching a web page", "Fetched a web page"),
+    "WebSearch": ("Searching the web", "Searched the web"),
+    "TodoWrite": ("Updating the to-do list", "Updated the to-do list"),
+    "Skill": ("Using a skill", "Used a skill"),
+    "ToolSearch": ("Looking up tools", "Looked up tools"),
+    "ExitPlanMode": ("Presenting a plan", "Presented a plan"),
+    "AskUserQuestion": ("Asking a question", "Asked a question"),
+}
+# Switch's own tools, in the words of what each does in the room.
+_SWITCH_TOOLS: dict[str, tuple[str, str]] = {
+    "post_message": ("Posting to the room", "Posted to the room"),
+    "send_targeted_message": (
+        "Messaging someone in the room",
+        "Messaged someone in the room",
+    ),
+    "send_attachment": ("Sending a file to the room", "Sent a file to the room"),
+    "download_attachment": ("Downloading a file", "Downloaded a file"),
+    "read_context": ("Reading the room", "Read the room"),
+    "connect_to_room": ("Joining a room", "Joined a room"),
+    "list_participants": ("Checking who is in the room", "Checked who is in the room"),
+    "list_rooms": ("Listing its rooms", "Listed its rooms"),
+    "list_all_rooms": ("Listing rooms", "Listed rooms"),
+    "get_room_detail": ("Looking up a room", "Looked up a room"),
+    "create_room": ("Creating a room", "Created a room"),
+    "list_agents": ("Listing agents", "Listed agents"),
+    "get_agent_detail": ("Looking up an agent", "Looked up an agent"),
+    "get_my_context": ("Looking up its owner's setup", "Looked up its owner's setup"),
+    "load_internal_documents": ("Reading room documents", "Read room documents"),
+    "list_references": (
+        "Listing the room's references",
+        "Listed the room's references",
+    ),
+    "assume_role": ("Taking on a role", "Took on a role"),
+    "release_role": ("Releasing a role", "Released a role"),
+    "read_skill": ("Reading a skill", "Read a skill"),
+}
 
-    The index is into the list as drawn, remarks and all, because it is what
-    puts the label on the page the step is actually in and a page holds
-    whatever was interleaved with it. Counting calls alone would name the right
-    step and point at the wrong page.
 
-    Only a call can be the live step. A sentence being written is not work in
-    progress, and a heading naming a half-finished one would report a turn busy
-    talking when it is busy working.
+def _demangled(name: str) -> str:
+    """A tool's name as words: `getJiraIssue` and `get_jira_issue` as
+    "get jira issue". A word in capitals stays as it is."""
+    words = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name)
+    said = [
+        word if word.isupper() and len(word) > 1 else word.lower() for word in words
+    ]
+    return " ".join(said) or name
 
-    A turn with nothing open still names the step it finished most recently:
-    between two calls there is nothing running, and a heading that went blank
-    for that moment would flicker on every step.
+
+def _tool_kind(item: Item, *, done: bool) -> str:
+    """What kind of work a call is, in a few words, never its command: from the
+    name of the tool it called. Switch's own tools say what they do in the
+    room, another server's tools are named with their server, and a call whose
+    host did not name its tool is "a tool call"."""
+    if is_subagent(item):
+        return "Ran a sub-agent" if done else "Running a sub-agent"
+    tool = item.tool or ""
+    if tool in _TOOL_KINDS:
+        return _TOOL_KINDS[tool][done]
+    if tool.startswith("mcp__"):
+        _, _, rest = tool.partition("mcp__")
+        server, _, name = rest.partition("__")
+        if server == "switch" and name in _SWITCH_TOOLS:
+            return _SWITCH_TOOLS[name][done]
+        label = _demangled(name or server)
+        owner = " ".join(word.capitalize() for word in re.split(r"[-_]+", server))
+        return f"{owner}: {label}" if name else label
+    if tool:
+        sentence = _demangled(tool)
+        return sentence[:1].upper() + sentence[1:]
+    return "Ran a tool call" if done else "Running a tool call"
+
+
+def _named(item: Item) -> str:
+    """A call as its card names it: in the agent's own words where it gave
+    them, else by what it called (the command, file or query its host titled
+    it with), and only then by its kind. A subagent says it is one.
+
+    A host that reports neither a description nor the tool titles a call it
+    has no words for with the tool's bare name (`mcp__switch__post_message`),
+    which is read as the tool it names.
     """
-    if turn.status in TURN_ENDED:
+    described = " ".join((item.description or "").split())
+    title = " ".join(plain_text(item.title).split()) if item.title else ""
+    name = described or title
+    if is_subagent(item):
+        return f"Sub-agent: {name or 'untitled'}"
+    done = item.status != "in-progress"
+    if not described and not item.tool and _BARE_MCP_TOOL.fullmatch(title):
+        return _tool_kind(item.model_copy(update={"tool": title}), done=done)
+    return name or _tool_kind(item, done=done)
+
+
+_BARE_MCP_TOOL = re.compile(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+")
+
+
+def _outcome(item: Item, *, ended: bool) -> str | None:
+    """How a call ended where that was not simply done, as its host said."""
+    if is_subagent(item):
+        state = subagent_state(item)
+        return None if state in ("done", "running") else state
+    if item.status == "in-progress":
+        return "unfinished" if ended else None
+    if item.status in ("failed", "declined"):
+        return item.status
+    return None
+
+
+def _doing(items: list[Item], awaiting: str | None) -> str:
+    """What a running turn with no call to name is doing: waiting on a
+    person, writing its reply, or thinking."""
+    if awaiting is not None:
+        return (
+            "Waiting for approval"
+            if awaiting == "approval"
+            else "Waiting for an answer"
+        )
+    if any(
+        item.kind == "assistant-message" and item.status == "in-progress"
+        for item in items
+    ):
+        return "Writing the reply"
+    return "Thinking"
+
+
+# The card that keeps the status's glyph moving while no step is at work.
+_TURN_CARD = "switch-turn"
+# The first card of a turn too long to show whole, counting what it dropped.
+_DROPPED_CARD = "switch-dropped"
+
+
+def _minutes(seconds: float | None) -> str | None:
+    """A time in whole minutes (`3m`, `1h 5m`), or None under a minute."""
+    if seconds is None or seconds < 60:
         return None
-    calls = [index for index, item in enumerate(drawn) if item.kind == "tool-activity"]
-    if not calls:
-        return None
-    current = next(
-        (index for index in reversed(calls) if drawn[index].status == "in-progress"),
-        None,
+    return format_clock(seconds - seconds % 60)
+
+
+def _at_work(items: list[Item], turn: TurnUpsert) -> tuple[list[Item], list[str]]:
+    """The calls still at work, oldest first, and the background jobs no call
+    of this turn is known to have started, by the words naming each.
+
+    A call is at work while it is open and its turn runs, and for as long as
+    the work it left in the background does: the host's own list of that work
+    where it reports one, else a subagent still open after its turn finished
+    well.
+    """
+    listed = turn.status in ("running", "completed") and turn.background is not None
+    jobs = [" ".join(task.description.split()) for task in turn.background or []]
+    started_by = {
+        " ".join((item.description or item.title).split()): item.item_id
+        for item in items
+        if item.kind == "tool-activity" and item.status != "failed"
+    }
+    claimed = {started_by[job] for job in jobs if listed and job in started_by}
+    at_work = [
+        item
+        for item in items
+        if item.kind == "tool-activity"
+        and (
+            item.item_id in claimed
+            or (
+                item.status == "in-progress"
+                and (
+                    turn.status not in TURN_ENDED
+                    or (not listed and turn.status == "completed" and is_subagent(item))
+                )
+            )
+        )
+    ]
+    orphans = [job for job in jobs if listed and job not in started_by]
+    return at_work, orphans
+
+
+def _took(seconds: float) -> str:
+    """How long a finished task took: `23s`, `1m23s`, `1m00s`."""
+    minutes, secs = divmod(int(seconds), 60)
+    return f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"
+
+
+def _step_card(
+    item: Item, *, at_work: bool, ended: bool, seconds: float | None
+) -> dict[str, Any]:
+    """One call or subagent as a card: its name (`_named`), then how long it
+    has run in whole minutes while it is at work, or how it ended ("OK",
+    "Failed", ...) and how long it took from 5s on.
+
+    No icon, because a card with one shows it in place of its status, and the
+    status is what spins while the step is at work. A step that failed is
+    still drawn settled, as the word says how it ended: Slack draws the
+    block's own glyph from its cards, and one failed step does not make a
+    failed turn.
+
+    The card is its one line and opens to nothing: Slack draws a card with
+    details as a disclosure of its own inside the status.
+    """
+    name = _named(item)
+    if at_work:
+        state = _minutes(seconds)
+    else:
+        outcome = _outcome(item, ended=ended)
+        state = (
+            outcome.capitalize()
+            if outcome
+            else ("OK" if item.status == "completed" else None)
+        )
+        if state and seconds is not None and seconds >= 5:
+            state += f" · {_took(seconds)}"
+    suffix = f" · {state}" if state else ""
+    return {
+        "task_id": _task_id(item.item_id),
+        "title": _truncate(name, _MAX_PLAN_TASK_TITLE - len(suffix)) + suffix,
+        "status": "in_progress" if at_work else "complete",
+    }
+
+
+def _status(
+    items: list[Item],
+    turn: TurnUpsert,
+    elapsed_seconds: float | None,
+    awaiting: str | None,
+    step_seconds: dict[str, float],
+) -> tuple[str, list[dict[str, Any]]]:
+    """The status's header and its cards.
+
+    The header is `_activity_title`. The cards are the turn in the order it
+    happened, one each: a call or subagent (`_step_card`), what the agent said
+    between them and a message steered into the turn (`_plan_task`), then any
+    background job no call here started. A long turn keeps its newest steps,
+    under a first card saying how many it dropped.
+
+    While the turn is live and no step is at work, a last card says what the
+    agent is doing, so the status's glyph keeps moving between two calls. A
+    turn with no steps at all has that one card, since a plan with none draws
+    nothing.
+    """
+    ended = turn.status in TURN_ENDED
+    at_work, orphans = _at_work(items, turn)
+    working = {item.item_id for item in at_work}
+    cards = [
+        _step_card(
+            item,
+            at_work=item.item_id in working,
+            ended=ended,
+            seconds=step_seconds.get(item.item_id),
+        )
+        if item.kind == "tool-activity"
+        else _plan_task(item)
+        for item in items
+        if in_activity_log(item)
+    ]
+    cards += [
+        {
+            "task_id": _task_id(f"bg:{index}:{job}"),
+            "title": _truncate(job or "Background task", _MAX_PLAN_TASK_TITLE),
+            "status": "in_progress",
+        }
+        for index, job in enumerate(orphans)
+    ]
+    live = _live(items, turn)
+    header = _activity_title(
+        items, turn, elapsed_seconds=elapsed_seconds, awaiting=awaiting
     )
-    index = calls[-1] if current is None else current
-    label = "Last" if current is None else "Running"
-    title = plain_text(drawn[index].title) if drawn[index].title else "Tool"
-    return index, f"{label}: {title}"
+    if not cards or (live and not working and not orphans):
+        cards.append(
+            {
+                "task_id": _TURN_CARD,
+                "title": _truncate(
+                    _doing(items, awaiting) if turn.status == "running" else header,
+                    _MAX_PLAN_TASK_TITLE,
+                ),
+                "status": "in_progress" if live else "complete",
+            }
+        )
+    if len(cards) <= _MAX_PLAN_TASKS:
+        return header, cards
+    dropped = len(cards) - _MAX_PLAN_TASKS + 1
+    step = "step" if dropped == 1 else "steps"
+    return header, [
+        {
+            "task_id": _DROPPED_CARD,
+            "title": f"{dropped} earlier {step} not shown",
+            "status": "complete",
+        },
+        *cards[dropped:],
+    ]
+
+
+def status_line(
+    items: list[Item],
+    turn: TurnUpsert,
+    *,
+    elapsed_seconds: float | None,
+    awaiting: str | None,
+) -> str | None:
+    """The one line a reader watches while the agent works, or None where the
+    turn's own state says more (queued, stopped, failed, or simply done).
+
+    What the agent is doing, then how long the whole turn has run in whole
+    minutes, once it has run one. What it is doing is the newest step still at
+    work, by its name (`_named`); with none, or while the turn waits on a
+    person, it is `_doing`. A turn that finished while work it started carries
+    on in the background names that work the same way.
+    """
+    at_work, orphans = _at_work(items, turn)
+    if at_work and awaiting is None:
+        doing = _named(at_work[-1])
+    elif orphans and awaiting is None:
+        doing = orphans[-1] or "Background task"
+    elif turn.status == "running":
+        doing = _doing(items, awaiting)
+    else:
+        return None
+    minutes = _minutes(elapsed_seconds)
+    return f"{doing} · {minutes}" if minutes else doing
 
 
 def _plan(

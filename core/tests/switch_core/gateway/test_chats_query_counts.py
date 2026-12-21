@@ -51,7 +51,7 @@ async def test_listing_and_rechecking_do_not_grow_with_rooms(
                 "/chats", headers=chats.as_user(chats.alice)
             )
             assert response.status_code == 200
-        stream = _ChatStream(chats.service, TENANT, chats.alice, {})
+        stream = _ChatStream(chats.service, TENANT, chats.alice, {}, None)
         await stream.refresh(None, initial=True)
         with statement_counts.scope(f"idle-{count}") as idle:
             frames, alive = await stream.refresh(None, initial=False)
@@ -73,7 +73,7 @@ async def test_a_recheck_still_finds_a_message_whose_notice_was_missed(
 ) -> None:
     quiet = await _chat(chats, "quiet")
     busy = await _chat(chats, "busy")
-    stream = _ChatStream(chats.service, TENANT, chats.alice, {})
+    stream = _ChatStream(chats.service, TENANT, chats.alice, {}, None)
     await stream.refresh(None, initial=True)
     # Sent with no notification rung, as when one is lost.
     sent = await chats.send(chats.bob, busy, "late", "are you there?")
@@ -96,7 +96,7 @@ async def test_a_pass_that_reads_one_room_costs_the_same_whatever_the_number_of_
         rooms.append(await _chat(chats, f"r{count}"))
         if count not in (1, 20):
             continue
-        stream = _ChatStream(chats.service, TENANT, chats.alice, {})
+        stream = _ChatStream(chats.service, TENANT, chats.alice, {}, None)
         await stream.refresh(None, initial=True)
         sent = await chats.send(chats.bob, rooms[0], f"moved-{count}", "news")
         assert sent.status_code == 200
@@ -119,7 +119,7 @@ async def test_a_room_deleted_between_the_passes_two_reads_is_skipped_then_untra
     and the next one says it is gone."""
     doomed = await _chat(chats, "doomed")
     kept = await _chat(chats, "kept")
-    stream = _ChatStream(chats.service, TENANT, chats.alice, {})
+    stream = _ChatStream(chats.service, TENANT, chats.alice, {}, None)
     await stream.refresh(None, initial=True)
     for room_id in (doomed, kept):
         sent = await chats.send(chats.bob, room_id, f"news-{room_id}", "news")
@@ -152,7 +152,7 @@ async def test_a_room_wake_does_not_grow_with_the_callers_rooms(
         room_id = await _chat(chats, f"w{count}")
         if count not in (1, 20):
             continue
-        stream = _ChatStream(chats.service, TENANT, chats.alice, {})
+        stream = _ChatStream(chats.service, TENANT, chats.alice, {}, None)
         await stream.refresh(None, initial=True)
         sent = await chats.send(chats.bob, room_id, f"wake-{count}", "ping")
         assert sent.status_code == 200
@@ -172,7 +172,7 @@ async def test_a_room_wake_still_drops_a_room_the_caller_left(
 ) -> None:
     kept = await _chat(chats, "kept")
     left = await _chat(chats, "left")
-    stream = _ChatStream(chats.service, TENANT, chats.alice, {})
+    stream = _ChatStream(chats.service, TENANT, chats.alice, {}, None)
     await stream.refresh(None, initial=True)
     async with chats.factory() as session:
         client = await chats.service.member_client(session, chats.alice.id)
@@ -214,6 +214,7 @@ async def test_an_idle_stream_reads_no_rooms_between_rereads(
         TENANT,
         chats.alice,
         {},
+        room_kind=None,
         ping_seconds=3600.0,
         recheck_seconds=0.02,
         reread_seconds=3600.0,
