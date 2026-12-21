@@ -424,6 +424,7 @@ async def test_a_reply_in_the_thread_that_is_an_option_answers_the_card(
         ("yes, create it and invite Ada", CONFIRM_THREAD),
         ("yes", CONFIRM_THREAD),
         ("3", CONFIRM_THREAD),
+        ("፩", CONFIRM_THREAD),
         ("yes, create it", None),
         ("yes, create it", "1700000000.0777"),
     ],

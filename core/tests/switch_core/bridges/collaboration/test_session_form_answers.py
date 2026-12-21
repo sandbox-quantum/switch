@@ -16,6 +16,7 @@ from switch_core.bridges.collaboration.session.form import (
     Unanswerable,
     posted_form,
     resolve_picked_positions,
+    resolve_plain_reply,
     resolve_pressed_option,
     resolve_text_answer,
 )
@@ -26,7 +27,7 @@ from switch_core.sessions.contract import (
 )
 
 from .session_fixtures import QUESTIONS_PATH, _approval_form, _questions_form
-from .test_session_questions_cards import _form
+from .test_session_questions_cards import _form, _one_question
 from .test_session_text_grammar import _ALPHABET
 
 CARD = "C1:111.0"
@@ -362,3 +363,12 @@ def test_ticked_options_answer_only_a_card_asking_one_question() -> None:
         resolve_picked_positions(_approval_form(("allow-once", "accept")), [1]),
         Unanswerable,
     )
+
+
+def test_a_non_decimal_digit_in_a_plain_reply_is_chat_and_never_raises() -> None:
+    request = _one_question()
+    form = posted_form(request)
+
+    assert resolve_plain_reply(request, form, "፩") is None
+    assert isinstance(resolve_plain_reply(request, form, "1"), QuestionsResult)
+
