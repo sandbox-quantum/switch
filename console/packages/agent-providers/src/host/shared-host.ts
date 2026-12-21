@@ -629,7 +629,24 @@ export async function runSharedHost(
         const bare =
           SWITCH_POST_TITLE.exec(report.row.tool ?? '')?.[1] ??
           SWITCH_POST_TITLE.exec(report.row.title)?.[1];
-        const queued = bare ? answeredTargetRooms.get(bare)?.shift() : undefined;
+        const queue = bare ? answeredTargetRooms.get(bare) : undefined;
+        let queued: { roomId?: string; failed: boolean } | undefined;
+        if (queue && queue.length > 0) {
+          const rowRoomId = report.row.target_room_id;
+          const rowFailed = report.row.status === 'failed';
+          // MCP tool answers carry no provider call id; match by target room
+          // and outcome before falling back to FIFO so out-of-order rows keep
+          // their own status and target.
+          let idx = -1;
+          if (rowRoomId !== undefined) {
+            idx = queue.findIndex((e) => e.roomId === rowRoomId && e.failed === rowFailed);
+            if (idx === -1) idx = queue.findIndex((e) => e.roomId === rowRoomId);
+          } else {
+            idx = queue.findIndex((e) => e.failed === rowFailed);
+            if (idx === -1) idx = 0;
+          }
+          if (idx !== -1) [queued] = queue.splice(idx, 1);
+        }
         if (queued) {
           const nextRow = {
             ...report.row,

@@ -5491,7 +5491,8 @@ class AgentSessionActivityItem(TenantScoped, Base):
     # On a tool call: the name of the tool the agent called.
     tool: Mapped[str | None] = mapped_column(Text, nullable=True)
     # On a Switch posting tool call: the target room_id the agent passed, when
-    # posting to another room. Null for in-room posts and every other row.
+    # posting to another room (empty string: a failed cross-room call to a room
+    # the agent isn't in). Null for in-room posts and every other row.
     target_room_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     # On the turn's own row: tokens the agent has written so far, where its
     # host counts them. Null where it does not, and on every other row.

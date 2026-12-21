@@ -62,7 +62,8 @@ export type Item = {
    */
   tool?: string;
   /**
-   * For a Switch posting tool call: the target `room_id` passed by the agent.
+   * For a Switch posting tool call: the target `room_id` passed by the agent
+   * (empty string: a failed cross-room call to a room the agent isn't in).
    * Absent for in-room posts and every other tool call.
    */
   targetRoomId?: string;

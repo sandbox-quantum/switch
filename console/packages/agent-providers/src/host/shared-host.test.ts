@@ -1744,6 +1744,90 @@ it('does not attach a cross-room target_room_id to an earlier in-room post when 
   }
 }, 20000);
 
+it('keeps each row’s own status and target_room_id when two posts of the same tool finish out of order', async () => {
+  const host = await start({ rooms: true });
+  const asks = (type: string) =>
+    host.parent.sent.filter(
+      (message): message is typeof message & { id: number; ask: Record<string, unknown> } =>
+        message.kind === 'ask' && message.ask?.type === type
+    );
+  const answer = (id: number, value: unknown) =>
+    host.parent.port.emit('message', { kind: 'answer', id, ok: true, value });
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Post to bad and ok') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+
+    // Answer 1 (refused) then Answer 2 (ok) on the tool pipe.
+    const refused = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: 'room-bad', body: 'hi bad' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(1));
+    answer(asks('tool')[0]!.id, {
+      isError: true,
+      content: [{ type: 'text', text: 'Not a member of room-bad' }],
+    });
+    await refused;
+
+    const ok = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: 'room-ok', body: 'hi ok' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(2));
+    answer(asks('tool')[1]!.id, {
+      content: [{ type: 'text', text: '{"event_id":"e2","room_id":"room-ok"}' }],
+    });
+    await ok;
+
+    // Provider emits the two rows OUT OF ORDER: ok first, refused second.
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-ok',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-bad',
+        type: 'mcp_tool_call',
+        status: 'failed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+
+    await until(() =>
+      expect(
+        activity().filter((row) => row.item_id === JSON.stringify([turnId, 'call-bad'])).length
+      ).toBeGreaterThan(0)
+    );
+    const okRow = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-ok']))
+      .at(-1);
+    const badRow = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-bad']))
+      .at(-1);
+    expect(okRow).toMatchObject({ status: 'completed', target_room_id: 'room-ok' });
+    expect(badRow).toMatchObject({ status: 'failed', target_room_id: 'room-bad' });
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
 it('tells the session to rejoin its room once a reset asked for there has applied', async () => {
   const host = await start({ resettable: true });
   try {

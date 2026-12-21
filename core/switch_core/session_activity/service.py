@@ -373,11 +373,7 @@ class AgentSessionActivityService:
                     # Never store a non-member/unknown room id, but keep an
                     # empty-string sentinel on failed cross-room calls so
                     # Console can still show "couldn't post in another room".
-                    stored_target_room_id = (
-                        ""
-                        if status == "failed" and stored_target_room_id != room_id
-                        else None
-                    )
+                    stored_target_room_id = "" if status == "failed" else None
             prior_status, prior_background = (
                 await self._activity.prior_for_update(
                     db, agent_id, session_id, turn_id, item_id

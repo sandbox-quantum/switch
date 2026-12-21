@@ -68,7 +68,8 @@ export const chatActivityItemSchema = z.object({
    */
   delivery: z.enum(['steered', 'queued']).nullish(),
   /**
-   * On a Switch posting tool call: the target room id passed by the agent.
+   * On a Switch posting tool call: the target room id passed by the agent
+   * (empty string: a failed cross-room call to a room the agent isn't in).
    * Absent for in-room posts and from a server that predates it.
    */
   targetRoomId: z.string().nullish(),

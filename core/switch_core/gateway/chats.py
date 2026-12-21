@@ -285,7 +285,8 @@ class ActivityItemView(CamelModel):
     message_id: str | None
     # On a user message sent while another turn ran: "steered" or "queued".
     delivery: str | None
-    # On a Switch posting tool call: the target room_id passed by the agent.
+    # On a Switch posting tool call: the target room_id passed by the agent
+    # (empty string: a failed cross-room call to a room the agent isn't in).
     target_room_id: str | None = None
     occurred_at: datetime
     created_at: datetime
