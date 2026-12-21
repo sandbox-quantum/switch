@@ -381,6 +381,28 @@ async def test_stopping_the_bridge_stops_the_pass(
     assert len(slack.disabled) == 1
 
 
+async def test_nothing_starts_a_pass_once_the_bridge_stopped() -> None:
+    slack = OrgGroups(
+        {
+            "T1": [tagged("S1", "ada", agent_id=ADA, bridge_id=DEV)],
+            "T2": [tagged("P1", "ada", agent_id=ADA, bridge_id=GONE)],
+        }
+    )
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1", "T2"), home="T1"
+    )
+    await adapter.sync_agent_identities(AGENTS)
+    await until(lambda: slack.disabled)
+    await adapter.stop()
+
+    # A removal heard late, and the request a first sync still running at
+    # stop would make.
+    adapter.tenant_bridge_removed()
+    adapter._request_group_sweep()
+
+    assert adapter._group_sweep is None
+
+
 async def test_without_a_way_to_read_the_connections_it_refuses() -> None:
     slack = OrgGroups({"T1": [tagged("S1", "ada", agent_id=ADA, bridge_id=DEV)]})
     adapter = org_adapter(

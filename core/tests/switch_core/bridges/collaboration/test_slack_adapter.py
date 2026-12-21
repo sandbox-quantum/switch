@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -1868,8 +1869,29 @@ def test_another_apps_bot_joining_is_not_a_person() -> None:
     adapter._web_client = client  # type: ignore[assignment]
 
     assert _joins_of(adapter, "UDEV", "UDEV") == []
-    # Asked once: the answer is kept, as for a channel's member list.
-    assert client.described == ["UDEV"]
+    # Asked each time: a kept "not a person" can't tell a bot from an account
+    # that was deactivated and may be on again.
+    assert client.described == ["UDEV", "UDEV"]
+
+
+def test_a_person_known_as_one_is_not_asked_about_again() -> None:
+    adapter = _adapter()
+    client = _FakeJoinClient({"U1": {"name": "alice"}})
+    adapter._web_client = client  # type: ignore[assignment]
+
+    assert len(_joins_of(adapter, "U1", "U1")) == 2
+    assert client.described == ["U1"]
+
+
+def test_an_account_turned_back_on_is_taken_in_when_it_joins() -> None:
+    adapter = _adapter()
+    users = {"U3": {"name": "cleo", "deleted": True}}
+    adapter._web_client = _FakeJoinClient(users)  # type: ignore[assignment]
+    assert _joins_of(adapter, "U3") == []
+
+    users["U3"] = {"name": "cleo"}
+
+    assert [j.external_user_id for j in _joins_of(adapter, "U3")] == ["U3"]
 
 
 def test_a_person_joining_is_taken_in_and_named() -> None:
@@ -1885,13 +1907,20 @@ def test_a_person_joining_is_taken_in_and_named() -> None:
     ]
 
 
-def test_someone_slack_will_not_describe_is_taken_in_as_before() -> None:
+def test_someone_slack_will_not_describe_is_taken_in_and_said(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     adapter = _adapter()
     adapter._web_client = _FakeJoinClient({})  # type: ignore[assignment]
 
-    joins = _joins_of(adapter, "U2")
+    with caplog.at_level(logging.WARNING):
+        joins = _joins_of(adapter, "U2")
 
     assert [(j.external_user_id, j.external_username) for j in joins] == [("U2", "U2")]
+    assert any(
+        "taking them into the room as a person" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 def test_bot_join_fires_on_app_joined() -> None:

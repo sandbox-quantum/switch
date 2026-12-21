@@ -1286,6 +1286,7 @@ class SlackAdapter(PlatformAdapter):
         # pass, and `_idle` is set while it waits for the next.
         self._group_sweep: asyncio.Task[None] | None = None
         self._group_sweep_requested = False
+        self._group_sweeps_stopped = False
         self._group_sweep_wanted = asyncio.Event()
         self._group_sweep_idle = asyncio.Event()
         # Per workspace, the last pass's untraced count and Slack's refusal,
@@ -1540,6 +1541,7 @@ class SlackAdapter(PlatformAdapter):
 
     async def stop(self) -> None:
         self._socket_connected = False
+        self._group_sweeps_stopped = True
         sweep, self._group_sweep = self._group_sweep, None
         if sweep is not None and not sweep.done():
             sweep.cancel()
@@ -4999,6 +5001,12 @@ class SlackAdapter(PlatformAdapter):
         is seen."""
         if self._read_tenant_bridges is None:
             raise RuntimeError("set_tenant_bridges_reader was not called before start")
+        if self._group_sweeps_stopped:
+            logger.debug(
+                "Not sweeping Slack agent user groups: bridge %s has stopped",
+                self._bridge_id,
+            )
+            return
         self._group_sweep_requested = True
         self._group_sweep_idle.clear()
         self._group_sweep_wanted.set()
@@ -5821,10 +5829,18 @@ class SlackAdapter(PlatformAdapter):
         if self._on_user_joined is None:
             return
 
-        # A bot is not a person, as in `list_channel_members`; someone Slack
-        # will not describe is still taken in.
-        if user_id not in self._not_a_person:
+        # A bot is not a person, as in `list_channel_members`. Asked again
+        # unless already known as a person: a deactivated account can be
+        # turned back on. Someone Slack will not describe is still taken in.
+        if self._not_a_person.get(user_id) is not False and not (
             await self._describe_users([user_id])
+        ):
+            logger.warning(
+                "Could not tell whether Slack user %s, who joined channel %s, "
+                "is a person or a bot; taking them into the room as a person",
+                user_id,
+                channel_id,
+            )
         if self._not_a_person.get(user_id):
             logger.debug(
                 "Slack user %s joined channel %s, but is a bot or a deactivated "
