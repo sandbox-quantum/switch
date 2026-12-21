@@ -20,7 +20,6 @@ import http.client
 import io
 import json
 import logging
-import re
 import ssl
 import threading
 import time
@@ -259,28 +258,6 @@ NO_ROOM_CODE = "no_room"
 # being deleted). The scaler writes their namespaces, keys only, into this ConfigMap in `switch-hosted` each full pass,
 # and the egress lists leave them out. Only the scaler writes it (the cluster's rule); a sleeping box is never in it.
 EGRESS_HELD_CONFIGMAP = "egress-held"
-# Hosts a login given to a box needs its agents to reach, beyond its provider's egress part: a Copilot token made in a
-# GHE.com tenant, whose CLI calls the tenant's API and Copilot API. Core lists them on the box's machine
-# (`login_hosts`, as its controller reports them while it holds the login); the scaler writes them into this ConfigMap
-# in `switch-hosted` each full pass, one key per box namespace, its hosts space-separated, and the egress lists let that
-# box's agents through to them. Only the two shapes `LOGIN_HOST_RE` takes are ever written or read.
-EGRESS_LOGIN_HOSTS_CONFIGMAP = "egress-login-hosts"
-LOGIN_HOST_RE = re.compile(r"(?:api|copilot-api)\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com")
-MAX_LOGIN_HOSTS = 8  # per box: two per tenant, room for a few, never a list
-
-
-def login_hosts_of(value: object) -> tuple[str, ...]:
-    """The login hosts in `value` (Core's `login_hosts`, or a box's entry split) that have a shape a box may be let
-    through to, each once, in order, at most `MAX_LOGIN_HOSTS`; anything else is dropped."""
-    if not isinstance(value, list | tuple):
-        return ()
-    hosts: list[str] = []
-    for host in value:
-        if isinstance(host, str) and LOGIN_HOST_RE.fullmatch(host) and host not in hosts:
-            hosts.append(host)
-    return tuple(hosts[:MAX_LOGIN_HOSTS])
-
-
 # Core's machine connect timeout (10 minutes; `_connect_timed_out` in Core's hosted controller sweep). Not used to
 # decide anything here: room plus start must fit inside it, which a test checks, and Core pins its side too.
 CORE_CONNECT_TIMEOUT_S = 600.0
@@ -510,7 +487,6 @@ def reconcile_once(
     room: RoomSignal | None = None,
     no_room: RoomSignal | None = None,
     held: set[str] | None = None,
-    login_hosts: dict[str, tuple[str, ...]] | None = None,
     start_steps: StartStepWatch | None = None,
     steps_signal: RoomSignal | None = None,
     nudge: StarterNudge | None = None,
@@ -563,10 +539,6 @@ def reconcile_once(
     observation that first reports it running (`start_steps.py`). An older
     Core refuses the field (422): `steps_signal` then holds it back for an hour.
 
-    `held` and `login_hosts`, when given, collect from Core's list the boxes it holds without a proxy login (its
-    `egress: false`) and the hosts a login given to each box needs its agents to reach (its `login_hosts`), for the
-    ConfigMaps the egress lists read.
-
     `nudge`, when given with `codes`, sets a running box's nudge annotation while its starter waits, so the kubelet
     shows it a code or login just written now rather than at its next sync (`starter_nudge.py`). It never raises.
     """
@@ -587,10 +559,6 @@ def reconcile_once(
             held.add(
                 namespace
             )  # Core says no proxy login; a Core without the field never sends False
-        if login_hosts is not None and namespace is not None:
-            hosts = login_hosts_of(raw.get("login_hosts"))
-            if hosts:
-                login_hosts[namespace] = hosts  # a Core without the field sends none
         expected = raw.get("box_expected") is True and raw.get("desired_state") == RUNNING
         if namespace is None:
             if (

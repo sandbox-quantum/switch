@@ -81,7 +81,6 @@ from .box_names import REMOVALS_SECRET, is_legacy, live_boxes
 from .box_operator_main import BOX_MAP_SECRET, HOME_NAMESPACE, SA_DIR, read_token
 from .box_scaler import (
     EGRESS_HELD_CONFIGMAP,
-    EGRESS_LOGIN_HOSTS_CONFIGMAP,
     KUBE_CALL_TIMEOUT_S,
     NAMESPACE_RE,
     START_LIMIT_S,
@@ -90,7 +89,6 @@ from .box_scaler import (
     RoomSignal,
     boxes_from_secret,
     load_boxes,
-    login_hosts_of,
     reconcile_once,
     removals_from_secret,
     scale_pool_boxes,
@@ -236,34 +234,6 @@ class InClusterKubeApi(KubeApi):
                 **{k: meta[k] for k in ("labels", "annotations") if isinstance(meta.get(k), dict)},
             },
             "data": {ns: "" for ns in sorted(namespaces)},
-        }
-        self._call("PUT", path, body)
-        return True
-
-    def write_egress_login_hosts(self, hosts: dict[str, tuple[str, ...]]) -> bool:
-        """`egress-login-hosts`, by name: its keys become exactly the box namespaces in `hosts`, each holding its
-        hosts space-separated (`login_hosts_of`'s shapes only). Read first, so it's written only when it changes and
-        keeps its labels and annotations; replaced at the version read. True when it wrote."""
-        if not all(NAMESPACE_RE.fullmatch(ns) for ns in hosts):
-            raise ValueError("not a box namespace")
-        if any(not each or login_hosts_of(list(each)) != each for each in hosts.values()):
-            raise ValueError("not a login host")
-        data = {ns: " ".join(each) for ns, each in sorted(hosts.items())}
-        path = f"/api/v1/namespaces/{HOME_NAMESPACE}/configmaps/{EGRESS_LOGIN_HOSTS_CONFIGMAP}"
-        current = self._call("GET", path)
-        if (current.get("data") or {}) == data:
-            return False
-        meta = current.get("metadata") or {}
-        body = {
-            "apiVersion": "v1",
-            "kind": "ConfigMap",
-            "metadata": {
-                "name": EGRESS_LOGIN_HOSTS_CONFIGMAP,
-                "namespace": HOME_NAMESPACE,
-                "resourceVersion": meta.get("resourceVersion"),
-                **{k: meta[k] for k in ("labels", "annotations") if isinstance(meta.get(k), dict)},
-            },
-            "data": data,
         }
         self._call("PUT", path, body)
         return True
@@ -501,7 +471,6 @@ class Workers:
 
     def _scale(self) -> None:
         held: set[str] = set()
-        login_hosts: dict[str, tuple[str, ...]] = {}
         steps = reconcile_once(
             self.core,
             self.kube,
@@ -520,7 +489,6 @@ class Workers:
             steps_signal=self._steps_signal,
             nudge=self._nudge,
             held=held,
-            login_hosts=login_hosts,
             last_observed=self._observed,
         )
         if self._map_read and hasattr(self.kube, "write_egress_held"):
@@ -529,12 +497,6 @@ class Workers:
                     logger.info("Boxes held without a proxy login: %d.", len(held))
             except Exception as exc:  # the scaling above already happened; tried again next round
                 logger.warning("egress-held not written (%s).", _why(exc))
-        if self._map_read and hasattr(self.kube, "write_egress_login_hosts"):
-            try:
-                if self.kube.write_egress_login_hosts(login_hosts):
-                    logger.info("Boxes with login hosts: %d.", len(login_hosts))
-            except Exception as exc:  # as egress-held: tried again next round
-                logger.warning("egress-login-hosts not written (%s).", _why(exc))
         self._scaled = sum(1 for step in steps if step.action)
         self._scaled += scale_pool_boxes(self.core, self.kube)
 

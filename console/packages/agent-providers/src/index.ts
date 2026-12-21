@@ -220,7 +220,6 @@ export { clearHostedProvider, materializeHostedProvider } from './host/hosted-pr
 export {
   copilotLoginCredential,
   type CopilotLogin,
-  gheEgressHosts,
   gheHost,
   parseCopilotLogin,
 } from './copilot/ghe-host';

@@ -1424,60 +1424,6 @@ def test_a_core_without_the_field_holds_nothing_and_a_sleeping_box_is_never_held
     assert kube.held_writes == [set()]
 
 
-class LoginHostsKube(FakeKube):
-    def __init__(self) -> None:
-        super().__init__()
-        self.login_host_writes: list[dict[str, tuple[str, ...]]] = []
-
-    def write_egress_login_hosts(self, hosts: dict[str, tuple[str, ...]]) -> bool:
-        self.login_host_writes.append(dict(hosts))
-        return True
-
-
-def test_the_scaler_writes_the_login_hosts_core_lists_for_each_box_and_only_their_shapes(
-    tmp_path: Path,
-) -> None:
-    tenant = ["api.octocorp.ghe.com", "copilot-api.octocorp.ghe.com"]
-    core = FakeCore(
-        [
-            {**_running(M1), "login_hosts": [*tenant, "evil.example.com"]},
-            {**_running(M2), "login_hosts": ["evil.example.com"]},
-        ]
-    )
-    kube = LoginHostsKube()
-    _workers(tmp_path, SCALER, {M1: NS1, M2: NS2}, core=core, kube=kube).run_round()
-    assert kube.login_host_writes == [{NS1: tuple(tenant)}]
-    # A Core without the field, or a box whose login went: none, written as none.
-    core = FakeCore([{**_running(M1)}])
-    kube = LoginHostsKube()
-    _workers(tmp_path, SCALER, {M1: NS1}, core=core, kube=kube).run_round()
-    assert kube.login_host_writes == [{}]
-
-
-def test_the_login_hosts_list_is_written_whole_by_name_and_refuses_another_shape() -> None:
-    api = object.__new__(InClusterKubeApi)
-    calls: list[tuple[str, str, Any]] = []
-    current: dict[str, Any] = {"metadata": {"resourceVersion": "4"}, "data": {}}
-
-    def call(method: str, path: str, body: Any = None, timeout: float = 20) -> dict:
-        calls.append((method, path, body))
-        return current if method == "GET" else {}
-
-    api._call = call  # type: ignore[method-assign]
-    tenant = ("api.octocorp.ghe.com", "copilot-api.octocorp.ghe.com")
-    assert api.write_egress_login_hosts({NS1: tenant}) is True
-    (get, put) = calls
-    assert get[:2] == ("GET", "/api/v1/namespaces/switch-hosted/configmaps/egress-login-hosts")
-    assert put[2]["data"] == {NS1: "api.octocorp.ghe.com copilot-api.octocorp.ghe.com"}
-    assert put[2]["metadata"]["resourceVersion"] == "4"
-    calls.clear()
-    current["data"] = put[2]["data"]
-    assert api.write_egress_login_hosts({NS1: tenant}) is False and [c[0] for c in calls] == ["GET"]
-    for bad in ({NS1: ("evil.example.com",)}, {NS1: ()}, {"kube-system": tenant}):
-        with pytest.raises(ValueError):
-            api.write_egress_login_hosts(bad)
-
-
 def test_the_held_list_is_written_whole_by_name_keeping_its_labels() -> None:
     api = object.__new__(InClusterKubeApi)
     calls: list[tuple[str, str, Any]] = []

@@ -859,20 +859,6 @@
     },
     {
       "object": {
-        "apiVersion": "v1",
-        "data": {
-          "agents-box-k1-0000000000000021": "api.example-tenant.ghe.com copilot-api.example-tenant.ghe.com"
-        },
-        "kind": "ConfigMap",
-        "metadata": {
-          "name": "egress-login-hosts",
-          "namespace": "switch-hosted"
-        }
-      },
-      "path": "/api/v1/namespaces/switch-hosted/configmaps/egress-login-hosts"
-    },
-    {
-      "object": {
         "count": 1,
         "firstTimestamp": "2027-01-01T00:00:00Z",
         "involvedObject": {

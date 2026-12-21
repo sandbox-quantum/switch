@@ -764,7 +764,6 @@ def seeds() -> list[dict[str, Any]]:
             for name in ("box-map", "pool-map", "box-owners", "box-removals")
         ),
         _configmap("egress-held", HOME, {}),
-        _configmap("egress-login-hosts", HOME, {}),
         _configmap("squid-boxes", "egress-proxy", {}),
         _secret("squid-passwd", "egress-proxy", {}),
     ]

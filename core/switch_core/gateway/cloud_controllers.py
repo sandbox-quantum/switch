@@ -62,7 +62,6 @@ from switch_core.observability.hosted import (
     record_start_stage,
     reports_memory,
 )
-from switch_core.providers.login_hosts import valid_login_hosts
 from switch_core.telemetry import emit_after_commit
 from switch_core.telemetry.people import as_person
 from switch_core.tenant_context import current_tenant_id, no_tenant
@@ -472,13 +471,6 @@ async def record_controller_status(
     if isinstance(sessions, int) and sessions > 0:
         machine.active_at = now
     if machine.backend == "box":
-        # What a login given to the box needs its agents to reach, for the
-        # hosted egress lists (`machine_item`); gone with the login.
-        hosts = valid_login_hosts(machine_reading.get("login_hosts"))
-        if hosts:
-            machine.heartbeat[LOGIN_HOSTS_KEY] = hosts
-        else:
-            machine.heartbeat.pop(LOGIN_HOSTS_KEY, None)
         # This controller has reported at this revision: the scaler's
         # `running`, if it comes second, makes the box ready on its own.
         machine.heartbeat[REPORTED_KEY] = {
@@ -493,9 +485,6 @@ async def record_controller_status(
     await ready_if_both_signals(session, machine, now, reported_now=True)
 
 
-# Where the heartbeat keeps the hosts a login given to a box needs its agents
-# to reach, as its controller last reported them (`providers/login_hosts.py`).
-LOGIN_HOSTS_KEY = "login_hosts"
 # Where the heartbeat keeps the last controller report seen at the machine's
 # revision (boxes only): its revision, controller and
 # workspace, and when the first report at that revision came.

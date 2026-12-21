@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { hostedCredentialSchema, providerLoginEnvironment } from '../host/provider-login';
 import { COPILOT_SUPPORT, loginVariables } from '../providers/support';
-import { copilotLoginCredential, gheEgressHosts, gheHost, parseCopilotLogin } from './ghe-host';
+import { copilotLoginCredential, gheHost, parseCopilotLogin } from './ghe-host';
 
 it('reads a GHE.com tenant as Copilot takes one: its URL, host or slug, and nothing else', () => {
   for (const value of ['https://octocorp.ghe.com/', 'OctoCorp.ghe.com', ' octocorp '])
@@ -65,11 +65,4 @@ it('signs Copilot in to the tenant through COPILOT_GH_HOST, the token in its own
   expect(
     hostedCredentialSchema.safeParse(login('{"token":"t","host":"evil.example.com"}')).success
   ).toBe(false);
-});
-
-it("lets a box's agents reach the tenant's API and Copilot API only", () => {
-  expect(gheEgressHosts('octocorp.ghe.com')).toEqual([
-    'api.octocorp.ghe.com',
-    'copilot-api.octocorp.ghe.com',
-  ]);
 });

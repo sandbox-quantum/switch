@@ -59,12 +59,3 @@ export function parseCopilotLogin(credential: string): CopilotLogin {
     );
   return { token, host: tenant };
 }
-
-/**
- * The hosts Copilot CLI calls for a GHE.com tenant's login, where a Switch
- * Cloud box's agents must be let through to: the tenant's API (its user and
- * Copilot token endpoints) and its Copilot API. Nothing else of the tenant.
- */
-export function gheEgressHosts(host: string): string[] {
-  return [`api.${host}`, `copilot-api.${host}`];
-}

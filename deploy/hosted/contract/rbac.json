@@ -249,14 +249,6 @@
       },
       {
         "group": "",
-        "name": "egress-login-hosts",
-        "namespace": "switch-hosted",
-        "resource": "configmaps",
-        "subresource": "",
-        "verb": "get"
-      },
-      {
-        "group": "",
         "name": "switch-proxy-login",
         "namespace": "(box)",
         "resource": "secrets",
@@ -431,14 +423,6 @@
       },
       {
         "group": "",
-        "name": "egress-login-hosts",
-        "namespace": "switch-hosted",
-        "resource": "configmaps",
-        "subresource": "",
-        "verb": "get"
-      },
-      {
-        "group": "",
         "name": "box-0",
         "namespace": "(box)",
         "resource": "pods",
@@ -560,14 +544,6 @@
       {
         "group": "",
         "name": "egress-held",
-        "namespace": "switch-hosted",
-        "resource": "configmaps",
-        "subresource": "",
-        "verb": "update"
-      },
-      {
-        "group": "",
-        "name": "egress-login-hosts",
         "namespace": "switch-hosted",
         "resource": "configmaps",
         "subresource": "",

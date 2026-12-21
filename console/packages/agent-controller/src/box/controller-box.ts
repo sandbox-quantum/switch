@@ -68,7 +68,6 @@ import {
   isKeptLoginProvider,
   keptGivenLogin,
   keptLoginEnvironment,
-  keptLoginHosts,
   writeKeptLogin,
 } from './kept-logins';
 import type { LauncherLink, LinkState } from './launcher-link';
@@ -250,7 +249,6 @@ export class BoxController {
   private runtime: AgentRuntime | null = null;
   private providers: ProviderStatuses | null = null;
   private modelLogins: BoxModelLogins | null = null;
-  private sealed: SealedLogins | null = null;
   /** Split mode only: true while the controller can't listen for the launcher (fail closed). */
   private launcherUnavailable = false;
   /** A restarted agents container not yet looked at afresh: no admits until it has. */
@@ -660,7 +658,6 @@ export class BoxController {
   } {
     const gateway = this.gateway;
     const offered = () => this.ctx.additionalProviders();
-    this.sealed = sealed;
     this.modelLogins = sealed
       ? new BoxModelLogins({
           fetch: (id) => sealed.fetchModelLogin(id),
@@ -710,8 +707,6 @@ export class BoxController {
           : (this.valve.memoryProblem ?? this.sourceCheck.problem),
       boxCounts: () => ({ valveParks: this.valve.enabled ? this.valve.parks : null }),
       gatewayCounts: () => (this.gateway ? this.gateway.gateway.counts() : null),
-      // A Copilot token made in a GHE.com tenant: its tenant's hosts, for egress.
-      loginHosts: () => keptLoginHosts(this.sealed?.latest('copilot') ?? null),
       operatorExec: split?.operatorExec === true,
       meminfo: readMeminfo,
       cpuPercent: () => this.cpu.percent(),
