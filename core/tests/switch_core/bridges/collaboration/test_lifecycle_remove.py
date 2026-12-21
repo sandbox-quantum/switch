@@ -498,6 +498,30 @@ async def test_a_bridge_removed_elsewhere_tells_the_tenants_bridges_held_here(
 
 
 @pytest.mark.asyncio
+async def test_a_bridge_removed_here_is_not_told_about_again_by_a_reconcile(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Once `remove` has told the siblings, the row reading as gone later is
+    nothing new, and the bridge's tenant is not kept."""
+    service = _service(session_factory, _ClientLifecycle())
+    async with session_factory() as session:
+        bridge_id, _ = await _make_bridge(session)
+        await session.commit()
+    # The tenant is noted before the start fails on the unknown type.
+    with pytest.raises(ValueError, match="Unknown bridge type"):
+        await service.start(bridge_id)
+    assert service._bridge_tenants[bridge_id] == TENANT_ZERO_ID
+    held = _Sibling(TENANT_ZERO_ID, active=True)
+    service._bridges["held"] = held  # type: ignore[assignment]
+
+    await service.remove(bridge_id)
+    await service.reconcile_bridge(bridge_id)
+
+    assert held.told == 1
+    assert bridge_id not in service._bridge_tenants
+
+
+@pytest.mark.asyncio
 async def test_a_bridge_seen_switched_off_then_removed_elsewhere_tells_them(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

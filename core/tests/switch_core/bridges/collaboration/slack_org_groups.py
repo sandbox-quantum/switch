@@ -38,6 +38,8 @@ class OrgGroups:
             team: [dict(group) for group in held] for team, held in groups.items()
         }
         self.disabled: list[tuple[str | None, str]] = []
+        # Every disable asked for, whatever Slack answered.
+        self.disable_calls: list[tuple[str | None, str]] = []
         self.listed: list[str | None] = []
         # Slack's error for every call in a workspace, by workspace.
         self.refuse: dict[str | None, str] = {}
@@ -45,6 +47,9 @@ class OrgGroups:
         self.disable_errors: dict[str, str] = {}
         # Slack's error for every disable in a workspace, by workspace.
         self.refuse_disable: dict[str | None, str] = {}
+        # Something other than Slack's answer going wrong while disabling one
+        # group, by group id, used up once.
+        self.disable_raises: dict[str, Exception] = {}
         # Slack's error for every change to one group, by group id.
         self.update_errors: dict[str, str] = {}
         # Slack's error for creating a group, by handle.
@@ -77,6 +82,10 @@ class OrgGroups:
     async def usergroups_disable(
         self, *, usergroup: str, team_id: str | None = None
     ) -> Response:
+        self.disable_calls.append((team_id, usergroup))
+        raised = self.disable_raises.pop(usergroup, None)
+        if raised is not None:
+            raise raised
         self._check(team_id)
         error = self.refuse_disable.get(team_id) or self.disable_errors.pop(
             usergroup, None

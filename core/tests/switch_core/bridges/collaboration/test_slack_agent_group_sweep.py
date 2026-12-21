@@ -131,6 +131,9 @@ async def test_a_removal_during_a_pass_is_seen_by_another() -> None:
     second_read_answered = asyncio.Event()
 
     async def read() -> frozenset[str]:
+        # Each read yields, as a database read does, so a second pass is not
+        # over before anything else runs and `swept` has to wait for it.
+        await asyncio.sleep(0)
         reads.append(frozenset(stored))
         if len(reads) == 2:
             await second_read_answered.wait()
@@ -723,6 +726,103 @@ async def test_a_group_slack_refuses_does_not_stop_the_rest() -> None:
     await until(lambda: len(slack.disabled) == 2)
 
     assert slack.disabled == [("T2", "P2"), ("T2", "P1")]
+
+
+async def test_a_group_slack_already_has_off_counts_as_switched_off(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    slack = OrgGroups(
+        {
+            "T1": [tagged("S1", "ada", agent_id=ADA, bridge_id=DEV)],
+            "T2": [tagged("P1", "ada", agent_id=ADA, bridge_id=GONE)],
+        }
+    )
+    slack.disable_errors["P1"] = "already_disabled"
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1", "T2"), home="T1"
+    )
+
+    with caplog.at_level("INFO"):
+        await adapter.sync_agent_identities([AGENTS[0]])
+        await swept(adapter)
+
+    said = [r.getMessage() for r in caplog.records]
+    assert (
+        "Switched off 1 of 1 Slack agent user group(s) left behind in workspace T2"
+        in said
+    )
+    assert not any("Could not finish" in message for message in said)
+
+
+async def test_a_refusal_to_switch_off_stops_that_workspace_there() -> None:
+    slack = OrgGroups(
+        {
+            "T1": [
+                tagged("S1", "ada", agent_id=ADA, bridge_id=DEV),
+                tagged("S2", "bea", agent_id=BEA, bridge_id=DEV),
+            ],
+            "T2": [
+                tagged("P1", "ada", agent_id=ADA, bridge_id=GONE),
+                tagged("P2", "bea", agent_id=BEA, bridge_id=GONE),
+            ],
+        }
+    )
+    slack.refuse_disable["T2"] = "permission_denied"
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1", "T2"), home="T1"
+    )
+
+    await adapter.sync_agent_identities(AGENTS)
+    await swept(adapter)
+
+    # Asked once: the next group would be refused for the same reason.
+    assert [call for call in slack.disable_calls if call[0] == "T2"] == [("T2", "P1")]
+
+
+async def test_something_failing_outside_slack_does_not_stop_the_rest() -> None:
+    slack = OrgGroups(
+        {
+            "T1": [
+                tagged("S1", "ada", agent_id=ADA, bridge_id=DEV),
+                tagged("S2", "bea", agent_id=BEA, bridge_id=DEV),
+            ],
+            "T2": [
+                tagged("P1", "ada", agent_id=ADA, bridge_id=GONE),
+                tagged("P2", "bea", agent_id=BEA, bridge_id=GONE),
+            ],
+        }
+    )
+    slack.disable_raises["P1"] = ConnectionResetError("connection reset by peer")
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1", "T2"), home="T1"
+    )
+
+    await adapter.sync_agent_identities(AGENTS)
+    await until(lambda: len(slack.disabled) == 2)
+
+    # P2 in the same pass, then P1 again in the next.
+    assert slack.disabled == [("T2", "P2"), ("T2", "P1")]
+
+
+async def test_a_handle_its_switched_off_leftover_held_is_free_for_another_agent() -> (
+    None
+):
+    slack = OrgGroups(
+        {
+            "T1": [
+                tagged("S1", "ada", agent_id=ADA, bridge_id=DEV),
+                tagged("P1", "ada-prod", agent_id=ADA, bridge_id=GONE),
+            ],
+        }
+    )
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1",), home="T1"
+    )
+    await adapter.sync_agent_identities([AGENTS[0]])
+    await swept(adapter)
+    assert slack.disabled == [("T1", "P1")]
+
+    await adapter.check_agent_identity_name(BEA, "ada-prod")
 
 
 async def test_a_workspace_that_keeps_refusing_is_warned_about_once(
