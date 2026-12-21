@@ -351,3 +351,33 @@ class TestTouchAgentConnected:
             await session.commit()
         refreshed = await used(room.id, agent.id)
         assert refreshed is not None and refreshed > first
+
+    async def test_a_touch_in_another_workspace_writes_nothing(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        other = f"touch-{uuid.uuid4().hex[:8]}"
+        async with session_factory() as session:
+            session.add(Tenant(id=other, slug=other, name=other))
+            user = User(
+                name="toucher2", email="toucher2@test", role="user", password_hash="x"
+            )
+            session.add(user)
+            await session.flush()
+            agent = await _make_agent(session, user.id)
+            room = await _make_room(session, f"!touch2-{uuid.uuid4().hex[:6]}:test")
+            await RoomStore().add_agents(session, room.id, [agent.id])
+            await session.commit()
+
+        # The same room and agent ids, asked while bound to another workspace.
+        async with tenant_session(session_factory, other) as session:
+            await RoomStore().touch_agent_connected(session, room.id, agent.id)
+            await session.commit()
+
+        async with session_factory() as session:
+            used = await session.scalar(
+                select(room_agents.c.last_connected_at).where(
+                    room_agents.c.room_id == room.id,
+                    room_agents.c.agent_id == agent.id,
+                )
+            )
+        assert used is None

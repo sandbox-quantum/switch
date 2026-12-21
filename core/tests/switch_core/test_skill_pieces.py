@@ -160,3 +160,12 @@ def test_the_index_names_each_piece_by_digest_and_size_and_marks_them_own() -> N
         "own": [0, 1],
     }
     assert pieces[0].digest != pieces[1].digest
+
+
+def test_a_skill_a_device_couldnt_write_is_left_out_not_raised() -> None:
+    delivered = [
+        {"name": "bad-name-\ud800", "content": "# Fine\n"},
+        {"name": "fine", "content": "# Fine\n"},
+        {"name": "bad-text", "content": "lone \udc00 surrogate"},
+    ]
+    assert [piece.name for piece in skill_pieces(delivered)] == ["fine"]

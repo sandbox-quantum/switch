@@ -260,12 +260,13 @@ def skill_pieces(delivered: list[dict[str, Any]]) -> list[SkillPiece]:
         name = str(skill.get("name") or "")
         try:
             files = piece_files(skill)
+            digest = piece_digest(name, files)
         except UnicodeEncodeError:
-            _logger.warning("Leaving out skill %r: its text is not valid UTF-8", name)
+            _logger.warning(
+                "Leaving out skill %r: its name or text is not valid UTF-8", name
+            )
             continue
-        pieces.append(
-            SkillPiece(name=name, digest=piece_digest(name, files), files=files)
-        )
+        pieces.append(SkillPiece(name=name, digest=digest, files=files))
     return pieces
 
 
