@@ -1,12 +1,10 @@
-import { ArrowLeft, type LucideIcon, Snowflake, Trash2 } from "lucide-react";
+import { ArrowLeft, type LucideIcon, Snowflake } from "lucide-react";
 import { Alert, Box, Button, Chip, Stack, useMediaQuery } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink } from "react-router";
-import { agentPath } from "../../data/agentPaths";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import type {
-  SkillAttachedAgent,
   SkillRemovalNotice,
   SkillSummary,
 } from "@switch-console/switch-client/contracts/skills";
@@ -15,7 +13,6 @@ import { absoluteTitle } from "../../theme/format";
 import { statusEdge, statusTone } from "../../theme/theme";
 import {
   REMOVED_BY_ADMIN,
-  DELETE_FOR_EVERYONE_LABEL,
   SKILLS_PATH,
   SKILL_GONE_TEXT,
   agentsText,
@@ -120,65 +117,6 @@ export function SkillCallout({
         <Icon size={16} />
       </Box>
       <Box sx={{ minWidth: 0 }}>{children}</Box>
-    </Stack>
-  );
-}
-
-/** The viewer's agents that have a skill, as chips that open each agent. */
-export function SkillAgentChips({
-  agents,
-  onDetach,
-  trailing,
-}: {
-  agents: readonly SkillAttachedAgent[];
-  /** Offer Detach on each agent: a kept copy's page, where that is all there is to do. */
-  onDetach?: (agent: SkillAttachedAgent) => void;
-  /** Optional trailing chip (e.g. "+ Attach") rendered at the end of the chip row. */
-  trailing?: ReactNode;
-}) {
-  if (onDetach) {
-    return (
-      <Stack spacing={1}>
-        {agents.map((agent) => (
-          <Stack key={agent.id} direction="row" spacing={1} sx={{ alignItems: "center" }}>
-            <Chip
-              component={RouterLink}
-              to={agentPath(agent.id)}
-              clickable
-              label={agent.display_name || agent.name}
-              variant="outlined"
-            />
-            <Button
-              size="small"
-              color="error"
-              aria-label={`Detach from ${agent.display_name || agent.name}`}
-              onClick={() => onDetach(agent)}
-            >
-              Detach
-            </Button>
-          </Stack>
-        ))}
-      </Stack>
-    );
-  }
-  return (
-    <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", alignItems: "center" }}>
-      {agents.map((agent) => (
-        <Chip
-          key={agent.id}
-          component={RouterLink}
-          to={agentPath(agent.id)}
-          clickable
-          label={
-            agent.controller_supports_skills === false
-              ? `${agent.display_name || agent.name} · not active yet`
-              : agent.display_name || agent.name
-          }
-          color={agent.controller_supports_skills === false ? "warning" : "default"}
-          variant="outlined"
-        />
-      ))}
-      {trailing}
     </Stack>
   );
 }
@@ -300,10 +238,23 @@ export function detachKeptQuestion(skill: Pick<SkillSummary, "title" | "attached
   const first =
     "It's no longer shared, so you won't be able to attach it again. Duplicate it first if you want to keep a copy.";
   return {
-    title: `Detach "${skill.title}"?`,
+    title: `Detach \u201c${skill.title}\u201d?`,
     description:
       skill.attached_agents_count > 1 ? lines(first, "Your other agents that have it keep it.") : first,
     confirmLabel: "Detach",
+    tone: "destructive",
+  };
+}
+
+/** Asked before removing a skill from an agent via the skill page's panel. */
+export function removeFromAgentQuestion(
+  skill: Pick<SkillSummary, "title">,
+  agentName: string,
+): SkillQuestion {
+  return {
+    title: `Remove \u201c${skill.title}\u201d from ${agentName}?`,
+    description: `${agentName} stops getting this skill from its next message.`,
+    confirmLabel: "Remove",
     tone: "destructive",
   };
 }
@@ -448,63 +399,64 @@ export function RemovalNoticeLines({
 /**
  * "Delete for everyone…" for a workspace admin: reads the counts, asks with
  * them, removes, and says what happened. `onRemoved` gets the sentence to show.
+ * `onError` gets why the counts couldn't be read (or null to clear).
  */
-export function RemoveFromWorkspaceButton({
+export function useRemoveFromWorkspace({
   skillId,
-  fullWidth = false,
   onRemoved,
   onError,
 }: {
   skillId: string;
-  fullWidth?: boolean;
   onRemoved: (message: string) => void;
-  /** Why the counts couldn't be read (null to clear): said in the page's own
-   * alert area, since the button sits in a row of header actions. */
   onError: (message: string | null) => void;
 }) {
-  const [question, setQuestion] = useState<{ title: string; body: string; name: string } | null>(null);
+  const [question, setQuestion] = useState<{
+    skillId: string;
+    title: string;
+    body: string;
+    name: string;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
+  const skillIdRef = useRef(skillId);
+  skillIdRef.current = skillId;
+
+  useEffect(() => {
+    setQuestion(null);
+    setLoading(false);
+  }, [skillId]);
+
   const open = async () => {
+    const targetId = skillId;
     onError(null);
     setLoading(true);
     try {
-      const preview = await skillsClient.removalPreview(skillId);
+      const preview = await skillsClient.removalPreview(targetId);
+      if (skillIdRef.current !== targetId) return;
       setQuestion({
+        skillId: targetId,
         ...removeQuestionText(preview.title, preview.agents_count, preview.people_count),
         name: preview.title,
       });
     } catch (err) {
+      if (skillIdRef.current !== targetId) return;
       onError(err instanceof Error ? err.message : "Could not delete the skill.");
     } finally {
-      setLoading(false);
+      if (skillIdRef.current === targetId) setLoading(false);
     }
   };
-  return (
-    <>
-      <Button
-        color="error"
-        variant="outlined"
-        startIcon={<Trash2 size="1em" />}
-        loading={loading}
-        fullWidth={fullWidth}
-        onClick={() => void open()}
-      >
-        {DELETE_FOR_EVERYONE_LABEL}
-      </Button>
-      {question && (
-        <ConfirmDialog
-          open
-          title={question.title}
-          description={question.body}
-          confirmLabel="Delete for everyone"
-          tone="destructive"
-          onConfirm={async () => {
-            const result = await skillsClient.removeFromWorkspace(skillId);
-            onRemoved(removedText(question.name, result));
-          }}
-          onClose={() => setQuestion(null)}
-        />
-      )}
-    </>
+  const dialog = question && (
+    <ConfirmDialog
+      open
+      title={question.title}
+      description={question.body}
+      confirmLabel="Delete for everyone"
+      tone="destructive"
+      onConfirm={async () => {
+        const result = await skillsClient.removeFromWorkspace(question.skillId);
+        onRemoved(removedText(question.name, result));
+      }}
+      onClose={() => setQuestion(null)}
+    />
   );
+  return { open, loading, dialog };
 }
