@@ -1009,11 +1009,6 @@ class SkillsMachine(RuleBasedStateMachine):
             return multiple()
         existing = self._named(spec.workspace, spec.owner, name)
         if existing is not None:
-            # Changing what another agent wears is managing that agent.
-            if self._wearers(existing.id) - {agent} and not spec.manages:
-                may_not = (PermissionError, _MAY_NOT_MANAGE.format(agent))
-                self._told(what, refused, may_not)
-                return multiple()
             self._told(what, refused, None)
             assert answer is not None
             assert (answer["id"], answer["created"]) == (existing.id, False), what

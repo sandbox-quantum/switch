@@ -262,15 +262,14 @@ def test_an_agent_acts_on_its_owners_other_agent_only_with_leave(
             _then(world, world.agent_attaches, ("alice-one", "bob-one"), "notes", by_id)
             _then(world, world.agent_detaches, ("alice-one", "bob-one"), "notes", by_id)
 
-        # Without leave, naming another agent is refused before anything is
-        # looked up, and so is changing a skill another agent wears.
+        # Without leave, naming another agent for attach/detach is refused
+        # before anything is looked up; saving the owner's own skill needs no
+        # management leave even when another agent wears it.
         _then(world, world.attach, ALICE, plans, "alice-one")
         for other in ("alice-one", "bob-one", "alice-far"):
             _then(world, world.agent_attaches, ("alice-two", other), "notes")
             _then(world, world.agent_detaches, ("alice-two", other), "plans", True)
-        _then(world, world.agent_saves, "alice-two", "plans")
-        # What only it wears, it may change; and the agent with leave may
-        # change what the other wears.
+        _then_every_door(world, world.agent_saves, "alice-two", "plans")
         _then_every_door(world, world.agent_saves, "alice-two", "notes")
         _then(world, world.agent_saves, "alice-one", "notes")
         assert world.worn == {("alice-two", notes), ("alice-one", plans)}
