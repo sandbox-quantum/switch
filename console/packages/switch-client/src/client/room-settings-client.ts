@@ -89,6 +89,7 @@ type RoomJson = {
   can_archive: boolean;
   can_manage_admins: boolean;
   can_unlink: boolean;
+  can_attach_skills?: boolean | null;
 };
 
 type ScheduleJson = {
@@ -226,6 +227,9 @@ export function roomSettingsDetail(json: RoomJson): RoomSettingsDetail {
       canArchive: json.can_archive,
       canManageAdmins: json.can_manage_admins,
       canUnlink: json.can_unlink,
+      ...(typeof json.can_attach_skills === 'boolean'
+        ? { canAttachSkills: json.can_attach_skills }
+        : {}),
     },
   };
 }
