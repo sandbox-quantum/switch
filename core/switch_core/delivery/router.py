@@ -3161,6 +3161,9 @@ class MessageRouter:
                     return
         finally:
             del self._flush_runs[tenant_id]
+            task = asyncio.current_task()
+            if task is not None:
+                self._flushes.discard(task)
 
     async def flush_due_groups(self, tenant_id: str) -> int:
         """Decide every post of `tenant_id` whose wait is over with the files
