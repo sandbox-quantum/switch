@@ -356,6 +356,7 @@ class TestBridgeLevelWorkBindsTheBridgesTenant:
                     channel_id="C1",
                     channel_type="channel_public",
                     agent_name="finance-bot",
+                    adder_unknown=False,
                 )
             )
             assert added == []
@@ -365,6 +366,7 @@ class TestBridgeLevelWorkBindsTheBridgesTenant:
                     channel_id="C1",
                     channel_type="channel_public",
                     agent_name="worker",
+                    adder_unknown=False,
                 )
             )
             assert added == [("room-1", ["worker"])]

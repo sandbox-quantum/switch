@@ -100,6 +100,7 @@ def _bridge(
         _agent_store=SimpleNamespace(get_by_name=get_by_name),
         _room_store=SimpleNamespace(get=get_room, get_agent_ids=get_agent_ids),
         _session_factory=_Session,
+        _bridge_tenant_id="tenant-1",
         _channel_to_room={CHANNEL: (ROOM, "!room:switch.local")} if mapped else {},
         _room_service=SimpleNamespace(add_agents_to_room=add_agents_to_room),
         _adapter=SimpleNamespace(platform_name="Zulip", admin_message=admin_message),
