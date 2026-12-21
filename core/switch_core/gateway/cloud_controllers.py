@@ -71,6 +71,8 @@ from switch_core.visibility.box_provision import (
     record_controllers_revoked,
     revived_at,
 )
+from switch_core.visibility.box_rollback import hold_for_stuck
+from switch_core.visibility.critical_wake import hold_for_critical
 
 # How recent the machine's last status report must be for its silence to count
 # as idle rather than as a machine that stopped reporting.
@@ -1332,6 +1334,14 @@ async def wake_controller_machine(
     if idle_sleeping(machine) and await hold_wake(session, machine.id, now):
         # Its owner's update is moving it: woken once moved, never on the
         # image it's leaving (`box_update_now`).
+        pass
+    elif hold_for_stuck(machine, now):
+        # Stuck on its update's target: woken once the operator has moved it
+        # back (`box_rollback`), never started on the image it's stuck on.
+        pass
+    elif idle_sleeping(machine) and await hold_for_critical(session, machine, now):
+        # Behind on a critical update: moved first, never started on the old
+        # image; the hosted sweep wakes it (`critical_wake`).
         pass
     elif idle_sleeping(machine):
         store.start(machine, now)

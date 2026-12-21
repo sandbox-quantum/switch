@@ -826,11 +826,15 @@ def run_services() -> Cluster:
     # restarted operator carries on: read back (none yet), saved the first time, then replaced at the version read.
     with cluster.acting(ACCOUNT["provisioner"], "provisioner: the update pass's progress saved"):
         _, version = kube.rollout_state()
-        version = kube.write_rollout_state('{"image":""}', version)
+        version = kube.write_rollout_state('{"image":""}', version, '{"image":""}')
         kube.rollout_state()
+        kube.rollout_progress()
         kube.rollout_press_held()
         kube.write_rollout_state(
-            '{"image":""}', version, '{"image":"","namespaces":["agents-box-k1-0000000000000000"]}'
+            '{"image":""}',
+            version,
+            '{"image":""}',
+            '{"image":"","namespaces":["agents-box-k1-0000000000000000"]}',
         )
 
     return cluster
@@ -2008,13 +2012,26 @@ LOG_LINES: list[dict[str, Any]] = [
      "words": "Box operator ALERT: a box didn't start on its new image at its owner's press and was moved back",
      "source": "box_image_rollout.py", "pages": True},
     {"service": "switch-hosted-provisioner",
-     "words": "Box operator ALERT: no canary box has proven the update target for a day",
+     "words": "Box operator ALERT: the box image update progress (",
+     "source": "box_operator.py", "pages": True},
+    {"service": "switch-hosted-provisioner",
+     "words": "Box operator ALERT: the box image update is paused for room",
+     "source": "box_image_rollout.py", "pages": True},
+    {"service": "switch-hosted-provisioner",
+     "words": "Box operator ALERT: boxes stuck on a critical update were moved back to their old image",
+     "source": "box_image_rollout.py", "pages": True},
+    {"service": "switch-hosted-provisioner",
+     "words": "Box operator ALERT: boxes moved back from the target didn't come ready on their old image either",
      "source": "box_image_rollout.py", "pages": True},
     {"service": "switch-hosted-provisioner",
      "words": "Box operator ALERT: more release names than Core takes",
      "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the box image rollout stage is stalled",
      "source": "box_image_rollout.py", "pages": True},
+    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the box image update pass keeps failing",
+     "source": "box_operator.py", "pages": True},
+    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: Core keeps refusing the movable boxes",
+     "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the cluster refused bringing a box's agent-egress up to date",
      "source": "box_operator.py", "pages": True},
     {"service": "switch-egress-lists", "words": "box-owners ALERT", "source": "egress_lists.py", "pages": True},
@@ -2024,6 +2041,15 @@ LOG_LINES: list[dict[str, Any]] = [
     # egress proxy's service tag). Core's own security event pages for every hit it records.
     {"service": "switch-egress-proxy", "words": "Egress threat ALERT", "source": "network_report.py", "pages": True},
 ]  # fmt: skip
+
+
+def _covers(line: dict[str, Any], found: str) -> bool:
+    """Whether a catalogue entry's monitor matches an alert line the code logs: by its words, and, for an entry
+    that matches only lines carrying one of some words (`only_with_any_of`), only a line that carries one."""
+    if not (found.startswith(line["words"]) or line["words"].startswith(found.rstrip(": "))):
+        return False
+    others = line.get("only_with_any_of")
+    return not others or any(word in found for word in others)
 
 
 def log_lines_problems(src: Path) -> list[str]:
@@ -2038,10 +2064,7 @@ def log_lines_problems(src: Path) -> list[str]:
         if path.name == "contract.py":
             continue
         for found in re.findall(r'"((?:[A-Za-z-]+ ){0,2}[A-Za-z-]+ ALERT[^"%]*)', path.read_text()):
-            if not any(
-                found.startswith(line["words"]) or line["words"].startswith(found.rstrip(": "))
-                for line in LOG_LINES
-            ):
+            if not any(_covers(line, found) for line in LOG_LINES):
                 problems.append(f"{path.name}: alert line {found!r} isn't in LOG_LINES")
     return problems
 

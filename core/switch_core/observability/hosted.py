@@ -57,6 +57,8 @@ from switch_core.observability.catalogue import (
     HOSTED_BOX_EVICTIONS,
     HOSTED_BOX_MEMORY_USED,
     HOSTED_BOX_REMOVALS,
+    HOSTED_BOX_ROLLBACK,
+    HOSTED_BOX_ROLLBACK_SECONDS,
     HOSTED_BOX_START_STEP_SECONDS,
     HOSTED_BOXES,
     HOSTED_BOXES_BY_AGENTS,
@@ -86,6 +88,7 @@ from switch_core.observability.catalogue import (
     HOSTED_ROLLOUT_BLOCKED,
     HOSTED_ROLLOUT_BOXES,
     HOSTED_ROLLOUT_PRESS_HELD,
+    HOSTED_ROLLOUT_RECOVERY,
     HOSTED_ROLLOUT_STAGE,
     HOSTED_ROLLOUT_TARGET,
     HOSTED_ROUTE_REFUSALS,
@@ -655,8 +658,9 @@ AGENT_BUCKETS = ("0", "1", "2", "3-4", "5-8", "9+")
 # stages it moves boxes in (then `done` or `idle`), the states it counts moved
 # boxes in, and what can hold it up. Fixed words: the report is refused
 # unless it uses only these.
-# A critical update moves boxes in one `critical` batch; the others go
-# `dropped`, `canary`, then `rest`.
+# A critical update counts every box it moves as `critical`; the others count
+# each as `dropped` or `rest` (`canary` and `waiting_on_canaries` come only
+# from an operator from before, which moved canary boxes first).
 ROLLOUT_MOVING_STAGES = ("dropped", "canary", "rest", "critical")
 ROLLOUT_STAGES = (*ROLLOUT_MOVING_STAGES, "done", "idle")
 ROLLOUT_BOX_STATES = ("moved", "waiting_to_wake", "ready")
@@ -993,6 +997,14 @@ def rollout_readings(summary: object) -> Iterator[GaugeReading]:
     held = summary.get("press_held")
     if isinstance(held, int) and not isinstance(held, bool) and held >= 0:
         yield GaugeReading(HOSTED_ROLLOUT_PRESS_HELD, float(held), {})
+    recovery = summary.get("recovery")
+    if isinstance(recovery, Mapping):
+        for state in ROLLOUT_RECOVERY_STATES:
+            yield GaugeReading(
+                HOSTED_ROLLOUT_RECOVERY,
+                float(_count(recovery.get(state))),
+                {"state": state},
+            )
     blocked = summary.get("blocked")
     blocked = blocked if isinstance(blocked, list) else []
     for reason in ROLLOUT_BLOCKED:
@@ -1321,6 +1333,37 @@ def record_update_now(result: str, reason: str) -> None:
             "result": result,
             "reason": reason if reason in UPDATE_NOW_REASONS else "none",
         },
+    )
+
+
+#: The rollout's recovery states, as its claim report counts them.
+ROLLOUT_RECOVERY_STATES = (
+    "stuck",
+    "rolled_back",
+    "rollback_failed",
+    "left_for_a_person",
+    "waiting_for_room",
+)
+BOX_ROLLBACK_EVENTS = frozenset(
+    {"stuck", "rolled_back", "rollback_failed", "no_room_retry"}
+)
+
+
+def record_box_rollback(session: AsyncSession, event: str) -> None:
+    """Count one rollback event (`BOX_ROLLBACK_EVENTS`) once `session` commits."""
+    if event not in BOX_ROLLBACK_EVENTS:
+        return
+    after_commit(
+        session, lambda: metrics().increment(HOSTED_BOX_ROLLBACK, {"event": event})
+    )
+
+
+def record_box_rollback_seconds(session: AsyncSession, seconds: float) -> None:
+    """Time one stuck box's recovery, once `session` commits."""
+    if seconds < 0:
+        return
+    after_commit(
+        session, lambda: metrics().observe(HOSTED_BOX_ROLLBACK_SECONDS, {}, seconds)
     )
 
 

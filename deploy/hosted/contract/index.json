@@ -1290,11 +1290,11 @@
     },
     {
       "path": "admission/good/provisioner-the-update-pass-s-progress-saved-post-configmap-box-rollout.json",
-      "sha256": "f207ae0cb36e8307ec39d5f0bdcee5ae3de4969d8a22d289a1125315f10e0093"
+      "sha256": "dfda183f0b679bf5ea04958b867d3a36133fc4f599ec2ec6e0ef0d6d13dbaf92"
     },
     {
       "path": "admission/good/provisioner-the-update-pass-s-progress-saved-put-configmap-box-rollout.json",
-      "sha256": "89e1c753e992e8dca6344649b9ce85f91b50ca7d96c49a7805cfcb8138b631a1"
+      "sha256": "4f4d47bd51c073d8a1510f6f5ceb60dae83035ebb70dc81c9c3e47aa6698f577"
     },
     {
       "path": "admission/good/reaper-an-unclaimed-pool-box-s-namespace-deleted-delete-namespace-box-namespace.json",
@@ -1338,7 +1338,7 @@
     },
     {
       "path": "log-lines.json",
-      "sha256": "16adf0a16d110002110fdb593489fad327880ea1e8e0048e97ccffb7f6a09f1f"
+      "sha256": "57b4c5f03f54a2864661f92df4b529f07cbbe728ba3f3eb87d51c6338e3189d3"
     },
     {
       "path": "rbac.json",

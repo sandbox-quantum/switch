@@ -219,6 +219,8 @@ ORGANIZATION_POLICY_NAME = "organization_isolation"
 # (told its owner, stopped it), one row per box and image, as global as the
 # `cloud_machines` row it belongs to, and `box_update_requests` each press of
 # Update on a cloud device by its owner, as global for the same reason.
+# `box_update_targets` is the box image updates Core has seen (digest,
+# urgency, when published), for the whole deployment: no person, no workspace.
 # `hosted_operator_reports` is the box operator's last word about itself (its
 # template revision and what it can do), one row for the whole deployment.
 #
@@ -232,6 +234,7 @@ GLOBAL_TABLES = frozenset(
         "cloud_machines",
         "box_update_records",
         "box_update_requests",
+        "box_update_targets",
         "hosted_migrations",
         "hosted_operator_reports",
         "hosted_pool_boxes",
