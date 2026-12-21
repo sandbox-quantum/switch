@@ -1878,7 +1878,7 @@ async def test_unshare_save_share_chain_rejoins_other_members_agent_without_mana
             assert attached["attached"] is True
 
         # Alice's agent (without can_manage_agents) edits the shared skill ->
-        # succeeds, reports 1 other agent (1 belonging to other workspace members).
+        # succeeds, reports 1 other agent (1 belonging to another workspace member).
         with call_context(
             CallContext(agent_id=alice_bot.id, session_key=None, session=None)
         ):
@@ -1886,17 +1886,18 @@ async def test_unshare_save_share_chain_rejoins_other_members_agent_without_mana
             assert edited["other_agents_updated"] == 1
             assert edited["other_members_agents_updated"] == 1
             assert (
-                "1 other agent (1 belonging to other workspace members) now runs the new version."
+                "1 other agent (1 belonging to another workspace member) now runs the new version."
                 in edited["note"]
             )
 
-        # Attach to a second agent (Alice's peer) to verify plural grammar too.
+        # Attach to a second other-member agent to verify plural member grammar too.
         async with session_factory() as session:
-            alice_peer = await add_agent(
-                session, name="alice-chain-peer", owner_id=alice.id
+            carol = await add_user(session, name="carol-chain")
+            carol_bot = await add_agent(
+                session, name="carol-chain-bot", owner_id=carol.id
             )
-            alice_peer.addressing_policy = owner_only_policy([]).model_dump()
-            await _SKILL_STORE.attach_to_agent(session, alice_peer.id, skill_id)
+            carol_bot.addressing_policy = owner_only_policy([]).model_dump()
+            await _SKILL_STORE.attach_to_agent(session, carol_bot.id, skill_id)
             await session.commit()
 
         with call_context(
@@ -1904,25 +1905,25 @@ async def test_unshare_save_share_chain_rejoins_other_members_agent_without_mana
         ):
             edited_plural = await save_skill(name="team-guide", content="# v2\n")
             assert edited_plural["other_agents_updated"] == 2
-            assert edited_plural["other_members_agents_updated"] == 1
+            assert edited_plural["other_members_agents_updated"] == 2
             assert (
-                "2 other agents (1 belonging to other workspace members) now run the new version."
+                "2 other agents (2 belonging to other workspace members) now run the new version."
                 in edited_plural["note"]
             )
 
-            # Unshare freezes Bob's agent onto a kept copy of v2.
+            # Unshare freezes Bob's and Carol's agents onto kept copies of v2.
             unshared = await unshare_skill(name="team-guide")
             assert unshared["shared"] is False
-            assert unshared["kept_copy_count"] == 1
-            assert "1 frozen kept copy was made" in unshared["note"]
+            assert unshared["kept_copy_count"] == 2
+            assert "2 frozen kept copies were made" in unshared["note"]
 
-            # Edit while private -> v3 + script (alice_peer is still attached).
+            # Edit while private -> v3 + script.
             edited_private = await save_skill(
                 name="team-guide",
                 content="# v3\n",
                 files={"scripts/run.sh": "#!/bin/sh\necho v3\n"},
             )
-            assert edited_private["other_agents_updated"] == 1
+            assert edited_private["other_agents_updated"] == 0
             assert edited_private["other_members_agents_updated"] == 0
 
         # Bob's agent still reads frozen v2 (no script).
@@ -1933,15 +1934,15 @@ async def test_unshare_save_share_chain_rejoins_other_members_agent_without_mana
             assert "# v2" in bob_v2["content"]
             assert bob_v2["files"] == []
 
-        # Re-sharing without can_manage_agents rejoins Bob's agent onto v3 and nudges it.
+        # Re-sharing without can_manage_agents rejoins Bob's and Carol's agents onto v3.
         notifier.changed.clear()
         with call_context(
             CallContext(agent_id=alice_bot.id, session_key=None, session=None)
         ):
             reshared = await share_skill(name="team-guide")
             assert reshared["shared"] is True
-            assert reshared["rejoined_agent_count"] == 1
-            assert "Rejoined 1 agent" in reshared["note"]
+            assert reshared["rejoined_agent_count"] == 2
+            assert "Rejoined 2 agents" in reshared["note"]
         assert any(bob_bot.id in batch for batch in notifier.changed)
 
         with call_context(

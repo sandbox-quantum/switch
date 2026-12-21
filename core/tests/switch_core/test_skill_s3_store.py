@@ -645,6 +645,7 @@ async def test_unavailable_missing_corrupt_and_assignment_etag(
                 SimpleNamespace(  # type: ignore[arg-type]
                     session_factory=session_factory,
                     config=SimpleNamespace(feature_flags={"skills": True}),
+                    agent_store=AgentStore(),
                 )
             )
             with call_context(

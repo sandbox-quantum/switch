@@ -202,7 +202,7 @@ async def _require_owner_turn(
         )
     relay = (
         await open_agent_it_answers(
-            getattr(protocol, "agent_store", _AGENT_STORE),
+            protocol.agent_store,
             session,
             agent,
             owner_id=owner.id,
@@ -1029,8 +1029,13 @@ async def save_skill(
         if other_agents_updated > 0:
             other_noun = "agent" if other_agents_updated == 1 else "agents"
             other_verb = "runs" if other_agents_updated == 1 else "run"
+            member_noun = (
+                "another workspace member"
+                if other_members_agents_updated == 1
+                else "other workspace members"
+            )
             member_part = (
-                f" ({other_members_agents_updated} belonging to other workspace members)"
+                f" ({other_members_agents_updated} belonging to {member_noun})"
                 if other_members_agents_updated > 0
                 else ""
             )
