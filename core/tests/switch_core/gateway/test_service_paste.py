@@ -10,7 +10,6 @@ issued on a pasted connection is read as a session host reads it.
 from __future__ import annotations
 
 import json
-import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,7 +25,6 @@ from switch_core.connections.adapters.oauth import (
     StaticClient,
 )
 from switch_core.connections.broker import ServiceBroker
-from switch_core.connections.loader import CATALOG_ROOT, load_catalog
 from switch_core.db.models import ServiceConnection, User
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from tests.conftest import TEST_KEYRING
@@ -37,7 +35,10 @@ from tests.switch_core.connections.service_harness import (
     agent_with_key,
     build_service_harness,
 )
-from tests.switch_core.connections.test_loader import _write_example
+from tests.switch_core.connections.test_loader import (
+    _write_example,
+    catalog_with_extras,
+)
 from tests.switch_core.connections.test_loader_paste import PASTE_ENTRY
 from tests.switch_core.management.harness import (
     Harness,
@@ -97,9 +98,8 @@ def _world(
     allow_non_expiring_keys: bool = False,
     workspace_gate: bool = False,
 ) -> World:
-    shutil.copytree(CATALOG_ROOT, root)
     _write_example(root, PASTE_ENTRY)
-    catalog = load_catalog(root)
+    catalog = catalog_with_extras(root)
     sites = FakeSites("example.test", SITE)
     sites[SITE].account = {"id": "acct-eu", "email": "ada@eu.example.test"}
     harness, _ = build_service_harness(

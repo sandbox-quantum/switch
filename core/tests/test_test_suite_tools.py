@@ -139,7 +139,8 @@ def _run_tool(project: Path, out: Path, *selection: str) -> tuple[int, dict]:
         [
             sys.executable, str(TOOLS_DIR / "mutation_parity.py"), "--python", sys.executable,
             "--module", str(project / "pkg" / "age.py"), *selection,
-            "--old-project", str(project), "--workers", "0", "--jobs", "2", "--out", str(out),
+            "--old-project", str(project), "--workers", "0", "--jobs", "2",
+            "--seeds", "0", "--out", str(out),
         ],
         cwd=project, env=env, capture_output=True, text=True, timeout=300,
     )  # fmt: skip
@@ -254,7 +255,7 @@ def _count_tool(project: Path, out: Path, *extra: str) -> subprocess.CompletedPr
             sys.executable, str(TOOLS_DIR / "mutation_parity.py"), "--python", sys.executable,
             "--module", str(project / "pkg" / "count.py"), "--old", str(project / "tests"),
             "--old-project", str(project), "--workers", "0", "--jobs", "2",
-            "--operator", "arithmetic", "--out", str(out), *extra,
+            "--seeds", "0", "--operator", "arithmetic", "--out", str(out), *extra,
         ],
         cwd=project, env=env, capture_output=True, text=True, timeout=300,
     )  # fmt: skip
@@ -267,7 +268,7 @@ def test_a_mutant_that_hangs_a_test_is_killed_by_either_timeout(tmp_path: Path) 
 
     # `n -= 1` becoming `n += 1` never ends. With a cap per test, that test
     # fails, which is a kill; without one, the run's own deadline stops it.
-    _count_tool(project, tmp_path / "per-test", "--test-timeout", "2", "--lines", "4")
+    _count_tool(project, tmp_path / "per-test", "--test-timeout", "1", "--lines", "4")
     [row] = json.loads((tmp_path / "per-test" / "report.json").read_text())["mutants"]
     assert row["old"]["status"] == "killed"
 
@@ -277,7 +278,7 @@ def test_a_mutant_that_hangs_a_test_is_killed_by_either_timeout(tmp_path: Path) 
         "--test-timeout",
         "0",
         "--timeout",
-        "3",
+        "2",
         "--lines",
         "4",
     )
