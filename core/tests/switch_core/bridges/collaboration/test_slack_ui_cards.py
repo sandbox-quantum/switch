@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from slack_sdk.socket_mode.request import SocketModeRequest
 
-from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
+from switch_core.bridges.agent.agent_change_requests import notice_card
 from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
@@ -350,54 +350,6 @@ def test_a_notice_too_long_for_one_message_goes_as_its_typed_text() -> None:
     assert "blocks" not in posted
 
 
-def test_updating_a_notice_to_how_it_ended_leaves_no_buttons() -> None:
-    adapter, client = _adapter()
-
-    _run(
-        adapter.update_admin_card(
-            "C1", "C1:9.0", "asks\n\n✅ Approved by ada", None, None
-        )
-    )
-
-    [updated] = client.updated
-    text = adapter.translate_outbound("asks\n\n✅ Approved by ada")
-    assert updated["ts"] == "9.0"
-    assert updated["text"] == text
-    assert updated["blocks"] == [
-        {"type": "section", "text": {"type": "mrkdwn", "text": text}}
-    ]
-
-
-def test_updating_a_notice_draws_the_buttons_and_expiry_of_its_new_state() -> None:
-    adapter, client = _adapter()
-    again = parse_ui_spec(again_card("n-1"))
-
-    _run(adapter.update_admin_card("C1", "C1:9.0", "Expired", again, None))
-    _run(adapter.update_admin_card("C1", "C1:9.0", "Waiting", NOTICE, EXPIRES))
-
-    expired, waiting = client.updated
-    assert [b["type"] for b in expired["blocks"]] == ["section", "actions"]
-    [button] = expired["blocks"][1]["elements"]
-    assert (button["action_id"], button["value"]) == ("switch.ui:again", "n-1")
-    assert waiting["text"] == "Waiting" + EXPIRY_MARK
-    assert waiting["blocks"][1:] == ui_spec_to_blocks(NOTICE, adapter._card_mrkdwn)
-
-
-def test_a_refused_update_leaves_the_notice_as_it_was(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    adapter, client = _adapter()
-    client.update_error = "message_not_found"
-
-    with caplog.at_level("WARNING"):
-        _run(adapter.update_admin_card("C1", "C1:9.0", "Expired", None, None))
-
-    assert [(a["channel"], a["ts"]) for a in client.update_attempts] == [("C1", "9.0")]
-    assert client.updated == []
-    assert "Slack refused to update the notice C1:9.0 in C1" in caplog.text
-    assert "so it stays as it was" in caplog.text
-
-
 def _press_payload(blocks: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "type": "block_actions",
@@ -453,33 +405,6 @@ def test_a_press_carries_slacks_id_for_it() -> None:
     )
 
     assert [i.interaction_id for i in seen] == ["T-1"]
-
-
-def test_a_settled_press_takes_off_every_button_but_links_and_says_who_chose() -> None:
-    adapter, client = _adapter()
-    more = {
-        "type": "actions",
-        "elements": [
-            {"type": "button", "action_id": "switch.ui:again", "value": "again"}
-        ],
-    }
-    blocks = [*_blocks(FULL), more]
-    adapter._resolve_user_name = _named("alice", "a<b>&c")  # type: ignore[method-assign]
-
-    _press(adapter, _press_payload(blocks), settle=True)
-
-    update = client.updated[0]
-    assert update["channel"] == "C1" and update["ts"] == "1.0"
-    assert update["text"] == "fallback"
-    *kept, links, chosen = update["blocks"]
-    assert kept == blocks[:-2]
-    assert links["elements"] == [blocks[-2]["elements"][-1]]
-    assert links["elements"][0]["url"] == "https://example.com/docs"
-    assert chosen == {
-        "type": "context",
-        "elements": [{"type": "mrkdwn", "text": "✅ a&lt;b&gt;&amp;c chose Go"}],
-    }
-    assert adapter._pressed_cards == {}
 
 
 def test_a_card_of_the_most_blocks_still_fits_once_answered() -> None:

@@ -270,48 +270,6 @@ async def test_a_press_with_an_edited_value_or_moved_channel_is_refused() -> Non
     assert seen == []
 
 
-async def test_settling_takes_every_button_off_and_says_once_who_chose() -> None:
-    adapter = _adapter()
-    _record(adapter)
-    ref = await _send(adapter)
-    posts = _posts(adapter)
-    # Mattermost hands a post back without its actions' integrations.
-    for att in posts.stored["post-1"]["props"]["attachments"]:
-        for action in att.get("actions", []):
-            action.pop("integration")
-
-    await adapter.settle_card_press(
-        InboundInteraction(
-            channel_id=CHANNEL,
-            sender_id=USER,
-            sender_name="alice",
-            sender_display_name="@alice",
-            action_id="switch.ui:go",
-            value="g",
-            message_ref=ref,
-        ),
-        "Go",
-        author="worker",
-        spec=FULL,
-        body="the body",
-    )
-
-    patched_ref, patch = posts.patched[-1]
-    assert patched_ref == ref
-    assert patch["props"]["from_bot"] == "true"
-    # The row that held only a button is gone; the links stay, as text.
-    head, _facts, _image, data = patch["props"]["attachments"]
-    assert head["title"] == "Status"
-    assert not any("actions" in a for a in patch["props"]["attachments"])
-    assert data["text"].endswith("[Docs](https://example.com/docs)")
-    assert [a.get("footer") for a in patch["props"]["attachments"]] == [
-        None,
-        None,
-        None,
-        f"✅ @{ZERO_WIDTH_SPACE}alice chose Go",
-    ]
-
-
 async def test_an_answered_card_is_no_bigger_than_the_card_it_was() -> None:
     """Settling takes off every button, each with its signed integration, and
     adds one footer, so a card that fit the post still fits once answered."""

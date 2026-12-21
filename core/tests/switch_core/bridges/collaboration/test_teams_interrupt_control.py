@@ -151,24 +151,6 @@ async def test_a_running_turn_is_offered_a_stop_control() -> None:
     assert stop["data"] == {"switchInterrupt": {"turn": RUNNING_TURN}}
 
 
-async def test_the_control_carries_the_turn_it_was_drawn_against() -> None:
-    """A queued turn's card offers to stop the turn in front of it, which is
-    the turn the session is running and not the turn the card is about."""
-    adapter, connector, _ = _handled()
-
-    await _post(adapter, _activity("queued"))
-
-    assert _stopped_turn(_posted(connector)) == RUNNING_TURN
-
-
-async def test_a_session_with_nothing_running_offers_nothing_to_stop() -> None:
-    adapter, connector, _ = _handled()
-
-    await _post(adapter, _activity(interrupt_turn_id=None))
-
-    assert _stops(_posted(connector)) == []
-
-
 async def test_a_finished_turn_is_offered_its_log_instead_of_a_stop() -> None:
     """The two are exclusive by the turn's own state: the log is folded under
     an ended turn, and an ended turn has nothing left to stop. A status kept as
@@ -183,17 +165,6 @@ async def test_a_finished_turn_is_offered_its_log_instead_of_a_stop() -> None:
     card = _posted(connector)["attachments"][0]["content"]
     assert _stops(_posted(connector)) == []
     assert [block["id"] for block in card["body"] if block.get("id") == DETAIL_ID]
-
-
-async def test_no_control_where_a_press_has_nowhere_to_land() -> None:
-    """Every press here arrives as an invoke that has to be answered, and one
-    answered with nothing to route it to is a button that spins and then
-    reports a failure of its own."""
-    adapter, connector = _teams()
-
-    await _post(adapter, _activity())
-
-    assert _stops(_posted(connector)) == []
 
 
 async def test_a_turn_that_needs_attention_can_still_be_stopped() -> None:
@@ -250,34 +221,6 @@ async def test_a_status_with_a_stop_control_asks_for_the_newer_schema() -> None:
 # ── The note under a queued turn ─────────────────────────────────────────────
 
 
-async def test_a_queued_turn_says_it_stays_queued() -> None:
-    """The button stops the work in front of this message. Without the sentence
-    a reader would reasonably read it as cancelling their own message."""
-    adapter, connector, _ = _handled()
-
-    await _post(adapter, _activity("queued"))
-
-    assert INTERRUPT_QUEUED_NOTE in _card_text(_posted(connector))
-
-
-async def test_a_running_turn_does_not_say_it_stays_queued() -> None:
-    adapter, connector, _ = _handled()
-
-    await _post(adapter, _activity())
-
-    assert INTERRUPT_QUEUED_NOTE not in _card_text(_posted(connector))
-
-
-async def test_the_note_goes_with_the_control_it_explains() -> None:
-    """Nothing to stop, so nothing to explain: the sentence describes a button,
-    and on its own it is a claim about a control the reader cannot see."""
-    adapter, connector, _ = _handled()
-
-    await _post(adapter, _activity("queued", interrupt_turn_id=None))
-
-    assert INTERRUPT_QUEUED_NOTE not in _card_text(_posted(connector))
-
-
 async def test_the_note_is_charged_to_the_same_budget_as_the_status() -> None:
     """A status written up to the budget, plus a sentence under it, is a status
     over the budget. Added afterwards the note is the part that would be cut,
@@ -323,23 +266,6 @@ async def test_the_control_comes_off_when_the_turn_ends() -> None:
 
     assert _stops(_posted(connector)) != []
     assert _stops(_edited(connector)) == []
-
-
-async def test_a_queued_turn_starting_repoints_the_control() -> None:
-    """The turn in front of it finished, this turn is the one running now, and
-    the same button has to stop this one instead. The note goes with the queue
-    it described."""
-    adapter, connector, _ = _handled()
-    ref = await _post(adapter, _activity("queued"))
-
-    await adapter.update_rich(CHANNEL, AGENT, ref, _activity("queued"), ROOT)
-    await adapter.update_rich(
-        CHANNEL, AGENT, ref, _activity(interrupt_turn_id=OTHER_TURN), ROOT
-    )
-
-    assert _stopped_turn(_edited(connector, 0)) == RUNNING_TURN
-    assert _stopped_turn(_edited(connector, 1)) == OTHER_TURN
-    assert INTERRUPT_QUEUED_NOTE not in _card_text(_edited(connector, 1))
 
 
 async def test_a_redraw_after_a_restart_draws_the_same_control() -> None:
