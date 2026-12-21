@@ -293,13 +293,19 @@ export default function SkillDetailPage() {
     (!content.trim() ? "SKILL.md cannot be empty." : null) ??
     (mainTooBig ? `SKILL.md exceeds the ${formatSkillBytes(limits.maxSkillBytes)} limit.` : null) ??
     (filesHaveErrors ? "Fix the file errors above before saving." : null);
+  const activeFileRows = fileRows.filter((r) => !r.removed);
+  const baselineFiles = skill?.files ?? {};
+  const hasFileNetChanges =
+    activeFileRows.some((r) => !r.path.trim()) ||
+    activeFileRows.length !== Object.keys(baselineFiles).length ||
+    !filesMapsEqual(webFilesMapFromRows(fileRows), baselineFiles);
   const hasNetChanges =
     skill !== null &&
     (title !== skill.title ||
       slug !== skill.slug ||
       description !== skill.description ||
       content !== skill.content ||
-      !filesMapsEqual(webFilesMapFromRows(fileRows), skill.files ?? {}));
+      hasFileNetChanges);
   useEffect(() => {
     setDirty(hasNetChanges);
     if (!hasNetChanges) setSaveError(null);

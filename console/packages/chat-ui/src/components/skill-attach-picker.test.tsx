@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SkillAttachCandidate } from '../model/skill-attach-picker';
 import type { ParticipantMarks } from './participant-picker';
 import { SkillAttachPicker } from './skill-attach-picker';
@@ -174,5 +174,83 @@ describe('SkillAttachPicker', () => {
     const notPrevented = fireEvent.keyDown(input, { key: 'Escape' });
     expect(notPrevented).toBe(true);
     expect(screen.getByRole('listbox', { name: 'Your agents' })).toBeTruthy();
+  });
+
+  it('shows empty-agents copy when candidates is empty, leaves listbox mousedown unprevented for scrollbars, and disables pickable rows when disabled', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <SkillAttachPicker
+        candidates={[]}
+        pickedIds={[]}
+        onChange={onChange}
+        serverId="srv"
+        inputId="attach-empty"
+        loading={false}
+        busy={false}
+        vocabulary="machine"
+        marks={TEST_MARKS}
+      />
+    );
+    const emptyListbox = screen.getByRole('listbox', { name: 'Your agents' });
+    expect(emptyListbox.textContent).toBe("You don't have any agents yet.");
+
+    // Mousedown on the listbox scroll container itself must not be prevented (so scrollbar dragging works).
+    const listMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    emptyListbox.dispatchEvent(listMouseDown);
+    expect(listMouseDown.defaultPrevented).toBe(false);
+
+    // When disabled=true, pickable rows expose aria-disabled, drop active highlight/cursor-wait, and ignore clicks.
+    const candidates: SkillAttachCandidate[] = [
+      {
+        id: 'writer',
+        name: 'Release writer',
+        provider: 'Claude Code',
+        placeName: 'build-box',
+        placeKind: 'controller',
+        iconUrl: null,
+        oldController: false,
+        loading: false,
+        blockReason: null,
+      },
+      {
+        id: 'scout',
+        name: 'Scout',
+        provider: 'Codex',
+        placeName: 'mac-mini',
+        placeKind: 'controller',
+        iconUrl: null,
+        oldController: false,
+        loading: false,
+        blockReason: null,
+      },
+    ];
+    rerender(
+      <SkillAttachPicker
+        candidates={candidates}
+        pickedIds={[]}
+        onChange={onChange}
+        serverId="srv"
+        inputId="attach-empty"
+        loading={false}
+        disabled
+        busy={false}
+        vocabulary="machine"
+        marks={TEST_MARKS}
+      />
+    );
+    const [firstRow, secondRow] = screen.getAllByRole('option');
+    expect(firstRow.getAttribute('aria-disabled')).toBe('true');
+    expect(firstRow.getAttribute('aria-selected')).toBe('false');
+    expect(firstRow.className).toContain('aria-disabled:cursor-default');
+    expect(firstRow.className).not.toContain('aria-disabled:cursor-wait');
+    fireEvent.mouseEnter(secondRow);
+    expect(secondRow.getAttribute('aria-selected')).toBe('false');
+    fireEvent.click(firstRow);
+    expect(onChange).not.toHaveBeenCalled();
+
+    // Option rows still preventDefault on mousedown so clicking an option keeps focus in the input.
+    const rowMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    firstRow.dispatchEvent(rowMouseDown);
+    expect(rowMouseDown.defaultPrevented).toBe(true);
   });
 });

@@ -1559,13 +1559,20 @@ function SkillEditor({
   // What is typed is kept while the name is locked, so it is there again once
   // the skill is private; until then the locked name is the one that counts.
   const slug = lockedSlug ?? typedSlug;
+  const activeFileRows = fileRows.filter((r) => !r.removed);
+  const baselineFiles = baseline?.files ?? {};
+  const hasFileNetChanges =
+    supportsFiles &&
+    (activeFileRows.some((r) => !r.path.trim()) ||
+      activeFileRows.length !== Object.keys(baselineFiles).length ||
+      !filesMapsEqual(filesMapFromRows(fileRows), baselineFiles));
   const hasNetChanges =
     baseline !== undefined &&
     (title !== baseline.title ||
       slug !== baseline.slug ||
       description !== baseline.description ||
       content !== baseline.content ||
-      (supportsFiles && !filesMapsEqual(filesMapFromRows(fileRows), baseline.files ?? {})));
+      hasFileNetChanges);
   const dirty = isNew ? newDirty : hasNetChanges;
 
   useEffect(() => {

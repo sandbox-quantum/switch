@@ -1023,4 +1023,83 @@ describe("sticky save bar on own skill", () => {
       ),
     );
   });
+
+  it("drops a stale removalPreview and closes the Delete-for-everyone dialog across :id route changes", async () => {
+    auth.admin = true;
+    const skillA = theirs({ id: "s1", slug: "alpha-skill", title: "Alpha skill", can_edit: false });
+    const skillB = theirs({ id: "s2", slug: "beta-skill", title: "Beta skill", can_edit: false });
+    let releasePreview!: () => void;
+    const previewDone = new Promise<Response>((resolve) => {
+      releasePreview = () =>
+        resolve(
+          new Response(
+            JSON.stringify({ title: "Alpha skill", agents_count: 3, people_count: 2 }),
+            { status: 200 },
+          ),
+        );
+    });
+    const deleteCalls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "GET" && url.includes("/skills/s1/removal-preview")) return previewDone;
+        if (method === "GET" && url.includes("/skills/s1")) {
+          return new Response(JSON.stringify(skillA), { status: 200 });
+        }
+        if (method === "GET" && url.includes("/skills/s2")) {
+          return new Response(JSON.stringify(skillB), { status: 200 });
+        }
+        if (method === "POST" && url.includes("/remove-from-workspace")) {
+          deleteCalls.push(url);
+          return new Response(JSON.stringify({ agents_count: 0, people_count: 0, source_deleted: true }), {
+            status: 200,
+          });
+        }
+        if (method === "GET" && url.includes("/skills/limits")) {
+          return new Response(JSON.stringify({}), { status: 200 });
+        }
+        if (method === "GET" && url.includes("/skills/sharing-setting")) {
+          return new Response(JSON.stringify({ allow_sharing: true }), { status: 200 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }),
+    );
+
+    const router = openSkill("s1");
+    await screen.findByRole("heading", { name: "Alpha skill" });
+
+    // Trigger "Delete for everyone…" on skill A while removalPreview(s1) is in flight.
+    await openMoreMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete for everyone…" }));
+
+    // Navigate to skill B before the preview returns.
+    await router.navigate("/resources/skills/s2");
+    await screen.findByRole("heading", { name: "Beta skill" });
+
+    // Now skill A's preview resolves; it must NOT open a confirm dialog on skill B.
+    await act(async () => {
+      releasePreview();
+      await previewDone;
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deleteCalls).toEqual([]);
+  });
+
+  it("marks the skill dirty when an unnamed companion file is added", async () => {
+    answer({
+      "GET /skills/s1": [200, skill()],
+      "GET /management/agents": [200, []],
+    });
+    openSkill("s1");
+    await waitFor(shortName);
+    expect(screen.queryByRole("status")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /New file/i }));
+    const bar = await screen.findByRole("status");
+    expect(within(bar).getByRole("button", { name: "Discard" })).toBeTruthy();
+    expect(within(bar).getByText(/Fix the file errors above before saving/i)).toBeTruthy();
+  });
 });

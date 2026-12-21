@@ -1,7 +1,7 @@
 import { ArrowLeft, type LucideIcon, Snowflake } from "lucide-react";
 import { Alert, Box, Button, Chip, Stack, useMediaQuery } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import type {
@@ -410,21 +410,38 @@ export function useRemoveFromWorkspace({
   onRemoved: (message: string) => void;
   onError: (message: string | null) => void;
 }) {
-  const [question, setQuestion] = useState<{ title: string; body: string; name: string } | null>(null);
+  const [question, setQuestion] = useState<{
+    skillId: string;
+    title: string;
+    body: string;
+    name: string;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
+  const skillIdRef = useRef(skillId);
+  skillIdRef.current = skillId;
+
+  useEffect(() => {
+    setQuestion(null);
+    setLoading(false);
+  }, [skillId]);
+
   const open = async () => {
+    const targetId = skillId;
     onError(null);
     setLoading(true);
     try {
-      const preview = await skillsClient.removalPreview(skillId);
+      const preview = await skillsClient.removalPreview(targetId);
+      if (skillIdRef.current !== targetId) return;
       setQuestion({
+        skillId: targetId,
         ...removeQuestionText(preview.title, preview.agents_count, preview.people_count),
         name: preview.title,
       });
     } catch (err) {
+      if (skillIdRef.current !== targetId) return;
       onError(err instanceof Error ? err.message : "Could not delete the skill.");
     } finally {
-      setLoading(false);
+      if (skillIdRef.current === targetId) setLoading(false);
     }
   };
   const dialog = question && (
@@ -435,7 +452,7 @@ export function useRemoveFromWorkspace({
       confirmLabel="Delete for everyone"
       tone="destructive"
       onConfirm={async () => {
-        const result = await skillsClient.removeFromWorkspace(skillId);
+        const result = await skillsClient.removeFromWorkspace(question.skillId);
         onRemoved(removedText(question.name, result));
       }}
       onClose={() => setQuestion(null)}

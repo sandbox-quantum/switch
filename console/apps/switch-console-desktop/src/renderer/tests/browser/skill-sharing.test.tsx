@@ -45,6 +45,7 @@ const rpcMock = vi.hoisted(() => ({
   deleteSkill: vi.fn(),
 }));
 const workspaceAdmin = vi.hoisted(() => ({ value: false }));
+const activeWorkspaceId = vi.hoisted(() => ({ value: 'ws' as string | null }));
 const showModal = vi.hoisted(() => vi.fn());
 const navBox = vi.hoisted(() => ({
   current: null as { params: Record<string, unknown> } | null,
@@ -89,10 +90,12 @@ vi.mock('@renderer/features/switch-servers/switch-rooms-store', () => ({
 }));
 vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
   workspacesStore: {
-    idOnServerInScope: () => 'ws',
+    idOnServerInScope: () => activeWorkspaceId.value,
     onServerInScope: () => null,
     serverIdFor: () => 'srv',
-    activeId: 'ws',
+    get activeId() {
+      return activeWorkspaceId.value;
+    },
   },
 }));
 vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
@@ -195,6 +198,7 @@ beforeEach(() => {
   rpcMock.getSkillSharingSetting.mockResolvedValue({ membersCanShareSkills: true });
   rpcMock.listSkillRemovalNotices.mockResolvedValue([]);
   workspaceAdmin.value = false;
+  activeWorkspaceId.value = 'ws';
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -1124,5 +1128,61 @@ describe('sticky save bar on own skill', () => {
     } finally {
       style.remove();
     }
+  });
+
+  it('marks the skill dirty when an unnamed companion file is added', async () => {
+    const owned = skill({
+      id: 'sk-unnamed',
+      slug: 'release-notes',
+      title: 'Release notes',
+      description: 'Writes release notes.',
+      content: '---\nname: release-notes\ndescription: Writes release notes.\n---\nBody',
+      files: {},
+      fileCount: 1,
+      canEdit: true,
+      readVisibility: 'private',
+    });
+    rpcMock.getSkill.mockResolvedValue(owned);
+    rpcMock.listSkills.mockResolvedValue([owned]);
+
+    await mount(
+      <SkillsPanel
+        serverId="srv"
+        workspaceId="ws"
+        skillId="sk-unnamed"
+        createNonce={0}
+        importNonce={0}
+        resetNonce={0}
+        supportsImport={true}
+        sharing={true}
+        mineOnly={false}
+        onMineOnlyChange={() => {}}
+        query=""
+        onQueryChange={() => {}}
+      />
+    );
+    expect(container.querySelector('[role="status"]')).toBeNull();
+
+    const newFileBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('New file')
+    )!;
+    await act(async () => newFileBtn.click());
+
+    const bar = container.querySelector('[role="status"]');
+    expect(bar).not.toBeNull();
+    expect(bar?.textContent).toContain('Discard');
+    expect(bar?.textContent).toContain('Fix the file errors above before saving.');
+  });
+
+  it('shows the no-workspace empty state on a skill detail route when workspaceId is null', async () => {
+    activeWorkspaceId.value = null;
+    navBox.current = observable({
+      params: { serverId: 'srv', kind: 'skills', skillId: 'sk-1' } as Record<string, unknown>,
+    });
+
+    await mount(<libraryView.MainPanel />);
+    expect(container.textContent).toContain(
+      'This server has no workspace yet, so its resources cannot be read.'
+    );
   });
 });

@@ -110,7 +110,7 @@ export function SkillAttachPicker({
   };
 
   const renderPickableRow = (candidate: SkillAttachCandidate, index: number) => {
-    const isCurrent = index === current;
+    const isCurrent = interactive && index === current;
     const detail = skillAttachCandidateDetail(candidate);
     return (
       <div
@@ -118,11 +118,15 @@ export function SkillAttachPicker({
         ref={isCurrent ? activeOptionRef : undefined}
         role="option"
         aria-selected={isCurrent}
-        aria-disabled={busy}
+        aria-disabled={busy || fieldDisabled}
         onMouseDown={(event) => event.preventDefault()}
-        onMouseEnter={() => setActive(index)}
+        onMouseEnter={interactive ? () => setActive(index) : undefined}
         onClick={() => add(candidate.id)}
-        className={cn(PICKER_OPTION_CLASS, isCurrent && 'bg-[var(--sel-soft)]')}
+        className={cn(
+          PICKER_OPTION_CLASS,
+          fieldDisabled && !busy && 'aria-disabled:cursor-default',
+          isCurrent && 'bg-[var(--sel-soft)]'
+        )}
       >
         <marks.AgentAvatar
           agentId={candidate.id}
@@ -230,7 +234,6 @@ export function SkillAttachPicker({
           id={`${inputId}-results`}
           role="listbox"
           aria-label="Your agents"
-          onMouseDown={(event) => event.preventDefault()}
           className={cn('mt-1 max-h-60 overflow-y-auto p-1 outline-hidden', MENU_SURFACE_CLASS)}
         >
           {loading ? (
@@ -239,9 +242,11 @@ export function SkillAttachPicker({
             grouped.checking.length === 0 &&
             grouped.blocked.length === 0 ? (
             <p className="px-2.5 py-2 text-sm text-foreground-muted">
-              {query.trim() === ''
-                ? 'All your agents are picked.'
-                : `None of your agents matches “${query.trim()}”.`}
+              {candidates.length === 0
+                ? "You don't have any agents yet."
+                : query.trim() === ''
+                  ? 'All your agents are picked.'
+                  : `None of your agents matches “${query.trim()}”.`}
             </p>
           ) : (
             <>

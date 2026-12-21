@@ -219,7 +219,7 @@ const LibraryPanel = observer(function LibraryPanel() {
   const listLabel = onSkills ? 'skills' : onTypes ? 'reference types' : text.title.toLowerCase();
 
   // Skill detail pages drop the Resources title and tabs; the breadcrumb says where you are.
-  if (onSkills && skillId) {
+  if (onSkills && skillId && workspaceId !== null) {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto px-8 py-6">
         <div className="mx-auto w-full max-w-[1280px]">

@@ -1,6 +1,6 @@
 import { agentInitials, resolveAgentAvatarSrc } from "@switch-console/chat-ui/model/agent-avatar";
 import { isBuddyIconUrl } from "@switch-console/chat-ui/model/switch-buddy";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 /** switch-buddy's picture as the dashboard ships it (`public/switch-buddy.png`). */
 const BUDDY_PICTURE = "/switch-buddy.png";
@@ -35,6 +35,14 @@ export default function AgentPicture({
   const src = agentPictureSrc(iconUrl, name, thirdParty);
   const [failed, setFailed] = useState<string | null>(null);
   const [loaded, setLoaded] = useState<string | null>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (src !== null && img?.complete && img.naturalWidth > 0) {
+      setLoaded(src);
+    }
+  }, [src]);
   const shape = "inline-flex shrink-0 items-center justify-center rounded-full";
   const fontSize = Math.max(8, Math.round(size * 0.4));
   if (src === null || failed === src)
@@ -56,6 +64,7 @@ export default function AgentPicture({
     >
       {!ready && agentInitials(name)}
       <img
+        ref={imgRef}
         src={src}
         alt=""
         width={size}
