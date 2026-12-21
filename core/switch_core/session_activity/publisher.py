@@ -49,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+import time
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -222,6 +223,8 @@ class _TurnDrawn:
     nudged: bool = False
     # Whether the asking message carries how the turn ended, which is added once.
     ended_marked: bool = False
+    # Posts the platform permanently refused to draw a status on.
+    refused_posts: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -231,11 +234,17 @@ class _Backoff:
 
     waits: dict[tuple[str, ...], float] = field(default_factory=dict)
     refusals: dict[tuple[str, ...], int] = field(default_factory=dict)
+    until: dict[tuple[str, ...], float] = field(default_factory=dict)
 
     def next(self, key: tuple[str, ...]) -> float:
         wait = self.waits.get(key, _RETRY_MIN_SECONDS)
         self.waits[key] = min(wait * 2, _RETRY_MAX_SECONDS)
+        self.until[key] = time.monotonic() + wait
         return wait
+
+    def waiting(self, key: tuple[str, ...]) -> bool:
+        deadline = self.until.get(key)
+        return deadline is not None and time.monotonic() < deadline
 
     def refused(self, key: tuple[str, ...]) -> int:
         """Count one more refusal for `key`, and say how many it has had."""
@@ -245,6 +254,7 @@ class _Backoff:
     def clear(self, key: tuple[str, ...]) -> None:
         self.waits.pop(key, None)
         self.refusals.pop(key, None)
+        self.until.pop(key, None)
 
 
 @dataclass
@@ -571,6 +581,7 @@ class AgentSessionActivityPublisher:
                     clock
                     and online
                     and keys is self._live_turns
+                    and not self._retries.waiting(key)
                     and self._clock_due(key, now)
                 ):
                     self._enqueue(key, _CLOCK)
@@ -1611,6 +1622,7 @@ class AgentSessionActivityPublisher:
                 marked = self._unposted[key] = self._unposted_turn(
                     view, target, asked_on
                 )
+        prior_backoff = self._retries.until.get(key)
         await self._marks(key, marked, view, target, waiting_behind=bool(unended))
         await self._steered_marks(key, view, target, steered_refs, steered_marks)
 
@@ -1702,17 +1714,20 @@ class AgentSessionActivityPublisher:
                     stored.external_post_id = anchor
         previous = drawing.drawn_on
         if previous is not None and previous != anchor:
+            if previous not in drawn.refused_posts:
+                try:
+                    await self._adapter.show_status_on_post(channel, previous, None)
+                except RichContentThrottled:
+                    raise
+                except Exception:
+                    logger.warning(
+                        "Could not take turn %s's status off %s in %s; it stays there.",
+                        turn_id,
+                        previous,
+                        channel,
+                        exc_info=True,
+                    )
             drawing.drawn_on = None
-            try:
-                await self._adapter.show_status_on_post(channel, previous, None)
-            except Exception:
-                logger.warning(
-                    "Could not take turn %s's status off %s in %s; it stays there.",
-                    turn_id,
-                    previous,
-                    channel,
-                    exc_info=True,
-                )
             if previous == drawing.alone:
                 drawing.alone = None
 
@@ -1720,23 +1735,43 @@ class AgentSessionActivityPublisher:
         # A turn still at work in the background keeps its status, and its
         # clock, until the last of that work ends.
         settled = view.settled
-        if settled and self._finished_well(view):
-            if drawing.drawn_on == anchor and post.removed_at is None:
-                await self._adapter.show_status_on_post(channel, anchor, None)
-                drawing.drawn_on = None
-                await self._record_removed(post)
-        elif drawn.status_state != state or drawing.drawn_on != anchor:
-            await self._adapter.show_status_on_post(channel, anchor, activity)
-            drawn.status_state = state
-            drawing.drawn_on = anchor
-            if settled:
-                await self._stamp_drawn(post)
+        if anchor not in drawn.refused_posts:
+            try:
+                if settled and self._finished_well(view):
+                    if drawing.drawn_on == anchor and post.removed_at is None:
+                        await self._adapter.show_status_on_post(channel, anchor, None)
+                        drawing.drawn_on = None
+                        await self._record_removed(post)
+                elif drawn.status_state != state or drawing.drawn_on != anchor:
+                    await self._adapter.show_status_on_post(channel, anchor, activity)
+                    drawn.status_state = state
+                    drawing.drawn_on = anchor
+                    if settled:
+                        await self._stamp_drawn(post)
+            except Exception as error:
+                if self._adapter.classify_refusal(error) == "permanent":
+                    drawn.refused_posts.add(anchor)
+                    logger.warning(
+                        "Could not draw turn %s's status on %s in %s; skipping that post: %s",
+                        turn_id,
+                        anchor,
+                        channel,
+                        error,
+                    )
+                else:
+                    raise
+        if self._retries.until.get(key) == prior_backoff:
+            self._retries.clear(key)
         if settled:
             self._live_turns.pop(key, None)
             self._on_posts.pop(key, None)
         else:
             self._live_turns[key] = agent_id
-            drawn.clock_due = self._redraw_due(drawn, elapsed)
+            drawn.clock_due = (
+                _NEVER
+                if anchor in drawn.refused_posts
+                else self._redraw_due(drawn, elapsed)
+            )
 
     def _redraw_due(self, drawn: _TurnDrawn, elapsed: float | None) -> datetime:
         """When a running turn is next due a redraw with no change of its own."""
