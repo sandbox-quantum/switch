@@ -58,6 +58,40 @@ export interface MessagePayload {
    * came from a server that predates it.
    */
   follow_up?: 'thread_follow_up' | 'channel_follow_up' | 'main_agent' | 'one_to_one' | null;
+  /**
+   * True for a message nobody asked the agent, passed to it as it arrived
+   * because the agent was working in a room whose people read its threads as
+   * one conversation (Zulip): context for the turn running, never a request.
+   * `addressed` is false. Absent from servers that predate it.
+   */
+  context?: boolean;
+}
+
+/** One of the room's messages handed over with a message the agent is asked, as `read_context` shows it. */
+export interface RoomContextMessage {
+  id: string;
+  /** The root of the thread it is in; null at the room's top level. */
+  thread_id: string | null;
+  sender: string;
+  sender_name: string;
+  body: string;
+  timestamp: number | null;
+  attachments: AttachmentRef[];
+  /** Its text was cut short; `read_context` gives the whole of it. */
+  cut?: boolean;
+}
+
+/**
+ * The room's messages since the agent was last asked there, handed over with
+ * a message it is asked in a room whose people read its threads as one
+ * conversation (Zulip): the newest, oldest first.
+ */
+export interface RoomContext {
+  messages: RoomContextMessage[];
+  /** The window's older messages left out. */
+  earlier: number;
+  /** Why messages from before the window may be missing too; null when none are. */
+  reason: string | null;
 }
 
 export interface CommandPayload {
@@ -106,6 +140,12 @@ export interface AgentBridgeEvent {
    * `reason` is why. A reason alongside a number means the number is a floor.
    */
   missed?: { count: number | null; reason: string | null };
+  /**
+   * The room's messages since the agent was last asked there, on a message it
+   * is asked in a room whose people read its threads as one conversation.
+   * Absent everywhere else, and from a server that predates it.
+   */
+  room_context?: RoomContext;
   /**
    * The event's place as a position with one entry: the source it came from
    * and its number there, for example `{s: 7}` for an event in the agent's

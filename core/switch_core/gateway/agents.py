@@ -6,6 +6,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from switch_core.accounts.transfer import (
     AgentTransferFacts,
@@ -899,8 +900,18 @@ async def update_agent_display_name(
         display_name = normalise_display_name(req.display_name)
     except InvalidDisplayName as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    await agent_store.update(session, agent_id, display_name=display_name)
+    # Not held across the check, which asks every bridge.
+    await session.commit()
+    try:
+        await protocol.check_display_name(agent_id, display_name)
+        await agent_store.update(session, agent_id, display_name=display_name)
+    except AgentRenameRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (ValueError, StaleDataError) as exc:
+        # Deleted while the platforms were asked: found gone, or gone under the update.
+        raise HTTPException(
+            status_code=404, detail=f"Agent not found: {agent_id}"
+        ) from exc
     await session.commit()
     await session.refresh(agent)
     await protocol.update_bridge_identities(agent_id)

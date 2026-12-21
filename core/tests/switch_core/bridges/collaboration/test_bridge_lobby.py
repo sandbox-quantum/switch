@@ -63,7 +63,10 @@ def _adapter_fake(directory: bool = True) -> SimpleNamespace:
 
 def _lobby_bridge(adapter: SimpleNamespace) -> SimpleNamespace:
     bridge = SimpleNamespace(
-        _adapter=adapter, _lobby_notice_sent={}, _channel_to_room={}
+        _adapter=adapter,
+        _lobby_notice_sent={},
+        _lobby_commands={},
+        _channel_to_room={},
     )
     bridge._lobby_notice_due = lambda sender_id: CollaborationCore._lobby_notice_due(
         bridge,  # type: ignore[arg-type]
@@ -97,6 +100,7 @@ async def test_a_lobby_message_with_no_buddy_room_goes_no_further() -> None:
         _already_handed_in=_not_handed_in,
         _buddy_dm_room=_buddy_dm_room,
         _remember_lobby_sender=_remember_lobby_sender,
+        _lobby_commands={},
         _ensure_human_in_room=_ensure_human_in_room,
         _handle_text_answer=_no_text_answer,
         _channel_to_room={},
@@ -183,6 +187,7 @@ async def _lobby_command(
     bridge = SimpleNamespace(
         _adapter=adapter,
         _remember_lobby_sender=_remember_lobby_sender,
+        _lobby_commands={},
         _create_room_for_channel=_create_room_for_channel,
         _channel_to_room={},
         _channel_locks={},
