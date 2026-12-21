@@ -1,0 +1,128 @@
+{{- if .Values.dbRuntimeRole.enabled }}
+{{- $pg := .Values.switch.postgresql }}
+{{- $core := .Values.switch.switchCore }}
+# switch-core serves every request as a restricted role, so row-level security applies to it, and migrates as the
+# owner. On RDS only the owner (the master user) exists at first, and the `switch` chart can't make the other role
+# in a database it doesn't run. This does, before every install and upgrade, as the owner: the role is created if
+# it's missing (LOGIN, no superuser, no CREATEDB, no CREATEROLE, no BYPASSRLS) and given its password from the
+# Secret, so a rotated password reaches it. Its table rights come from switch-core's own migration step, which
+# re-issues them after every migration.
+#
+# A hook runs before the release's own objects, so it reads only what you made first: the database Secret and the
+# CA bundle. It runs as the namespace's default account with no token, on switch-core's image (Python and
+# asyncpg), over a verified TLS connection.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-db-runtime-role
+  labels:
+    app.kubernetes.io/name: switch-server
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: db-runtime-role
+    switch.dev/release: {{ .Values.release | quote }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    # Before the `switch` chart's migration Job (weight 0).
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: switch-server
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: db-runtime-role
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $core.podSecurityContext | nindent 8 }}
+      containers:
+        - name: db-runtime-role
+          image: {{ $core.image }}
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-c"]
+          args:
+            - |
+              import asyncio, os, ssl
+              import asyncpg
+
+              async def main() -> None:
+                  tls = ssl.create_default_context(cafile=os.environ["DB_CA"])
+                  tls.check_hostname = os.environ["DB_SSL_MODE"] == "verify-full"
+                  conn = await asyncpg.connect(
+                      host=os.environ["DB_HOST"], port=int(os.environ["DB_PORT"]),
+                      user=os.environ["DB_OWNER_USER"], password=os.environ["DB_OWNER_PASSWORD"],
+                      database=os.environ["DB_NAME"], ssl=tls, timeout=30,
+                  )
+                  try:
+                      role = os.environ["RUNTIME_ROLE"]
+                      quoted = await conn.fetchval("SELECT quote_ident($1)", role)
+                      if not await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role):
+                          await conn.execute(
+                              f"CREATE ROLE {quoted} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+                          )
+                          print("created the runtime role")
+                      password = await conn.fetchval("SELECT quote_literal($1)", os.environ["RUNTIME_ROLE_PASSWORD"])
+                      await conn.execute(f"ALTER ROLE {quoted} WITH LOGIN NOBYPASSRLS PASSWORD {password}")
+                      database = await conn.fetchval("SELECT quote_ident($1)", os.environ["DB_NAME"])
+                      await conn.execute(f"GRANT CONNECT ON DATABASE {database} TO {quoted}")
+                      print("the runtime role is ready")
+                  finally:
+                      await conn.close()
+
+              asyncio.run(main())
+          env:
+            - name: DB_HOST
+              value: {{ $pg.external.host | quote }}
+            - name: DB_PORT
+              value: {{ $pg.external.port | quote }}
+            - name: DB_NAME
+              value: {{ $pg.external.database | quote }}
+            - name: DB_SSL_MODE
+              value: {{ $pg.sslMode | quote }}
+            - name: DB_CA
+              value: /etc/switch-db/{{ $pg.caBundle.key }}
+            - name: DB_OWNER_USER
+              value: {{ $pg.owner.username | quote }}
+            - name: DB_OWNER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pg.owner.existingSecret }}
+                  key: {{ $pg.owner.existingSecretKey }}
+            - name: RUNTIME_ROLE
+              value: {{ $pg.external.username | quote }}
+            - name: RUNTIME_ROLE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pg.existingSecret }}
+                  key: {{ $pg.existingSecretKey }}
+          securityContext:
+            {{- toYaml $core.securityContext | nindent 12 }}
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: db-ca
+              mountPath: /etc/switch-db
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: db-ca
+          configMap:
+            name: {{ $pg.caBundle.existingConfigMap }}
+        - name: tmp
+          emptyDir: {}
+{{- end }}

@@ -1,0 +1,2 @@
+{{- /* Renders nothing: the self-deploy rules, checked first (`_guards.tpl`). */ -}}
+{{- include "switchServer.guards" . -}}

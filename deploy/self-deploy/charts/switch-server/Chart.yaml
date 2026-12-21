@@ -1,0 +1,15 @@
+apiVersion: v2
+name: switch-server
+description: >-
+  Switch's server for a self-deployed install: switch-core, the gateway and their migrations, on an external
+  Postgres, with every credential from Secrets you create. Wraps the `switch` chart with the self-deploy defaults
+  and refuses a render that breaks them.
+type: application
+# Stamped at package time with the release version, as the `switch` chart is.
+version: 0.0.0-dev
+appVersion: "0.0.0-dev"
+dependencies:
+  - name: switch
+    # The `switch` chart from this checkout; `helm dependency build` vendors it into the packaged chart.
+    version: 0.0.0-dev
+    repository: file://../../../remote/helm/switch

@@ -1,0 +1,25 @@
+# What a self-deployed install sets, with placeholders. AGENT.md fills it in from `terraform output -json` and the
+# release's release.json; see README.md's table.
+release: 2027.01.0
+switch:
+  ingress:
+    className: alb
+    host: switch.example.com
+    annotations:
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+      alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000
+      alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=3600
+  switchCore:
+    image: registry.example.com/switch/switch-core@sha256:1111111111111111111111111111111111111111111111111111111111111111
+    gatewayPublicUrl: https://switch.example.com
+  gateway:
+    image: registry.example.com/switch/gateway@sha256:2222222222222222222222222222222222222222222222222222222222222222
+  clientIdentity:
+    serverName: switch.example.com
+  postgresql:
+    owner:
+      username: switch_owner
+    external:
+      host: switch-db.example.us-east-1.rds.amazonaws.com

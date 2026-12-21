@@ -1,0 +1,335 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "switch-server values (self-deploy)",
+  "description": "The self-deploy interface. Settings under `switch` not listed here pass to the `switch` chart as they are; templates/guards.yaml checks the rules that span several values.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "release",
+    "switch"
+  ],
+  "properties": {
+    "release": {
+      "type": "string",
+      "description": "[release.json: release] e.g. 2027.01.0",
+      "pattern": "^([0-9]{4}\\.[0-9]{2}\\.[0-9]+([.-][0-9A-Za-z.]+)?)?$"
+    },
+    "global": {
+      "type": "object",
+      "properties": {
+        "imageRegistry": {
+          "type": "string",
+          "description": "[terraform: image_registry]"
+        },
+        "imagePullSecrets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
+          }
+        }
+      }
+    },
+    "dbRuntimeRole": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "switch": {
+      "type": "object",
+      "properties": {
+        "ingress": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": [
+                "managed",
+                "existing"
+              ]
+            },
+            "className": {
+              "type": "string"
+            },
+            "host": {
+              "type": "string",
+              "description": "[terraform: server_url] host",
+              "pattern": "(^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$)|^$"
+            },
+            "annotations": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "tls": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "secretName": {
+                  "type": "string"
+                }
+              }
+            },
+            "agentApiPaths": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^/"
+              }
+            }
+          }
+        },
+        "secrets": {
+          "type": "object",
+          "description": "Only existingSecret: every other key must stay empty (the guards refuse it).",
+          "properties": {
+            "existingSecret": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
+            }
+          }
+        },
+        "switchCore": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "string",
+              "description": "[release.json: core]",
+              "pattern": "(^[a-z0-9][a-z0-9./_-]*(:[0-9]+)?/[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$)|^$"
+            },
+            "gatewayPublicUrl": {
+              "type": "string",
+              "description": "[terraform: server_url]"
+            },
+            "hostedControllerSecret": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
+            },
+            "visibilityKeyedIdKeySecret": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
+            },
+            "hostedLaunchCapacity": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ]
+            },
+            "hostedBoxCeiling": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ]
+            },
+            "hostedPoolSize": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ]
+            },
+            "hostedProvisionsPerMinute": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ]
+            },
+            "hostedLaunchCapacityPerWorkspace": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ]
+            },
+            "hostedBoxesPerPerson": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ]
+            },
+            "hostedIdleStopMinutes": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ]
+            },
+            "hostedDiskRetentionDays": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ]
+            },
+            "hostedBoxUpdate": {
+              "type": "object"
+            },
+            "hostedMore": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "waitLimitMinutes": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]*$"
+                    }
+                  ]
+                },
+                "onboardingGraceHours": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]*$"
+                    }
+                  ]
+                },
+                "boxUpdateStopsPerSweep": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]*$"
+                    }
+                  ]
+                },
+                "boxUpdateDeadlineStopsPerSweep": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]*$"
+                    }
+                  ]
+                },
+                "boxUpdateCriticalStopsPerSweep": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]*$"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "gateway": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "string",
+              "description": "[release.json: gateway]",
+              "pattern": "(^[a-z0-9][a-z0-9./_-]*(:[0-9]+)?/[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$)|^$"
+            }
+          }
+        },
+        "postgresql": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "const": "existing"
+            },
+            "sslMode": {
+              "enum": [
+                "verify-full",
+                "verify-ca"
+              ]
+            },
+            "requireRestrictedRole": {
+              "const": true
+            },
+            "external": {
+              "type": "object",
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "description": "[terraform: db_endpoint]"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "username": {
+                  "type": "string"
+                },
+                "database": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

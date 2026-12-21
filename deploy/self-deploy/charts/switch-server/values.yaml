@@ -1,0 +1,149 @@
+# switch-server: Switch's server in your own cluster, for a self-deployed install.
+#
+# This chart runs the `switch` chart (deploy/remote/helm/switch) with the self-deploy defaults below, and refuses to
+# render anything that breaks them (templates/guards.yaml):
+#
+# - Postgres is yours (RDS from the Terraform module), reached with a verified TLS connection. Nothing in-cluster.
+# - No credential is ever a value. Every one comes from a Secret you create first, named here.
+# - Images are pinned by digest, from the release's `release.json`. No tags.
+# - The box cluster's calls (`/gateway/hosted-*`) go straight to switch-core, past the gateway, with room for a 4 MiB
+#   request.
+#
+# What the Terraform module's outputs fill in is marked [terraform: <output>]. What the release fills in is marked
+# [release.json: <key>]. Everything under `switch:` is passed to the `switch` chart, whose own values.yaml documents
+# each setting.
+
+# [release.json: release] The release these images are, e.g. 2027.01.0. Labels only; the digests below are what run.
+release: ""
+
+global:
+  # [terraform: image_registry] Only used for an image named without a registry; release.json's are full names.
+  imageRegistry: ""
+  imagePullSecrets: []
+
+# The Secrets this release reads, made before `helm install` (AGENT.md has the commands, from Secrets Manager):
+#
+#   switch-db               DB_OWNER_PASSWORD (the RDS master password) and DB_RUNTIME_PASSWORD (any new random
+#                           one: the role switch-core serves as, which the db-runtime-role hook creates)
+#                           [terraform: db_secret_arn]
+#   switch-core             AGENT_REGISTRATION_TOKEN, SECRET_KEYS, CONTROLLER_TOKEN_SECRET, GATEWAY_ADMIN_EMAIL,
+#                           GATEWAY_ADMIN_PASSWORD [terraform: core_secret_arn]
+#   switch-hosted-controller  controller.json: the box cluster's settings and the tokens its services use with Core
+#   switch-visibility-key   keyed-id.key: the key every box's name is derived from. Never change it once set.
+#   switch-db-ca            ConfigMap, ca.pem: the RDS certificate bundle
+#                           (https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem)
+
+# The one-off job that makes switch-core's database role, before each install and upgrade (templates/
+# db-runtime-role-job.yaml): it connects as the owner, creates the runtime role if it's missing (no superuser, no
+# BYPASSRLS, so row-level security applies to it), and sets its password from switch-db.
+dbRuntimeRole:
+  enabled: true
+
+switch:
+  ingress:
+    # managed: one Ingress for the host below. existing: none, and you route the paths in agentApiPaths to
+    # switch-core and everything else to the gateway yourself, with a body limit of at least 5 MiB on them.
+    mode: managed
+    # Your ingress controller's class (e.g. alb, nginx).
+    className: ""
+    # [terraform: server_url] Its host name, e.g. switch.example.com.
+    host: ""
+    annotations: {}
+    tls:
+      enabled: true
+      # The certificate's Secret. With an ALB, leave it empty and put the ACM certificate in annotations.
+      secretName: ""
+    # The `switch` chart's own list, and the box cluster's four prefixes. They reach switch-core directly: the
+    # gateway's proxy allows only 1 MiB, and the box cluster's claims and reports can be 4 MiB.
+    agentApiPaths:
+      - /agents
+      - /agent-sessions
+      - /version
+      - /deeplink
+      - /v1
+      - /mcp
+      - /oauth
+      - /.well-known
+      - /messaging
+      - /plugins
+      - /health
+      - /gateway/hosted-controller
+      - /gateway/hosted-provisioner
+      - /gateway/hosted-network
+      - /gateway/hosted-machines
+
+  networkPolicy:
+    enabled: true
+    # Your ingress controller's pods, as NetworkPolicyPeer entries; empty renders no policy for Core or the gateway.
+    ingressFrom: []
+
+  secrets:
+    # Every credential switch-core and the gateway read. The values below this stay empty: the render refuses any.
+    existingSecret: switch-core
+
+  switchCore:
+    # [release.json: core] <registry>/switch-core@sha256:<digest>
+    image: ""
+    # [terraform: server_url] https://<host>: where people sign in, and what links point at.
+    gatewayPublicUrl: ""
+    # A fixed name, so the Terraform module's Pod Identity association finds it.
+    serviceAccount:
+      create: true
+      name: switch-core
+    migrations:
+      # Migrates before an upgrade's pods start; a fresh install migrates in switch-core's own init container.
+      preUpgradeJob: true
+    featureFlags:
+      enabled: ["agent_management", "hosted_agents"]
+
+    # Hosted agents: the box cluster's settings (with its services' tokens) and the key boxes are named by.
+    hostedControllerSecret: switch-hosted-controller
+    visibilityKeyedIdKeySecret: switch-visibility-key
+    # Every HOSTED_* setting. Empty uses switch-core's default, in brackets.
+    hostedLaunchCapacity: 20            # boxes that may run at once (0)
+    hostedBoxCeiling: 50                # boxes that may exist at once, 1-10000 (50)
+    hostedPoolSize: 0                   # boxes made ahead for first starts; each is a running box (0)
+    hostedProvisionsPerMinute: ""       # 1-60 (5)
+    hostedLaunchCapacityPerWorkspace: "" # 0 for none (10)
+    hostedBoxesPerPerson: ""            # 1-100 (3)
+    hostedIdleStopMinutes: 120          # a box sleeps after this long idle (120)
+    hostedDiskRetentionDays: 7          # a removed person's disks are kept this long (7)
+    hostedBoxUpdate: {}                 # see the switch chart's values.yaml
+    hostedMore: {}                      # waitLimitMinutes, onboardingGraceHours and the update sweep's stops
+
+  gateway:
+    enabled: true
+    # [release.json: gateway] <registry>/gateway@sha256:<digest>
+    image: ""
+
+  # [terraform: server_url] The server's name, as people and agents know it: its host name.
+  clientIdentity:
+    serverName: ""
+
+  # A fresh install has no homeserver disk to keep.
+  retainTuwunelData: false
+  retainMattermostData: false
+
+  postgresql:
+    mode: existing
+    # verify-full checks the certificate and that it's the endpoint's: the host below must be the RDS endpoint.
+    sslMode: verify-full
+    caBundle:
+      existingConfigMap: switch-db-ca
+      key: ca.pem
+    # The runtime role's password: what switch-core serves every request as.
+    existingSecret: switch-db
+    existingSecretKey: DB_RUNTIME_PASSWORD
+    owner:
+      # [terraform: db_secret_arn, its username] The RDS master user: migrations and grants only.
+      username: ""
+      existingSecret: switch-db
+      existingSecretKey: DB_OWNER_PASSWORD
+    requireRestrictedRole: true
+    external:
+      # [terraform: db_endpoint] The RDS endpoint.
+      host: ""
+      port: 5432
+      # The role switch-core serves as (made by the db-runtime-role hook).
+      username: switch_app
+      database: switch
