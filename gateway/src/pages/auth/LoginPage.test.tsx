@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearPendingInvite, storePendingInvite } from "../../data/sessionState";
-import { ApiError } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { report } from "../../telemetry/report";
 import LoginPage from "./LoginPage";
 
@@ -10,12 +10,19 @@ vi.mock("../../telemetry/report");
 
 const api = vi.hoisted(() => ({
   fetchAuthConfig: vi.fn(),
-  fetchLicense: vi.fn(),
 }));
-vi.mock("../../data/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../data/api")>()),
-  ...api,
+const account = vi.hoisted(() => ({
+  license: vi.fn(),
 }));
+vi.mock("../../data/signIn", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../data/signIn")>()),
+  fetchAuthConfig: api.fetchAuthConfig,
+}));
+vi.mock("../../data/clients", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../data/clients")>();
+  Object.assign(actual.accountClient, { license: account.license });
+  return actual;
+});
 
 const auth = vi.hoisted(() => ({ login: vi.fn(), signUp: vi.fn(), refresh: vi.fn() }));
 vi.mock("../../data/AuthContext", () => ({ useAuth: () => auth }));
@@ -406,7 +413,7 @@ describe("LoginPage", () => {
 
   it("says on sign-up that creating an account agrees to the license, and shows it", async () => {
     api.fetchAuthConfig.mockResolvedValue(config(true));
-    api.fetchLicense.mockResolvedValue({ version: "v1", text: "Software: Agent Switch\nThe terms." });
+    account.license.mockResolvedValue({ version: "v1", text: "Software: Agent Switch\nThe terms." });
     renderPage();
     expect(screen.queryByText(/you agree to the/)).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));

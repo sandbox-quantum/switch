@@ -1,6 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ORGANIZATION_AUDIT_PAGE, type OrganizationAuditEvent } from "../../data/api";
+import {
+  ORGANIZATION_AUDIT_PAGE,
+  type OrganizationAuditEvent,
+} from "@switch-console/switch-client/contracts/workspace";
 import { answerFetch } from "../../test/answerFetch";
 import OrganizationAuditSection from "./OrganizationAuditSection";
 

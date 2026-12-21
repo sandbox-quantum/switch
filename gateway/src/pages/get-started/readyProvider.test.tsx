@@ -5,23 +5,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../data/AuthContext";
 import { capabilitiesOf } from "../../data/capabilities";
 import { ALL_OFF, type FeatureFlags } from "../../data/featureFlags";
-import {
-  type Controller,
-  type ManagedAgent,
-  type ProviderInfo,
-  type ProviderStatus,
-  fetchControllers,
-  fetchManagedAgents,
-  fetchProviders,
-} from "../../data/management";
+import type { Controller, ManagedAgent, ProviderInfo, ProviderStatus } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import { ensureCloudMachine, fetchHostedMachines } from "./onboarding";
 import { type CloudDeviceReport, readyProviderOf, signedIn, useReadyProvider } from "./readyProvider";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
-vi.mock("../../data/management", () => ({
-  fetchControllers: vi.fn(),
-  fetchManagedAgents: vi.fn(),
-  fetchProviders: vi.fn(),
+vi.mock("../../data/clients", () => ({
+  managementClient: { controllers: vi.fn(), managedAgents: vi.fn(), providers: vi.fn() },
 }));
 vi.mock("./onboarding", () => ({
   ensureCloudMachine: vi.fn(),
@@ -159,8 +150,8 @@ describe("useReadyProvider", () => {
       available: true,
       machines: [{ machine_id: "m1", controller_id: "c1" }],
     } as unknown as Awaited<ReturnType<typeof fetchHostedMachines>>);
-    vi.mocked(fetchProviders).mockResolvedValue(PROVIDERS);
-    vi.mocked(fetchManagedAgents).mockResolvedValue([]);
+    vi.mocked(managementClient.providers).mockResolvedValue(PROVIDERS);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([]);
   });
 
   it("is loading while the device is read", () => {
@@ -170,7 +161,7 @@ describe("useReadyProvider", () => {
   });
 
   it("is the provider signed in on the person's device, without claiming or waking it", async () => {
-    vi.mocked(fetchControllers).mockResolvedValue([
+    vi.mocked(managementClient.controllers).mockResolvedValue([
       { ...controller([status("claude")]), id: "other" },
       controller([status("codex")]),
     ]);
@@ -184,19 +175,19 @@ describe("useReadyProvider", () => {
     vi.mocked(fetchHostedMachines).mockResolvedValue({ available: true, machines: [] });
     const { result } = renderHook(() => useReadyProvider(), { wrapper });
     await waitFor(() => expect(result.current.state).toBe("none"));
-    expect(fetchControllers).not.toHaveBeenCalled();
+    expect(managementClient.controllers).not.toHaveBeenCalled();
   });
 
   it("is unknown when the device cannot be read", async () => {
-    vi.mocked(fetchControllers).mockRejectedValue(new Error("Switch is down"));
+    vi.mocked(managementClient.controllers).mockRejectedValue(new Error("Switch is down"));
     const { result } = renderHook(() => useReadyProvider(), { wrapper });
     await waitFor(() => expect(result.current.state).toBe("unknown"));
     expect(result.current.provider).toBeNull();
   });
 
   it("falls back to the install order when the person's agents cannot be read", async () => {
-    vi.mocked(fetchControllers).mockResolvedValue([controller([status("codex"), status("claude")])]);
-    vi.mocked(fetchManagedAgents).mockRejectedValue(new Error("Switch is down"));
+    vi.mocked(managementClient.controllers).mockResolvedValue([controller([status("codex"), status("claude")])]);
+    vi.mocked(managementClient.managedAgents).mockRejectedValue(new Error("Switch is down"));
     const { result } = renderHook(() => useReadyProvider(), { wrapper });
     await waitFor(() => expect(result.current.state).toBe("ready"));
     expect(result.current.provider).toEqual({ id: "claude", label: "Claude Code" });
@@ -207,6 +198,6 @@ describe("useReadyProvider", () => {
     const { result } = renderHook(() => useReadyProvider(), { wrapper });
     expect(result.current).toEqual({ state: "none", provider: null });
     expect(fetchHostedMachines).not.toHaveBeenCalled();
-    expect(fetchManagedAgents).not.toHaveBeenCalled();
+    expect(managementClient.managedAgents).not.toHaveBeenCalled();
   });
 });

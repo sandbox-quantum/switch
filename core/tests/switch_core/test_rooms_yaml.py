@@ -203,10 +203,16 @@ class FakeConsoleRooms:
     async def require_can_join(self, tenant_id: str, user_id: str) -> None:
         return None
 
+    async def post_as(
+        self, tenant_id: str, author: User, room_id: str, body: str
+    ) -> None:
+        raise AssertionError("no template here posts a brief")
+
     def wiring(self) -> ConsoleRooms:
         return ConsoleRooms(
             add_member=self.add_member,
             require_can_join=self.require_can_join,
+            post_as=self.post_as,
         )
 
 
@@ -265,6 +271,8 @@ async def env(session_factory: async_sessionmaker[AsyncSession]):
         room_group_store=RoomGroupStore(),
         telemetry=None,
         console_rooms=console.wiring(),
+        room_items=None,
+        decisions=None,
     )
 
     async with session_factory() as session:

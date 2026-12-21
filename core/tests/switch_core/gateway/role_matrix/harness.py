@@ -101,6 +101,8 @@ from switch_core.management.wiring import (
 )
 from switch_core.organization_directory import LocalDirectory
 from switch_core.outbound import GuardedAsyncClient, OutboundPolicy
+from switch_core.plugins.items import RoomItems
+from switch_core.plugins.service import Plugins
 from switch_core.process_lease import ProcessLease
 from switch_core.providers.github import GitHubConnections, GitHubReach
 from switch_core.signals import SignalBus
@@ -109,6 +111,7 @@ from switch_core.transport.observer import IgnoreParticipantMessages
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from tests.conftest import empty_the_database
 from tests.route_cache import cached_routes
+from tests.routing import router_on
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.github_seed import github_broker
 from tests.switch_core.gateway.conftest import (
@@ -428,6 +431,17 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
             session_factory=session_factory,
         )
         mount_gateway_routes(gateway)
+    gateway.state.room_items = RoomItems(
+        session_factory=session_factory,
+        router=router_on(session_factory),
+        keyring=settings.keyring,
+    )
+    gateway.state.plugins = Plugins(
+        session_factory=session_factory,
+        keyring=settings.keyring,
+        declared=[],
+        urls=gateway.state.app_urls,
+    )
     gateway.state.service_broker = github_broker(
         session_factory, settings.keyring, FakeVendor()
     )

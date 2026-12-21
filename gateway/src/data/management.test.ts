@@ -1,17 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  ManagementApiError,
-  createManagedAgent,
   enrollCommand,
-  fetchProviders,
-  managementError,
   providerAutoModeUnreviewed,
   providerHasAutoMode,
   providerLabel,
   providerNewAgentAutoApprove,
   shellQuote,
 } from "./management";
+import { ManagementApiError, managementError } from "./gatewayCall";
+import { managementClient } from "./clients";
 import { servedProvider } from "../test/servedProviders";
+
 
 function respond(status: number, body: unknown) {
   const fetch = vi.fn(async () => new Response(JSON.stringify(body), { status }));
@@ -63,7 +62,7 @@ describe("createManagedAgent", () => {
       },
     });
     await expect(
-      createManagedAgent({
+      managementClient.createManagedAgent({
         name: "pm-agent",
         description: "Writes PRDs",
         display_name: null,
@@ -123,13 +122,13 @@ describe("shellQuote", () => {
   });
 });
 
-describe("fetchProviders", () => {
+describe("managementClient.providers", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("reads the provider list the server serves", async () => {
     const providers = [servedProvider("codex", "Codex")];
     const fetch = respond(200, { providers });
-    await expect(fetchProviders()).resolves.toEqual(providers);
+    await expect(managementClient.providers()).resolves.toEqual(providers);
     expect(fetch).toHaveBeenCalledWith("/gateway/management/providers", expect.anything());
   });
 });

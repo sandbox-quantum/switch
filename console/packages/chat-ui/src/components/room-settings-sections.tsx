@@ -1,14 +1,14 @@
-import { useQuery } from '@tanstack/react-query';
-import { Archive, ArchiveRestore, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
-import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
 import {
   type RoomAccess,
   roomAccessOf,
   type RoomPermissions,
-  type RoomSettingsHost,
   type RoomSettingsRoom,
-} from '../contracts/room-settings';
+} from '@switch-console/switch-client/contracts/room-settings';
+import { useQuery } from '@tanstack/react-query';
+import { Archive, ArchiveRestore, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { observer } from 'mobx-react-lite';
+import { useState } from 'react';
+import { type RoomSettingsHost } from '../contracts/room-settings';
 import { ACCESS_HELPERS, ACCESS_LABELS, ACCESS_ORDER } from '../model/room-access';
 import { AbsoluteTime } from '../primitives/absolute-time';
 import { Button } from '../primitives/button';

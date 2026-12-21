@@ -1,4 +1,4 @@
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 /**
  * In real CSS: a Console room's own Add participants button and its people in
  * their colours, and an agent's power and move buttons beside its Connectors

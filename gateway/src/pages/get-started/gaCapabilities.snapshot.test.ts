@@ -1,12 +1,7 @@
 import registered from "../../../../console/packages/agent-providers/src/providers/support.json";
 import { describe, expect, it } from "vitest";
-import {
-  type Controller,
-  type ProviderInfo,
-  providerAutoModeUnreviewed,
-  providerHasAutoMode,
-  providerSupport,
-} from "../../data/management";
+import { providerAutoModeUnreviewed, providerHasAutoMode, providerSupport } from "../../data/management";
+import type { Controller, ProviderInfo } from "@switch-console/switch-client/contracts/management";
 import { loginOffered } from "../ai-providers/DeviceProviders";
 import { readyProviderOf } from "./readyProvider";
 

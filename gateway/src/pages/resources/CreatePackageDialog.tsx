@@ -10,7 +10,7 @@ import {
   TextField,
 } from "@mui/material";
 import { useState } from "react";
-import { createPackage } from "../../data/api";
+import { resourcesClient } from "../../data/clients";
 import { AccessSelect } from "../../components/AccessControls";
 import { type AccessLevel, LISTED_RESOURCE_HELPERS, fromAccessLevel } from "../../data/visibility";
 
@@ -46,7 +46,7 @@ export default function CreatePackageDialog({ open, onClose, onCreated }: Props)
     setSubmitting(true);
     setError(null);
     try {
-      const created = await createPackage({
+      const created = await resourcesClient.createPackage({
         name,
         description,
         instructions,

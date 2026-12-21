@@ -849,9 +849,12 @@ async def lifecycle(
         if machine.backend == "box"
         else None
     )
-    if blocked is StopReason.PAUSED_BY_SWITCH:
+    if blocked is StopReason.PAUSED_BY_SWITCH or machine.stop_reason in (
+        "paused",
+        "suspended",
+    ):
         raise refusal(route, "paused", 409, MACHINE_PAUSED)
-    if blocked is StopReason.TURNED_OFF_BY_ADMIN:
+    if blocked is StopReason.TURNED_OFF_BY_ADMIN or machine.stop_reason == "turned_off":
         raise refusal(route, "turned_off", 409, MACHINE_TURNED_OFF)
     # Frozen for an operator's move to a v2 box: no owner action until the
     # move goes on or is rolled back.

@@ -1,4 +1,4 @@
-import { AgentActivities } from '@switch-console/chat-ui/stores/chat-activity-store';
+import { AgentActivities } from '@switch-console/switch-client/stores/chat-activity-store';
 import { agentNamesChanged } from '@renderer/features/agent-identity/agent-names-changed';
 import { changesRooms } from '@renderer/features/switch-servers/room-changing-tools';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';

@@ -37,6 +37,16 @@ export const cliToolSchema = z
     config_env: z.string().regex(ENV_NAME).nullable(),
     allow: z.array(z.string().regex(COMMAND)).min(1),
     deny: z.array(z.string().refine((value) => COMMAND.test(value) || FLAG.test(value))),
+    /**
+     * The only commands that run, each the words it begins with, for a tool
+     * whose first word does not tell a read from a delete; null where the
+     * first word alone decides, and from a Switch from before them.
+     */
+    commands: z
+      .array(z.array(z.string().regex(COMMAND)).min(1))
+      .min(1)
+      .nullable()
+      .default(null),
     path_flags: z.record(z.string().regex(FLAG), z.enum(['read', 'write'])),
     /** Positional file arguments: the one right after `after`, wherever it stands. */
     path_args: z.array(
@@ -456,8 +466,9 @@ export async function issueServiceToken(
     switchEndpoint.endpoint.replace(/\/$/, '') +
     `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}` +
     // This host enforces both access levels and Read/Write/Destructive tool
-    // classification (`VendorServer`), which Switch checks before issuing tokens.
-    '?tool_levels=true&destructive_tiers=true';
+    // classification (`VendorServer`), and holds a command-line tool to its
+    // listed commands (`checkCommand`), which Switch checks before issuing tokens.
+    '?tool_levels=true&destructive_tiers=true&cli_commands=true';
   let response: Response;
   try {
     response = await agentFetch(

@@ -1,5 +1,5 @@
 import "@switch-console/chat-ui/theme.css";
-import type { ManagedAgentDefinition, ManagedAgentView } from "@switch-console/chat-ui/client/agents-client";
+import type { Definition, ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { cantStartLine } from "@switch-console/chat-ui/model/agent-start-failure";
 import {
   AdvancedConfigDisclosure,
@@ -18,7 +18,7 @@ import {
 } from "@switch-console/chat-ui/components/new-agent-dialog";
 import { AgentAvatar } from "@switch-console/chat-ui/host";
 import { unlistedModelsNote } from "@switch-console/chat-ui/model/box-model-logins";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import { isModelProvider } from "@switch-console/chat-ui/model/model-key-login";
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
 import { Button } from "@switch-console/chat-ui/primitives/button";
@@ -35,27 +35,17 @@ import { useEffect, useMemo, useState } from "react";
 import { useBlocker, useNavigate } from "react-router";
 import AgentIconPicker from "../../components/AgentIconPicker";
 import { useAuth } from "../../data/AuthContext";
-import {
-  type AgentDetail,
-  deleteAgent,
-  fetchAgent,
-  updateAgentCanManageAgents,
-  updateAgentDescription,
-  updateAgentDisplayName,
-  updateAgentIcon,
-  updateAgentMidTurnDelivery,
-} from "../../data/api";
-import {
-  type WorkspaceManagedAgent,
-  fetchProviders,
-  providerAutoModeUnreviewed,
-  providerHasAutoMode,
-} from "../../data/management";
-import { agentsClient } from "../../data/useManagedAgent";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
+import { providerAutoModeUnreviewed, providerHasAutoMode } from "../../data/management";
+import type { WorkspaceManagedAgent } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import AgentAddressingSetting from "../agents/AgentAddressingSetting";
 import AgentConnectorsTab from "../agents/AgentConnectorsTab";
 import { providerReport, useOwnDevices } from "../ai-providers/DeviceProviders";
 import { ProviderIcon } from "../get-started/ProviderIcon";
+
+const listProviders = () => managementClient.providers();
 
 const serverId = "web";
 
@@ -78,7 +68,7 @@ type Draft = {
 type Edits = { values: Partial<Omit<Draft, "form">>; form: Record<string, FormValue> };
 const NO_EDITS: Edits = { values: {}, form: {} };
 
-function formOf(definition: ManagedAgentDefinition, fields: NewAgentAdvancedField[]): Record<string, FormValue> {
+function formOf(definition: Definition, fields: NewAgentAdvancedField[]): Record<string, FormValue> {
   const form: Record<string, FormValue> = { [MODEL_FIELD.key]: definition.model ?? "" };
   for (const field of fields) {
     const value = definition.advanced_config[field.key];
@@ -89,7 +79,7 @@ function formOf(definition: ManagedAgentDefinition, fields: NewAgentAdvancedFiel
   return form;
 }
 
-function draftOf(agent: AgentDetail, managed: ManagedAgentView | null, fields: NewAgentAdvancedField[]): Draft {
+function draftOf(agent: AgentDetail, managed: ManagedAgent | null, fields: NewAgentAdvancedField[]): Draft {
   const definition = managed?.definition;
   return {
     displayName: agent.display_name ?? "",
@@ -106,12 +96,12 @@ function draftOf(agent: AgentDetail, managed: ManagedAgentView | null, fields: N
 
 /** What changed in the definition, as the management route takes it: only the fields that did. */
 function definitionChanges(
-  definition: ManagedAgentDefinition,
+  definition: Definition,
   fields: NewAgentAdvancedField[],
   saved: Draft,
   draft: Draft,
-): Partial<ManagedAgentDefinition> {
-  const changes: Partial<ManagedAgentDefinition> = {};
+): Partial<Definition> {
+  const changes: Partial<Definition> = {};
   if (draft.instructions !== saved.instructions) changes.instructions = draft.instructions;
   if (draft.autoMode !== saved.autoMode) changes.auto_mode = draft.autoMode;
   if (draft.autoApprove !== saved.autoApprove) changes.auto_approve = draft.autoApprove;
@@ -213,7 +203,7 @@ export function AgentSettingsView({
 }: {
   agentId: string;
   /** The definition Switch runs it with, when the person owns it and Switch runs it; null otherwise. */
-  managedAgent: ManagedAgentView | null;
+  managedAgent: ManagedAgent | null;
   /** Someone else's agent Switch runs, as the platform operator or a workspace
    * admin sees it among the workspace's managed agents; null otherwise. */
   runForOwner: WorkspaceManagedAgent | null;
@@ -224,7 +214,7 @@ export function AgentSettingsView({
   const agentQuery = useQuery({
     queryKey: ["agent-settings", agentId],
     queryFn: async () => {
-      const found = await fetchAgent(agentId);
+      const found = await agentDirectory.get(agentId);
       if (!found) throw new Error("Agent not found");
       return found;
     },
@@ -267,7 +257,7 @@ function AgentSettings({
   onChangePlacement,
 }: {
   agent: AgentDetail;
-  managed: ManagedAgentView | null;
+  managed: ManagedAgent | null;
   runForOwner: WorkspaceManagedAgent | null;
   refetchAgent: () => Promise<unknown>;
   onManagedChanged: () => Promise<unknown>;
@@ -277,7 +267,7 @@ function AgentSettings({
   const { capabilities, user } = useAuth();
   const canEdit = agent.can_manage;
   const providerId = managed?.definition.provider ?? runForOwner?.provider ?? null;
-  const providers = useQuery({ queryKey: ["ai-providers", "list"], queryFn: fetchProviders, enabled: providerId !== null });
+  const providers = useQuery({ queryKey: ["ai-providers", "list"], queryFn: listProviders, enabled: providerId !== null });
   const devices = useOwnDevices();
   const provider = managed ? (providers.data?.find((each) => each.id === managed.definition.provider) ?? null) : null;
   const providerFields = useMemo(() => provider?.advanced_fields ?? [], [provider]);
@@ -313,20 +303,20 @@ function AgentSettings({
     try {
       if (Object.keys(changes).length > 0) {
         // Switch takes the whole definition, so the changes go onto the one it holds now.
-        const current = await agentsClient.getManagedAgent(agent.id);
-        await agentsClient.updateManagedAgent(agent.id, { definition: { ...current.definition, ...changes } });
+        const current = await managementClient.managedAgent(agent.id);
+        await managementClient.updateManagedAgent(agent.id, { definition: { ...current.definition, ...changes } });
         done.push("its settings");
       }
       if (displayNameChanged) {
-        await updateAgentDisplayName(agent.id, draft.displayName.trim() || null);
+        await agentDirectory.setDisplayName(agent.id, draft.displayName.trim() || null);
         done.push("its display name");
       }
       if (descriptionChanged) {
-        await updateAgentDescription(agent.id, draft.description.trim());
+        await agentDirectory.setDescription(agent.id, draft.description.trim());
         done.push("its description");
       }
       if (iconChanged) {
-        await updateAgentIcon(agent.id, draft.iconUrl);
+        await agentDirectory.setIcon(agent.id, draft.iconUrl);
         done.push("its icon");
       }
       await reload();
@@ -363,7 +353,7 @@ function AgentSettings({
     setDeleting(true);
     setError(null);
     try {
-      await deleteAgent(agent.id);
+      await agentDirectory.delete(agent.id);
       setConfirmingDelete(false);
       navigate("/agents");
     } catch (failure) {
@@ -474,7 +464,7 @@ function AgentSettings({
                 disabled={!agent.can_change_manage_agents || canManageAgents.pending}
                 onChange={(checked) =>
                   void canManageAgents.run(
-                    () => updateAgentCanManageAgents(agent.id, checked),
+                    () => agentDirectory.setCanManageAgents(agent.id, checked),
                     "Could not change whether this agent can manage agents.",
                   )
                 }
@@ -488,7 +478,7 @@ function AgentSettings({
                 disabled={!canEdit || saveNow.pending}
                 onChange={(mode) =>
                   void saveNow.run(
-                    () => updateAgentMidTurnDelivery(agent.id, mode),
+                    () => agentDirectory.setMidTurnDelivery(agent.id, mode),
                     "Could not save the message delivery setting.",
                   )
                 }
@@ -579,7 +569,7 @@ export function AgentConnectorsView({ agentId }: { agentId: string }) {
   const agentQuery = useQuery({
     queryKey: ["agent-settings", agentId],
     queryFn: async () => {
-      const found = await fetchAgent(agentId);
+      const found = await agentDirectory.get(agentId);
       if (!found) throw new Error("Agent not found");
       return found;
     },

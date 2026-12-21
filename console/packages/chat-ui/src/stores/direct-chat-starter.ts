@@ -1,4 +1,4 @@
-import type { ChatSummary } from '../contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 
 /** Prefix of the id a direct chat goes by on screen until its room exists. */
 export const UNSAVED_CHAT_PREFIX = 'unsaved-chat:';

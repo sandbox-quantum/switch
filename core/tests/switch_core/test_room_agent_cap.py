@@ -204,4 +204,5 @@ async def test_an_agents_create_room_tool_refuses_too_many_agents_first() -> Non
             channel_type=None,
             bridge_id=None,
             include_owner=False,
+            room_kind=None,
         )

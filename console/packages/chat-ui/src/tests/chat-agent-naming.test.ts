@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chatAgentNameText, chatAgentNaming } from '../contracts/chats';
+import { chatAgentNameText, chatAgentNaming } from '../model/agent-naming';
 
 describe('chatAgentNaming', () => {
   it('names an agent without a display name by its unique name alone', () => {

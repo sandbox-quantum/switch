@@ -1,4 +1,8 @@
-import type { Member, MemberRemovalResult, RemovalHeir } from "../../data/api";
+import type {
+  Member,
+  MemberRemovalResult,
+  RemovalHeir,
+} from "@switch-console/switch-client/contracts/workspace";
 
 /** What removing someone from a workspace, or leaving it, does to what they
  * own there, worded once for every page that removes members. */

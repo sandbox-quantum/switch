@@ -1,3 +1,7 @@
+import {
+  MODEL_PROVIDERS,
+  type ModelProvider,
+} from '@switch-console/switch-client/contracts/providers';
 import { checkGcpProject, googleCredentialsOf } from './vertex-login';
 
 /**
@@ -12,18 +16,7 @@ import { checkGcpProject, googleCredentialsOf } from './vertex-login';
  * machine. A test holds the two to the same shape.
  */
 
-/** The model providers a `model-key` login can be for. */
-export const MODEL_PROVIDERS = [
-  'anthropic',
-  'openai',
-  'google',
-  'openrouter',
-  'amazon-bedrock',
-  'xai',
-  'groq',
-  'vertex',
-] as const;
-export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
+export { MODEL_PROVIDERS, type ModelProvider };
 
 /** How a provider's CLI takes a `model-key` login, as the server and Console's registry say. */
 export type ModelKeySupport = {

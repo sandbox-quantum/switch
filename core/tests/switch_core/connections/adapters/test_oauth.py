@@ -750,6 +750,69 @@ class TestCommandLineTool:
         assert not any("mcp.example.test" in path for path in vendor.paths)
 
 
+UNDATED = CLI_ENTRY.replace(
+    "    token_url: https://auth.example.test/token\n",
+    "    token_url: https://auth.example.test/token\n"
+    f"    introspection_url: {ISSUER}/introspect\n"
+    "    token_expiry: introspection\n",
+)
+
+
+class TestExpiryFromIntrospection:
+    """A vendor whose token answer names no expiry (Salesforce's opaque
+    tokens): the token's `exp` is asked for at the introspection endpoint."""
+
+    async def test_a_sign_in_takes_its_expiry_from_introspection(self, vendor) -> None:
+        vendor.undated = True
+        adapter, _ = _adapter(vendor, UNDATED)
+        before = time.time()
+        secret = await _sign_in(adapter, vendor)
+        assert before + 3590 < secret.expires_at < time.time() + 3601
+        [asked] = vendor.introspections
+        assert asked["token"] == secret.access_token
+        assert asked["client_id"] == STATIC_CLIENT_ID
+
+    async def test_a_refresh_asks_again_for_the_new_token(self, vendor) -> None:
+        vendor.undated = True
+        adapter, _ = _adapter(vendor, UNDATED)
+        secret = await _sign_in(adapter, vendor)
+        renewed = await adapter.refresh(secret)
+        assert [asked["token"] for asked in vendor.introspections] == [
+            secret.access_token,
+            renewed.access_token,
+        ]
+        assert renewed.expires_at > time.time() + 3590
+
+    async def test_a_token_answer_that_names_its_expiry_is_refused(
+        self, vendor
+    ) -> None:
+        adapter, _ = _adapter(vendor, UNDATED)
+        with pytest.raises(ServiceAdapterError, match="says when its access token"):
+            await _sign_in(adapter, vendor)
+        assert vendor.introspections == []
+
+    async def test_an_answer_without_an_expiry_is_refused(self, vendor) -> None:
+        vendor.undated = True
+        vendor.introspected["exp"] = "soon"
+        adapter, _ = _adapter(vendor, UNDATED)
+        with pytest.raises(ServiceAdapterError, match="did not say when"):
+            await _sign_in(adapter, vendor)
+
+    async def test_an_expiry_already_past_is_refused(self, vendor) -> None:
+        vendor.undated = True
+        vendor.introspected["exp"] = int(time.time()) - 5
+        adapter, _ = _adapter(vendor, UNDATED)
+        with pytest.raises(ServiceAdapterError, match="did not say when"):
+            await _sign_in(adapter, vendor)
+
+    async def test_a_refused_introspection_is_said(self, vendor) -> None:
+        vendor.undated = True
+        vendor.fail[f"{ISSUER}/introspect"] = (403, {"error": "forbidden"})
+        adapter, _ = _adapter(vendor, UNDATED)
+        with pytest.raises(ServiceAdapterError, match="would not say when"):
+            await _sign_in(adapter, vendor)
+
+
 class TestChoices:
     """An entry whose URLs name a choice calls the vendor where each sign-in,
     and each connection made with it, chose."""
@@ -934,6 +997,75 @@ class TestWhereTheMetadataIs:
             "https://mcp.example.test/.well-known/oauth-protected-resource/v1/mcp"
             in vendor.paths
         )
+
+    @pytest.mark.parametrize(
+        "metadata_url",
+        [
+            "https://attacker.example/metadata.json",
+            "https://mcp.example.test:8443/resource-metadata/v1",
+            "https://mcp.example.test:99999/resource-metadata/v1",
+        ],
+    )
+    async def test_refuses_resource_metadata_on_another_origin(
+        self, vendor, metadata_url
+    ) -> None:
+        def respond(request: httpx.Request) -> httpx.Response:
+            if (
+                f"{request.url.scheme}://{request.url.host}{request.url.path}"
+                == MCP_URL
+            ):
+                vendor.paths.append(MCP_URL)
+                return httpx.Response(
+                    401,
+                    headers={
+                        "WWW-Authenticate": f'Bearer resource_metadata="{metadata_url}"'
+                    },
+                )
+            return vendor.handle(request)
+
+        base, _ = _adapter(vendor)
+        adapter = OAuthAdapter(
+            _definition(),
+            base._client,
+            httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        )
+        with pytest.raises(
+            ServiceAdapterError, match="names resource metadata on another origin"
+        ) as raised:
+            await adapter.endpoints({})
+        assert metadata_url not in str(raised.value)
+        assert vendor.paths == [MCP_URL]
+
+    async def test_accepts_resource_metadata_with_default_port_and_uppercase_host(
+        self, vendor
+    ) -> None:
+        vendor.resource_metadata_path = "/resource-metadata/v1"
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            if (
+                f"{request.url.scheme}://{request.url.host}{request.url.path}"
+                == MCP_URL
+            ):
+                vendor.paths.append(MCP_URL)
+                return httpx.Response(
+                    401,
+                    headers={
+                        "WWW-Authenticate": (
+                            'Bearer resource_metadata="https://MCP.EXAMPLE.TEST:443/resource-metadata/v1"'
+                        )
+                    },
+                )
+            return vendor.handle(request)
+
+        base, _ = _adapter(vendor)
+        adapter = OAuthAdapter(
+            _definition(),
+            base._client,
+            httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        )
+        endpoints = await adapter.endpoints({})
+        assert endpoints.token == f"{ISSUER}/token"
+        assert "https://mcp.example.test/resource-metadata/v1" in vendor.paths
 
     async def test_asks_for_consent_where_the_catalog_says_to(self, vendor) -> None:
         adapter, _ = _adapter(

@@ -35,7 +35,7 @@ import {
   type ProviderSupport,
   providerLoginKinds,
 } from "@switch-console/chat-ui/model/provider-catalogue";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import { localSignInDetail } from "@switch-console/chat-ui/components/remove-provider-login";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import type { ProviderLogin } from "@switch-console/chat-ui/model/seal-login";
@@ -43,22 +43,14 @@ import type { Tone } from "@switch-console/chat-ui/primitives/tone-pill";
 import { modelKeyLoginCredential } from "@switch-console/chat-ui/model/model-key-login";
 import { vertexLoginCredential } from "@switch-console/chat-ui/model/vertex-login";
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  type Controller,
-  type ProviderStatus,
-  browserSignIn,
-  cloudMachineLifecycle,
-  createOperation,
-  fetchControllers,
-  fetchListedLogins,
-  operationOutcome,
-  removeGivenLogin,
-  sendSignInCode,
-  startBrowserSignIn,
-} from "../../data/management";
+import { browserSignIn, fetchListedLogins, operationOutcome } from "../../data/management";
+import type { Controller, ProviderStatus } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import { absoluteTitle, formatRelative } from "../../theme/format";
 import { fetchHostedMachines, giveMachineLogin } from "../get-started/onboarding";
 import { ProviderIcon } from "../get-started/ProviderIcon";
+
+const sendSignInCode = (operationId: string, code: string) => managementClient.sendSignInCode(operationId, code);
 
 /** The queries of the AI providers views; the person's own devices are under `[...PROVIDERS_KEY, "devices"]`. */
 export const PROVIDERS_KEY = ["ai-providers"] as const;
@@ -73,7 +65,7 @@ export const REFRESH_MS = 5_000;
 export function useOwnDevices() {
   return useQuery({
     queryKey: [...PROVIDERS_KEY, "devices"],
-    queryFn: async () => (await fetchControllers()).filter((device) => device.state !== "revoked"),
+    queryFn: async () => (await managementClient.controllers()).filter((device) => device.state !== "revoked"),
     refetchInterval: REFRESH_MS,
   });
 }
@@ -237,7 +229,7 @@ export function providerReport(report: ProviderStatus) {
 export function browserSignInHost(device: Controller, provider: string): BrowserSignInHost {
   const name = deviceName(device);
   return {
-    start: () => startBrowserSignIn(device.id, provider),
+    start: async () => (await managementClient.startBrowserSignIn(device.id, provider)).id,
     read: (operationId) =>
       browserSignIn(device.id, operationId, {
         expired: `${name} did not finish the sign-in in time. Start it again.`,
@@ -312,7 +304,7 @@ export function DeviceLoginForm({
           failed: `${name} could not sign in with that login.`,
         })
       }
-      withdraw={() => removeGivenLogin(device.id, provider)}
+      withdraw={() => managementClient.removeProviderLogin(device.id, provider)}
       failureText={failureText}
       sealing={null}
       onClose={onClose}
@@ -366,7 +358,7 @@ export function DeviceProviders({
     queryKey: PROVIDERS_KEY,
     recheck: async (provider) =>
       (
-        await createOperation({
+        await managementClient.createOperation({
           controller_id: device.id,
           agent_id: null,
           kind: "provider.recheck",
@@ -388,7 +380,7 @@ export function DeviceProviders({
         ready={ready}
       />
     ),
-    removeLogin: (provider) => removeGivenLogin(device.id, provider),
+    removeLogin: (provider) => managementClient.removeProviderLogin(device.id, provider),
     failureText,
   };
   const missing = (device.status?.providers ?? []).some((report) => !report.installed);
@@ -488,13 +480,13 @@ function DeviceModelLogins({
               failed: `${name} could not take that login.`,
             })
           }
-          withdraw={(provider) => removeGivenLogin(device.id, modelLoginId(provider))}
+          withdraw={(provider) => managementClient.removeProviderLogin(device.id, modelLoginId(provider))}
           failureText={failureText}
           sealing={null}
           onClose={onClose}
         />
       )}
-      remove={(provider) => removeGivenLogin(device.id, modelLoginId(provider))}
+      remove={(provider) => managementClient.removeProviderLogin(device.id, modelLoginId(provider))}
       failureText={failureText}
     />
   );
@@ -523,7 +515,7 @@ function useDeviceAccess(device: Controller): MachineProvidersAccess {
   return {
     kind: "start",
     start: async () => {
-      await cloudMachineLifecycle(machine.machine_id, "start", machine.revision);
+      await managementClient.cloudMachineLifecycle(machine.machine_id, "start", machine.revision);
       await queryClient.invalidateQueries({ queryKey: PROVIDERS_KEY });
     },
   };

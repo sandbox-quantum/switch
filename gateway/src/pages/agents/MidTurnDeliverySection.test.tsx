@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentDetail } from "../../data/api";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
 import MidTurnDeliverySection from "./MidTurnDeliverySection";
 
 const agent: AgentDetail = {

@@ -3,13 +3,11 @@ import { useAuth } from "../../data/AuthContext";
 import {
   type OrganizationRole,
   type OwnedBelongings,
-  needsOrganizationSignIn,
-  organizationToSignInTo,
   ownedRefusal,
-  removeOrganizationMember,
-  signInAfterAccessEnded,
-  updateOrganizationRole,
-} from "../../data/api";
+} from "@switch-console/switch-client/contracts/workspace";
+import { needsOrganizationSignIn } from "@switch-console/switch-client/contracts/account";
+import { organizationToSignInTo, signInAfterAccessEnded } from "../../data/signIn";
+import { workspaceClient } from "../../data/clients";
 import { signInThenMake, takeKeptChange } from "./afterSignIn";
 
 /** `deleteOwned`: the admin has seen what the person owns and asked for their
@@ -23,8 +21,8 @@ const PENDING_CHANGE_KEY = "switch.pendingOrganizationMemberChange";
 
 function make(change: MemberChange): Promise<{ warning: string | null }> {
   return "remove" in change
-    ? removeOrganizationMember(change.userId, change.deleteOwned === true)
-    : updateOrganizationRole(change.userId, change.role);
+    ? workspaceClient.removeOrganizationMember(change.userId, change.deleteOwned === true)
+    : workspaceClient.updateOrganizationRole(change.userId, change.role);
 }
 
 /** Making a change to an organization's members, the way organization Users

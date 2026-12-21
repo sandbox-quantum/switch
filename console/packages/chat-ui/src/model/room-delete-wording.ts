@@ -1,4 +1,7 @@
-import type { ChannelRetirement, RetireOutcome } from '../contracts/room-settings';
+import type {
+  ChannelRetirement,
+  RetireOutcome,
+} from '@switch-console/switch-client/contracts/room-settings';
 
 /** The outcomes a person can opt into when deleting a room: the channel is kept
  * unless they ask, and these are the platforms where asking does something. */

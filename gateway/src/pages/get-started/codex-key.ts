@@ -1,11 +1,8 @@
 import type { OpenAiKeyOutcome } from "@switch-console/chat-ui/model/openai-key";
 import { type SealedLogin, sealProviderLogin } from "@switch-console/chat-ui/model/seal-login";
-import {
-  type Controller,
-  ManagementApiError,
-  managementError,
-  operationOutcome,
-} from "../../data/management";
+import { operationOutcome } from "../../data/management";
+import type { Controller } from "@switch-console/switch-client/contracts/management";
+import { ManagementApiError, managementError } from "../../data/gatewayCall";
 import { gatewayFetch } from "../../data/gatewayFetch";
 
 /**

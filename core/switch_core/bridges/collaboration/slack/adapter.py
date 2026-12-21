@@ -83,7 +83,6 @@ from switch_core.bridges.collaboration.session.renderers import (
 from switch_core.bridges.collaboration.session.renderers.slack import (
     STREAM_SLOTS,
     SlackMessage,
-    at_work,
     render_activity,
     render_activity_plan,
     render_activity_stream,
@@ -638,12 +637,13 @@ _SLACK_AUTH_ERROR_CODES = frozenset(
 )
 
 
-# A Markdown link's destination: no space, and parentheses only in balanced
-# pairs, as in an encyclopedia's `Mercury_(planet)`.
-_LINK_DESTINATION = r"(?:[^()\s]|\([^()\s]*\))+"
+# A Markdown link's destination: an http(s) or mailto URL with no space or `|`,
+# and parentheses only in balanced pairs, as in `Mercury_(planet)`.
+_LINK_DESTINATION = r"(?:https?://|mailto:)(?:[^()\s|]|\([^()\s|]*\))+"
 # Slack's error codes for a send that sending again will not change: the
-# channel is gone or closed to the app, the message itself is refused, or the
-# app may not post. https://api.slack.com/methods/chat.postMessage#errors
+# channel is gone or closed to the app, the message itself is refused, the
+# app may not post, or the message is not the app's to edit or delete.
+# https://api.slack.com/methods/chat.postMessage#errors
 _SLACK_REFUSED_FOR_GOOD = _SLACK_AUTH_ERROR_CODES | frozenset(
     {
         "channel_not_found",
@@ -660,6 +660,9 @@ _SLACK_REFUSED_FOR_GOOD = _SLACK_AUTH_ERROR_CODES | frozenset(
         "restricted_action_thread_only_channel",
         "restricted_action_non_threadable_channel",
         "cannot_reply_to_message",
+        "cant_update_message",
+        "cant_delete_message",
+        "edit_window_closed",
         "missing_scope",
         "ekm_access_denied",
         "team_access_not_granted",
@@ -1067,10 +1070,6 @@ class SlackAdapter(PlatformAdapter):
     #: limited at 100+/min and redraws nothing, so the clock ticks in the one
     #: message without disturbing what is open in front of a reader.
     redraws_for_elapsed_time: ClassVar[bool] = True
-    #: A status is redrawn at most every ten seconds, except when more comes
-    #: to be at work (`at_work`), so a busy turn does not spend the
-    #: workspace's edits.
-    status_spacing_seconds: ClassVar[float | None] = 10.0
     supports_activity_reactions: ClassVar[bool] = True
     supports_queue_reaction: ClassVar[bool] = True
     recovers_uncertain_posts: ClassVar[bool] = True
@@ -2022,13 +2021,9 @@ class SlackAdapter(PlatformAdapter):
             activity.turn,
             elapsed_seconds=activity.elapsed_seconds,
             interrupt_turn_id=activity.interrupt_turn_id,
-            finished_order=activity.finished_order,
             awaiting=activity.awaiting,
             step_seconds=activity.step_seconds,
         )
-
-    def at_work(self, activity: TurnActivity) -> tuple[int, bool]:
-        return at_work(activity.items, activity.turn, activity.finished_order)
 
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None
@@ -2706,7 +2701,6 @@ class SlackAdapter(PlatformAdapter):
             content.turn,
             elapsed_seconds=content.elapsed_seconds,
             interrupt_turn_id=content.interrupt_turn_id,
-            finished_order=content.finished_order,
             awaiting=content.awaiting,
             step_seconds=content.step_seconds,
         )
@@ -2848,7 +2842,6 @@ class SlackAdapter(PlatformAdapter):
                     content.turn,
                     elapsed_seconds=content.elapsed_seconds,
                     interrupt_turn_id=content.interrupt_turn_id,
-                    finished_order=content.finished_order,
                     awaiting=content.awaiting,
                     step_seconds=content.step_seconds,
                 )
@@ -5113,12 +5106,10 @@ class SlackAdapter(PlatformAdapter):
         """Escape Slack's own channel-wide syntax; defuse the words as prose.
 
         `<!channel>`, `<!here>`, `<!everyone>` and the legacy `<!group>` page
-        a channel from any text Slack parses, and this runs on the finished
-        mrkdwn because the translation can write one: a Markdown link to
-        `!channel` comes out of it as `<!channel|…>`. Escaping shows the token
-        as written rather than hiding it. The words themselves page nobody on
-        Slack, so they are defused only where that leaves code and links
-        exact."""
+        a channel from any text Slack parses, so this runs on the finished
+        mrkdwn as defense in depth. Escaping shows the token as written rather
+        than hiding it. The words themselves page nobody on Slack, so they are
+        defused only where that leaves code and links exact."""
         return defuse_mass_mention_words_in_prose(
             _SLACK_MASS_MENTION.sub(r"&lt;\1&gt;", text), keep=CODE_AND_URLS
         )

@@ -16,7 +16,7 @@ import {
 } from "@mui/material";
 import { CloudUpdateSection } from "@switch-console/chat-ui/components/cloud-update";
 import type { ReactNode } from "react";
-import type { WorkspaceDevice } from "../../data/management";
+import type { WorkspaceDevice } from "@switch-console/switch-client/contracts/management";
 import { EM_DASH, absoluteTitle, formatRelative } from "../../theme/format";
 import { connectionDetail, controllerHealth, providerProblem } from "./deviceHealth";
 

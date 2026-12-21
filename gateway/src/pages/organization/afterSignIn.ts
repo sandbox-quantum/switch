@@ -1,4 +1,4 @@
-import { organizationSignInUrl } from "../../data/api";
+import { organizationSignInUrl } from "../../data/signIn";
 
 /** A change saved across a WorkOS sign-in, to retry once on return. It runs
  * only in the same organization, only for the person who asked for it (the

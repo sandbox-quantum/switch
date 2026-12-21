@@ -10,7 +10,7 @@ import {
   TextField,
 } from "@mui/material";
 import { useState } from "react";
-import { createReferenceType } from "../../data/api";
+import { resourcesClient } from "../../data/clients";
 import { AccessSelect } from "../../components/AccessControls";
 import { type AccessLevel, fromAccessLevel } from "../../data/visibility";
 import { useReferenceTypes } from "../../data/hooks";
@@ -62,7 +62,7 @@ export default function CreateReferenceTypeDialog({
     setSubmitting(true);
     setError(null);
     try {
-      await createReferenceType({
+      await resourcesClient.createReferenceType({
         type: slug,
         display_name: displayName,
         instructions,

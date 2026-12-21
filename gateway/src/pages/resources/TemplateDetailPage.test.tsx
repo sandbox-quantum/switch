@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { userEvent } from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TemplateDetail } from "../../data/api";
+import type { TemplateDetail } from "@switch-console/switch-client/contracts/templates";
 import { useAuth } from "../../data/AuthContext";
 import TemplateDetailPage, { NOT_AVAILABLE } from "./TemplateDetailPage";
 

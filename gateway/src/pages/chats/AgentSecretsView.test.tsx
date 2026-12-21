@@ -1,4 +1,4 @@
-import type { ManagedAgentView } from "@switch-console/chat-ui/client/agents-client";
+import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { sealingKeyId } from "@switch-console/chat-ui/model/seal-login";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
@@ -18,7 +18,7 @@ const managed = {
   controller_id: "m1",
   controller_name: "Laptop",
   controller_kind: "daemon",
-} as ManagedAgentView;
+} as ManagedAgent;
 
 const request = {
   request_id: "r1",

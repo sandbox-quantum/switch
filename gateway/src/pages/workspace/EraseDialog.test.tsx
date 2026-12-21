@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Person } from "../../data/api";
+import type { Person } from "@switch-console/switch-client/contracts/workspace";
 import EraseDialog, { relatedIdentities } from "./EraseDialog";
 import { describeErasure } from "./PeopleSection";
 

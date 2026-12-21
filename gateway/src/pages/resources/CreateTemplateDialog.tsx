@@ -12,7 +12,8 @@ import {
 } from "@mui/material";
 import { useRef, useState } from "react";
 import { AccessSelect } from "../../components/AccessControls";
-import { type TemplateUseCase, createTemplate } from "../../data/api";
+import type { TemplateUseCase } from "@switch-console/switch-client/contracts/templates";
+import { templateLibrary } from "../../data/clients";
 import { type AccessLevel, fromAccessLevel } from "../../data/visibility";
 import UseCaseSelect from "../templates/UseCaseSelect";
 import TemplateFindings from "./TemplateFindings";
@@ -116,7 +117,7 @@ export default function CreateTemplateDialog({
     setSubmitting(true);
     setError(null);
     try {
-      const created = await createTemplate({
+      const created = await templateLibrary.create({
         name: name.trim(),
         description,
         kind: kind.trim(),

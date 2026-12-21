@@ -1,9 +1,6 @@
-import {
-  type TenantMembership,
-  type WorkspaceCounts,
-  fetchCurrentOrganization,
-  fetchOrganizations,
-} from "./api";
+import type { TenantMembership } from "@switch-console/switch-client/contracts/workspace";
+import type { WorkspaceCounts } from "@switch-console/switch-client/contracts/account";
+import { accountClient, workspaceClient } from "./clients";
 
 /** An organization the switcher can name. */
 export interface OrganizationName {
@@ -19,11 +16,11 @@ export interface OrganizationName {
 export async function loadOrganizationNames(
   currentOrganizationId: string | null,
 ): Promise<OrganizationName[]> {
-  const listed: OrganizationName[] = await fetchOrganizations();
+  const listed: OrganizationName[] = await accountClient.organizations();
   if (currentOrganizationId === null || listed.some((o) => o.id === currentOrganizationId)) {
     return listed;
   }
-  const current = await fetchCurrentOrganization();
+  const current = await workspaceClient.currentOrganization();
   return [...listed, { id: current.id, name: current.name }];
 }
 

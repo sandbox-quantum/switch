@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { CurrentTenant, Session, TenantMembership } from "./api";
+import type {
+  CurrentTenant,
+  Session,
+  TenantMembership,
+} from "@switch-console/switch-client/contracts/workspace";
 import {
   agentManagement,
   allOf,
@@ -61,6 +65,7 @@ describe("featureFlagsFrom", () => {
       custom_connectors: false,
       skills: false,
       agent_secrets: false,
+      plugins: false,
     });
   });
 });

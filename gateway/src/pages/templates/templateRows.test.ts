@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { TemplateSummary } from "../../data/api";
+import type { TemplateSummary } from "@switch-console/switch-client/contracts/templates";
 import {
   OFFICIAL_EDIT_REASON,
   TEMPLATE_NAME_MAX,

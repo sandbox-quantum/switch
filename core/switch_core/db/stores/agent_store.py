@@ -194,7 +194,11 @@ class AgentStore:
         carries the same `user_id`, so this is what a removal cascade walks
         to find them.
         """
-        result = await session.execute(select(Agent).where(Agent.owner_id == owner_id))
+        result = await session.execute(
+            select(Agent).where(
+                Agent.tenant_id == require_tenant_id(), Agent.owner_id == owner_id
+            )
+        )
         return list(result.scalars().all())
 
     async def get_children(
