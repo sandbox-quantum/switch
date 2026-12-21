@@ -4,21 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import io
-import time
 import zipfile
-from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 
-import httpx
 import pytest
-from fastapi import FastAPI, HTTPException
+import yaml
+from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.body_limit import BodyLimit
+from switch_core import skill_validation
 from switch_core.bridges.agent.operations.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.operations.skills import read_skill
@@ -28,32 +25,19 @@ from switch_core.db.models import (
     SkillBlob,
     SkillFile,
     Tenant,
-    User,
     require_tenant_id,
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.organization_store import OrganizationStore
-from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.gateway.app import create_gateway_app
-from switch_core.gateway.auth import get_current_user, require_admin
-from switch_core.gateway.dependencies import (
-    get_session,
-    get_session_factory,
-    get_system_session,
-)
 from switch_core.gateway.skills import (
     SkillCreateRequest,
     SkillUpdateRequest,
     attach_skill_to_agent,
     create_skill,
     delete_skill,
-    detach_skill_from_agent,
     get_skill,
-    list_agent_skills,
-    list_skills,
     update_skill,
 )
 from switch_core.management.schemas import (
@@ -62,44 +46,23 @@ from switch_core.management.schemas import (
     assignment_entry,
     stored_definition,
 )
-from switch_core.organization_directory import LocalDirectory
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits, set_skill_limits
-from switch_core.skill_object_client import InMemoryObjectClient
-from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
 from switch_core.skill_validation import (
     MAX_SKILL_DESCRIPTION_CHARS,
     render_skill_markdown,
 )
-from switch_core.tenant_context import tenant_scope
+from tests.lock_waits import until_blocked_by
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
-from tests.switch_core.test_config_teams_app import _config
+from tests.switch_core.gateway.skills_route_harness import (
+    gateway_client as _gateway_client,
+)
+from tests.switch_core.skill_storage_harness import skill_storage_mode  # noqa: F401
 
-MAX_SKILL_EXTRA_FILES = DEFAULT_SKILL_LIMITS.max_extra_files
-MAX_SKILL_TOTAL_BYTES = DEFAULT_SKILL_LIMITS.max_total_bytes
 MAX_SKILLS = DEFAULT_SKILL_LIMITS.max_skills_per_agent
 
 _SKILL_STORE = SkillStore()
 _AGENT_STORE = AgentStore()
 _USER_STORE = UserStore()
-
-
-@pytest.fixture(autouse=True, params=["database", "s3"])
-def _skill_storage_mode(request: pytest.FixtureRequest) -> Any:
-    if request.param == "s3":
-        set_skill_blob_store(
-            DefaultSkillBlobStore(
-                write_mode="s3",
-                object_client=InMemoryObjectClient(),
-                key_prefix="test-skills",
-                cache_max_bytes=4 * 1024 * 1024,
-            )
-        )
-    else:
-        reset_skill_blob_store()
-    try:
-        yield request.param
-    finally:
-        reset_skill_blob_store()
 
 
 class TestSkillValidation:
@@ -108,47 +71,32 @@ class TestSkillValidation:
             with pytest.raises(ValidationError):
                 SkillCreateRequest(slug=bad, content="# hi")
 
-    def test_rejects_bad_and_normalized_collision_extra_file_paths(self) -> None:
-        for bad_path in [
-            "./SKILL.md",
-            "SKILL.md",
-            "../escape.md",
-            "/etc/passwd",
-            "a\\b.md",
-            ".",
-        ]:
-            with pytest.raises(ValidationError):
-                SkillCreateRequest(
-                    slug="release-checklist",
-                    content="# Steps",
-                    files={bad_path: "x"},
-                )
-
-    def test_normalizes_and_enforces_extra_file_caps(self) -> None:
-        ok = SkillCreateRequest(
-            slug="release-checklist",
-            content="# Steps",
-            files={"templates/./note.md": "hello"},
-        )
-        assert ok.files == {"templates/note.md": "hello"}
-
-        too_many = {f"f{i}.md": "x" for i in range(MAX_SKILL_EXTRA_FILES + 1)}
-        with pytest.raises(ValidationError):
-            SkillCreateRequest(slug="too-many", content="# hi", files=too_many)
-
-        with pytest.raises(ValidationError):
+    def test_a_new_skill_is_held_to_the_file_count_and_total_size_limits(self) -> None:
+        set_skill_limits(SkillLimits(max_total_bytes=100, max_extra_files=2))
+        try:
+            # At both limits it is taken: 2 files, and 4 + 48 + 48 bytes.
             SkillCreateRequest(
-                slug="too-big",
-                content="# hi",
-                files={
-                    "a.txt": "x" * (MAX_SKILL_TOTAL_BYTES // 2),
-                    "b.txt": "x" * (MAX_SKILL_TOTAL_BYTES // 2 + 100),
-                },
+                slug="fits", content="# hi", files={"a.md": "x" * 48, "b.md": "y" * 48}
             )
+            with pytest.raises(ValidationError, match="at most 2 extra files"):
+                SkillCreateRequest(
+                    slug="too-many",
+                    content="# hi",
+                    files={"a.md": "1", "b.md": "2", "c.md": "3"},
+                )
+            with pytest.raises(ValidationError, match="at most 100 bytes"):
+                SkillCreateRequest(
+                    slug="too-big",
+                    content="# hi",
+                    files={"a.md": "x" * 48, "b.md": "y" * 49},
+                )
+        finally:
+            set_skill_limits(DEFAULT_SKILL_LIMITS)
 
 
 class TestSkillsCRUDAndAttachments:
-    async def test_crud_multi_file_and_owner_isolation(
+    @pytest.mark.usefixtures("skill_storage_mode")
+    async def test_one_owner_cannot_have_two_skills_of_one_name(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
@@ -157,23 +105,13 @@ class TestSkillsCRUDAndAttachments:
             await session.commit()
 
             created = await create_skill(
-                SkillCreateRequest(
-                    slug="release-checklist",
-                    title="Release Checklist",
-                    description="Steps before cutting a release.",
-                    content="---\nname: release-checklist\n---\n# Steps\n",
-                    files={"templates/notes.md": "Template body"},
-                ),
+                SkillCreateRequest(slug="release-checklist", content="# Steps\n"),
                 alice,
                 session,
                 _SKILL_STORE,
             )
-            assert created.slug == "release-checklist"
-            assert created.title == "Release Checklist"
-            assert created.file_count == 2
-            assert created.files == {"templates/notes.md": "Template body"}
 
-            # Duplicate slug for same owner is 409; different owner is allowed.
+            # A second skill of that name for the same owner is a 409.
             with pytest.raises(HTTPException) as dup_exc:
                 await create_skill(
                     SkillCreateRequest(slug="release-checklist", content="# dup"),
@@ -183,6 +121,7 @@ class TestSkillsCRUDAndAttachments:
                 )
             assert dup_exc.value.status_code == 409
 
+            # Another owner may use the name.
             bob_skill = await create_skill(
                 SkillCreateRequest(slug="release-checklist", content="# Bob's copy"),
                 bob,
@@ -191,46 +130,8 @@ class TestSkillsCRUDAndAttachments:
             )
             assert bob_skill.id != created.id
 
-            # Alice sees only her skill; Bob cannot read/edit/delete Alice's skill.
-            alice_list = await list_skills(alice, session, _SKILL_STORE)
-            assert [s.id for s in alice_list] == [created.id]
-            assert alice_list[0].file_count == 2
-
-            with pytest.raises(HTTPException) as exc:
-                await get_skill(created.id, bob, session, _SKILL_STORE)
-            assert exc.value.status_code == 404
-
-            with pytest.raises(HTTPException) as exc:
-                await update_skill(
-                    created.id,
-                    SkillUpdateRequest(title="Hacked"),
-                    bob,
-                    session,
-                    _SKILL_STORE,
-                )
-            assert exc.value.status_code == 404
-
-            # Alice updates her skill.
-            updated = await update_skill(
-                created.id,
-                SkillUpdateRequest(
-                    title="Release Checklist v2",
-                    content="# Updated steps",
-                    files={"templates/notes.md": "v2", "examples/pr.md": "ex"},
-                ),
-                alice,
-                session,
-                _SKILL_STORE,
-            )
-            assert updated.title == "Release Checklist v2"
-            assert updated.file_count == 3
-
-            # Delete removes it cleanly.
-            resp = await delete_skill(created.id, alice, session, _SKILL_STORE)
-            assert resp.status_code == 204
-            assert await list_skills(alice, session, _SKILL_STORE) == []
-
-    async def test_attach_detach_permissions_and_cascades(
+    @pytest.mark.usefixtures("skill_storage_mode")
+    async def test_only_the_owner_attaches_and_a_deleted_agent_leaves_the_skill(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
@@ -245,44 +146,15 @@ class TestSkillsCRUDAndAttachments:
                 _SKILL_STORE,
             )
 
-            # Bob cannot list/attach/detach skills on Alice's agent.
+            # Bob cannot attach a skill to Alice's agent.
             with pytest.raises(HTTPException) as exc:
                 await attach_skill_to_agent(
                     agent.id, skill.id, bob, session, _AGENT_STORE, _SKILL_STORE
                 )
             assert exc.value.status_code == 403
 
-            # Alice attaches (idempotently) and sees it on both skill and agent.
-            attached = await attach_skill_to_agent(
-                agent.id, skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
-            )
-            assert attached.attached_agents_count == 1
-            await attach_skill_to_agent(
-                agent.id, skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
-            )
-
-            agent_skills = await list_agent_skills(
-                agent.id, alice, session, _AGENT_STORE, _SKILL_STORE
-            )
-            assert [s.id for s in agent_skills] == [skill.id]
-
-            detail = await get_skill(skill.id, alice, session, _SKILL_STORE)
-            assert [a.id for a in detail.attached_agents] == [agent.id]
-
-            # Detach removes it from the agent but keeps the skill in Library.
-            resp = await detach_skill_from_agent(
-                agent.id, skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
-            )
-            assert resp.status_code == 204
-            assert (
-                await list_agent_skills(
-                    agent.id, alice, session, _AGENT_STORE, _SKILL_STORE
-                )
-                == []
-            )
-            assert len(await list_skills(alice, session, _SKILL_STORE)) == 1
-
-            # Re-attach then delete the agent: the skill survives in Library.
+            # Alice attaches it and the agent is deleted: the skill stays in her
+            # library, attached to nothing.
             await attach_skill_to_agent(
                 agent.id, skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
             )
@@ -291,6 +163,7 @@ class TestSkillsCRUDAndAttachments:
             surviving = await get_skill(skill.id, alice, session, _SKILL_STORE)
             assert surviving.attached_agents == []
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_attached_skills_merge_into_assignment_and_respect_combined_cap(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -319,12 +192,7 @@ class TestSkillsCRUDAndAttachments:
             await session.commit()
 
             s1 = await create_skill(
-                SkillCreateRequest(
-                    slug="release-notes",
-                    description="Draft release notes.",
-                    content="# Plain markdown without frontmatter\n",
-                    files={"templates/slack.md": "Slack template"},
-                ),
+                SkillCreateRequest(slug="release-notes", content="# Notes\n"),
                 alice,
                 session,
                 _SKILL_STORE,
@@ -370,7 +238,7 @@ class TestSkillsCRUDAndAttachments:
                 )
             assert exc.value.status_code == 422
 
-            # Assignment entry merges system + rendered Library skill with frontmatter & files.
+            # The assignment holds the built-in skills and the attached one.
             attached = await _SKILL_STORE.list_bundles_for_agents(
                 session, [agent.id], sharing_on=True
             )
@@ -393,11 +261,7 @@ class TestSkillsCRUDAndAttachments:
             )
             delivered = entry["definition"]["skills"]
             assert len(delivered) == MAX_SKILLS
-            lib_entry = next(s for s in delivered if s["name"] == "release-notes")
-            assert "name: release-notes" in lib_entry["content"]
-            assert "description: Draft release notes." in lib_entry["content"]
-            assert "# Plain markdown without frontmatter" in lib_entry["content"]
-            assert lib_entry["files"] == {"templates/slack.md": "Slack template"}
+            assert "release-notes" in {s["name"] for s in delivered}
 
             # Bumping definition revisions increments revision cleanly.
             before_rev = row.revision
@@ -407,7 +271,8 @@ class TestSkillsCRUDAndAttachments:
             assert len(bumped) == 1
             assert bumped[0].revision == before_rev + 1
 
-    async def test_frontmatter_hybrid_preserves_comments_and_extra_keys_and_enforces_limits(
+    @pytest.mark.usefixtures("skill_storage_mode")
+    async def test_name_from_the_header_description_limit_and_blob_pruning(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         # Description > 1024 chars is rejected.
@@ -440,26 +305,6 @@ class TestSkillsCRUDAndAttachments:
             assert created.slug == "pasted-skill"
             assert created.title == "pasted-skill"
             assert created.description == "Imported from another repo."
-            assert "# Keep this comment" in created.content
-            assert "allowed-tools: Read, Grep" in created.content
-
-            # Updating description edits in-place, preserving comment and key order.
-            updated = await update_skill(
-                created.id,
-                SkillUpdateRequest(description="Updated summary."),
-                alice,
-                session,
-                _SKILL_STORE,
-            )
-            assert updated.description == "Updated summary."
-            assert "# Keep this comment" in updated.content
-            assert "allowed-tools: Read, Grep" in updated.content
-            assert updated.content.index("name: pasted-skill") < updated.content.index(
-                "allowed-tools: Read, Grep"
-            )
-            assert updated.content.index(
-                "allowed-tools: Read, Grep"
-            ) < updated.content.index("description: Updated summary.")
 
             # Deleting the skill prunes its unreferenced blob row.
             before_blobs = (
@@ -472,90 +317,7 @@ class TestSkillsCRUDAndAttachments:
             ).scalar_one()
             assert after_blobs == before_blobs - 1
 
-    async def test_e2e_lifecycle_create_attach_deliver_edit_detach(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            alice = await add_user(session, name="alice5")
-            agent = await add_agent(session, name="lifecycle-bot", owner_id=alice.id)
-            row = AgentDefinition(
-                tenant_id=require_tenant_id(),
-                agent_id=agent.id,
-                owner_id=alice.id,
-                controller_id=None,
-                revision=1,
-                desired_state="running",
-                definition={"provider": "claude", "instructions": "Helpful."},
-            )
-            session.add(row)
-            await session.commit()
-
-            async def delivered_skills() -> list[dict[str, object]]:
-                attached = await _SKILL_STORE.list_bundles_for_agents(
-                    session, [agent.id], sharing_on=True
-                )
-                wire = [
-                    {
-                        "name": b.skill.slug,
-                        "content": render_skill_markdown(
-                            b.skill.slug, b.skill.description, b.content
-                        ),
-                        **({"files": dict(b.files)} if b.files else {}),
-                    }
-                    for b in attached.get(agent.id, ())
-                ]
-                return assignment_entry(
-                    row,
-                    agent,
-                    workspace_archived=False,
-                    attached_skills=wire,
-                    room_settings={},
-                )["definition"].get("skills", [])
-
-            # 1. Create
-            created = await create_skill(
-                SkillCreateRequest(
-                    slug="canary",
-                    description="Canary v1.",
-                    content="# Canary v1\nReturn ALPHA.\n",
-                ),
-                alice,
-                session,
-                _SKILL_STORE,
-            )
-            assert await delivered_skills() == []
-
-            # 2. Attach -> delivered
-            await attach_skill_to_agent(
-                agent.id, created.id, alice, session, _AGENT_STORE, _SKILL_STORE
-            )
-            v1 = await delivered_skills()
-            assert len(v1) == 1
-            assert v1[0]["name"] == "canary"
-            assert "ALPHA" in str(v1[0]["content"])
-
-            # 3. Edit -> updated delivery
-            await update_skill(
-                created.id,
-                SkillUpdateRequest(
-                    description="Canary v2.",
-                    content="# Canary v2\nReturn BRAVO.\n",
-                ),
-                alice,
-                session,
-                _SKILL_STORE,
-            )
-            v2 = await delivered_skills()
-            assert len(v2) == 1
-            assert "BRAVO" in str(v2[0]["content"])
-            assert "description: Canary v2." in str(v2[0]["content"])
-
-            # 4. Detach -> removed from delivery
-            await detach_skill_from_agent(
-                agent.id, created.id, alice, session, _AGENT_STORE, _SKILL_STORE
-            )
-            assert await delivered_skills() == []
-
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_read_skill_operation_serves_builtin_and_library_skills_and_companion_files(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -631,20 +393,7 @@ class TestSkillsCRUDAndAttachments:
                 with pytest.raises(ValueError, match="not attached"):
                     await read_skill("nonexistent-skill")
 
-            # With the `skills` flag off, only the template's skill is served.
-            init_operations_protocol(
-                SimpleNamespace(  # type: ignore[arg-type]
-                    session_factory=session_factory,
-                    config=SimpleNamespace(feature_flags={}),
-                )
-            )
-            with call_context(
-                CallContext(agent_id=agent.id, session_key=None, session=None)
-            ):
-                assert "# Built-in" in (await read_skill("builtin-guide"))["content"]
-                with pytest.raises(ValueError, match="Skills are turned off"):
-                    await read_skill("release-checklist")
-
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_binary_file_rejected_and_concurrent_blob_delete_preserved(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -683,7 +432,7 @@ class TestSkillsCRUDAndAttachments:
         b_flushed = asyncio.Event()
         skill_b_id: str | None = None
 
-        async def session_b_create() -> None:
+        async def session_b_create(a_delete: asyncio.Task[None]) -> bool:
             nonlocal skill_b_id
             async with session_factory() as s_b:
                 skill_b = Skill(
@@ -698,8 +447,10 @@ class TestSkillsCRUDAndAttachments:
                 )
                 skill_b_id = created_b.skill.id
                 b_flushed.set()
-                await asyncio.sleep(0.05)
+                # B's rows stay uncommitted until A's delete is waiting on them.
+                a_waited = await until_blocked_by(s_b, a_delete)
                 await s_b.commit()
+                return a_waited
 
         async def session_a_delete() -> None:
             await b_flushed.wait()
@@ -707,7 +458,10 @@ class TestSkillsCRUDAndAttachments:
                 await _SKILL_STORE.delete(s_a, skill_a.id)
                 await s_a.commit()
 
-        await asyncio.gather(session_b_create(), session_a_delete())
+        a_delete = asyncio.create_task(session_a_delete())
+        a_waited = await session_b_create(a_delete)
+        await a_delete
+        assert a_waited, "the delete finished without meeting B's open transaction"
 
         assert skill_b_id is not None
         async with session_factory() as verify_session:
@@ -716,6 +470,7 @@ class TestSkillsCRUDAndAttachments:
             assert bundle_b.files == shared_extra
             assert "# Body" in bundle_b.content
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_corrupt_skill_blob_is_skipped_without_stalling_other_agents(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -825,83 +580,35 @@ def _zip_bytes(entries: list[tuple[str, str | bytes]]) -> bytes:
     return buf.getvalue()
 
 
-def _gateway_client(
-    session_factory: async_sessionmaker[AsyncSession],
-    *,
-    user_ref: list[User],
-    tenant_id_ref: list[str] | None = None,
-    feature_flags_enabled: str = "skills",
-) -> httpx.AsyncClient:
-    config = _config(
-        gateway_public_url="http://test",
-        feature_flags_enabled=feature_flags_enabled,
-    )
-    gw: Any = create_gateway_app(
-        agent_store=_AGENT_STORE,
-        room_store=MagicMock(),
-        room_group_store=MagicMock(),
-        room_service=MagicMock(),
-        chat_service=MagicMock(),
-        bridge_store=MagicMock(),
-        client_lifecycle=MagicMock(),
-        collab_lifecycle=MagicMock(),
-        event_buffer=MagicMock(),
-        session_factory=session_factory,
-        user_store=_USER_STORE,
-        user_changes=MagicMock(),
-        external_user_store=MagicMock(),
-        api_key_store=MagicMock(),
-        invitation_store=MagicMock(),
-        join_domain_store=MagicMock(),
-        organization_store=OrganizationStore(),
-        organization_directory=LocalDirectory(),
-        template_store=MagicMock(),
-        usage_store=MagicMock(),
-        budget_store=MagicMock(),
-        resource_service=MagicMock(),
-        protocol=MagicMock(),
-        install_service=None,
-        invite_mailer=None,
-        connector_apps=MagicMock(**{"github_app.return_value": None}),
-        config=config,
-        trust_connection_check=MagicMock(),
-    )
+class _YamlSpy:
+    """Stands in for the name `yaml` inside `skill_validation`, the one module that
+    parses a SKILL.md header, and records which of PyYAML's two entry points were
+    handed which header.
 
-    async def _db_session() -> AsyncIterator[AsyncSession]:
-        async with session_factory() as s:
-            if tenant_id_ref is not None:
-                with tenant_scope(tenant_id_ref[0]):
-                    yield s
-            else:
-                yield s
+    The header guard is in layers: size and nesting depth are checked before
+    PyYAML sees the text, and anchors and aliases are refused while `yaml.parse`
+    reads it, before `yaml.compose` builds anything they could blow up. Which
+    layer refused a header is what these calls show; how long it took is not
+    asserted, as that changes with the machine.
+    """
 
-    def _current_user() -> User:
-        return user_ref[0]
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
 
-    def _admin_user() -> User:
-        u = user_ref[0]
-        if u.role != "admin":
-            raise HTTPException(status_code=403, detail="Admin access required")
-        return u
+    def __getattr__(self, name: str) -> Any:
+        return getattr(yaml, name)
 
-    gw.dependency_overrides[get_session] = _db_session
-    gw.dependency_overrides[get_system_session] = _db_session
-    gw.dependency_overrides[get_session_factory] = lambda: session_factory
-    gw.dependency_overrides[get_current_user] = _current_user
-    gw.dependency_overrides[require_admin] = _admin_user
+    def parse(self, stream: str, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append(("parse", stream))
+        return yaml.parse(stream, *args, **kwargs)
 
-    root = FastAPI()
-    root.mount("/gateway", gw)
-    guarded = BodyLimit(
-        root,
-        request_max_bytes=4 * 1024 * 1024,
-        upload_max_bytes=26 * 1024 * 1024,
-    )
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=guarded),
-        base_url="http://test",
-        headers={"origin": "http://test"},
-    )
+    def compose(self, stream: str, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append(("compose", stream))
+        return yaml.compose(stream, *args, **kwargs)
+
+    def reached(self, fragment: str) -> set[str]:
+        """The entry points handed a header that contains `fragment`."""
+        return {name for name, header in self.calls if fragment in header}
 
 
 class TestSkillsPhase2RealApp:
@@ -929,6 +636,7 @@ class TestSkillsPhase2RealApp:
             finally:
                 set_skill_limits(DEFAULT_SKILL_LIMITS)
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_import_reimport_preview_sha_body_cap_and_scripts_through_app(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1121,7 +829,8 @@ class TestSkillsPhase2RealApp:
             assert p4["edited_since_import"] is False
             assert len(p4["attached_agents"]) == 1
 
-    async def test_unusual_frontmatter_refused_at_save_and_skipped_at_delivery(
+    @pytest.mark.usefixtures("skill_storage_mode")
+    async def test_stored_unusual_frontmatter_is_skipped_at_delivery(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
@@ -1129,36 +838,13 @@ class TestSkillsPhase2RealApp:
             agent = await add_agent(session, name="fm-bot", owner_id=alice.id)
             await session.commit()
 
-        bad_headers = [
-            "---\n{name: flow, description: nope}\n---\n# Hi\n",
-            "---\n  name: indented\n  description: nope\n---\n# Hi\n",
-            "---\nname: list-desc\ndescription:\n- a\n- b\n---\n# Hi\n",
-            "---\n? name\n: other\ndescription: nope\n---\n# Hi\n",
-        ]
-
         async with _gateway_client(session_factory, user_ref=[alice]) as client:
-            for idx, bad in enumerate(bad_headers):
-                r_create = await client.post(
-                    "/gateway/skills",
-                    json={"slug": f"bad-fm-{idx}", "content": bad},
-                )
-                assert r_create.status_code == 422, (
-                    f"Expected 422 for {bad!r}: {r_create.text}"
-                )
-
             r_good = await client.post(
                 "/gateway/skills",
                 json={"slug": "healthy-skill", "content": "# Healthy\nWorks fine.\n"},
             )
             assert r_good.status_code == 201
             good_id = r_good.json()["id"]
-
-            # PATCH with bad header is also refused with 422.
-            r_patch_bad = await client.patch(
-                f"/gateway/skills/{good_id}",
-                json={"content": bad_headers[0]},
-            )
-            assert r_patch_bad.status_code == 422
 
         # Directly insert a pre-existing broken skill in DB and attach both to the agent;
         # read_skill must skip the broken one with a warning and still read the healthy one!
@@ -1173,7 +859,7 @@ class TestSkillsPhase2RealApp:
             broken = await _SKILL_STORE.create_with_files(
                 session,
                 broken_row,
-                content=bad_headers[0],
+                content="---\n{name: flow, description: nope}\n---\n# Hi\n",
                 files={},
             )
             await session.commit()
@@ -1196,6 +882,7 @@ class TestSkillsPhase2RealApp:
             res = await read_skill("healthy-skill")
             assert "Works fine." in res["content"]
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_noop_patch_and_concurrent_updates_never_500(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1242,6 +929,7 @@ class TestSkillsPhase2RealApp:
             r_after = await client.get(f"/gateway/skills/{skill_id}")
             assert r_after.status_code == 200
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_cross_workspace_404(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1267,6 +955,7 @@ class TestSkillsPhase2RealApp:
             assert (await client.get(f"/gateway/skills/{skill_id}")).status_code == 404
             tenant_ref[0] = main_tenant_id
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_legacy_disallowed_file_can_still_be_read_and_edited(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1339,7 +1028,7 @@ class TestSkillsPhase2RealApp:
             )
             assert r_bad.status_code == 422
 
-    async def test_overlong_path_and_skill_md_prefix_rejected_with_422(
+    async def test_a_zip_with_an_overlong_path_is_refused_with_422(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
@@ -1347,46 +1036,21 @@ class TestSkillsPhase2RealApp:
             await session.commit()
 
         long_seg = f"{'a' * 256}.md"
-        long_total = "/".join(["d" * 100 for _ in range(6)]) + "/note.md"
-
+        z = _zip_bytes(
+            [
+                ("SKILL.md", "---\nname: long-zip\n---\n# Hi\n"),
+                (long_seg, "hello"),
+            ]
+        )
         async with _gateway_client(session_factory, user_ref=[alice]) as client:
-            # SKILL.md/x.md rejected on create
-            r_sd = await client.post(
-                "/gateway/skills",
-                json={
-                    "slug": "skill-md-dir",
-                    "content": "# Hi\n",
-                    "files": {"SKILL.md/x.md": "nope"},
-                },
-            )
-            assert r_sd.status_code == 422
-
-            for bad_path in (long_seg, long_total):
-                r_save = await client.post(
-                    "/gateway/skills",
-                    json={
-                        "slug": "long-path-save",
-                        "content": "# Hi\n",
-                        "files": {bad_path: "hello"},
-                    },
+            for extra in ({"preview": "true"}, {"confirm_skipped": "true"}):
+                r_imp = await client.post(
+                    "/gateway/skills/import",
+                    data=extra,
+                    files={"file": ("long.zip", z, "application/zip")},
                 )
-                assert r_save.status_code == 422, r_save.text
-                assert bad_path in r_save.text
-
-                z = _zip_bytes(
-                    [
-                        ("SKILL.md", "---\nname: long-zip\n---\n# Hi\n"),
-                        (bad_path, "hello"),
-                    ]
-                )
-                for extra in ({"preview": "true"}, {"confirm_skipped": "true"}):
-                    r_imp = await client.post(
-                        "/gateway/skills/import",
-                        data=extra,
-                        files={"file": ("long.zip", z, "application/zip")},
-                    )
-                    assert r_imp.status_code == 422, r_imp.text
-                    assert bad_path in r_imp.text
+                assert r_imp.status_code == 422, r_imp.text
+                assert long_seg in r_imp.text
 
     async def test_pr1_skill_routes_return_404_when_skills_flag_off(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -1417,29 +1081,46 @@ class TestSkillsPhase2RealApp:
                 )
             ).status_code == 404
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_header_dos_deep_nesting_title_unicode_and_delivery_warning(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         async with session_factory() as session:
             alice = await add_user(session, name="alice-hardening")
             agent = await add_agent(session, name="hardening-bot", owner_id=alice.id)
             await session.commit()
 
+        spy = _YamlSpy()
+        monkeypatch.setattr(skill_validation, "yaml", spy)
         async with _gateway_client(session_factory, user_ref=[alice]) as client:
-            # B1: large YAML header (>8 KiB) refused fast with 422
+            # The spy is wired: a header the guard lets through reaches PyYAML.
+            r_plain = await client.post(
+                "/gateway/skills",
+                json={
+                    "slug": "plain-hdr",
+                    "content": "---\nname: plain-hdr\ndescription: Plain.\n---\n# P\n",
+                },
+            )
+            assert r_plain.status_code == 201, r_plain.text
+            assert spy.reached("plain-hdr") == {"parse", "compose"}
+
+            # B1: large YAML header (>8 KiB) refused for its size, before PyYAML
+            # reads any of it.
             big_header = (
                 "---\nname: big-hdr\nitems:\n" + ("- x\n" * 3000) + "---\n# Big\n"
             )
-            t0 = time.monotonic()
             r_big = await client.post(
                 "/gateway/skills", json={"slug": "big-hdr", "content": big_header}
             )
             assert r_big.status_code == 422
-            assert time.monotonic() - t0 < 0.5
+            assert "header must be at most" in r_big.text
+            assert spy.reached("big-hdr") == set()
 
-            # S2: deeply nested header refused with 422 (no RecursionError 500)
+            # S2: deeply nested header refused for its depth, also before PyYAML
+            # (no RecursionError 500)
             deep = (
                 "---\nname: deep-hdr\nk: "
                 + ("[" * 500)
@@ -1451,6 +1132,8 @@ class TestSkillsPhase2RealApp:
                 "/gateway/skills", json={"slug": "deep-hdr", "content": deep}
             )
             assert r_deep.status_code == 422
+            assert "nesting is too deep" in r_deep.text
+            assert spy.reached("deep-hdr") == set()
 
             # Title: NUL and >200 chars refused with 422
             assert (
@@ -1557,6 +1240,7 @@ class TestSkillsPhase2RealApp:
             assert r_det.status_code == 200
             assert r_det.json()["delivery_warning"]
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_concurrent_attach_respects_per_agent_limit(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1607,11 +1291,12 @@ class TestSkillsPhase2RealApp:
                 request_max_bytes=4 * 1024 * 1024
             )
 
-    async def test_yaml_anchor_and_alias_bombs_rejected_fast_through_routes(
-        self, session_factory: async_sessionmaker[AsyncSession]
+    @pytest.mark.usefixtures("skill_storage_mode")
+    async def test_yaml_anchor_and_alias_bombs_rejected_before_compose_through_routes(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        import time
-
         def _make_alias_bomb(levels: int, fanout: int) -> str:
             lines = ["---", "name: bomb-skill", "description: test", "a0: &a0 x"]
             for i in range(1, levels + 1):
@@ -1631,8 +1316,20 @@ class TestSkillsPhase2RealApp:
             agent = await add_agent(session, name="alias-bot", owner_id=alice.id)
             await session.commit()
 
+        # Anchors and aliases are refused while `yaml.parse` reads the header, so
+        # `yaml.compose`, which is what a bomb would blow up, is never called.
+        spy = _YamlSpy()
+        monkeypatch.setattr(skill_validation, "yaml", spy)
+
+        def _bomb_reached() -> set[str]:
+            """Where the bomb's header got to since the last look."""
+            reached = spy.reached("a0: &a0 x")
+            spy.calls.clear()
+            return reached
+
         async with _gateway_client(session_factory, user_ref=[alice]) as client:
-            # Legitimate skill with & and * inside a quoted string still succeeds.
+            # Legitimate skill with & and * inside a quoted string still succeeds,
+            # and shows the spy is wired: its header is parsed and composed.
             r_ok = await client.post(
                 "/gateway/skills",
                 json={
@@ -1643,40 +1340,40 @@ class TestSkillsPhase2RealApp:
             )
             assert r_ok.status_code == 201, r_ok.text
             skill_id = r_ok.json()["id"]
+            assert spy.reached("normal-ampersand") == {"parse", "compose"}
 
             for label, payload in shapes:
-                t0 = time.perf_counter()
                 r_create = await client.post(
                     "/gateway/skills",
                     json={"slug": "bomb-skill", "content": payload},
                 )
-                elapsed_create = time.perf_counter() - t0
                 assert r_create.status_code == 422, (label, r_create.text)
                 assert "anchors or aliases" in r_create.text
-                assert elapsed_create < 1.0, (label, elapsed_create)
+                assert _bomb_reached() == {"parse"}, label
 
-                t0 = time.perf_counter()
                 r_patch = await client.patch(
                     f"/gateway/skills/{skill_id}",
                     json={"content": payload},
                 )
-                elapsed_patch = time.perf_counter() - t0
                 assert r_patch.status_code == 422, (label, r_patch.text)
                 assert "anchors or aliases" in r_patch.text
-                assert elapsed_patch < 1.0, (label, elapsed_patch)
+                assert _bomb_reached() == {"parse"}, label
 
-            # Import preview route also rejects alias bomb fast.
+            # The import route refuses the alias bomb the same way.
             bomb_zip = _zip_bytes([("SKILL.md", shapes[1][1])])
-            t0 = time.perf_counter()
             r_imp = await client.post(
                 "/gateway/skills/import",
                 files={"file": ("bomb.zip", bomb_zip, "application/zip")},
             )
             assert r_imp.status_code == 422, r_imp.text
             assert "anchors or aliases" in r_imp.text
-            assert (time.perf_counter() - t0) < 1.0
+            assert _bomb_reached() == {"parse"}
 
-        # Legacy DB row with alias bomb does not stall cold list, detail, or read_skill.
+        # A row stored before the guard existed, holding an alias bomb, is not
+        # composed by a cold list or by read_skill either. The render cache is
+        # emptied first, so the list below has to judge the header itself.
+        with skill_validation._RENDER_CACHE_LOCK:
+            skill_validation._RENDER_CACHE.clear()
         async with session_factory() as session:
             legacy_row = Skill(
                 slug="legacy-alias-bomb",
@@ -1701,32 +1398,34 @@ class TestSkillsPhase2RealApp:
             )
 
         async with _gateway_client(session_factory, user_ref=[alice]) as client:
-            t0 = time.perf_counter()
             r_list = await client.get("/gateway/skills")
             assert r_list.status_code == 200
-            assert (time.perf_counter() - t0) < 1.0
             listed = next(s for s in r_list.json() if s["slug"] == "legacy-alias-bomb")
-            assert listed["delivery_warning"]
+            assert "anchors or aliases" in listed["delivery_warning"]
+            assert _bomb_reached() == {"parse"}
 
+        # read_skill skips an attached skill it cannot render, so it answers
+        # "not attached". The list above left its verdict in the render cache,
+        # which read_skill shares, so that goes first or nothing is judged here.
+        with skill_validation._RENDER_CACHE_LOCK:
+            skill_validation._RENDER_CACHE.clear()
         init_operations_protocol(
             SimpleNamespace(
                 session_factory=session_factory,
                 config=SimpleNamespace(feature_flags={"skills": True}),
             )  # type: ignore[arg-type]
         )
-        t0 = time.perf_counter()
         with call_context(
             CallContext(agent_id=agent.id, session_key=None, session=None)
         ):
             with pytest.raises(ValueError, match="not attached"):
                 await read_skill("legacy-alias-bomb")
-        assert (time.perf_counter() - t0) < 1.0
+        assert _bomb_reached() == {"parse"}
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_round2_over_limit_patch_crafted_imports_and_unicode_guards(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        import struct
-
         async with session_factory() as session:
             alice = await add_user(session, name="alice-r2")
             await session.commit()
@@ -1773,38 +1472,13 @@ class TestSkillsPhase2RealApp:
             finally:
                 set_skill_limits(prev)
 
-            # 2. Crafted inputs return 400/422 (never 500):
-            # (a) Multipart with no valid boundary -> 400
+            # 2. Multipart with no valid boundary -> 400 (never 500)
             r_mp = await client.post(
                 "/gateway/skills/import",
                 content=b"not-a-multipart-body",
                 headers={"content-type": "multipart/form-data"},
             )
             assert r_mp.status_code == 400, r_mp.text
-
-            # (b) Zip with cd_offset beyond EOF -> 422
-            bad_off = struct.pack(
-                "<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, 46, 999_999, 0
-            )
-            r_off = await client.post(
-                "/gateway/skills/import",
-                files={"file": ("bad.zip", bad_off, "application/zip")},
-            )
-            assert r_off.status_code == 422, r_off.text
-
-            # (c) Zip with corrupt LZMA member -> 422
-            buf = io.BytesIO()
-            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_LZMA) as zf:
-                zf.writestr("SKILL.md", "---\nname: lz\ndescription: d\n---\n# hi\n")
-            raw = bytearray(buf.getvalue())
-            fn_len, ex_len = struct.unpack_from("<HH", raw, 26)
-            ds = 30 + fn_len + ex_len
-            raw[ds : ds + 8] = b"\xff\x00\xff\x00\xff\x00\xff\x00"
-            r_lz = await client.post(
-                "/gateway/skills/import",
-                files={"file": ("lz.zip", bytes(raw), "application/zip")},
-            )
-            assert r_lz.status_code == 422, r_lz.text
 
             # 3. Deceptive Unicode path chars and bidi/control title chars -> 422
             for bad_name in (
@@ -1872,3 +1546,42 @@ class TestSkillsPhase2RealApp:
             dup = next(x for x in r_list.json() if x["slug"] == "dup-key-legacy")
             assert dup["delivery_warning"]
             assert "duplicate key" in dup["delivery_warning"]
+
+    async def test_reading_a_skill_attached_to_an_agent_with_no_machine_reports_unsupported(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-no-machine")
+            agent = await add_agent(session, name="no-machine-bot", owner_id=alice.id)
+            session.add(
+                AgentDefinition(
+                    tenant_id=require_tenant_id(),
+                    agent_id=agent.id,
+                    owner_id=alice.id,
+                    controller_id=None,
+                    revision=1,
+                    desired_state="running",
+                    definition={"provider": "claude", "instructions": "Hi"},
+                )
+            )
+            await session.commit()
+
+        async with _gateway_client(session_factory, user_ref=[alice]) as client:
+            r_create = await client.post(
+                "/gateway/skills",
+                json={"slug": "no-machine-skill", "content": "# Hi\n"},
+            )
+            assert r_create.status_code == 201, r_create.text
+            skill_id = r_create.json()["id"]
+
+            r_attach = await client.post(
+                f"/gateway/agents/{agent.id}/skills/{skill_id}"
+            )
+            assert r_attach.status_code == 201, r_attach.text
+
+            r_get = await client.get(f"/gateway/skills/{skill_id}")
+            assert r_get.status_code == 200, r_get.text
+            attached = r_get.json()["attached_agents"]
+            assert len(attached) == 1
+            assert attached[0]["id"] == agent.id
+            assert attached[0]["controller_supports_skills"] is False

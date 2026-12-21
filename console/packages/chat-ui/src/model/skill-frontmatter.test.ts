@@ -15,6 +15,13 @@ describe('setFrontmatterKeyInPlace', () => {
       '---\nname: notes\n---\n\n# Notes\n'
     );
   });
+
+  // The server's YAML reads these as numbers, so the server quotes them too.
+  it.each(['0x_', '1_000', '0b1'])('quotes the name %s', (name) => {
+    expect(setFrontmatterKeyInPlace('# Notes\n', 'name', name)).toBe(
+      `---\nname: "${name}"\n---\n\n# Notes\n`
+    );
+  });
 });
 
 describe('hasSkillHeader', () => {

@@ -153,7 +153,8 @@ function formatYamlScalar(value: string): string {
     value !== value.trim() ||
     /^(true|false|null|yes|no|on|off|y|n|~)$/i.test(value) ||
     /^[+-]?(?:0x[0-9a-f]+|0o[0-7]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?|\.inf|\.nan)$/i.test(value) ||
-    /^\d{4}-\d{2}-\d{2}(?:[tT ].*)?$/.test(value);
+    /^\d{4}-\d{2}-\d{2}(?:[tT ].*)?$/.test(value) ||
+    YAML_NON_STRING_PLAIN.some((re) => re.test(value));
   return needsQuote ? escapeDoubleQuoted(value) : value;
 }
 
