@@ -18,6 +18,8 @@ from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
+    AgentController,
+    AgentDefinition,
     Room,
     RoomAdmin,
     Skill,
@@ -545,25 +547,110 @@ async def test_with_sharing_off_a_shared_skill_is_told_unnamed(
     ]
 
 
-async def test_why_another_persons_agent_isnt_sent_a_skill_names_nothing_hidden(
+async def _on_an_old_device(
+    session_factory: async_sessionmaker[AsyncSession], agent_id: str, owner: User
+) -> None:
+    """The agent runs on a machine of its owner's that doesn't take room skills."""
+    async with session_factory() as session:
+        controller = AgentController(
+            owner_id=owner.id, name="old", kind="console", features=["skills.isolated"]
+        )
+        session.add(controller)
+        await session.flush()
+        session.add(
+            AgentDefinition(
+                agent_id=agent_id,
+                owner_id=owner.id,
+                controller_id=controller.id,
+                revision=1,
+                desired_state="running",
+                definition={"provider": "claude", "instructions": "Hi"},
+            )
+        )
+        await session.commit()
+
+
+async def test_a_skill_hidden_from_the_viewer_never_changes_what_they_see_of_another_agent(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """fable's probe: Grace's private acme-merger is on the room first; Ada
+    puts her own shared acme-merger on, and a control skill. Grace's agent
+    must look the same for both, in the attach answer and the list."""
+    world = _World(session_factory)
+    await world.build()
+    await _on_an_old_device(session_factory, world.grace_bot.id, world.grace)
+    async with world.client() as client:
+        world.who[0] = world.grace
+        hidden = await world.skill(client, "acme-merger")
+        async with session_factory() as session:
+            await _STORE.attach_to_room(session, world.room.id, hidden, world.grace.id)
+            await session.commit()
+        world.who[0] = world.ada
+        probe = await world.skill(client, "acme-merger")
+        control = await world.skill(client, "control")
+        for skill_id in (probe, control):
+            await client.post(f"/gateway/skills/{skill_id}/share")
+        answers = [
+            (await client.post(world.url(skill_id))).json()
+            for skill_id in (probe, control)
+        ]
+        assert _reach(answers[0])["grace-bot"] == _reach(answers[1])["grace-bot"]
+        listed = {e["id"]: e for e in (await client.get(world.url())).json()}
+        assert hidden not in listed
+        assert (
+            _reach(listed[probe])["grace-bot"]
+            == _reach(listed[control])["grace-bot"]
+            == "device_needs_update"
+        )
+        # Grace, who owns the agent, sees why.
+        world.who[0] = world.grace
+        mine = {e["id"]: e for e in (await client.get(world.url())).json()}
+        assert _reach(mine[probe])["grace-bot"] == "room_skill_same_name"
+
+
+async def test_an_agents_own_skill_of_the_name_is_never_given_away(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     world = _World(session_factory)
     await world.build()
-    await _make_admin(session_factory, world.room, world.grace, world.ada)
+    await _on_an_old_device(session_factory, world.grace_bot.id, world.grace)
     async with world.client() as client:
-        adas = await world.skill(client)  # Ada's private "postmortem", first on
-        assert (await client.post(world.url(adas))).status_code == 201
         world.who[0] = world.grace
-        graces = await world.skill(client)
-        await client.post(f"/gateway/skills/{graces}/share")
-        assert (await client.post(world.url(graces))).status_code == 201
-        # Grace: Ada's agent isn't sent hers, and she isn't told it's because
-        # of a skill of the same name she can't see.
-        mine = (await client.get(world.url())).json()
-        assert _reach(mine[0]) == {"ada-bot": "not_sent", "grace-bot": "index_only"}
-        # Ada sees why, for her own agent.
+        own = await world.skill(client, "acme-merger")
+        await client.post(f"/gateway/agents/{world.grace_bot.id}/skills/{own}")
         world.who[0] = world.ada
-        theirs = {e["id"]: e for e in (await client.get(world.url())).json()}
-        assert _reach(theirs[graces])["ada-bot"] == "room_skill_same_name"
-        assert _reach(theirs[graces])["grace-bot"] == "index_only"
+        probe = await world.skill(client, "acme-merger")
+        control = await world.skill(client, "control")
+        for skill_id in (probe, control):
+            await client.post(f"/gateway/skills/{skill_id}/share")
+            assert (await client.post(world.url(skill_id))).status_code == 201
+        listed = {e["id"]: e for e in (await client.get(world.url())).json()}
+        assert (
+            _reach(listed[probe])["grace-bot"]
+            == _reach(listed[control])["grace-bot"]
+            == "device_needs_update"
+        )
+        world.who[0] = world.grace
+        mine = {e["id"]: e for e in (await client.get(world.url())).json()}
+        assert _reach(mine[probe])["grace-bot"] == "own_skill_same_name"
+
+
+async def test_a_same_name_skill_the_viewer_can_read_keeps_its_reason(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    world = _World(session_factory)
+    await world.build()
+    async with world.client() as client:
+        world.who[0] = world.grace
+        graces = await world.skill(client, "alpha")
+        await client.post(f"/gateway/skills/{graces}/share")
+        world.who[0] = world.ada
+        assert (await client.post(world.url(graces))).status_code == 201
+        adas = await world.skill(client, "beta")
+        assert (await client.post(world.url(adas))).status_code == 201
+        # Private, it may take the name; shared again, two alphas are on.
+        renamed = await client.patch(f"/gateway/skills/{adas}", json={"slug": "alpha"})
+        assert renamed.status_code == 200, renamed.text
+        await client.post(f"/gateway/skills/{adas}/share")
+        listed = {e["id"]: e for e in (await client.get(world.url())).json()}
+        assert _reach(listed[adas])["grace-bot"] == "room_skill_same_name"

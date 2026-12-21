@@ -11,6 +11,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -270,4 +271,40 @@ async def test_archiving_or_bringing_back_a_room_with_skills_resyncs_its_agents(
         # Only the room with skills re-syncs anyone.
         assert notifier.changed == [[bot.id]]
     finally:
+        set_skills_change_notifier(None)
+
+
+async def test_a_connect_reads_no_skill_content(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Which rooms are inside the counts depends on which skills are on them,
+    not on what is in them: a connect that writes reads none of it."""
+    set_skill_limits(SkillLimits(max_skill_rooms_per_agent=1))
+    notifier = _RecordingNotifier()
+    set_skills_change_notifier(notifier)
+    try:
+        async with session_factory() as session:
+            ada = await add_user(session, name="ada")
+            bot = await add_agent(session, name="ada-bot", owner_id=ada.id)
+            older, _ = await _room_with_skill(session, ada, bot.id, _T0, "alpha")
+            await _room_with_skill(
+                session, ada, bot.id, _T0 + timedelta(days=1), "beta"
+            )
+            await session.commit()
+        reads: list[object] = []
+        real = SkillStore._bundles_as_delivered
+
+        async def counted(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            reads.append(args)
+            return await real(self, *args, **kwargs)
+
+        monkeypatch.setattr(SkillStore, "_bundles_as_delivered", counted)
+        async with session_factory() as session:
+            await note_rooms_used(session, bot.id, [older])
+            await session.commit()
+        assert reads == []
+        assert notifier.changed == [[bot.id]]  # and it still saw the move
+    finally:
+        set_skill_limits(DEFAULT_SKILL_LIMITS)
         set_skills_change_notifier(None)

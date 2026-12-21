@@ -10,8 +10,10 @@ controller nudge behaviour.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -36,7 +38,14 @@ from switch_core.db.stores.skill_store import (
     built_in_skill_names,
 )
 from switch_core.feature_flags import skills_enabled
-from switch_core.room_skills import Delivery, RoomSkillsResolution, resolve_room_skills
+from switch_core.room_skills import (
+    Delivery,
+    RoomAttachments,
+    RoomSkill,
+    RoomSkillsResolution,
+    RoomSkillStatus,
+    resolve_room_skills,
+)
 from switch_core.skill_access import can_read_skill
 from switch_core.skill_delivery import (
     SkillsChangeNotifier as SkillsChangeNotifier,
@@ -570,30 +579,68 @@ async def detach_skill_from_room(
 ROOM_SKILLS_FEATURE = "skills.rooms"
 
 
-async def resolve_agents_room_skills(
+@dataclass(frozen=True, slots=True)
+class _AgentRoomInputs:
+    owner_id: str | None
+    own_names: frozenset[str]
+    own_ids: frozenset[str]
+    delivery: Delivery
+    rooms: list[RoomAttachments]
+
+
+@dataclass(frozen=True, slots=True)
+class RoomSkillInputs:
+    """What `resolve_room_skills` needs for some agents, read once."""
+
+    sharing_on: bool
+    agents: dict[str, _AgentRoomInputs]
+
+    def resolve(
+        self, *, used_now: Mapping[str, datetime] | None = None
+    ) -> dict[str, RoomSkillsResolution]:
+        """Each agent's resolution; `used_now` (room id -> when) stands in for
+        when it last used those rooms, as a write about to be made would."""
+        limits = get_skill_limits()
+        return {
+            agent_id: resolve_room_skills(
+                owner_id=inputs.owner_id,
+                sharing_on=self.sharing_on,
+                own_skill_names=inputs.own_names,
+                own_skill_ids=inputs.own_ids,
+                rooms=[
+                    dataclasses.replace(room, used_at=used_now[room.room_id])
+                    if used_now and room.room_id in used_now
+                    else room
+                    for room in inputs.rooms
+                ],
+                limits=limits,
+                delivery=inputs.delivery,
+            )
+            for agent_id, inputs in self.agents.items()
+        }
+
+
+async def load_room_skill_inputs(
     session: AsyncSession,
     agent_ids: Collection[str],
     *,
     store: SkillStore = _SKILL_STORE,
-) -> dict[str, RoomSkillsResolution]:
-    """What each of `agent_ids` is sent of its rooms' skills, and why not the
-    rest (`room_skills.resolve_room_skills`), as the assignment, the room's
-    list and the agent's page all see it. An agent in no room with skills is
-    absent.
-
-    How each agent receives them: a managed agent whose device lists
-    `skills.rooms` is `current`, one whose device doesn't `needs_update`, and
-    an agent Switch doesn't run `unmanaged`.
-    """
-    if not agent_ids:
-        return {}
+    with_content: bool = True,
+) -> RoomSkillInputs:
+    """Read what deciding `agent_ids`' room skills needs. Without content,
+    no skill file is read: enough to say which skills each agent gets, not
+    what is in them, nor whether the server can load them."""
     tenant_id = require_tenant_id()
     sharing_on = await store.sharing_on(session)
-    in_rooms = await store.room_bundles_for_agents(
-        session, agent_ids, sharing_on=sharing_on
+    in_rooms = (
+        await store.room_bundles_for_agents(
+            session, agent_ids, sharing_on=sharing_on, with_content=with_content
+        )
+        if agent_ids
+        else {}
     )
     if not in_rooms:
-        return {}
+        return RoomSkillInputs(sharing_on=sharing_on, agents={})
     ids = list(in_rooms)
     owners: dict[str, str | None] = {
         agent_id: owner_id
@@ -629,8 +676,7 @@ async def resolve_agents_room_skills(
     attached = await store.usable_attachments_by_agent(
         session, ids, sharing_on=sharing_on
     )
-    limits = get_skill_limits()
-    resolved: dict[str, RoomSkillsResolution] = {}
+    agents: dict[str, _AgentRoomInputs] = {}
     for agent_id in ids:
         definition, features = managed.get(agent_id, (None, None))
         own_attached = attached.get(agent_id, [])
@@ -638,7 +684,7 @@ async def resolve_agents_room_skills(
             [s for s in (definition or {}).get("skills") or [] if isinstance(s, dict)],
             [{"name": slug, "content": ""} for _, slug in own_attached],
         )
-        own_names = {str(entry["name"]) for entry in own}
+        own_names = frozenset(str(entry["name"]) for entry in own)
         delivery: Delivery
         if agent_id not in managed:
             delivery = "unmanaged"
@@ -646,16 +692,32 @@ async def resolve_agents_room_skills(
             delivery = "current"
         else:
             delivery = "needs_update"
-        resolved[agent_id] = resolve_room_skills(
+        agents[agent_id] = _AgentRoomInputs(
             owner_id=owners.get(agent_id),
-            sharing_on=sharing_on,
-            own_skill_names=own_names,
-            own_skill_ids={sid for sid, slug in own_attached if slug in own_names},
-            rooms=in_rooms[agent_id],
-            limits=limits,
+            own_names=own_names,
+            own_ids=frozenset(sid for sid, slug in own_attached if slug in own_names),
             delivery=delivery,
+            rooms=in_rooms[agent_id],
         )
-    return resolved
+    return RoomSkillInputs(sharing_on=sharing_on, agents=agents)
+
+
+async def resolve_agents_room_skills(
+    session: AsyncSession,
+    agent_ids: Collection[str],
+    *,
+    store: SkillStore = _SKILL_STORE,
+) -> dict[str, RoomSkillsResolution]:
+    """What each of `agent_ids` is sent of its rooms' skills, and why not the
+    rest (`room_skills.resolve_room_skills`), as the assignment, the room's
+    list and the agent's page all see it. An agent in no room with skills is
+    absent.
+
+    How each agent receives them: a managed agent whose device lists
+    `skills.rooms` is `current`, one whose device doesn't `needs_update`, and
+    an agent Switch doesn't run `unmanaged`.
+    """
+    return (await load_room_skill_inputs(session, agent_ids, store=store)).resolve()
 
 
 # What an agent gets of a room skill: loaded on its device, waiting for one,
@@ -753,10 +815,10 @@ async def note_rooms_used(
     )
     if not stale:
         return
-    # What the agent gets before the write and after it: the ranking moves
-    # only the rooms past a cap (rooms with skills, or room skills), so a
-    # change there is what has to reach the device.
-    before = await resolve_agents_room_skills(session, [agent_id])
+    # What the agent gets before the write and after it, from one read of
+    # which skills are on its rooms and none of their content: the ranking
+    # moves only the rooms past a count (rooms with skills, or room skills).
+    inputs = await load_room_skill_inputs(session, [agent_id], with_content=False)
     await session.execute(
         update(room_agents)
         .where(
@@ -766,8 +828,89 @@ async def note_rooms_used(
         )
         .values(last_connected_at=now)
     )
-    if agent_id not in before:
+    if agent_id not in inputs.agents:
         return  # in no active room with skills: nothing to move
-    after = await resolve_agents_room_skills(session, [agent_id])
-    if after[agent_id].rooms != before[agent_id].rooms:
+    before = inputs.resolve()[agent_id]
+    after = inputs.resolve(used_now=dict.fromkeys(stale, now))[agent_id]
+    if after.rooms != before.rooms:
         await skill_delivery.restart_agents_on_commit(session, tenant_id, [agent_id])
+
+
+def status_shown_to(
+    inputs: RoomSkillInputs,
+    resolved: Mapping[str, RoomSkillsResolution],
+    *,
+    agent_id: str,
+    room_id: str,
+    skill_id: str,
+    viewer_owns_agent: bool,
+    viewer_can_read: Callable[[RoomSkill], bool],
+) -> RoomSkillStatus | None:
+    """The status a viewer is shown for whether `agent_id` gets `skill_id` in
+    `room_id`. The agent's owner sees the real one. Anyone else never sees a
+    status that depends on a skill they can't check: not `own_skill_same_name`
+    (the agent's own skill may be a template's, or attached, and saying so
+    says what the agent has), and not `room_skill_same_name` when the earlier
+    skill of that name is one they can't read. They see what the agent would
+    have without the blocking skill: sent (as its device takes it), or
+    `over_count`."""
+    status = (resolved.get(agent_id) or RoomSkillsResolution()).status.get(
+        (room_id, skill_id)
+    )
+    agent = inputs.agents.get(agent_id)
+    if viewer_owns_agent or agent is None or status is None:
+        return status
+    if status == "own_skill_same_name":
+        named = next(
+            (
+                s
+                for r in agent.rooms
+                if r.room_id == room_id
+                for s in r.skills
+                if s.skill_id == skill_id
+            ),
+            None,
+        )
+        if named is None:
+            return status
+        unblocked = dataclasses.replace(
+            agent,
+            own_names=agent.own_names - {named.name},
+            own_ids=agent.own_ids - {skill_id},
+        )
+    elif status == "room_skill_same_name":
+        room = next((r for r in agent.rooms if r.room_id == room_id), None)
+        this = (
+            next((s for s in room.skills if s.skill_id == skill_id), None)
+            if room
+            else None
+        )
+        if room is None or this is None:
+            return status
+        earlier = [
+            s
+            for s in room.skills
+            if s.name == this.name
+            and s.skill_id != skill_id
+            and (s.attached_at, s.skill_id) < (this.attached_at, this.skill_id)
+        ]
+        if not earlier or any(viewer_can_read(s) for s in earlier):
+            return status
+        hidden = {s.skill_id for s in earlier}
+        unblocked = dataclasses.replace(
+            agent,
+            rooms=[
+                dataclasses.replace(
+                    r, skills=[s for s in r.skills if s.skill_id not in hidden]
+                )
+                if r.room_id == room_id
+                else r
+                for r in agent.rooms
+            ],
+        )
+    else:
+        return status
+    again = RoomSkillInputs(
+        sharing_on=inputs.sharing_on, agents={agent_id: unblocked}
+    ).resolve()[agent_id]
+    return again.status.get((room_id, skill_id), status)

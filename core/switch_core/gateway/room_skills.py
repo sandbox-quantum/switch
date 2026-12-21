@@ -14,7 +14,7 @@ Mounted only with the `skills` feature flag, like the Library's own routes.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -26,7 +26,6 @@ from switch_core.db.models import Agent, Room, Skill, User, require_tenant_id
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import (
     KeptCopyNotAttachable,
-    RoomAttachment,
     SkillStore,
 )
 from switch_core.db.stores.user_store import UserStore
@@ -45,7 +44,7 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.room_policy import RoomAction
 from switch_core.room_skill_notices import tell_room_skill_change
-from switch_core.room_skills import RoomSkillsResolution, RoomSkillStatus
+from switch_core.room_skills import RoomSkillStatus
 from switch_core.skill_access import can_read_skill
 from switch_core.skills_service import (
     AttachRoomNotFound,
@@ -54,7 +53,9 @@ from switch_core.skills_service import (
     SkillNotReadable,
     attach_skill_to_room,
     detach_skill_from_room,
+    load_room_skill_inputs,
     resolve_agents_room_skills,
+    status_shown_to,
 )
 
 router = APIRouter()
@@ -67,21 +68,15 @@ class RoomSkillPerson(BaseModel):
     name: str | None = None
 
 
-# Why another person's agent isn't sent a skill, when the reason would tell
-# the viewer about skills they can't see: it has one of its own of that name,
-# or the room has another. Said only as `not_sent`.
-_HIDDEN_REASONS = frozenset({"own_skill_same_name", "room_skill_same_name"})
-
-
 class RoomSkillReach(BaseModel):
     """Whether one agent in the room is sent the skill, and if not, why. For
-    an agent the viewer doesn't own, a reason that would name a skill they
-    can't see is only `not_sent`."""
+    an agent the viewer doesn't own, never a reason that depends on a skill
+    they can't check (`skills_service.status_shown_to`)."""
 
     agent_id: str
     agent_name: str
     display_name: str | None = None
-    status: RoomSkillStatus | Literal["not_sent"]
+    status: RoomSkillStatus
 
 
 class RoomSkillEntry(BaseModel):
@@ -153,7 +148,8 @@ async def _entries(
         .scalars()
         .all()
     }
-    resolved = await resolve_agents_room_skills(session, list(agents))
+    inputs = await load_room_skill_inputs(session, list(agents))
+    resolved = inputs.resolve()
     names = await _users.names_by_id(
         session,
         {a.skill.owner_id for a in attachments}
@@ -181,10 +177,18 @@ async def _entries(
                 agent_id=agent.id,
                 agent_name=agent.name,
                 display_name=agent.display_name,
-                status=_shown_status(
-                    _status(resolved.get(agent.id), room.id, attachment),
-                    viewer_owns=agent.owner_id == user.id,
-                ),
+                status=status_shown_to(
+                    inputs,
+                    resolved,
+                    agent_id=agent.id,
+                    room_id=room.id,
+                    skill_id=skill.id,
+                    viewer_owns_agent=agent.owner_id == user.id,
+                    viewer_can_read=lambda other: can_read_skill(
+                        other, user.id, sharing_on=sharing_on
+                    ),
+                )
+                or "skill_unavailable",
             )
             for agent in sorted(agents.values(), key=lambda a: (a.name, a.id))
             # An archived room gives its agents nothing.
@@ -227,24 +231,6 @@ async def _privacy(session: AsyncSession, skill: Skill, user: User) -> dict[str,
         "private": skill.read_visibility != "public" or not sharing_on,
         "for_whom": "their own agents" if skill.owner_id == user.id else None,
     }
-
-
-def _shown_status(
-    status: RoomSkillStatus, *, viewer_owns: bool
-) -> RoomSkillStatus | Literal["not_sent"]:
-    return "not_sent" if not viewer_owns and status in _HIDDEN_REASONS else status
-
-
-def _status(
-    resolution: RoomSkillsResolution | None, room_id: str, attachment: RoomAttachment
-) -> RoomSkillStatus:
-    if resolution is not None:
-        found = resolution.status.get((room_id, attachment.skill.id))
-        if found is not None:
-            return found
-    # An agent in no room with skills the resolver could read: nothing to say
-    # but that the server couldn't load it for them.
-    return "skill_unavailable"
 
 
 @router.get("/rooms/{room_id}/skills", response_model=list[RoomSkillEntry])

@@ -1980,6 +1980,7 @@ class SkillStore:
         *,
         sharing_on: bool,
         skip_invalid: bool = True,
+        with_content: bool = True,
     ) -> dict[str, list[RoomAttachments]]:
         """Each agent's active rooms that have skills, with when it last used
         each (its last connect, else the room's making) and those skills as
@@ -2034,12 +2035,16 @@ class SkillStore:
                             attachment.skill,
                         )
                     )
-        bundles = {
-            key: bundle
-            for key, bundle in await self._bundles_as_delivered(
-                session, wanted, skip_invalid=skip_invalid
-            )
-        }
+        bundles = (
+            {
+                key: bundle
+                for key, bundle in await self._bundles_as_delivered(
+                    session, wanted, skip_invalid=skip_invalid
+                )
+            }
+            if with_content
+            else {}
+        )
         result: dict[str, list[RoomAttachments]] = {}
         for agent_id, owner_id, room_id, used_at in sorted(
             memberships, key=lambda row: (row[0], row[2])
@@ -2061,9 +2066,15 @@ class SkillStore:
                         read_visibility=skill.read_visibility,
                         kept_from_skill_id=skill.kept_from_skill_id,
                         attached_at=attachment.attached_at,
-                        wire=bundle_wire(bundle)
-                        if readable and bundle is not None
-                        else None,
+                        wire=(
+                            # Without content: a stand-in that says only that
+                            # it is the owner's to use.
+                            {"name": skill.slug}
+                            if readable and not with_content
+                            else bundle_wire(bundle)
+                            if readable and bundle is not None
+                            else None
+                        ),
                     )
                 )
             if room_skills:

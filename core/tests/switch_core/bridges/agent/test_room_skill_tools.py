@@ -365,3 +365,23 @@ async def test_a_skill_from_a_room_past_the_cap_is_not_read(
             await read_skill("older-room-skill")
     finally:
         set_skill_limits(DEFAULT_SKILL_LIMITS)
+
+
+async def test_needs_update_names_another_owners_agent_whatever_a_hidden_skill_does(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from tests.switch_core.gateway.test_room_skills_routes import _on_an_old_device
+
+    w = await _world(session_factory)
+    init_operations_protocol(_Protocol(session_factory))  # type: ignore[arg-type]
+    await _on_an_old_device(session_factory, w["grace_bot"].id, w["grace"])
+    hidden = await _skill(session_factory, w["grace"], "acme-merger")
+    async with session_factory() as session:
+        await _STORE.attach_to_room(session, w["room"].id, hidden.id, w["grace"].id)
+        await session.commit()
+    await _skill(session_factory, w["ada"], "acme-merger", shared=True)
+    await _skill(session_factory, w["ada"], "control", shared=True)
+    with _as(w["ada_bot"]):
+        probe = await attach_skill_to_room("acme-merger", room_id=w["room"].id)
+        control = await attach_skill_to_room("control", room_id=w["room"].id)
+    assert probe["needs_update"] == control["needs_update"] == ["grace-bot"]
