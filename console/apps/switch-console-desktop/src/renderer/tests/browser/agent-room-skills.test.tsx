@@ -318,7 +318,8 @@ describe('AgentSkillsTab — From rooms', () => {
     });
   });
 
-  it('shows error with Retry instead of empty on load failure and on 404 Agent not found', async () => {
+  it('shows error with Retry on 404 Agent not found and keeps From rooms visible while Retry is in flight', async () => {
+    let resolveRetry!: (rooms: LibraryAgentRoomSkills[]) => void;
     rpcMock.listAgentRoomSkills
       .mockRejectedValueOnce(
         new RpcError({
@@ -328,7 +329,12 @@ describe('AgentSkillsTab — From rooms', () => {
           data: { status: 404, detail: 'Agent not found' },
         })
       )
-      .mockResolvedValueOnce([]);
+      .mockImplementationOnce(
+        () =>
+          new Promise<LibraryAgentRoomSkills[]>((resolve) => {
+            resolveRetry = resolve;
+          })
+      );
     renderTab();
 
     await vi.waitFor(() => {
@@ -341,6 +347,16 @@ describe('AgentSkillsTab — From rooms', () => {
       (b) => b.textContent?.trim() === 'Retry'
     )!;
     await userEvent.click(retryBtn);
+
+    // While Retry is held open, From rooms stays visible and shows the loading line.
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('From rooms');
+      expect(container.textContent).toContain('Loading room skills…');
+    });
+
+    await act(async () => {
+      resolveRetry([]);
+    });
     await vi.waitFor(() => {
       expect(container.textContent).toContain('None of Scout’s rooms have skills attached yet.');
     });

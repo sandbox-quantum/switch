@@ -100,7 +100,7 @@ export function AgentSkillsTab({
     retry: false,
   });
   const showRoomSkills =
-    roomSkills.isSuccess || (roomSkills.isError && !isSkillNotFound(roomSkills.error));
+    roomSkills.isFetched && !(roomSkills.isError && isSkillNotFound(roomSkills.error));
   const viewerId = switchServersStore.statusFor(serverId)?.user?.id ?? null;
   const roomsWithSkills = (roomSkills.data ?? []).filter((room) => room.skills.length > 0);
 
@@ -441,7 +441,7 @@ export function AgentSkillsTab({
               </p>
             </div>
 
-            {roomSkills.isLoading ? (
+            {roomSkills.isFetching && !roomSkills.isSuccess ? (
               <div className="text-muted-foreground py-4 text-sm">Loading room skills…</div>
             ) : roomSkills.isError ? (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
