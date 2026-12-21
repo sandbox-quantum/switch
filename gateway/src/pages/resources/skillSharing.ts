@@ -213,21 +213,6 @@ export function outdatedControllerNotice(info: ControllerDeviceInfo, hasAttached
   return `${lead}: the agent controller${place} is too old to deliver them. Update it, and they'll reach the agent from its next message after that.`;
 }
 
-/**
- * Warning under an attachable agent row when its controller is too old to
- * deliver skills yet. Names the viewer's agent's device.
- */
-export function outdatedControllerAttachWarning(info: ControllerDeviceInfo): string {
-  if (info.controller_kind === "ec2") {
-    return "Your Switch Cloud device is still on an older version. It updates by itself, and the skill starts working once it has. Nothing to do.";
-  }
-  const place = info.controller_name || "its device";
-  if (info.controller_kind === "console") {
-    return `Switch Console on ${place} is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated.`;
-  }
-  return `The agent controller on ${place} is too old to deliver skills. It'll be attached now and starts working once it's updated.`;
-}
-
 /** One sentence in the post-attach toast for an agent whose device needs an update. */
 export function outdatedControllerToastSentence(agentLabel: string, info: ControllerDeviceInfo): string {
   if (info.controller_kind === "ec2") {

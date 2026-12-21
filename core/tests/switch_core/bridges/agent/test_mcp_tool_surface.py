@@ -99,15 +99,23 @@ async def test_agent_management_tools_exist_only_with_their_group_enabled() -> N
 
 
 async def test_skill_library_tools_exist_only_with_their_group_enabled() -> None:
-    names = {tool.name for tool in await mcp.list_tools()}
-    assert not SKILL_LIBRARY_TOOLS & names
-    assert "read_skill" in names
-    enable_operation_group(SKILL_LIBRARY_OPERATIONS)
+    # The registry is the whole process's, and a test before this one may have
+    # left the group on (building the agent app with the feature on does), so
+    # the group is switched off here, not taken to be off, and left as found.
+    was_on = bool(SKILL_LIBRARY_TOOLS & set(all_operations()))
+    disable_operation_group(SKILL_LIBRARY_OPERATIONS)
     try:
         names = {tool.name for tool in await mcp.list_tools()}
+        assert not SKILL_LIBRARY_TOOLS & names
+        assert "read_skill" in names
+        enable_operation_group(SKILL_LIBRARY_OPERATIONS)
+        names = {tool.name for tool in await mcp.list_tools()}
+        assert SKILL_LIBRARY_TOOLS <= names
     finally:
-        disable_operation_group(SKILL_LIBRARY_OPERATIONS)
-    assert SKILL_LIBRARY_TOOLS <= names
+        if was_on:
+            enable_operation_group(SKILL_LIBRARY_OPERATIONS)
+        else:
+            disable_operation_group(SKILL_LIBRARY_OPERATIONS)
 
 
 async def test_task_tools_are_not_operations() -> None:

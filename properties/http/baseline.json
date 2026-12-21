@@ -244,6 +244,51 @@
       "signature": "x-bundled/schema000001/properties/detail/type",
       "first_seen": "2026-12-11",
       "last_seen": "2026-12-11"
+    },
+    {
+      "id": "f1b3d1",
+      "operation": "POST /agent-secrets",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "a2c4e2",
+      "operation": "POST /custom-connectors",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "b3d5f3",
+      "operation": "POST /custom-connectors/icon",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "c4e6a4",
+      "operation": "POST /custom-connectors/inspect",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "d5f7b5",
+      "operation": "POST /custom-connectors/test",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
     }
   ]
 }

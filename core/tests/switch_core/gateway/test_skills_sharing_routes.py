@@ -177,6 +177,36 @@ async def test_a_shared_skill_tells_its_owner_how_many_use_it_and_never_who(
         assert [a["id"] for a in told[2].json()["attached_agents"]] == [ada_bot.id]
 
 
+async def test_a_shared_skill_goes_only_on_an_agent_of_whoever_attaches_it(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Sharing a skill lets everyone here read it and put it on their own
+    agents. It lets nobody put it on someone else's agent, where its text
+    would be instructions to that agent: not its owner, and not a reader."""
+    async with session_factory() as session:
+        ada = await _member(session, "ada")
+        grace = await _member(session, "grace")
+        ada_bot = await add_agent(session, name="ada-bot", owner_id=ada.id)
+        grace_bot = await add_agent(session, name="grace-bot", owner_id=grace.id)
+        await session.commit()
+    not_the_owner = (403, {"detail": "Only the agent's owner can manage its skills"})
+
+    who = [ada]
+    async with _gateway_client(session_factory, user_ref=who) as client:
+        skill_id = (await _create(client))["id"]
+        assert (await _share(client, skill_id)).status_code == 200
+        # Ada's own skill, onto Grace's agent.
+        assert _answer(await _attach(client, grace_bot.id, skill_id)) == not_the_owner
+        assert (await client.get(f"/gateway/agents/{ada_bot.id}/skills")).json() == []
+
+        who[0] = grace
+        # And Grace, who may read it, onto Ada's agent.
+        assert _answer(await _attach(client, ada_bot.id, skill_id)) == not_the_owner
+        assert (await client.get(f"/gateway/agents/{grace_bot.id}/skills")).json() == []
+        # On her own agent it goes.
+        assert (await _attach(client, grace_bot.id, skill_id)).status_code == 201
+
+
 async def test_a_skill_the_caller_may_not_read_looks_like_one_that_does_not_exist(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

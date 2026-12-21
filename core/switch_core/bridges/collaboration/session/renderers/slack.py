@@ -1142,9 +1142,10 @@ def render_activity(
         state = status_line(
             items, turn, elapsed_seconds=elapsed_seconds, awaiting=None
         ) or turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
+        escaped = escape_mrkdwn(state)
         if turn.status not in TURN_ENDED:
             return SlackMessage(
-                text=state,
+                text=escaped,
                 blocks=[
                     {
                         "type": "task_card",
@@ -1154,7 +1155,7 @@ def render_activity(
                     },
                 ],
             )
-        return SlackMessage(text=state, blocks=[_context(state)])
+        return SlackMessage(text=escaped, blocks=[_context(escaped)])
     said = [item for item in items if item.kind == "assistant-message"]
     did = [
         item
@@ -1177,7 +1178,7 @@ def render_activity(
         state = turn_state(
             items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds
         )
-        blocks.append(_context(f"_{state}_"))
+        blocks.append(_context(f"_{escape_mrkdwn(state)}_"))
     return SlackMessage(
         text=render_activity_text(items, turn, elapsed_seconds=elapsed_seconds),
         blocks=blocks,
@@ -1247,7 +1248,9 @@ def render_activity_text(
     lines += _activity_lines(did)
     lines += subagent_lines(items, fit=lambda text, size: _fit(text, size))
     lines.append(
-        turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
+        escape_mrkdwn(
+            turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
+        )
     )
     return "\n".join(_within(lines, _MAX_TEXT))
 
@@ -1718,8 +1721,8 @@ def _step_card(
     block's own glyph from its cards, and one failed step does not make a
     failed turn.
 
-    Opened, the card shows what the call was where the agent's words replaced
-    it in the name, then what its host reported of it.
+    The card is its one line and opens to nothing: Slack draws a card with
+    details as a disclosure of its own inside the status.
     """
     name = _named(item)
     if at_work:
@@ -1734,20 +1737,11 @@ def _step_card(
         if state and seconds is not None and seconds >= 5:
             state += f" · {_took(seconds)}"
     suffix = f" · {state}" if state else ""
-    card: dict[str, Any] = {
+    return {
         "task_id": _task_id(item.item_id),
         "title": _truncate(name, _MAX_PLAN_TASK_TITLE - len(suffix)) + suffix,
         "status": "in_progress" if at_work else "complete",
     }
-    called = " ".join(plain_text(item.title).split()) if item.title else ""
-    details = [
-        called if called and called not in name else "",
-        plain_text(item.text) if item.text else "",
-    ]
-    shown = "\n".join(part for part in details if part)
-    if shown:
-        card["details"] = _rich_text(_truncate_prose(shown, _MAX_PLAN_TASK_DETAILS))
-    return card
 
 
 def _status(

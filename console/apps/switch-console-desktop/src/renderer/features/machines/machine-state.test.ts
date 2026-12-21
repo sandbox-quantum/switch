@@ -76,7 +76,7 @@ describe('machineConnection', () => {
       tone: 'idle',
       title: 'Wakes on the next message.',
     });
-    expect(machineNotices(asleep)).toEqual([
+    expect(machineNotices(asleep, null)).toEqual([
       { key: 'connection', tone: 'idle', title: 'Asleep', body: 'Wakes on the next message.' },
     ]);
     expect(machineConnection({ ...asleep, rest: 'waking' })).toMatchObject({
@@ -115,7 +115,7 @@ describe('machineConnection', () => {
   it('calls a machine the server says is online online, with no connection recorded yet', () => {
     const online = machine({ id: 'm', state: 'online', connection: null });
     expect(machineConnection(online)).toEqual({ label: 'Online', tone: 'ok', title: 'Connected.' });
-    expect(machineNotices(online).map((notice) => notice.key)).not.toContain('connection');
+    expect(machineNotices(online, null).map((notice) => notice.key)).not.toContain('connection');
   });
 });
 
@@ -191,7 +191,7 @@ describe('arrangeMachines', () => {
 
 describe('machineNotices', () => {
   it('has nothing to say about a healthy machine', () => {
-    expect(machineNotices(machine({ id: 'm' }))).toEqual([]);
+    expect(machineNotices(machine({ id: 'm' }), null)).toEqual([]);
   });
 
   it('says a machine is offline, and why', () => {
@@ -204,7 +204,8 @@ describe('machineNotices', () => {
           disconnectedAt: '2026-10-01T11:00:00Z',
           disconnectReason: 'heartbeat_lapsed',
         },
-      })
+      }),
+      null
     );
     expect(notice).toMatchObject({ key: 'connection', tone: 'problem', title: 'Offline' });
     expect(notice!.body).toContain('its connection stopped responding');
@@ -217,7 +218,8 @@ describe('machineNotices', () => {
         state: 'revoked',
         revokedAt: '2026-10-02T10:00:00Z',
         release: { wanted: '1.1.0', running: '1.0.0', current: false },
-      })
+      }),
+      null
     );
     expect(notices.map((n) => n.title)).toEqual(['Removed']);
   });
@@ -249,10 +251,29 @@ describe('machineNotices', () => {
             loginHelps: true,
           },
         ],
-      })
+      }),
+      null
     );
     expect(notices.map((n) => n.key)).toEqual(['release', 'providers']);
     expect(notices[1]!.body).toBe('acme: login expired');
+  });
+
+  it('flags a provider never signed in only when an agent on the machine runs on it', () => {
+    const signedOut = (provider: string) => ({
+      provider,
+      ready: false,
+      problem: 'not logged in',
+      detail: null,
+      version: null,
+      authSource: null,
+      checkedAt: null,
+      loginHelps: true,
+    });
+    const box = machine({ id: 'm', providers: [signedOut('acme'), signedOut('other')] });
+    expect(machineNotices(box, null)).toEqual([]);
+    expect(machineNotices(box, new Set())).toEqual([]);
+    const [notice] = machineNotices(box, new Set(['acme']));
+    expect(notice).toMatchObject({ key: 'providers', body: 'acme: not logged in' });
   });
 });
 

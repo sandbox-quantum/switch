@@ -1087,4 +1087,52 @@ describe('forwarding to Switch', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('refuses non-origin-form target paths in UpstreamForwarder without fetching a token or leaving the server origin', async () => {
+    let tokenAsked = 0;
+    const forwarder = new UpstreamForwarder({
+      server: core.url,
+      auth: {
+        token: async () => {
+          tokenAsked++;
+          return 'controller-secret-token';
+        },
+        invalidate: () => {},
+        revoked: () => {},
+      },
+      log: silentLogger,
+    });
+    for (const badPath of [
+      '@127.0.0.1:1/leak',
+      '@attacker.example.com/leak',
+      ':80@attacker.example.com/leak',
+      '.attacker.example.com/leak',
+      '//attacker.example.com/leak',
+      '/\\attacker.example.com/leak',
+      '/\t/attacker.example.com/leak',
+      'https://attacker.example.com/leak',
+      '/agents/agent-1/../../v1/management',
+    ]) {
+      let status = 0;
+      let body = '';
+      const req = { method: 'GET', headers: {} } as Parameters<UpstreamForwarder['forward']>[0];
+      const res = {
+        headersSent: false,
+        destroyed: false,
+        writeHead: (code: number) => {
+          status = code;
+        },
+        end: (text?: string) => {
+          body = text ?? '';
+        },
+      } as unknown as Parameters<UpstreamForwarder['forward']>[1];
+      await forwarder.forward(req, res, { agentId: AGENT, roomId: null, path: badPath });
+      expect(status, badPath).toBe(400);
+      expect(JSON.parse(body), badPath).toEqual({
+        detail: 'The relay serves origin-form paths only.',
+      });
+    }
+    expect(tokenAsked).toBe(0);
+    expect(core.requests).toEqual([]);
+  });
 });

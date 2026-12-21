@@ -5087,6 +5087,26 @@ describe('agent management calls', () => {
       'https://switch.example.com/gateway/management/controllers/controller-1/provider-logins/claude/browser'
     );
     expect(init.method).toBe('POST');
+    expect(init.body).toBeUndefined();
+    // Kiro's account choice goes as the body.
+    await startMachineBrowserSignIn(SERVER, 'controller-1', 'kiro', {
+      kiro: {
+        via: 'identity-center',
+        start_url: 'https://my-org.awsapps.com/start',
+        region: 'eu-west-1',
+      },
+    });
+    [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe(
+      'https://switch.example.com/gateway/management/controllers/controller-1/provider-logins/kiro/browser'
+    );
+    expect(JSON.parse(String(init.body))).toEqual({
+      kiro: {
+        via: 'identity-center',
+        start_url: 'https://my-org.awsapps.com/start',
+        region: 'eu-west-1',
+      },
+    });
 
     fetchMock.mockImplementation(async () =>
       respond(200, [

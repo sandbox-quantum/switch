@@ -61,6 +61,7 @@ function deviceAgent(agent: ManagedAgentView, rest: MachineRest | null): DeviceA
     state: { tone: AGENT_TONE[state.tone], label: state.label, detail: state.detail ?? null },
     folder: agent.status?.directory ?? agent.definition.directory,
     provider: providerDisplayName(agent.definition.provider) ?? agent.definition.provider,
+    providerId: agent.definition.provider,
   };
 }
 

@@ -129,6 +129,17 @@ git push origin switch-v0.30.0-rc.1
   into `core/pyproject.toml` on the runner, so the running server's version says
   which candidate it is. Nothing is committed.
 
+### After a release cut from a release branch
+
+Merge the release branch back into `main`, with a merge commit, as soon as the
+release is out. A dev build is numbered one patch above the newest release tag
+*on main*, so while the tag sits only on `release/x.y`, main's dev builds keep
+the released number (`0.33.4-dev.N` after `switch-v0.33.4` was cut from
+`release/0.33.4`). A pre-release sorts before its release, so an agent
+controller on the release refuses the dev build a server names as older than
+itself. A squash merge does not fix this: the tag has to become an ancestor of
+main.
+
 ### Dev builds
 
 Every push to `main` publishes the images and chart as a dev build, so the dev

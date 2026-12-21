@@ -319,7 +319,11 @@ from switch_core.visibility.box_update_notice import (
     notify_update_now_ended,
 )
 from switch_core.visibility.box_update_now import update_now_pass
-from switch_core.visibility.box_updates import UpdateTarget, box_update_pass
+from switch_core.visibility.box_updates import (
+    StopLimits,
+    UpdateTarget,
+    box_update_pass,
+)
 from switch_core.visibility.operators import OperatorList, warn_if_operators_hold_admin
 from switch_core.workos_directory import WorkOSDirectory
 from switch_core.workos_mirror import WorkOSMirror, own_workos_mirror
@@ -2009,6 +2013,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                         else None,
                     ),
                     getattr(gateway_app.state, "keyed_id_key", None),
+                    StopLimits(
+                        quiet=config.hosted_box_update_stops_per_sweep,
+                        deadline=config.hosted_box_update_deadline_stops_per_sweep,
+                        critical=config.hosted_box_update_critical_stops_per_sweep,
+                    ),
                 ),
                 # Owners' updates of their cloud devices under way: waited
                 # on, slept, moved, woken.

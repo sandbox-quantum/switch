@@ -119,6 +119,8 @@ export type DeviceAgent = {
   folder: string | null;
   /** Its provider's name. */
   provider: string;
+  /** Its provider's id, as the device's provider reports name it. */
+  providerId: string;
 };
 
 /**

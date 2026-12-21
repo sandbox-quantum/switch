@@ -244,6 +244,7 @@ function deviceAgent(
       : { tone: "idle", label: "Not on a device", detail: null },
     folder: own?.definition.directory ?? null,
     provider: label(agent.provider),
+    providerId: agent.provider,
   };
 }
 

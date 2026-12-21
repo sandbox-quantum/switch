@@ -1,6 +1,12 @@
-import { type SealingKeyPair, sealProviderLogin } from '@switch-console/agent-providers';
 import {
+  PROVIDER_RUNTIMES,
+  type SealingKeyPair,
+  sealProviderLogin,
+} from '@switch-console/agent-providers';
+import {
+  browserSignInCli,
   type BrowserSignInProvider,
+  type KiroSignIn,
   type SignInPage,
   startBrowserSignIn,
 } from '@switch-console/plugins/browser-sign-in';
@@ -47,6 +53,8 @@ export type BrowserLoginDeps = {
   timeoutMs: number;
   progressEveryMs: number;
   log: Logger;
+  /** Kiro: which account the person chose to sign in with (`params.kiro`); its default without. */
+  kiro?: KiroSignIn;
   /**
    * A box (`BoxController.browserSignIn`): the CLI's own variables, and where
    * Cursor's and Antigravity's login files go, as the box's agents read them
@@ -189,9 +197,18 @@ export async function signInWithBrowser(
       'operation_unsupported',
       'This controller keeps no key across starts (its credential is handed over), so a login made here could not be kept. Sign in on the machine itself.'
     );
-  const binaryPath = await deps.binaryPath(provider);
+  // Pi's and Cline's ChatGPT sign-in is fronted by a box's provider gateway alone.
+  const runtime = PROVIDER_RUNTIMES.find((each) => each.id === provider);
+  if (!deps.box && runtime?.browserSignIn?.cloudOnly)
+    return failed(
+      'operation_unsupported',
+      `This machine doesn't sign ${provider} in through a browser: only Switch Cloud does. Give it a key instead.`
+    );
+  // The CLI whose sign-in it runs: Codex's, for Pi's and Cline's ChatGPT sign-in.
+  const cli = browserSignInCli(provider);
+  const binaryPath = await deps.binaryPath(cli);
   if (!binaryPath)
-    return failed('provider_not_installed', `${provider} is not installed on this machine.`);
+    return failed('provider_not_installed', `${cli} is not installed on this machine.`);
   if (deps.box) {
     const problem = await proxyProblem(operationId, provider, deps.box.proxy, deps);
     if (problem) return problem;
@@ -204,6 +221,7 @@ export async function signInWithBrowser(
     signal: deps.signal,
     onPage: () => {},
     ...(deps.box ? { keepLoginFiles: true, env: deps.box.env } : {}),
+    ...(deps.kiro ? { kiro: deps.kiro } : {}),
   });
   let ended = false;
   const settled = signIn.done.then(

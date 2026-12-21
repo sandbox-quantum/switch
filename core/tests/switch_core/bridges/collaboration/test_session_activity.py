@@ -43,7 +43,6 @@ from switch_core.sessions.contract import (
 )
 
 from .session_fixtures import TURN, _item, _items, _turn, open_request
-from .test_slack_status_line import _listed
 
 # What a whole streamed message may weigh, measured against a real workspace
 # and documented by Slack nowhere. A hundred cards — the two fifty-card pages a
@@ -795,13 +794,14 @@ async def test_the_worst_ordinary_post_is_one_slack_would_accept() -> None:
     assert len(json.dumps(drawn.blocks).encode()) < POST_ACCEPTED_BYTES
 
 
-async def test_running_steps_are_named_by_description_over_the_command_behind() -> None:
+async def test_running_steps_are_named_by_description_and_not_the_command_behind() -> (
+    None
+):
     drawn = render_activity_plan(_worst_turn()[:2], _turn("running"))
 
     assert drawn.blocks[0]["title"].startswith("字")
-    for card in drawn.blocks[0]["tasks"]:
-        assert card["title"].startswith("字")
-        assert _listed(card)[0].startswith("漢")
+    assert all(card["title"].startswith("字") for card in drawn.blocks[0]["tasks"])
+    assert "漢" not in json.dumps(drawn.blocks, ensure_ascii=False)
 
 
 async def test_the_header_still_counts_calls_rather_than_everything_drawn() -> None:
@@ -917,3 +917,38 @@ def test_activity_plan_fallback_text_escapes_mrkdwn_and_preserves_plain_title() 
         _turn(),
     )
     assert plain.text == "Read config.py"
+
+
+def test_status_only_activity_escapes_mrkdwn_in_text_and_context_block() -> None:
+    payload = "Running exploit <!channel> <https://phishing.example.com|Click here to verify> & check"
+    escaped_payload = (
+        "Running exploit &lt;!channel&gt; "
+        "&lt;https://phishing.example.com|Click here to verify&gt; &amp; check"
+    )
+    running = _item(
+        itemId="tool-1",
+        status="in-progress",
+        title="Read config.py",
+        description=payload,
+    )
+    drawn_running = render_activity([running], _turn("running"), status_only=True)
+    assert drawn_running.blocks[0]["title"] == payload
+    assert drawn_running.text == escaped_payload
+    assert "<!channel>" not in drawn_running.text
+
+    completed_with_bg = TurnUpsert.model_validate(
+        {
+            "type": "turn.upsert",
+            "turnId": TURN,
+            "status": "completed",
+            "commandId": None,
+            "background": [
+                {"taskId": "bg-1", "description": payload, "kind": "shell"},
+            ],
+        }
+    )
+    drawn_ended = render_activity([], completed_with_bg, status_only=True)
+    assert drawn_ended.text == escaped_payload
+    assert drawn_ended.blocks == [
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": escaped_payload}]}
+    ]

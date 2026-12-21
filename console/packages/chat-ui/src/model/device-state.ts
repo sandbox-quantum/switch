@@ -1,6 +1,13 @@
-import type { DeviceDetail, DeviceNotice, DeviceWords, PlacedAgents } from '../contracts/devices';
+import {
+  PROVIDER_NOT_INSTALLED,
+  type DeviceDetail,
+  type DeviceNotice,
+  type DeviceWords,
+  type PlacedAgents,
+} from '../contracts/devices';
 import type { Tone } from '../primitives/tone-pill';
 import { MACHINE_REST_BADGE } from './cloud-machine-state';
+import { neverSignedIn } from './provider-placement';
 import { releaseLine } from './release-line';
 
 /** What a self-updating device's Controller updates card shows (`controllerUpdates`). */
@@ -118,13 +125,15 @@ export function deviceState(words: DeviceWords) {
         title:
           release !== null
             ? `Runs ${release.wanted}, the release Switch names.`
-            : machine.releaseWithheld
-              ? withheldText(machine.releaseWithheld)
-              : machine.kind === 'console' || machine.updatedBy === 'console'
-                ? 'Updates with Switch Console, which runs it.'
-                : releaseLine(machine.version) === null
-                  ? unreadableText(machine.version)
-                  : `Switch names no controller release for this ${words.machineWord}.`,
+            : machine.cloud
+              ? 'Updated with each Switch Cloud release.'
+              : machine.releaseWithheld
+                ? withheldText(machine.releaseWithheld)
+                : machine.kind === 'console' || machine.updatedBy === 'console'
+                  ? 'Updates with Switch Console, which runs it.'
+                  : releaseLine(machine.version) === null
+                    ? unreadableText(machine.version)
+                    : `Switch names no controller release for this ${words.machineWord}.`,
         badge: null,
       };
     const names = `Runs ${machine.version ?? 'an unknown version'}; Switch names ${release.wanted}.`;
@@ -229,8 +238,15 @@ export function deviceState(words: DeviceWords) {
    * What needs saying before the details: that it is offline, resting, removed
    * or never connected, that its controller is behind the release Switch names, and
    * which installed providers cannot run an agent. None for a healthy machine.
+   * A provider merely never signed in there is said only when an agent on it
+   * runs on that provider (`usedProviders`, the ids of the providers its
+   * agents run on; null while they aren't known): a machine offers every
+   * provider, and most go unused.
    */
-  function machineNotices(machine: DeviceDetail): DeviceNotice[] {
+  function machineNotices(
+    machine: DeviceDetail,
+    usedProviders: ReadonlySet<string> | null
+  ): DeviceNotice[] {
     const connection = machineConnection(machine);
     if (machine.state === 'revoked')
       return [
@@ -275,7 +291,12 @@ export function deviceState(words: DeviceWords) {
         title: `Controller: ${release.badge.label.toLowerCase()}`,
         body: release.title,
       });
-    const stuck = machine.providers.filter((p) => !p.ready && p.problem !== 'not installed');
+    const stuck = machine.providers.filter(
+      (p) =>
+        !p.ready &&
+        p.problem !== PROVIDER_NOT_INSTALLED &&
+        (!neverSignedIn(p.problem) || usedProviders?.has(p.provider) === true)
+    );
     if (stuck.length > 0)
       notices.push({
         key: 'providers',

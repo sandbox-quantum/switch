@@ -394,6 +394,65 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
     }
   );
 
+  it.runIf(unix)(
+    'on a box, gives Copilot the token its device sign-in ends with, sealed, and keeps no file',
+    async () => {
+      const path = join(dir, 'copilot');
+      await writeFile(
+        path,
+        [
+          '#!/bin/sh',
+          '[ "$*" = "login --device-code" ] || { echo "bad args: $*"; exit 2; }',
+          '[ "$HTTPS_PROXY" = http://ctl@proxy:3128 ] || { echo "HTTPS_PROXY has no login"; exit 2; }',
+          'grep -q \'"storeTokenPlaintext":true\' "$COPILOT_HOME/settings.json" || exit 2',
+          'echo "To authenticate, visit https://github.com/login/device and enter code ABCD-1234"',
+          'sleep 0.2',
+          'cat > "$COPILOT_HOME/config.json" <<JSON',
+          '{"authTokens":{"https://github.com:octocat":{"token":"token-placeholder"}},',
+          '"lastLoggedInUser":{"host":"https://github.com","login":"octocat"}}',
+          'JSON',
+          'echo "Signed in successfully as octocat."',
+          '',
+        ].join('\n')
+      );
+      await chmod(path, 0o755);
+      const placed: string[] = [];
+      const { asked, proxy } = proxyAnswering(200);
+      const { deps, kept, takenUp, verified, keys, reports } = harness({
+        binaryPath: async () => path,
+        box: {
+          env: signInProxyEnv('http://ctl@proxy:3128'),
+          keepLogin: async (provider) => void placed.push(provider),
+          proxy,
+        },
+        takeUpLogin: async (provider, options) => {
+          takenUp.push(provider);
+          verified.push(options.verify);
+          return { status: { ...signedIn, provider: 'copilot' }, problem: null };
+        },
+      });
+      expect(await signInWithBrowser('op-1', 'copilot', deps)).toEqual({
+        outcome: 'succeeded',
+        output: { provider: { ...signedIn, provider: 'copilot' } },
+      });
+      expect(asked).toEqual(['copilot']);
+      expect(reports.some((report) => report.sign_in?.user_code === 'ABCD-1234')).toBe(true);
+      // Given like a pasted token, kept in the agents' environment: no file on the box.
+      expect(placed).toEqual([]);
+      expect(kept).toHaveLength(1);
+      expect(
+        openProviderLogin({
+          keys,
+          controllerId: 'controller-1',
+          provider: 'copilot',
+          sealed: kept[0]!,
+        })
+      ).toEqual({ kind: 'api-key', credential: 'token-placeholder' });
+      expect(takenUp).toEqual(['copilot']);
+      expect(verified).toEqual([true]);
+    }
+  );
+
   describe('on a box whose proxy does not let the login out', () => {
     afterEach(() => {
       vi.useRealTimers();
@@ -501,6 +560,54 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
       });
       expect([...reports, ...unreachable.reports]).toEqual([]);
     });
+  });
+
+  it.runIf(unix)(
+    "signs Pi in to ChatGPT on a box with Codex's sign-in, keeping it sealed as Pi's",
+    async () => {
+      const codex = join(dir, 'codex');
+      await writeFile(
+        codex,
+        `#!/bin/sh
+printf 'Open this link\\n   https://auth.openai.com/codex/device\\n'
+printf '2. Enter this one-time code\\n   ABCD-EFGHI\\n'
+sleep 0.2
+printf '{"tokens":{"id_token":"x"}}' > "$CODEX_HOME/auth.json"
+`
+      );
+      await chmod(codex, 0o755);
+      const asked: string[] = [];
+      const { proxy } = proxyAnswering(200);
+      const { deps, kept, takenUp, keys } = harness({
+        binaryPath: async (provider) => {
+          asked.push(provider);
+          return provider === 'codex' ? codex : null;
+        },
+        box: { env: {}, keepLogin: async () => {}, proxy },
+      });
+      expect(await signInWithBrowser('op-1', 'pi', deps)).toMatchObject({ outcome: 'succeeded' });
+      expect(asked).toEqual(['codex']);
+      expect(
+        openProviderLogin({ keys, controllerId: 'controller-1', provider: 'pi', sealed: kept[0]! })
+      ).toEqual({ kind: 'auth-json', credential: '{"tokens":{"id_token":"x"}}' });
+      expect(takenUp).toEqual(['pi']);
+    }
+  );
+
+  it("refuses Pi's and Cline's ChatGPT sign-in off a box, running nothing", async () => {
+    const asked: string[] = [];
+    for (const provider of ['pi', 'cline'] as const) {
+      const { deps } = harness({
+        binaryPath: async (name) => {
+          asked.push(name);
+          return '/bin/false';
+        },
+      });
+      expect(await signInWithBrowser('op-1', provider, deps)).toMatchObject({
+        error: { code: 'operation_unsupported', message: expect.stringContaining('Switch Cloud') },
+      });
+    }
+    expect(asked).toEqual([]);
   });
 
   it('refuses without a key to keep the login with, or without the CLI', async () => {

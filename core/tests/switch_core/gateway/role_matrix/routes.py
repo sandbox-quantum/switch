@@ -2158,4 +2158,7 @@ UNAUTHENTICATED: dict[str, str] = {
     "POST /gateway/hosted-provisioner/removals/listed": (
         "Box removal's remover's, with its own token; no session reaches it."
     ),
+    "POST /gateway/hosted-provisioner/rollout/health": (
+        "The box provisioner's, with its own token; no session reaches it."
+    ),
 }

@@ -93,13 +93,13 @@ describe('machineConnection', () => {
 
 describe('machineNotices', () => {
   it('says a sleeping cloud device is asleep, not that its agents are down', () => {
-    expect(machineNotices(device({ ...cloud, rest: 'asleep' }))).toEqual([
+    expect(machineNotices(device({ ...cloud, rest: 'asleep' }), null)).toEqual([
       { key: 'connection', tone: 'idle', title: 'Asleep', body: 'Wakes on the next message.' },
     ]);
   });
 
   it('warns that an offline computer’s agents do not run', () => {
-    const [notice] = machineNotices(device({}));
+    const [notice] = machineNotices(device({}), null);
     expect(notice).toMatchObject({ key: 'connection', tone: 'problem', title: 'Offline' });
   });
 });
@@ -163,7 +163,7 @@ describe('the controller and its release', () => {
       failed: null,
     });
     const behind = device({ ...online, release: named({ behind: true }) });
-    expect(machineNotices(behind).map((notice) => notice.key)).not.toContain('release');
+    expect(machineNotices(behind, null).map((notice) => notice.key)).not.toContain('release');
   });
 
   it('says an update failed, and why, as the start guard reported it', () => {

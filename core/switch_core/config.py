@@ -604,6 +604,18 @@ class SwitchConfig(BaseSettings):
     # urgency, for the operator's target image. Without one, the operator's
     # reported target is rolled out as `low`.
     hosted_box_update: HostedBoxUpdate | None = None
+    # The most boxes one hosted sweep (every 15 seconds) puts to sleep for an
+    # update at a quiet spell, and at a deadline (a budget of its own, so
+    # quiet stops never starve deadline ones): a gate opening or a critical
+    # update doesn't stop, and then wake, every box at once.
+    hosted_box_update_stops_per_sweep: int = Field(default=20, ge=1, le=10_000)
+    hosted_box_update_deadline_stops_per_sweep: int = Field(default=50, ge=1, le=10_000)
+    # Boxes behind on a critical update put to sleep per sweep, any reason:
+    # unset (the default) means no limit, as a critical update puts speed
+    # first, at the cost of every node pulling the new image at once.
+    hosted_box_update_critical_stops_per_sweep: int | None = Field(
+        default=None, ge=1, le=100_000
+    )
     # How long a record of each service token Core issued is kept: which agent,
     # on whose connection, through which controller, with what reach. Records
     # of agent secrets delivered into sessions are kept as long.

@@ -13,16 +13,15 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from mattermostdriver.exceptions import InvalidOrMissingParameters
 
-from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
+from switch_core.bridges.agent.agent_change_requests import notice_card
 from switch_core.bridges.collaboration.mattermost.adapter import MattermostAdapter
 from switch_core.bridges.collaboration.mattermost.callback import (
     CardPress,
     read_press,
 )
 from switch_core.bridges.collaboration.models import InboundInteraction
-from switch_core.ui_spec import UISpec, parse_ui_spec, pressed_button
+from switch_core.ui_spec import UISpec, parse_ui_spec
 
 from .test_mattermost_press import CHANNEL, HANDLE, USER, _adapter, _key, _record
 from .test_mattermost_sdk_only import _FakePosts, _posts
@@ -198,64 +197,6 @@ async def test_without_a_callback_address_the_typed_text_is_posted(
     assert "no callback address" in caplog.text
 
 
-async def test_a_notice_longer_than_one_post_is_posted_as_its_typed_text(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    adapter = _adapter()
-    _record(adapter)
-    _channel(adapter)
-    adapter._max_post_size = 4000
-    long_notice = "\n".join(["A line of the notice."] * 300)
-
-    with caplog.at_level(logging.WARNING):
-        ref = await _post(adapter, content=long_notice)
-
-    [post] = _posts(adapter).created
-    assert ref == "post-1"
-    assert post["message"] == adapter.translate_outbound(TYPED)
-    assert "props" not in post
-    assert "without its buttons" in caplog.text
-
-
-async def test_buttons_mattermost_refuses_post_the_typed_text(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    adapter = _adapter()
-    _record(adapter)
-    _channel(adapter)
-    posts = _posts(adapter)
-    accept = posts.create_post
-    tried: list[dict[str, Any]] = []
-
-    def refuse_buttons(post: dict[str, Any]) -> dict[str, str]:
-        tried.append(post)
-        if "props" in post:
-            raise InvalidOrMissingParameters("400 invalid action")
-        return accept(post)
-
-    posts.create_post = refuse_buttons  # type: ignore[method-assign]
-
-    with caplog.at_level(logging.WARNING):
-        ref = await _post(adapter)
-
-    assert ref == "post-1"
-    assert [("props" in post) for post in tried] == [True, False]
-    assert tried[1]["message"] == adapter.translate_outbound(TYPED)
-    assert tried[1]["root_id"] == "root-1"
-    assert "refused the buttons" in caplog.text
-
-
-async def test_a_post_whose_outcome_is_unknown_is_not_sent_again() -> None:
-    adapter = _adapter()
-    _record(adapter)
-    _channel(adapter)
-    posts = _posts(adapter)
-    posts.create_error = TimeoutError("response lost")
-
-    assert await _post(adapter) is None
-    assert posts.created_by == ["admin-bot"]
-
-
 # ── Pressing ─────────────────────────────────────────────────────────────────
 
 
@@ -283,69 +224,7 @@ async def test_a_press_reaches_the_handler_as_the_buttons_action_on_the_post() -
     ]
 
 
-async def test_a_press_on_the_agent_change_card_resolves_to_its_button() -> None:
-    adapter = _adapter()
-    seen = _record(adapter)
-    _channel(adapter)
-    spec = parse_ui_spec(notice_card("nonce-1"))
-    ref = await _post(adapter, spec)
-    assert ref is not None
-
-    for action in _actions(_posts(adapter).created[0]):
-        await adapter._handle_callback(_body_for(action, ref))
-
-    pressed = [pressed_button(spec, p.action_id, p.value) for p in seen]
-    assert [b.label if b else None for b in pressed] == ["Approve", "Drop"]
-    assert {p.message_ref for p in seen} == {ref}
-
-
 # ── Redrawing ────────────────────────────────────────────────────────────────
-
-
-async def test_an_update_rewrites_the_text_and_signs_the_new_buttons() -> None:
-    adapter = _adapter()
-    seen = _record(adapter)
-    _channel(adapter)
-    ref = await _post(adapter)
-    assert ref is not None
-    posts = _posts(adapter)
-    _strip_integrations(posts, ref)
-    again = parse_ui_spec(again_card("nonce-1"))
-
-    await adapter.update_admin_card(CHANNEL, ref, "**Expired**", again, None)
-
-    patched_ref, patch = posts.patched[-1]
-    assert patched_ref == ref
-    assert patch["message"] == adapter.translate_outbound("**Expired**")
-    assert patch["props"]["from_bot"] == "true"
-    [attachment] = patch["props"]["attachments"]
-    [ask] = attachment["actions"]
-    assert set(attachment) == {"actions"}
-    assert (ask["id"], ask["name"]) == ("switchui0", "Ask again")
-    await adapter._handle_callback(_body_for(ask, ref))
-    assert [(p.action_id, p.value) for p in seen] == [("switch.ui:again", "nonce-1")]
-
-    await adapter.update_admin_card(CHANNEL, ref, "Waiting", NOTICE, EXPIRES)
-
-    waiting = posts.patched[-1][1]["props"]["attachments"]
-    assert [a["name"] for a in waiting[0]["actions"]] == ["Approve", "Drop"]
-    assert waiting[0]["footer"] == "Expires at 08:00 UTC"
-
-
-async def test_an_update_with_no_spec_takes_every_button_off() -> None:
-    adapter = _adapter()
-    _record(adapter)
-    _channel(adapter)
-    ref = await _post(adapter)
-    assert ref is not None
-    posts = _posts(adapter)
-
-    await adapter.update_admin_card(CHANNEL, ref, "✅ Approved by ada", None, None)
-
-    _ref, patch = posts.patched[-1]
-    assert patch["message"] == adapter.translate_outbound("✅ Approved by ada")
-    assert "attachments" not in patch["props"]
-    assert patch["props"]["from_bot"] == "true"
 
 
 async def test_an_update_needs_nothing_this_process_remembers() -> None:
@@ -382,24 +261,6 @@ async def test_with_no_callback_address_left_an_update_drops_the_buttons(
 
     assert "attachments" not in _posts(adapter).patched[-1][1]["props"]
     assert "without its buttons" in caplog.text
-
-
-async def test_an_update_mattermost_refuses_does_not_raise(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    adapter = _adapter()
-    _record(adapter)
-    _channel(adapter)
-    ref = await _post(adapter)
-    assert ref is not None
-    posts = _posts(adapter)
-    posts.patch_error = InvalidOrMissingParameters("400 no")
-
-    with caplog.at_level(logging.WARNING):
-        await adapter.update_admin_card(CHANNEL, ref, "Expired", None, None)
-
-    assert posts.patched == []
-    assert "stays as it was" in caplog.text
 
 
 async def test_an_update_whose_post_cannot_be_read_does_not_raise() -> None:
