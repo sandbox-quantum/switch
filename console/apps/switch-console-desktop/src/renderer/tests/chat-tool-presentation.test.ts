@@ -266,6 +266,26 @@ describe('presentTool on cross-room Switch posts', () => {
     expect(presentTool(failedAttachment, null, null, null).verb).toBe(
       "Switch: couldn't send an attachment to another room"
     );
+
+    // Failed cross-room call whose target room was redacted to "" by Core (non-member/unknown).
+    const failedRedactedPost = {
+      ...item('mcp__switch__post_message'),
+      status: 'failed',
+      roomId: 'room-a',
+      targetRoomId: '',
+    };
+    expect(presentTool(failedRedactedPost, null, null, null).verb).toBe(
+      "Switch: couldn't post in another room"
+    );
+    const failedRedactedAttachment = {
+      ...item('mcp__switch__send_attachment'),
+      status: 'failed',
+      roomId: 'room-a',
+      targetRoomId: '',
+    };
+    expect(presentTool(failedRedactedAttachment, null, null, null).verb).toBe(
+      "Switch: couldn't send an attachment to another room"
+    );
   });
 
   it('matches Switch tool names across every host prefix shape', () => {

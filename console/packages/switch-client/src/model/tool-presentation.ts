@@ -248,13 +248,14 @@ const CROSS_ROOM_POST_TOOLS = new Set(['post_message', 'send_targeted_message', 
  * turn's own room is not known.
  */
 export function crossRoomPostTarget(
-  item: Pick<ToolItem, 'title' | 'roomId' | 'targetRoomId'>,
+  item: Pick<ToolItem, 'title' | 'roomId' | 'targetRoomId'> & { status?: string },
   turnRoomId?: string | null
 ): string | null {
   const tool = switchTool(item.title);
   if (!tool || !CROSS_ROOM_POST_TOOLS.has(tool)) return null;
   const origin = turnRoomId ?? item.roomId ?? null;
   if (!origin) return null;
+  if (item.targetRoomId === '') return item.status === 'failed' ? '' : null;
   const target = typeof item.targetRoomId === 'string' ? item.targetRoomId.trim() : '';
   return target && target !== origin ? target : null;
 }

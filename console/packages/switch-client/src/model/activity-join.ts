@@ -365,6 +365,7 @@ export function thinkingSince(turn: TurnActivity): number | null {
 /** Tool calls whose only output is the room message the user already sees. */
 export function isHiddenTool(
   item: Pick<ChatActivityItem, 'title'> & {
+    status?: string;
     roomId?: string | null;
     targetRoomId?: string | null;
   },

@@ -757,6 +757,27 @@ describe('bindTurns', () => {
       roomId: null,
     };
     expect(turnTools(unknownTurn)).toEqual([]);
+
+    const failedTurn = turnOf(
+      [
+        row('t1', 'failed-redacted-cross', {
+          title: 'mcp__switch__post_message',
+          status: 'failed',
+          roomId: 'room-a',
+          targetRoomId: '',
+        }),
+        row('t1', 'failed-in-room', {
+          title: 'mcp__switch__post_message',
+          status: 'failed',
+          roomId: 'room-a',
+          targetRoomId: null,
+        }),
+      ],
+      'completed'
+    );
+    expect(turnTools({ ...failedTurn, roomId: 'room-a' }).map((each) => each.itemId)).toEqual([
+      'failed-redacted-cross',
+    ]);
   });
 
   it('shows an unfinished tool of an interrupted turn as failed', () => {

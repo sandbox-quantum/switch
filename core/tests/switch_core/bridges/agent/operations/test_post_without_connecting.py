@@ -1340,6 +1340,29 @@ async def test_session_activity_stores_and_exposes_target_room_id(
         )
         assert recorded_unknown is True
 
+        # Failed cross-room post to a non-member room: never stores the room id,
+        # but stores the empty-string sentinel so Console shows "couldn't post in another room".
+        recorded_failed_nonmember = await svc.report_item(
+            agent.id,
+            "sess-1",
+            turn_id="turn-1",
+            item_id="tool-failed-nonmember",
+            kind="tool-activity",
+            revision=1,
+            status="failed",
+            title="mcp__switch__post_message",
+            text="",
+            command_id=None,
+            room_id=room_a.id,
+            thread_id=None,
+            message_id="sw_msg_1",
+            occurred_at=now,
+            usage=[],
+            tool="mcp__switch__post_message",
+            target_room_id=room_secret.id,
+        )
+        assert recorded_failed_nonmember is True
+
         # Length bound matches route's 200-char _Id limit.
         with pytest.raises(SessionError) as exc_info:
             await svc.report_item(
@@ -1382,6 +1405,12 @@ async def test_session_activity_stores_and_exposes_target_room_id(
                 AgentSessionActivityItem.item_id == "tool-unknown",
             )
         )
+        failed_nonmember_row = await session.scalar(
+            select(AgentSessionActivityItem).where(
+                AgentSessionActivityItem.agent_id == agent.id,
+                AgentSessionActivityItem.item_id == "tool-failed-nonmember",
+            )
+        )
         assert row is not None
         assert row.text == ""
         assert row.target_room_id == room_b.id
@@ -1394,3 +1423,7 @@ async def test_session_activity_stores_and_exposes_target_room_id(
 
         assert unknown_row is not None
         assert unknown_row.target_room_id is None
+
+        assert failed_nonmember_row is not None
+        assert failed_nonmember_row.target_room_id == ""
+        assert ActivityItemView.of(failed_nonmember_row).target_room_id == ""

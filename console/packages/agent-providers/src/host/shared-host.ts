@@ -559,7 +559,7 @@ export async function runSharedHost(
     const SWITCH_POST_TOOLS = new Set(['post_message', 'send_targeted_message', 'send_attachment']);
     const SWITCH_POST_TITLE =
       /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])?(post_message|send_targeted_message|send_attachment)(?:[\s:]|$)/;
-    const answeredTargetRooms = new Map<string, (string | undefined)[]>();
+    const answeredTargetRooms = new Map<string, { roomId?: string; failed: boolean }[]>();
     const hosted = host;
     stopHearingTools =
       parentChannel?.onToolAnswered((name, result, args) => {
@@ -567,15 +567,15 @@ export async function runSharedHost(
           typeof args?.room_id === 'string' && args.room_id.trim()
             ? args.room_id.trim()
             : undefined;
+        const failure = postFailure(name, result);
         if (SWITCH_POST_TOOLS.has(name)) {
           const queue = answeredTargetRooms.get(name) ?? [];
-          queue.push(callRoomId);
+          queue.push({ roomId: callRoomId, failed: failure !== null });
           answeredTargetRooms.set(name, queue);
         }
         const posted = postedToRoom(name, result);
         if (posted) hosted.agentPostedToRoom(posted.roomId);
         if (actedInSwitch(name, result)) hosted.agentActedInSwitch();
-        const failure = postFailure(name, result);
         if (failure !== null) {
           hosted.agentPostFailed(failure, callRoomId);
         }
@@ -630,8 +630,15 @@ export async function runSharedHost(
           SWITCH_POST_TITLE.exec(report.row.tool ?? '')?.[1] ??
           SWITCH_POST_TITLE.exec(report.row.title)?.[1];
         const queued = bare ? answeredTargetRooms.get(bare)?.shift() : undefined;
-        if (queued && report.row.target_room_id === undefined) {
-          report = { kind: 'activity', row: { ...report.row, target_room_id: queued } };
+        if (queued) {
+          const nextRow = {
+            ...report.row,
+            ...(queued.roomId && report.row.target_room_id === undefined
+              ? { target_room_id: queued.roomId }
+              : {}),
+            ...(queued.failed && report.row.status === 'completed' ? { status: 'failed' } : {}),
+          };
+          report = { kind: 'activity', row: nextRow };
         }
       }
       if (
