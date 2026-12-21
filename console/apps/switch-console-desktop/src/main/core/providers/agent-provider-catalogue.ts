@@ -95,7 +95,10 @@ function providerSupportOf(
       model: modelKey.model,
       baseUrl: modelKey.baseUrl,
     },
-    browserSignIn: runtime.browserSignIn && { account: runtime.browserSignIn.account },
+    browserSignIn: runtime.browserSignIn && {
+      account: runtime.browserSignIn.account,
+      ...(runtime.browserSignIn.cloudOnly ? { cloudOnly: true } : {}),
+    },
     cloud: box && {
       login: box.login,
       browserSignIn: box.browserSignIn,

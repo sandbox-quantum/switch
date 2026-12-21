@@ -11,6 +11,20 @@ import type { ServedProviderSupport } from './providers';
 /** A provider's id, one of those the providers list names. */
 export type Provider = string;
 
+/**
+ * Which account a Kiro browser sign-in is with, as Switch sends it
+ * (`params.kiro`): Google or GitHub, or the organization's IAM Identity
+ * Center at its start URL and region. A Builder ID, Kiro's default, is sent
+ * as no choice at all, so a machine whose controller predates the choice
+ * still signs in with one.
+ */
+export type KiroSignInChoice =
+  | { via: 'google' | 'github' }
+  | { via: 'identity-center'; start_url: string; region: string };
+
+/** What a browser sign-in is started with, beside the provider: for Kiro, the account chosen. */
+export type BrowserSignInOptions = { kiro?: KiroSignInChoice };
+
 /** One field of a provider's advanced configuration, as the server describes it. */
 export interface AdvancedField {
   key: string;
@@ -143,6 +157,15 @@ export interface ControllerReleaseState {
   /** The version it last reported; null before it has reported one. */
   running: string | null;
   current: boolean;
+  /** It runs an older version than `wanted`; null when they can't be ranked. Absent from older servers. */
+  behind?: boolean | null;
+}
+
+/** The release Switch would name a device but doesn't: it runs a version on the other release line. */
+export interface ReleaseWithheld {
+  reason: string;
+  named: string;
+  running: string;
 }
 
 export interface Controller {
@@ -161,6 +184,8 @@ export interface Controller {
   status: StatusReport | null;
   /** Null when Switch names no release for it, as for a Switch Console machine, which updates with Console. */
   release: ControllerReleaseState | null;
+  /** Null unless the line rule withheld the release Switch names; absent from older servers. */
+  release_withheld?: ReleaseWithheld | null;
   assignment_revision: number;
   created_at: string;
   revoked_at: string | null;
@@ -295,6 +320,8 @@ export interface WorkspaceDevice {
   connection: ControllerConnection | null;
   /** Null when Switch names no release for it (`updated_by_console`). */
   release: ControllerReleaseState | null;
+  /** Null unless the line rule withheld the release Switch names; absent from older servers. */
+  release_withheld?: ReleaseWithheld | null;
   /** Where it last said it stands in moving to the release; null when it said nothing. */
   update: ControllerUpdate | null;
   /** Switch Console updates its controller, so it follows no release Switch names. */

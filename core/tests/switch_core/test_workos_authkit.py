@@ -511,6 +511,58 @@ async def test_a_refused_revoke_is_raised() -> None:
         ).revoke_session("session_A")
 
 
+async def test_the_switch_user_id_is_written_into_the_users_metadata() -> None:
+    seen: list[tuple[str, str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, json.loads(request.content)))
+        assert request.headers["authorization"] == f"Bearer {KEY}"
+        return httpx.Response(200, json={"id": "user_A"})
+
+    await _authkit(handler).record_switch_user_id("user_A", "switch-user-1")
+    assert seen == [
+        (
+            "PUT",
+            "/user_management/users/user_A",
+            {"metadata": {"switch_user_id": "switch-user-1"}},
+        )
+    ]
+
+
+async def test_a_refused_write_of_the_switch_user_id_is_raised() -> None:
+    with pytest.raises(AuthKitRefused):
+        await _authkit(
+            lambda request: httpx.Response(403, json={"code": "forbidden"})
+        ).record_switch_user_id("user_A", "switch-user-1")
+
+
+@pytest.mark.parametrize(
+    ("user", "carried"),
+    [
+        ({"metadata": {"switch_user_id": "switch-user-1"}}, "switch-user-1"),
+        ({"metadata": {"other": "x"}}, None),
+        ({"metadata": {"switch_user_id": ""}}, None),
+        ({"metadata": None}, None),
+        ({}, None),
+    ],
+)
+async def test_a_sign_in_reads_the_switch_user_id_the_user_carries(
+    user: dict[str, object], carried: str | None
+) -> None:
+    body = authenticated()
+    body["user"] = {**body["user"], **user}  # type: ignore[dict-item]
+    sign_in = await _authkit(
+        lambda request: httpx.Response(200, json=body)
+    ).authenticate(
+        code="c",
+        verifier="v",
+        ip_address=None,
+        user_agent=None,
+        choose_organization=_never,
+    )
+    assert sign_in.switch_user_id == carried
+
+
 def organization_token(organization_id: str | None) -> str:
     claims: dict[str, object] = {
         "sub": "user_A",

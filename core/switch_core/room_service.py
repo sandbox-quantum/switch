@@ -3769,21 +3769,30 @@ class RoomService:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             return room.bridge_id if room is not None else None
 
-    async def let_go_of_people(self, room_id: str, people: list[ExternalUser]) -> int:
-        """Take accounts of a room's old connection out of it once the room
-        moved to another connection of the same channel and its people were
-        brought in through that one (`take_over_room`). Written as no
-        departure: nobody left, they are reached through another app.
-        Returns how many were in the room."""
+    async def let_go_of_people(self, room_id: str, *, bridge_id: str) -> int:
+        """Take the accounts of `bridge_id`, a room's old connection, out of
+        it once the room moved to another connection of the same channel and
+        its people were brought in through that one (`take_over_room`).
+        Written as no departure: nobody left, they are reached through another
+        app. Returns how many were in the room.
+
+        Read when called rather than from the people the move set out to
+        carry, so an account the old connection added while it ran goes too."""
         tenant_id = require_tenant_id()
         async with tenant_session(self._session_factory, tenant_id) as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
+            if room.bridge_id == bridge_id:
+                raise ValueError(
+                    f"Room {room_id} is still bound to bridge {bridge_id}: its "
+                    "people there are not the old connection's"
+                )
             clients = [
                 client
-                for person in people
-                if _in_bound_tenant(person) is not None
+                for person in await ExternalUserStore().get_by_room(session, room_id)
+                if person.bridge_id == bridge_id
+                and _in_bound_tenant(person) is not None
                 and (
                     client := _in_bound_tenant(
                         await session.get(Client, person.client_id)

@@ -612,9 +612,48 @@ its SHA-256 matches, and installs it and restarts once none of its agents has a
 session running. The chart published with a Switch release has these filled in
 with that release's controller package, so upgrading Switch upgrades the
 controllers too. Set all three or none (the chart refuses to render otherwise);
-with none, controllers are told nothing and keep their version. To roll
-controllers back, point the three values at the previous release's package and
-upgrade.
+with none, controllers are told nothing and keep their version. Controllers
+refuse an older version than the one they run (old releases stay validly
+signed), so pointing the values back at an earlier package doesn't roll them
+back: that is done on each machine, by installing the older release there.
+
+**Name a release on the line your devices are on.** A version is on the stable
+line (`0.33.4`) or the development line (`0.33.4-dev.1002.ga99bd0c`, with a
+`-` after `x.y.z`). switch-core names the release only to devices on its line:
+a device on the other line is told nothing, keeps its version and shows
+"Different release line" on its device page. A device's version is on the
+Devices page. Moving a device to the other line means reinstalling it there.
+
+**Rolling out the line rule.** Pods from before it still name a release across
+the line, and controllers from before it don't check the line themselves. A
+development build installed across the line can be older code that doesn't
+start, leaving the device offline. So in the upgrade that brings the rule in,
+and until its old pods have drained:
+
+- keep `controllerRelease` empty, or on the line your self-updating devices
+  are already on; don't move it to the other line in that upgrade;
+- with devices on both lines, keep it empty for the rollout (no device updates
+  meanwhile), and set it again afterwards.
+
+Once every pod has the rule, a release on either line is safe: each pod
+withholds it from devices on the other line. Before upgrading, look on the
+Devices page for devices on the other line from the release you name (a stable
+version on a server that names development builds, or the reverse): from this
+upgrade on they stop updating until reinstalled, so tell their owners or
+reinstall them first.
+
+**Switch Console's standard install.** With a release named in
+`switchCore.controllerRelease`, Switch Console installs that release on the SSH
+hosts it sets up, as a controller that updates itself from here on, instead of
+carrying its own controller there. A published chart already names its own
+release, built from the same commit and so with the start guard: the standard
+install is on as soon as you upgrade, with nothing to name. The only way to
+turn it off is to clear `controllerRelease`, which also stops updates for every
+self-updating device. With no release named, Console installs as before. A host
+with no route to the release URL, without systemd or npm, or not on Linux falls
+back to Console's controller, and Console says why. If you set your own
+release, name one that has the start guard, so these hosts get back on their
+own from a later release that doesn't start.
 
 ## Hosted agents
 

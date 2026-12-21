@@ -281,6 +281,21 @@ class TestDeletePost:
                         notifiable=True,
                     )
                 )
+            # Passed to the agent as context while it worked: no key, the
+            # message named by its event id.
+            for seq, event_id in enumerate(("$file-1", "$after"), start=3):
+                session.add(
+                    AgentEventRow(
+                        agent_id=agent.id,
+                        seq=seq,
+                        room_id=room.id,
+                        room_seq=after.seq,
+                        message_key=None,
+                        type="message",
+                        payload={"payload": {"body": event_id, "message_id": event_id}},
+                        notifiable=True,
+                    )
+                )
             await session.commit()
 
         async with session_factory() as session, session.begin():
@@ -308,6 +323,16 @@ class TestDeletePost:
             copies = set(
                 (await session.execute(select(AgentEventRow.message_key))).scalars()
             )
+            context_copies = [
+                payload["payload"]["message_id"]
+                for payload in (
+                    await session.execute(
+                        select(AgentEventRow.payload).where(
+                            AgentEventRow.message_key.is_(None)
+                        )
+                    )
+                ).scalars()
+            ]
             decisions = await session.scalar(
                 select(func.count()).select_from(PendingDecision)
             )
@@ -317,7 +342,8 @@ class TestDeletePost:
         assert uris == {"switch-media://kept"}
         assert blobs == {"switch-media://kept"}
         assert mapped == {"$after"}
-        assert copies == {"$after"}
+        assert copies == {"$after", None}
+        assert context_copies == ["$after"]
         assert decisions == 0
         assert groups == 0
 
@@ -379,6 +405,22 @@ class TestReplaceText:
                         notifiable=True,
                     )
                 )
+            for seq, event_id in enumerate(("$edited", "$untouched"), start=3):
+                session.add(
+                    AgentEventRow(
+                        agent_id=agent.id,
+                        seq=seq,
+                        room_id=room.id,
+                        room_seq=other.seq,
+                        message_key=None,
+                        type="message",
+                        payload={
+                            "type": "message",
+                            "payload": {"body": event_id, "message_id": event_id},
+                        },
+                        notifiable=True,
+                    )
+                )
             await session.commit()
             seq = message.seq
 
@@ -394,9 +436,12 @@ class TestReplaceText:
             untouched = await MessageStore().get_by_transport_event_id(
                 session, "$untouched"
             )
-            payloads = {
-                r.message_key: r.payload
-                for r in (await session.execute(select(AgentEventRow))).scalars()
+            rows = list((await session.execute(select(AgentEventRow))).scalars())
+            payloads = {r.message_key: r.payload for r in rows if r.message_key}
+            context = {
+                r.payload["payload"]["message_id"]: r.payload["payload"]["body"]
+                for r in rows
+                if r.message_key is None
             }
         assert row is not None and untouched is not None
         assert row.seq == seq
@@ -408,6 +453,7 @@ class TestReplaceText:
         assert payloads["$edited"]["payload"]["body"] == "new **words**"
         assert payloads["$edited"]["type"] == "message"
         assert payloads["$untouched"]["payload"]["body"] == "$untouched"
+        assert context == {"$edited": "new **words**", "$untouched": "$untouched"}
 
     async def test_a_file_takes_the_new_words_as_its_caption(
         self, session_factory: async_sessionmaker[AsyncSession]

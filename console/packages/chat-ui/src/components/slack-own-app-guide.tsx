@@ -1,19 +1,16 @@
 import { useQuery } from '@tanstack/react-query';
-import { Check, CircleCheck, CircleX, Copy, ExternalLink } from 'lucide-react';
+import { Check, Copy, ExternalLink } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import type {
   BridgeConfigField,
   SlackOwnAppSetup,
   SlackTokensChecked,
 } from '../contracts/switch-servers';
-import { cn } from '../model/cn';
 import { Button } from '../primitives/button';
 import { Field, FieldLabel } from '../primitives/field';
 import { Input } from '../primitives/input';
 import { Spinner } from '../primitives/spinner';
-
-/** How long to wait after typing stops before checking a token. */
-const CHECK_DELAY_MS = 600;
+import { configText, GuideStatus, GuideStep, useSettled } from './own-app-guide-parts';
 
 /** The pictures of Slack's pages the steps point at. */
 export type SlackSetupShot = 'install-app' | 'app-level-tokens';
@@ -43,37 +40,6 @@ export type SlackOwnAppGuideProps = {
   setInput: (key: string, value: string | null) => void;
 };
 
-function Step({
-  n,
-  title,
-  done,
-  children,
-}: {
-  n: number;
-  title: string;
-  done?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <li className="flex gap-3 border-b border-border py-4 first:pt-0 last:border-b-0 last:pb-0">
-      <span
-        className={cn(
-          'mt-px flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium',
-          done ? 'bg-foreground-success text-background' : 'bg-foreground text-background'
-        )}
-        role="img"
-        aria-label={done ? `Step ${n}, done` : `Step ${n}`}
-      >
-        {done ? '✓' : n}
-      </span>
-      <div className="min-w-0 flex-1 space-y-2 text-sm text-foreground">
-        <p className="font-semibold">{title}</p>
-        {children}
-      </div>
-    </li>
-  );
-}
-
 /** A step's instructions and the field they lead to, above a picture of the Slack page they describe. */
 function WithShot({ shot, children }: { shot: ReactNode; children: ReactNode }) {
   return (
@@ -82,39 +48,6 @@ function WithShot({ shot, children }: { shot: ReactNode; children: ReactNode }) 
       {shot}
     </div>
   );
-}
-
-function Status({ ok, children }: { ok: boolean; children: ReactNode }) {
-  return (
-    <p
-      className={cn(
-        'flex items-start gap-1.5 text-xs',
-        ok ? 'text-foreground' : 'text-destructive'
-      )}
-    >
-      {ok ? (
-        <CircleCheck className="mt-px size-3.5 shrink-0 text-foreground-success" />
-      ) : (
-        <CircleX className="mt-px size-3.5 shrink-0" />
-      )}
-      <span>{children}</span>
-    </p>
-  );
-}
-
-function text(config: SlackOwnAppGuideProps['config'], key: string): string {
-  const value = config[key];
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-/** `value`, once it has stopped changing for a moment. */
-function useSettled<T>(value: T): T {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), CHECK_DELAY_MS);
-    return () => clearTimeout(timer);
-  }, [value]);
-  return settled;
 }
 
 /**
@@ -170,7 +103,7 @@ function ManifestFallback({
         {copied === 'yes' ? 'Copied' : 'Copy the manifest'}
       </Button>
       {copied === 'failed' && (
-        <Status ok={false}>Could not copy. Copy it from the box below instead.</Status>
+        <GuideStatus ok={false}>Could not copy. Copy it from the box below instead.</GuideStatus>
       )}
       {copied === 'failed' && (
         <textarea
@@ -237,8 +170,8 @@ export function SlackOwnAppGuide({
     queryKey: ['slack-own-app-setup', host.scope],
     queryFn: host.setup,
   });
-  const botToken = useSettled(text(config, 'bot_token'));
-  const appToken = useSettled(text(config, 'app_token'));
+  const botToken = useSettled(configText(config, 'bot_token'));
+  const appToken = useSettled(configText(config, 'app_token'));
   const ready = botToken.length > 0 && appToken.length > 0;
   const check = useQuery({
     queryKey: ['slack-own-app-check', host.scope, botToken, appToken],
@@ -268,7 +201,7 @@ export function SlackOwnAppGuide({
         </button>
       </div>
       <ol className="rounded-xl border border-border bg-background-1 p-4">
-        <Step n={1} title="Create a new Slack app" done={works}>
+        <GuideStep n={1} title="Create a new Slack app" done={works}>
           <p>Create the app in Slack. It opens already set up for {host.thisServer}.</p>
           <Button
             size="sm"
@@ -289,12 +222,12 @@ export function SlackOwnAppGuide({
             <ManifestFallback manifestJson={setup.data.manifestJson} openExternal={openExternal} />
           )}
           {setup.isError && (
-            <Status ok={false}>
+            <GuideStatus ok={false}>
               {describeError(setup.error, 'Could not prepare the Slack app.')}
-            </Status>
+            </GuideStatus>
           )}
-        </Step>
-        <Step n={2} title="Install the app and copy the bot token" done={works}>
+        </GuideStep>
+        <GuideStep n={2} title="Install the app and copy the bot token" done={works}>
           <WithShot
             shot={host.renderShot('install-app', "The Install App page of a Slack app's settings")}
           >
@@ -311,8 +244,8 @@ export function SlackOwnAppGuide({
             </ol>
             <TokenField fieldKey="bot_token" fallbackLabel="Bot token" {...tokenProps} />
           </WithShot>
-        </Step>
-        <Step n={3} title="Generate the app-level token" done={works}>
+        </GuideStep>
+        <GuideStep n={3} title="Generate the app-level token" done={works}>
           <WithShot
             shot={host.renderShot(
               'app-level-tokens',
@@ -334,7 +267,7 @@ export function SlackOwnAppGuide({
             </ol>
             <TokenField fieldKey="app_token" fallbackLabel="App-level token" {...tokenProps} />
           </WithShot>
-        </Step>
+        </GuideStep>
       </ol>
       {ready && check.isFetching && (
         <p className="flex items-center gap-1.5 text-xs text-foreground-muted">
@@ -342,12 +275,14 @@ export function SlackOwnAppGuide({
         </p>
       )}
       {ready && check.data && !check.isFetching && (
-        <Status ok>
+        <GuideStatus ok>
           Both tokens work, for the <b>{check.data.workspaceName}</b> workspace.
-        </Status>
+        </GuideStatus>
       )}
       {ready && check.isError && !check.isFetching && (
-        <Status ok={false}>{describeError(check.error, 'Could not check the tokens.')}</Status>
+        <GuideStatus ok={false}>
+          {describeError(check.error, 'Could not check the tokens.')}
+        </GuideStatus>
       )}
     </section>
   );

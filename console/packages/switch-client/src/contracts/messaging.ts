@@ -35,6 +35,10 @@ export interface BridgeDetail {
   // plain words for a banner on the connection. Null while nothing is known
   // to be wrong, or the bridge is not running.
   attention: string | null;
+  // The email of the account the connection makes a bot per agent with (a
+  // Zulip connection's agent bots owner), for a workspace admin. Null when it
+  // makes none, or to anyone else.
+  agent_bots_owner: string | null;
   // Whether the workspace chooses, here, which of the platform's teams the
   // connection's app is in (the distributed Teams app). False while the
   // bridge is not running.

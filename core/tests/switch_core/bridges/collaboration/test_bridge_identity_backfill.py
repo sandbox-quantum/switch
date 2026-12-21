@@ -20,6 +20,8 @@ class _FakeAdapter:
         self.started = False
         self.stopped = False
 
+    def set_linked_member_check(self, check: Any) -> None: ...
+
     def set_channel_migration_handler(self, handler: Any) -> None:
         pass
 

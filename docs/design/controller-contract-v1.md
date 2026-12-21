@@ -145,12 +145,35 @@ version downloads the package, refuses it unless its SHA-256 matches, and instal
 it and restarts once no agent session is in the middle of a turn (idle sessions
 are restarted with it and resume their conversations). It says how that is going in
 its report's `update` (`{ target, state, problem? }`), which Core stores with the
-rest of the report. Rolling back is pointing the setting at the previous
-release's package. A controller older than the field ignores it. A controller
+rest of the report. A controller refuses an older version (old releases stay
+validly signed), so rolling a machine back is done on the machine, by installing
+the older release there. A controller older than the field ignores it. A controller
 Switch Console updates is always told null: one of kind `console` (Console's own),
 or one whose last status said `controller.updated_by: "console"` (one Console runs
 on an SSH host, which enrolls as a `daemon`). It ships with Console and updates
 with it.
+
+**Release lines.** A version is on the stable line (`x.y.z`) or the prerelease
+line (`x.y.z-<prerelease>`). Core names a release only when the version the
+controller last reported and the named one parse and are on the same line;
+otherwise `controller_release` is null, and the owner's views say why
+(`release_withheld`). A development build ranks below the stable release it
+follows, so following across the line by version order would install older
+code. A controller with the rule refuses a release on the other line itself
+too, reporting `update: {state: "failed", problem}`: it is what protects it
+from a server without the rule. Both sides read the ordering and line vectors
+in `properties/contracts/controller-release-vectors.json`.
+
+**A release that doesn't start.** A self-updating controller run by the
+systemd user unit `install-service` wrote arms a start guard before switching
+releases (the agent controller README, "The start guard"). When the new release
+isn't confirmed by its first `200` from this endpoint within 120 s, or its
+service fails or keeps restarting, the guard puts the previous release back,
+which then reports `update: {target, state: "failed", problem}` with the
+reason (for example "0.33.4 was installed but did not start (exit code 2)").
+It holds that release back for a day (an hour for other failures); a release
+named again with another `sha256` is a new attempt. Nothing new on the wire:
+the guard works from the controller's own disk.
 
 `feature_flags` carries the flags a controller acts on itself
 (`CONTROLLER_FEATURE_FLAGS` in Core), each on or off: today only `grok_build`,
@@ -181,7 +204,7 @@ type StatusReport = {
   update?: {                           // why it does not run controller_release yet. Absent when it does, and from older controllers
     target: string                     // the version it is moving to
     state: "waiting_idle" | "failed" | "restart_needed"   // waiting_idle: a session on the machine is in the middle of a turn
-    problem?: string                   // human-readable, when it failed
+    problem?: string                   // human-readable, when it failed: also after the start guard put the previous release back
   }
 }
 

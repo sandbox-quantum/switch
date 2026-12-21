@@ -131,14 +131,17 @@ PROVIDERS = (
     "opencode",
     "cursor",
     "antigravity",
+    "deepseek-harness",
     "copilot",
     "droid",
     "cline",
     "junie",
+    "mistral-vibe",
     "goose",
     "qwen",
     "pi",
     "muse",
+    "hermes",
 )
 LOGIN_PROBLEMS = ("missing", "expired")
 # The kinds of cloud machine (`cloud_machines.backend`): a v1 machine and a
