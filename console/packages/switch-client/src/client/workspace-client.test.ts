@@ -59,6 +59,20 @@ describe('WorkspaceClient path encoding', () => {
     await workspace.budgets('t1');
     await workspace.budgets('../global');
     await workspace.budgets('../other');
+    await workspace.createBudget('t1', {
+      agent_id: null,
+      metric: 'messages',
+      model: '',
+      amount_limit: 100,
+      period_hours: 24,
+    });
+    await workspace.createBudget('../global', {
+      agent_id: null,
+      metric: 'messages',
+      model: '',
+      amount_limit: 100,
+      period_hours: 24,
+    });
     await workspace.createBudget('../other', {
       agent_id: null,
       metric: 'messages',
@@ -77,6 +91,8 @@ describe('WorkspaceClient path encoding', () => {
       '/tenants/t1/budgets',
       '/tenants/..%2Fglobal/budgets',
       '/tenants/..%2Fother/budgets',
+      '/tenants/t1/budgets',
+      '/tenants/..%2Fglobal/budgets',
       '/tenants/..%2Fother/budgets',
       '/tenants/..%2Fother/budgets/..%2Fbudget',
       '/tenants/..%2Fother/budgets/..%2Fbudget',
