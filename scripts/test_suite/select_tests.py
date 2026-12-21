@@ -43,9 +43,14 @@ FULL_SUITE_TRIGGERS: frozenset[str] = frozenset(
     }
 )
 
+# Core directory prefixes whose changes affect schema/runtime across all tests.
+FULL_SUITE_PREFIXES: tuple[str, ...] = ("core/switch_core/migrations/versions/",)
+
 # Non-core paths that trigger the `backend` filter in `.github/workflows/pr-ci.yml`
-# (or change the selector itself) and cannot be mapped to a narrow test subset.
-# Any touch here falls back to the full suite.
+# (or change the selector itself). Checked AFTER `TARGETED_PATH_TESTS`, so any
+# non-core backend path without an explicit targeted mapping (including unlisted
+# files under `properties/`, such as `properties/divergences.yaml`) falls back
+# to the full suite.
 NON_CORE_BACKEND_PATHS: tuple[str, ...] = (
     ".github/workflows/pr-ci.yml",
     "ruff.toml",
@@ -56,8 +61,7 @@ NON_CORE_BACKEND_PATHS: tuple[str, ...] = (
     "scripts/prune_dev_packages.py",
     "scripts/test_suite/select_tests.py",
     "decision/tests/fixtures/",
-    "properties/gate/",
-    "properties/history/",
+    "properties/",
 )
 
 # Paths (non-core or non-Python data under `core/`) whose owning tests in
@@ -122,15 +126,6 @@ TARGETED_PATH_TESTS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "tests/switch_core/properties/test_hosted_cluster_machine.py",
             "tests/switch_core/properties/test_hosted_rollout_machine.py",
             "tests/switch_core/providers/test_provider_support.py",
-        ),
-    ),
-    (
-        "core/switch_core/migrations/versions/",
-        (
-            "tests/switch_core/test_migration_*.py",
-            "tests/switch_core/db/",
-            "tests/switch_core/test_db_migration_lock_timeout.py",
-            "tests/switch_core/bridges/collaboration/test_bridge_channel_migration.py",
         ),
     ),
     (
@@ -493,8 +488,14 @@ def _matches_non_core_backend(path: str) -> bool:
     return False
 
 
-def _targeted_tests_for(path: str, all_tests: list[str]) -> list[str] | None:
-    """Return matching test files if `path` matches `TARGETED_PATH_TESTS`, else None."""
+def _targeted_tests_for(
+    path: str, all_tests: list[str], all_tests_set: set[str]
+) -> tuple[list[str], list[str]] | None:
+    """Return `(hits, missing_specs)` if `path` matches `TARGETED_PATH_TESTS`, else None.
+
+    A non-empty `missing_specs` (or empty `hits`) signals a stale entry in
+    `TARGETED_PATH_TESTS`, which the caller treats as a fail-loud full-suite fallback.
+    """
     matched_specs: list[str] = []
     for prefix, specs in TARGETED_PATH_TESTS:
         if prefix.endswith("/") and path.startswith(prefix):
@@ -504,32 +505,54 @@ def _targeted_tests_for(path: str, all_tests: list[str]) -> list[str] | None:
     if not matched_specs:
         return None
     hits: set[str] = set()
+    missing: list[str] = []
     for spec in matched_specs:
         if spec.endswith("/"):
-            hits.update(tf for tf in all_tests if tf.startswith(spec))
+            dir_hits = [tf for tf in all_tests if tf.startswith(spec)]
+            if dir_hits:
+                hits.update(dir_hits)
+            else:
+                missing.append(spec)
         elif "*" in spec:
-            hits.update(tf for tf in all_tests if fnmatch.fnmatch(tf, spec))
-        elif spec in all_tests:
+            glob_hits = [tf for tf in all_tests if fnmatch.fnmatch(tf, spec)]
+            if glob_hits:
+                hits.update(glob_hits)
+            else:
+                missing.append(spec)
+        elif spec in all_tests_set:
             hits.add(spec)
-    return sorted(hits)
+        else:
+            missing.append(spec)
+    return sorted(hits), missing
 
 
 def _find_fixture_references(
     fixture_rel: str,
     repo_root: Path,
     rev_imports: dict[str, set[str]],
+    all_tests: list[str],
     all_tests_set: set[str],
 ) -> set[str]:
-    """Find test files referencing a non-Python fixture under `core/tests/`."""
-    needle = Path(fixture_rel).name
+    """Find test files referencing a non-Python fixture under `core/tests/`.
+
+    Matches by relative path segments from the fixture's parent or basename, and
+    expands `conftest.py` references to every test under that `conftest.py`'s
+    directory so directory-scoped fixtures are never missed.
+    """
+    fixture_path = Path(fixture_rel)
+    needle = fixture_path.name
     if not needle:
         return set()
+    parent_needle = (
+        f"{fixture_path.parent.name}/{needle}" if fixture_path.parent.name else needle
+    )
     tests_root = repo_root / "core" / "tests"
     found: set[str] = set()
     for p in tests_root.rglob("*.py"):
         if not p.is_file():
             continue
-        if needle not in p.read_text(encoding="utf-8", errors="ignore"):
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        if needle not in text and parent_needle not in text:
             continue
         rel = str(p.relative_to(repo_root))
         sub = rel.removeprefix("core/")
@@ -537,6 +560,9 @@ def _find_fixture_references(
             found.add(sub)
         else:
             found.update(_transitive_test_importers(rel, rev_imports, all_tests_set))
+            if rel.endswith("/conftest.py"):
+                prefix = str(Path(sub).parent) + "/"
+                found.update(tf for tf in all_tests if tf.startswith(prefix))
     return found
 
 
@@ -568,11 +594,28 @@ def select_tests(
             selected=all_tests,
         )
 
-    non_core_backend = [
-        f
-        for f in all_changed
-        if not f.startswith("core/") and _matches_non_core_backend(f)
-    ]
+    non_core_targeted: list[tuple[str, list[str]]] = []
+    non_core_backend: list[str] = []
+    for f in all_changed:
+        if f.startswith("core/"):
+            continue
+        targeted_res = _targeted_tests_for(f, all_tests, all_tests_set)
+        if targeted_res is not None:
+            hits, missing = targeted_res
+            if missing or not hits:
+                return SelectionResult(
+                    mode="full_suite",
+                    fallback_reason=(
+                        f"stale targeted test spec(s) for {f}: {', '.join(missing or ['empty'])}"
+                    ),
+                    changed_files=all_changed,
+                    all_test_count=len(all_tests),
+                    selected=all_tests,
+                )
+            non_core_targeted.append((f, hits))
+        elif _matches_non_core_backend(f):
+            non_core_backend.append(f)
+
     if non_core_backend:
         return SelectionResult(
             mode="full_suite",
@@ -583,13 +626,6 @@ def select_tests(
             all_test_count=len(all_tests),
             selected=all_tests,
         )
-
-    non_core_targeted: list[tuple[str, list[str]]] = []
-    for f in all_changed:
-        if not f.startswith("core/"):
-            targets = _targeted_tests_for(f, all_tests)
-            if targets is not None:
-                non_core_targeted.append((f, targets))
 
     if not core_changed and not non_core_targeted:
         return SelectionResult(
@@ -619,7 +655,12 @@ def select_tests(
             selected=all_tests,
         )
 
-    hit_triggers = [f for f in core_changed if f in FULL_SUITE_TRIGGERS]
+    hit_triggers = [
+        f
+        for f in core_changed
+        if f in FULL_SUITE_TRIGGERS
+        or any(f.startswith(prefix) for prefix in FULL_SUITE_PREFIXES)
+    ]
     if hit_triggers:
         return SelectionResult(
             mode="full_suite",
@@ -647,11 +688,25 @@ def select_tests(
         if rel in IGNORED_CORE_DOCS:
             continue
 
-        targeted = _targeted_tests_for(rel, all_tests)
-        if targeted is not None:
-            for tf in targeted:
+        targeted_res = _targeted_tests_for(rel, all_tests, all_tests_set)
+        if targeted_res is not None:
+            hits, missing = targeted_res
+            if missing or not hits:
+                return SelectionResult(
+                    mode="full_suite",
+                    fallback_reason=(
+                        f"stale targeted test spec(s) for {rel}: {', '.join(missing or ['empty'])}"
+                    ),
+                    changed_files=all_changed,
+                    all_test_count=len(all_tests),
+                    selected=all_tests,
+                )
+            for tf in hits:
                 add(tf, f"targeted_path:{rel}")
-            continue
+            # Non-Python data files (YAML/Markdown) are fully covered by the
+            # static mapping; `.py` modules also fall through to coverage lookup.
+            if not rel.endswith(".py"):
+                continue
 
         if rel.startswith("core/tests/"):
             sub = rel.removeprefix("core/")
@@ -688,7 +743,7 @@ def select_tests(
             if rev_test_imports is None:
                 rev_test_imports = build_test_reverse_imports(repo_root)
             fixture_refs = _find_fixture_references(
-                rel, repo_root, rev_test_imports, all_tests_set
+                rel, repo_root, rev_test_imports, all_tests, all_tests_set
             )
             if fixture_refs:
                 for tf in fixture_refs:
@@ -708,9 +763,17 @@ def select_tests(
                 if rel in added:
                     pkg = str(Path(rel.removeprefix("core/")).parent)
                     pkg_prefix = f"tests/{pkg}/"
-                    for tf in all_tests:
-                        if tf.startswith(pkg_prefix):
-                            add(tf, f"new_module_pkg:{pkg}")
+                    pkg_hits = [tf for tf in all_tests if tf.startswith(pkg_prefix)]
+                    if not pkg_hits:
+                        return SelectionResult(
+                            mode="full_suite",
+                            fallback_reason=f"new switch_core module in package with no tests dir: {rel}",
+                            changed_files=all_changed,
+                            all_test_count=len(all_tests),
+                            selected=all_tests,
+                        )
+                    for tf in pkg_hits:
+                        add(tf, f"new_module_pkg:{pkg}")
                     continue
                 return SelectionResult(
                     mode="full_suite",

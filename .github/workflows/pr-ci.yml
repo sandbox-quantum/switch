@@ -365,7 +365,8 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           # PR test selection diffs base...head; push/main stays shallow.
-          fetch-depth: ${{ github.event_name == 'pull_request' && vars.CORE_PR_TEST_SELECTION == 'true' && 0 || 1 }}
+          # String literals avoid GitHub Actions treating numeric 0 as falsy.
+          fetch-depth: ${{ (github.event_name == 'pull_request' && vars.CORE_PR_TEST_SELECTION == 'true') && '0' || '1' }}
 
       - name: Set up uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -419,16 +420,28 @@ jobs:
       # its name and stack, and the rest of the shard carries on.
       - name: pytest
         run: |
+          selected_mode=0
           if [[ -f build/test-suite/selected-tests.txt ]]; then
             mapfile -t targets < build/test-suite/selected-tests.txt
+            if [[ ${#targets[@]} -ne 1 || "${targets[0]}" != "core/tests/" ]]; then
+              selected_mode=1
+            fi
           else
             targets=(core/tests/)
           fi
+          set +e
           uv run --project core pytest -c core/pyproject.toml "${targets[@]}" \
             -n auto --dist worksteal \
             --splits 3 --group ${{ matrix.group }} \
             --splitting-algorithm least_duration \
             --timeout 300
+          status=$?
+          set -e
+          # A small selection can leave one of the 3 shards with 0 items (exit 5).
+          if [[ "$selected_mode" == "1" && "$status" -eq 5 ]]; then
+            exit 0
+          fi
+          exit "$status"
 
   backend-test-selection-dry-run:
     name: Backend (core) test selection (dry run)
