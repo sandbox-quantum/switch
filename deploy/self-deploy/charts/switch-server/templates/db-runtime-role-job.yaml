@@ -3,14 +3,16 @@
 {{- $core := .Values.switch.switchCore }}
 # switch-core serves every request as a restricted role, so row-level security applies to it, and migrates as the
 # owner. On RDS only the owner (the master user) exists at first, and the `switch` chart can't make the other role
-# in a database it doesn't run. This does, before every install and upgrade, as the owner: the role is created if
-# it's missing (LOGIN, no superuser, no CREATEDB, no CREATEROLE, no BYPASSRLS) and given its password from the
-# Secret, so a rotated password reaches it. Its table rights come from switch-core's own migration step, which
-# re-issues them after every migration.
+# in a database it doesn't run. This does, before every install and upgrade, as the owner:
 #
-# A hook runs before the release's own objects, so it reads only what you made first: the database Secret and the
-# CA bundle. It runs as the namespace's default account with no token, on switch-core's image (Python and
-# asyncpg), over a verified TLS connection.
+# - the role is created if it's missing (LOGIN, no superuser, no CREATEDB, no CREATEROLE, no BYPASSRLS);
+# - its password is set from the Secret as a SCRAM-SHA-256 verifier made here, so the server never sees the password
+#   and no log can hold it, and a rotated password reaches it;
+# - CONNECT on the database is revoked from PUBLIC: only the owner and it connect.
+#
+# Its table rights come from switch-core's own migration step, which re-issues them after every migration. It reads
+# the database Secret (built by External Secrets, hooks at weight -20) and the CA bundle, runs as the namespace's
+# default account with no token, on switch-core's image (Python and asyncpg), over a verified TLS connection.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -52,8 +54,19 @@ spec:
           command: ["python", "-c"]
           args:
             - |
-              import asyncio, os, ssl
+              import asyncio, base64, hashlib, hmac, os, secrets, ssl
               import asyncpg
+
+              def scram_verifier(password: str, iterations: int = 4096) -> str:
+                  """The SCRAM-SHA-256 verifier Postgres stores (RFC 5802/7677), made here, so the server is only
+                  ever sent the verifier and never the password."""
+                  salt = secrets.token_bytes(16)
+                  salted = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
+                  client_key = hmac.new(salted, b"Client Key", hashlib.sha256).digest()
+                  stored_key = hashlib.sha256(client_key).digest()
+                  server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
+                  b64 = lambda raw: base64.b64encode(raw).decode()
+                  return f"SCRAM-SHA-256${iterations}:{b64(salt)}${b64(stored_key)}:{b64(server_key)}"
 
               async def main() -> None:
                   tls = ssl.create_default_context(cafile=os.environ["DB_CA"])
@@ -64,6 +77,13 @@ spec:
                       database=os.environ["DB_NAME"], ssl=tls, timeout=30,
                   )
                   try:
+                      # Nothing of this session's statements in the server's log, should its parameter group log
+                      # DDL or failing statements. Needs rds_superuser, which the master has; said if refused.
+                      for setting in ("log_statement = 'none'", "log_min_error_statement = 'panic'"):
+                          try:
+                              await conn.execute(f"SET {setting}")
+                          except asyncpg.PostgresError as error:
+                              print(f"couldn't SET {setting.split()[0]} ({type(error).__name__}); the verifier keeps the password out of the log anyway")
                       role = os.environ["RUNTIME_ROLE"]
                       quoted = await conn.fetchval("SELECT quote_ident($1)", role)
                       if not await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role):
@@ -71,9 +91,14 @@ spec:
                               f"CREATE ROLE {quoted} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
                           )
                           print("created the runtime role")
-                      password = await conn.fetchval("SELECT quote_literal($1)", os.environ["RUNTIME_ROLE_PASSWORD"])
-                      await conn.execute(f"ALTER ROLE {quoted} WITH LOGIN NOBYPASSRLS PASSWORD {password}")
+                      verifier = scram_verifier(os.environ["RUNTIME_ROLE_PASSWORD"])
+                      literal = await conn.fetchval("SELECT quote_literal($1)", verifier)
+                      await conn.execute(
+                          f"ALTER ROLE {quoted} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD {literal}"
+                      )
                       database = await conn.fetchval("SELECT quote_ident($1)", os.environ["DB_NAME"])
+                      # Only the owner and the runtime role connect to Switch's database.
+                      await conn.execute(f"REVOKE CONNECT ON DATABASE {database} FROM PUBLIC")
                       await conn.execute(f"GRANT CONNECT ON DATABASE {database} TO {quoted}")
                       print("the runtime role is ready")
                   finally:

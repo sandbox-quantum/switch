@@ -1,0 +1,10 @@
+switch-server {{ .Values.release }} is installed in {{ .Release.Namespace }}.
+
+The public load balancer, for people and agents (point {{ include "switchServer.host" . }} at it):
+  kubectl get ingress {{ .Release.Name }}-public -n {{ .Release.Namespace }} -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
+
+The internal one, for the box cluster only: the boxes chart's core.url is https:// and this address.
+  kubectl get ingress {{ .Release.Name }}-internal -n {{ .Release.Namespace }} -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
+
+switch-core is ready when:
+  kubectl rollout status deployment/{{ include "switchServer.coreService" . }} -n {{ .Release.Namespace }}

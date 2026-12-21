@@ -69,27 +69,62 @@ The self-deploy rules, checked before anything renders. Each failure says what t
 {{- fail "switch.retainTuwunelData and retainMattermostData must be false: a fresh install has no old homeserver disk" -}}
 {{- end -}}
 
-{{- /* The ingress: the box cluster's calls reach switch-core with room for 4 MiB. */ -}}
-{{- if eq $s.ingress.mode "managed" -}}
-{{- if ne (toString $s.ingress.host) $host -}}
-{{- fail (printf "switch.ingress.host must be the server's host name, %s" $host) -}}
+{{- /* The load balancers: the box cluster's routes on the internal one only. */ -}}
+{{- if ne $s.ingress.mode "existing" -}}
+{{- fail "switch.ingress.mode must stay existing: this chart renders the two Ingresses (ingress.public and ingress.internal)" -}}
 {{- end -}}
-{{- if not $s.ingress.tls.enabled -}}
-{{- fail "switch.ingress.tls.enabled must be true: the server is reached over HTTPS only" -}}
+{{- $pub := .Values.ingress.public -}}
+{{- $int := .Values.ingress.internal -}}
+{{- if and $pub.host (ne (toString $pub.host) $host) -}}
+{{- fail (printf "ingress.public.host must be the server's host name, %s (or left empty)" $host) -}}
 {{- end -}}
-{{- range $path := list "/gateway/hosted-controller" "/gateway/hosted-provisioner" "/gateway/hosted-network" "/gateway/hosted-machines" -}}
-{{- if not (has $path $s.ingress.agentApiPaths) -}}
-{{- fail (printf "switch.ingress.agentApiPaths must route %s to switch-core: through the gateway, the box cluster's requests are cut at 1 MiB" $path) -}}
+{{- range $path := $s.ingress.agentApiPaths -}}
+{{- if hasPrefix "/gateway/hosted-" $path -}}
+{{- fail (printf "switch.ingress.agentApiPaths has %s: the box cluster's routes never go on the public load balancer, only the internal one" $path) -}}
+{{- end -}}
+{{- if or (eq $path "/") (eq $path "/gateway") -}}
+{{- fail (printf "switch.ingress.agentApiPaths has %s, which would put the box cluster's routes on the public load balancer" $path) -}}
 {{- end -}}
 {{- end -}}
-{{- $body := index ($s.ingress.annotations | default dict) "nginx.ingress.kubernetes.io/proxy-body-size" -}}
+{{- $scheme := index ($int.annotations | default dict) "alb.ingress.kubernetes.io/scheme" -}}
+{{- if and $scheme (ne $scheme "internal") -}}
+{{- fail "ingress.internal.annotations: alb.ingress.kubernetes.io/scheme must stay internal" -}}
+{{- end -}}
+{{- $groupPub := index ($pub.annotations | default dict) "alb.ingress.kubernetes.io/group.name" -}}
+{{- $groupInt := index ($int.annotations | default dict) "alb.ingress.kubernetes.io/group.name" -}}
+{{- if and $groupPub $groupInt (eq $groupPub $groupInt) -}}
+{{- fail "ingress.public and ingress.internal share an ALB group: they must be two load balancers" -}}
+{{- end -}}
+{{- if ne $int.className "alb" -}}
+{{- $body := index ($int.annotations | default dict) "nginx.ingress.kubernetes.io/proxy-body-size" -}}
 {{- if $body -}}
 {{- $mib := regexReplaceAll "[mM]$" (toString $body) "" -}}
 {{- if or (not (regexMatch "^[0-9]+[mM]$" (toString $body))) (lt (atoi $mib) 5) -}}
-{{- fail "switch.ingress.annotations: proxy-body-size must be at least 5m: the box cluster's claims and reports can be 4 MiB" -}}
+{{- fail "ingress.internal.annotations: proxy-body-size must be at least 5m: the box cluster's claims and reports can be 4 MiB" -}}
 {{- end -}}
 {{- end -}}
-{{- else if ne $s.ingress.mode "existing" -}}
-{{- fail "switch.ingress.mode must be managed or existing" -}}
+{{- end -}}
+
+{{- /* External Secrets: the names agree, and nothing is a value. */ -}}
+{{- if .Values.externalSecrets.enabled -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$" (toString .Values.deployment)) -}}
+{{- fail "deployment must be this install's name (Terraform's deployment_name): lower case letters, digits and -" -}}
+{{- end -}}
+{{- if not (regexMatch "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$" (toString .Values.adminEmail)) -}}
+{{- fail "adminEmail must be the first admin's e-mail address" -}}
+{{- end -}}
+{{- if not .Values.externalSecrets.dbOwner.key -}}
+{{- fail "externalSecrets.dbOwner.key must name the RDS master's secret (Terraform's db_master_secret_arn)" -}}
+{{- end -}}
+{{- range $name, $key := .Values.externalSecrets.keys -}}
+{{- if not (regexMatch "^(server|shared)/[a-z0-9-]+$" (toString $key)) -}}
+{{- fail (printf "externalSecrets.keys.%s must be server/<name> or shared/<name>" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- range $name := list "secretKeys" "controllerTokenSecret" "agentRegistrationToken" "adminPassword" "dbRuntimePassword" "keyedIdKey" -}}
+{{- if not (hasPrefix "server/" (get $.Values.externalSecrets.keys $name)) -}}
+{{- fail (printf "externalSecrets.keys.%s must be under server/: the box cluster can read shared/*" $name) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}

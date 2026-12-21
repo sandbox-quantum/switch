@@ -1,16 +1,19 @@
-# What a self-deployed install sets, with placeholders. AGENT.md fills it in from `terraform output -json` and the
-# release's release.json; see README.md's table.
+# What a self-deployed install sets, with placeholders. AGENT.md fills it in from `terraform output -json`, the
+# release's release.json and the person's answers; see README.md.
 release: 2027.01.0
-switch:
-  ingress:
-    className: alb
-    host: switch.example.com
+deployment: acme
+adminEmail: admin@example.com
+externalSecrets:
+  dbOwner:
+    key: arn:aws:secretsmanager:us-east-1:000000000000:secret:rds!db-00000000-0000-0000-0000-000000000000
+ingress:
+  public:
     annotations:
-      alb.ingress.kubernetes.io/scheme: internet-facing
-      alb.ingress.kubernetes.io/target-type: ip
-      alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
       alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000
-      alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=3600
+  internal:
+    annotations:
+      alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000
+switch:
   switchCore:
     image: registry.example.com/switch/switch-core@sha256:1111111111111111111111111111111111111111111111111111111111111111
     gatewayPublicUrl: https://switch.example.com
@@ -20,6 +23,6 @@ switch:
     serverName: switch.example.com
   postgresql:
     owner:
-      username: switch_owner
+      username: switch_master
     external:
       host: switch-db.example.us-east-1.rds.amazonaws.com

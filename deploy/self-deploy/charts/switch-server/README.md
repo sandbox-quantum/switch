@@ -1,50 +1,79 @@
 # switch-server
 
 Switch's server in your own cluster, for a self-deployed install: switch-core, the gateway and their migrations,
-on your own Postgres (RDS), with every credential from Secrets you make first. It runs the `switch` chart
+on your own Postgres (RDS), with every credential built by External Secrets from Secrets Manager. It runs the `switch` chart
 (`deploy/remote/helm/switch`) with the self-deploy defaults, and refuses to render anything that breaks them.
 
 ## What it refuses
 
 Each rule fails the render with a message saying what to change (`templates/_guards.tpl`, `values.schema.json`):
 
-- **A credential in values.** Every `switch.secrets.*` but `existingSecret` must be empty.
+- **A credential in values.** Every `switch.secrets.*` but `existingSecret` must be empty, and External Secrets
+  can't be turned off.
 - **An image that isn't pinned by digest**, or isn't a full name. Use the digests in the release's `release.json`.
 - **A database in the cluster**, or one reached without checking its certificate (`verify-full` or `verify-ca`,
   with the RDS bundle from a ConfigMap).
 - **switch-core serving as the database owner**, or with the restricted-role check off. Row-level security is what
   keeps workspaces apart.
-- **The box cluster's calls through the gateway.** `/gateway/hosted-controller`, `-provisioner`, `-network` and
-  `-machines` must go straight to switch-core: the gateway's proxy cuts a request at 1 MiB, and the box cluster's
-  claims and reports can be 4 MiB. A `proxy-body-size` annotation below `5m` is refused.
+- **The box cluster's routes on the public load balancer.** `/gateway/hosted-controller`, `-provisioner`, `-network`
+  and `-machines` are only on the internal one; the internal one must stay `scheme: internal`, and the two can't
+  share an ALB group. With nginx, the internal one needs a body limit of at least 5 MiB.
+- **A server Secret under `shared/`** (which the box cluster can read), or a key outside `server/` and `shared/`.
 - **A host, URL or server name that don't agree**, plain HTTP, or the decision service.
 
-## Before `helm install`
+## Credentials
 
-Make these in the release's namespace (AGENT.md has the commands, reading Secrets Manager):
+External Secrets builds every Secret from Secrets Manager, under `switch/<deployment>/`, before anything that reads
+them runs (they're hooks, at weight -20). Nobody copies a value; the installing agent only ever sees names. The
+store is `externalSecrets.store` (a ClusterSecretStore AGENT.md makes, on the server cluster's External Secrets
+role, which can read `server/*` and `shared/*`).
 
-| Name | Kind | Keys | From |
-|---|---|---|---|
-| `switch-db` | Secret | `DB_OWNER_PASSWORD`, `DB_RUNTIME_PASSWORD` | Terraform `db_secret_arn` (owner); a new random value (runtime) |
-| `switch-core` | Secret | `AGENT_REGISTRATION_TOKEN`, `SECRET_KEYS`, `CONTROLLER_TOKEN_SECRET`, `GATEWAY_ADMIN_EMAIL`, `GATEWAY_ADMIN_PASSWORD` | Terraform `core_secret_arn` |
-| `switch-hosted-controller` | Secret | `controller.json` | the box cluster's settings and its services' tokens |
-| `switch-visibility-key` | Secret | `keyed-id.key` | a new random key, never changed afterwards |
-| `switch-db-ca` | ConfigMap | `ca.pem` | https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem |
+| Secret | Keys | From Secrets Manager |
+|---|---|---|
+| `switch-core` | `SECRET_KEYS`, `CONTROLLER_TOKEN_SECRET`, `AGENT_REGISTRATION_TOKEN`, `GATEWAY_ADMIN_PASSWORD` | `server/core-*`; `GATEWAY_ADMIN_EMAIL` is `adminEmail` |
+| `switch-db` | `DB_OWNER_PASSWORD`, `DB_RUNTIME_PASSWORD` | RDS's managed secret (`password`); `server/db-app-password` |
+| `switch-visibility-key` | `keyed-id.key` | `server/visibility-keyed-id-key` |
+| `switch-hosted-controller` | `controller.json` | the six `shared/*-token`s, put together by the ExternalSecret's template |
 
-Then the values: `examples/values.example.yaml` shows each one, filled from `terraform output -json`
-(`server_url`, `db_endpoint` and the owner's user name) and `release.json` (`release`, `core`, `gateway`).
+`switch-db-ca` (the public RDS CA bundle, `ca.pem`) is a ConfigMap AGENT.md fetches from
+https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem.
+
+The formats Core reads: `SECRET_KEYS` is `<id>:<secret>` (an id of `[A-Za-z0-9_-]{1,32}`, a secret of 32 or more
+characters); `CONTROLLER_TOKEN_SECRET` and every token are 32 or more characters, each token different; the
+keyed-id key is 32 to 4096 bytes and never changes after install (it names every box).
+
+## Load balancers
+
+Two Ingresses, each its own ALB through the AWS Load Balancer Controller (or nginx, with `className`):
+
+- `<release>-public`, internet-facing: everything people and agents use. Point the server's host name at it.
+- `<release>-internal`, inside the VPC only: the box cluster's four routes on switch-core. Its address, with
+  `https://`, is the boxes chart's `core.url`; NOTES.txt prints the command that reads it.
+
+An ALB has no request size limit, so the box cluster's 4 MiB claims and reports pass.
 
 ## What it makes
 
 switch-core (Deployment, Service, ServiceAccount `switch-core` for the Pod Identity association), the gateway
-(Deployment, Service, nginx ConfigMap), one Ingress, and two hook Jobs before each install and upgrade:
+(Deployment, Service, nginx ConfigMap), the two Ingresses, four ExternalSecrets, and two hook Jobs before each
+install and upgrade:
 
-1. `db-runtime-role` (weight -10): connects as the owner over verified TLS, creates the runtime role if it's
-   missing (`LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`) and sets its password from `switch-db`.
+1. `db-runtime-role` (weight -10): connects as the owner over verified TLS with the session's statement logging
+   off, creates the runtime role if it's missing (`LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`), sets its
+   password as a SCRAM-SHA-256 verifier made in the job (the server never sees the password), and revokes CONNECT
+   on the database from PUBLIC.
 2. `migrate` (upgrade only; a fresh install migrates in switch-core's init container): migrations and the
    runtime role's grants, as the owner.
 
-Neither hook mounts a service account token.
+Neither hook mounts a service account token. The owner is the RDS master user in this release; a separate
+`switch_owner` role comes before customers.
+
+## Values
+
+`examples/values.example.yaml` shows each one, filled from `terraform output -json` (`deployment_name`,
+`server_url`, `db_endpoint`, `db_owner_username`, `db_master_secret_arn`), `release.json` (`release`, `core`,
+`gateway`) and the person's answer (`adminEmail`). Every schema property says when to change it
+(`x-when-to-change`) and what changing it after install does (`x-after-install`: safe, restart or never).
 
 ## Settings
 
