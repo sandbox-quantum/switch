@@ -1155,3 +1155,29 @@ async def test_http_media_and_message_cross_room_marker(
             caller_room_id=room_b.id,
         )
         assert await _row_marker(str(res_ctrl_b["event_id"])) is None
+
+        # 6. Controller `/media` with no X-Switch-Room-Id (older host with
+        #    sessions in several rooms, unknown origin) -> uploads with no marker.
+        res_ctrl_unknown = await agent_handlers.upload_media(
+            request=ctrl_req,  # type: ignore[arg-type]
+            agent_id=agent.id,
+            room_id=room_b.id,
+            agent=agent,
+            protocol=core,
+            file=_upload("ctrl-unknown.txt"),
+            caller_room_id=None,
+        )
+        assert await _row_marker(str(res_ctrl_unknown["event_id"])) is None
+
+        # 7. Stale/dead X-Switch-Connection-Id header on `/media` -> does NOT
+        #    refuse the upload with 409; posts anyway without the marker.
+        res_dead_conn = await agent_handlers.upload_media(
+            request=non_ctrl_req,  # type: ignore[arg-type]
+            agent_id=agent.id,
+            room_id=room_b.id,
+            agent=agent,
+            protocol=core,
+            file=_upload("dead-conn.txt"),
+            connection_id="dead-connection-id",
+        )
+        assert await _row_marker(str(res_dead_conn["event_id"])) is None

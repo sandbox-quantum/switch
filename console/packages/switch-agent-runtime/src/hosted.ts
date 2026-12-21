@@ -110,7 +110,7 @@ const RUNTIME_LINES = [
   "To view a file that appears in read_context history but did NOT arrive with a path (e.g. an unaddressed file posted earlier), call the download_attachment tool with the attachment's mxc (from the read_context attachments field). It writes the file locally and returns the path — then Read that path.",
   'To send files into the room, call the send_attachment tool with `path` (one file) or `paths` (several, delivered as ONE message) plus an optional caption/thread_id. Any file type works, but only from inside your working directory or from the attachments download_attachment fetched: copy any other file into the working directory first. They post as native room attachments, and most bridged platforms (Slack, Mattermost) receive them as real file uploads; Microsoft Teams shows a notice naming each file instead, and the send_attachment result says so.',
   '',
-  'read_context, post_message and send_targeted_message all act on the room you are connected to, so connect_to_room comes first — once. That connection then holds for the rest of the session: do not reconnect before each call. Call connect_to_room again only to switch rooms, to return after switching, or when a tool fails saying you are not connected.',
+  'read_context, post_message and send_targeted_message act on the room you are connected to by default, so connect_to_room comes first — once. That connection then holds for the rest of the session: do not reconnect before each call. Call connect_to_room again only to switch rooms, to return after switching, or when a tool fails saying you are not connected.',
   "read_context also takes an optional room_id: pass one to read any room you are a member of without connecting to it, so you can catch up elsewhere while staying in the room you are attending. It does not move you, and it does not clear the other room's unread count. Reading a room you are not a member of is refused.",
   'post_message, send_targeted_message and send_attachment take an optional room_id too: pass one to post into any room you are a member of without connecting to it. Use it to report somewhere else instead of switching rooms, which would take you out of the room you are attending; the result names the room the post reached. Write a cross-room post so it stands on its own (your session in that room sees only the text you posted), and if someone in your current room asked you to post elsewhere, confirm back in the asking room too.',
 ];
@@ -782,7 +782,14 @@ async function sendAttachmentTool(
       }
     );
     if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      const text = await resp.text();
+      if (isDeadConnection(ctx.connectionId, resp.status, text)) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: ctx.deadConnection(SEND_ATTACHMENT_TOOL.name) }],
+        };
+      }
+      throw new Error(`HTTP ${resp.status}: ${text}`);
     }
     const data = (await resp.json()) as {
       event_id?: string;

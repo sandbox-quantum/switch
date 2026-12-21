@@ -1868,6 +1868,48 @@ it('posts for a room turn that ended without the agent posting, and not for one 
   }
 });
 
+it('does not echo a refused cross-room post into the asking room', async () => {
+  const host = await start({ rooms: true });
+  const asks = (type: string) =>
+    host.parent.sent.filter(
+      (message): message is typeof message & { id: number; ask: Record<string, unknown> } =>
+        message.kind === 'ask' && message.ask?.type === type
+    );
+  const answer = (id: number, value: unknown) =>
+    host.parent.port.emit('message', { kind: 'answer', id, ok: true, value });
+  try {
+    expect(
+      await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'post to B') })
+    ).toMatchObject({ ok: true });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+
+    const posting = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { body: 'Hi B!', room_id: 'other' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(1));
+    answer(asks('tool')[0]!.id, {
+      isError: true,
+      content: [{ type: 'text', text: 'Unknown target: secret-roster-member' }],
+    });
+    await posting;
+
+    host.emit({ type: 'turn.completed', turnId, outcome: 'completed', usage: [] });
+    await until(() => expect(asks('room-reply')).toHaveLength(1));
+    expect(asks('room-reply')[0]!.ask).toEqual({
+      type: 'room-reply',
+      roomId: 'room',
+      threadId: null,
+      body: 'I finished without replying.',
+    });
+    answer(asks('room-reply')[0]!.id, null);
+  } finally {
+    expect(await host.stop()).toBeNull();
+  }
+});
+
 it('posts for a silent room turn that named the agent, not for a routed message or a follow-up', async () => {
   const host = await start({ rooms: true });
   const replies = () =>

@@ -254,6 +254,10 @@ class SwitchNotices(Protocol):
         self, session: AsyncSession, agent_id: str
     ) -> str | None: ...
 
+    async def cross_room_reply_notice(
+        self, session: AsyncSession, agent_id: str, thread_id: str | None
+    ) -> str | None: ...
+
 
 class ClientNames(Protocol):
     """Who a member of a room is, by the id they post under: the one read an
@@ -812,7 +816,7 @@ class AgentRecipient:
             else None
         )
         notice = (
-            await _message_switch_notice(self, session, thread_id=thread_id)
+            await self._message_switch_notice(session, thread_id=thread_id)
             if addressed
             else None
         )
@@ -896,8 +900,8 @@ class AgentRecipient:
             await self._after_follow_up(row, has_attachment=False, asked=asked)
 
         sender_role = await self._sender_role(session, event.sender, event.content)
-        notice = await _message_switch_notice(
-            self, session, thread_id=event.thread_root_id
+        notice = await self._message_switch_notice(
+            session, thread_id=event.thread_root_id
         )
         return Delivery(
             own_event=_message_own_event(
@@ -1008,8 +1012,8 @@ class AgentRecipient:
             await self._after_follow_up(row, has_attachment=False, asked=asked)
 
         sender_role = await self._sender_role(session, event.sender, event.content)
-        notice = await _message_switch_notice(
-            self, session, thread_id=event.thread_root_id
+        notice = await self._message_switch_notice(
+            session, thread_id=event.thread_root_id
         )
         return Delivery(
             own_event=_message_own_event(
@@ -1273,7 +1277,7 @@ class AgentRecipient:
             else None
         )
         switch_notice = (
-            await _message_switch_notice(self, session, thread_id=thread_id)
+            await self._message_switch_notice(session, thread_id=thread_id)
             if delivered
             else None
         )
@@ -2396,6 +2400,17 @@ class AgentRecipient:
         agent reads how it differs (`get_template_status`)."""
         return await self._notices.switch_notice(session, self.agent.id)
 
+    async def _message_switch_notice(
+        self, session: AsyncSession, *, thread_id: str | None
+    ) -> str | None:
+        """Combine template revision notice with any cross-room reply notice."""
+        base = await self._switch_notice(session)
+        cross = await self._notices.cross_room_reply_notice(
+            session, self.agent.id, thread_id
+        )
+        parts = [p for p in (base, cross) if p]
+        return "\n".join(parts) if parts else None
+
     def _mid_turn_delivery(self) -> Literal["steer", "queue"]:
         """The agent's setting for messages sent while it works, sent with
         every message so a change applies to the next one."""
@@ -2604,22 +2619,3 @@ async def _note_addressed(recipient: AgentRecipient, event: InboundMessage) -> N
         await agent_addressed(
             recipient.tenant_id, recipient.agent.id, datetime.now(UTC)
         )
-
-
-async def _message_switch_notice(
-    recipient: AgentRecipient,
-    session: AsyncSession,
-    *,
-    thread_id: str | None,
-) -> str | None:
-    """Combine template revision notice with any cross-room reply notice."""
-    base = await recipient._switch_notice(session)
-    notices = getattr(recipient, "_notices", None)
-    cross_fn = getattr(notices, "cross_room_reply_notice", None)
-    cross = (
-        await cross_fn(session, recipient.agent.id, thread_id)
-        if cross_fn is not None
-        else None
-    )
-    parts = [p for p in (base, cross) if p]
-    return "\n".join(parts) if parts else None

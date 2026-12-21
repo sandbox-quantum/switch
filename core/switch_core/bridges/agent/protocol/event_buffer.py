@@ -1322,6 +1322,12 @@ class EventBuffer:
                 past.append(room_id)
         return clamped, sorted(past)
 
+    async def room_window_start_in(self, session: AsyncSession, room_id: str) -> int:
+        """The `messages.seq` of the newest row in `room_id` older than the
+        retention window (or 0 if none), read inside a caller's own session."""
+        cutoff = self.retention_cutoff()
+        return max(await session.scalar(_window_start(room_id, cutoff)) or 0, 0)
+
     async def room_window_starts(
         self, tenant_id: str, room_ids: set[str]
     ) -> dict[str, int]:

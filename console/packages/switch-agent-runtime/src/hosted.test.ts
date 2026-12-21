@@ -557,6 +557,23 @@ describe('the tool catalog', () => {
       'https://switch.test/agents/agent/rooms/..%2F..%2Finternal%2Fadmin%2Fcredentials%3F/media'
     );
   });
+
+  it('uses the friendly dead-connection message when send_attachment gets 409 for this connection', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('{"detail":"connection conn is not open"}', {
+            status: 409,
+          })
+      )
+    );
+    const ctx = context();
+    writeFileSync(join(ctx.cwd, 'notes.md'), 'hello');
+    const result = await catalog.call(ctx, 'send_attachment', { path: 'notes.md' });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toBe('dead: send_attachment');
+  });
 });
 
 describe('an attachment handle', () => {

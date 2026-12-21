@@ -284,6 +284,7 @@ class _Protocol:
             agent_media_max_bytes=max_bytes,
             media_max_bytes_per_post=max_post_bytes,
         )
+        self.connections = SimpleNamespace(live_in_room=lambda _a, _r: True)
         self.sent: list[list[tuple[bytes, str, str]]] = []
 
     async def send_media(
@@ -294,6 +295,7 @@ class _Protocol:
         *,
         caption: str | None,
         thread_id: str | None,
+        extra_content: dict[str, object] | None = None,
     ) -> dict[str, object]:
         self.sent.append(files)
         return {"event_id": "$e1"}

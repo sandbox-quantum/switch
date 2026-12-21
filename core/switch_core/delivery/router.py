@@ -667,20 +667,8 @@ class RoomReads:
         ).all()
         caught_up = {aid: int(seq) for aid, seq in caught_up_rows}
 
-        retention = getattr(self._services.event_buffer, "_retention_seconds", 3600)
-        cutoff = datetime.now(UTC) - timedelta(seconds=retention)
-        window_start = (
-            await session.scalar(
-                select(Message.seq)
-                .where(
-                    Message.tenant_id == self.tenant_id,
-                    Message.room_id == self.room_id,
-                    Message.sent_at < cutoff,
-                )
-                .order_by(Message.sent_at.desc(), Message.seq.desc())
-                .limit(1)
-            )
-            or 0
+        window_start = await self._services.event_buffer.room_window_start_in(
+            session, self.room_id
         )
         floors = {aid: max(caught_up.get(aid, 0), window_start) for aid in agent_ids}
         min_floor = min(floors.values())

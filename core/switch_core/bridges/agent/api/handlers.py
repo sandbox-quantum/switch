@@ -543,17 +543,12 @@ async def send_message(
         req.room_id,
         len(req.content),
     )
-    connections = getattr(protocol, "connections", None)
-    in_room = connections is not None and connections.live_in_room(
-        agent.id, req.room_id
-    )
+    await protocol.connections.refresh(agent.id)
+    in_room = protocol.connections.live_in_room(agent.id, req.room_id)
     extra_content = None if in_room else cross_room_post_content(None)
     try:
-        send_kwargs: dict[str, Any] = {}
-        if extra_content is not None:
-            send_kwargs["extra_content"] = extra_content
         sent = await protocol.send_message(
-            agent.id, req.room_id, req.content, **send_kwargs
+            agent.id, req.room_id, req.content, extra_content=extra_content
         )
     except (BudgetExceeded, SendRateLimited) as e:
         raise HTTPException(status_code=429, detail=str(e)) from e
@@ -599,71 +594,6 @@ async def download_media(
         media_type=content_type or "application/octet-stream",
         headers=untrusted_file_headers(filename, content_type, "attachment"),
     )
-
-
-async def _media_cross_room_content(
-    *,
-    request: Request,
-    agent_id: str,
-    room_id: str,
-    protocol: AgentCore,
-    connection_id: str | None,
-    session_id: str | None,
-    host_id: str | None,
-    epoch: str | None,
-    caller_room_id: str | None,
-) -> dict[str, object] | None:
-    """Resolve the calling session on `/media` the same way `post_operation`
-    does, and return the cross-room marker when the upload is from outside
-    `room_id`."""
-    from switch_core.bridges.agent.api.operations import (
-        resolve_caller,
-        resolve_controller_caller,
-    )
-    from switch_core.bridges.agent.auth import ControllerPrincipal
-    from switch_core.bridges.agent.operations.callctx import (
-        CallContext,
-        CallerSession,
-        call_context,
-    )
-    from switch_core.bridges.agent.operations.context import (
-        bound_rooms,
-        classify_posting_room,
-    )
-
-    is_controller = isinstance(request.scope.get("controller"), ControllerPrincipal)
-    connections = getattr(protocol, "connections", None)
-    if connections is None:
-        return None
-    session_key: str | None
-    caller: CallerSession | None
-    if is_controller:
-        session_key, caller = await resolve_controller_caller(
-            agent_id=agent_id, protocol=protocol, room_id=caller_room_id
-        )
-    elif connection_id is not None or session_id is not None:
-        session_key, caller = await resolve_caller(
-            agent_id=agent_id,
-            protocol=protocol,
-            factory=protocol.session_factory,
-            connection_id=connection_id,
-            session_id=session_id,
-            host_id=host_id,
-            epoch=epoch,
-        )
-    else:
-        # No caller headers (direct REST or older Console): mark cross-room
-        # only when the agent has no live connection/session in this room.
-        if connections.live_in_room(agent_id, room_id):
-            return None
-        return cross_room_post_content(None)
-
-    with call_context(
-        CallContext(agent_id=agent_id, session_key=session_key, session=caller)
-    ):
-        connected = await bound_rooms(protocol)
-    target = classify_posting_room(room_id, connected)
-    return cross_room_post_content(target.origin_room_id) if target.cross_room else None
 
 
 @router.post("/{agent_id}/rooms/{room_id}/media")
@@ -731,7 +661,9 @@ async def upload_media(
         )
         for data, upload in zip(contents, uploads, strict=True)
     ]
-    extra_content = await _media_cross_room_content(
+    from switch_core.bridges.agent.api.operations import media_cross_room_content
+
+    extra_content = await media_cross_room_content(
         request=request,
         agent_id=agent.id,
         room_id=room_id,
@@ -742,15 +674,14 @@ async def upload_media(
         epoch=epoch,
         caller_room_id=caller_room_id,
     )
-    media_kwargs: dict[str, Any] = {"caption": caption, "thread_id": thread_id}
-    if extra_content is not None:
-        media_kwargs["extra_content"] = extra_content
     try:
         result = await protocol.send_media(
             agent.id,
             room_id,
             payload,
-            **media_kwargs,
+            caption=caption,
+            thread_id=thread_id,
+            extra_content=extra_content,
         )
     except (BudgetExceeded, SendRateLimited) as e:
         raise HTTPException(status_code=429, detail=str(e)) from e

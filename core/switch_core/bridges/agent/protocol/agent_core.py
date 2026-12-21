@@ -2577,29 +2577,25 @@ class AgentCore:
                     details={"media_uri": media_uri, "size": len(data)},
                 )
                 msgtype = "m.image" if mimetype.startswith("image/") else "m.file"
-                media_kwargs: dict[str, Any] = {
-                    "msgtype": msgtype,
-                    "caption": first_caption if index == 0 else None,
-                    "thread_root_id": thread_root_id,
-                    "group": (
-                        {"id": group_id, "index": index, "total": total}
-                        if group_id is not None
-                        else None
-                    ),
-                    "metered": True,
-                    # Held to the length limit on the agent's own caption,
-                    # without the file notes Switch added under it.
-                    "authored": caption if index == 0 else None,
-                }
-                if extra_content is not None:
-                    media_kwargs["extra_content"] = extra_content
                 event_id = await client.send_media(
                     room.transport_room_id,
                     media_uri,
                     filename,
                     mimetype,
                     len(data),
-                    **media_kwargs,
+                    msgtype=msgtype,
+                    caption=first_caption if index == 0 else None,
+                    thread_root_id=thread_root_id,
+                    group=(
+                        {"id": group_id, "index": index, "total": total}
+                        if group_id is not None
+                        else None
+                    ),
+                    metered=True,
+                    # Held to the length limit on the agent's own caption,
+                    # without the file notes Switch added under it.
+                    authored=caption if index == 0 else None,
+                    extra_content=extra_content,
                 )
                 if event_id is None:
                     raise ValueError(f"Failed to send media message for '{filename}'")

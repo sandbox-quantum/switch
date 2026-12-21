@@ -60,6 +60,7 @@ class _FakeClient:
         thread_root_id: str | None = None,
         group: dict[str, object] | None = None,
         authored: str | None = None,
+        extra_content: dict[str, object] | None = None,
     ) -> str | None:
         self.sends.append(
             {
