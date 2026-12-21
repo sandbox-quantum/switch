@@ -294,7 +294,9 @@ async def test_a_move_that_fails_part_way_says_so_and_still_carries_people() -> 
     )
 
     assert result == (ROOM.id, ROOM.transport_room_id)
-    core._room_service.let_go_of_people.assert_awaited_once_with(ROOM.id, [ada])
+    core._room_service.let_go_of_people.assert_awaited_once_with(
+        ROOM.id, bridge_id=OLD_BRIDGE
+    )
     assert [text for _channel, text in core._adapter.notices] == [
         "This channel's Switch room now runs through this app instead of Old "
         "Switch, but part of the move failed, so some of it may not work here "
@@ -482,7 +484,9 @@ async def test_each_person_comes_across_with_their_links(
         }
         for slack_id, name in (("U1", "ada"), ("U2", "bo"))
     ]
-    core._room_service.let_go_of_people.assert_awaited_once_with(ROOM.id, [ada, bo])
+    core._room_service.let_go_of_people.assert_awaited_once_with(
+        ROOM.id, bridge_id=OLD_BRIDGE
+    )
 
     assert [
         (event["action"], event["target_type"], event["target_id"]) for event in audit
@@ -553,9 +557,11 @@ async def test_someone_who_cannot_come_in_does_not_stop_the_rest(
     assert [
         c.kwargs["external_user_id"] for c in core._ensure_human_in_room.await_args_list
     ] == ["U2"]
-    # Both of the old app's accounts leave the room, the one left out too:
-    # the member sync brings that person in when it can.
-    core._room_service.let_go_of_people.assert_awaited_once_with(ROOM.id, [ada, bo])
+    # Every one of the old app's accounts leaves the room, the one left out
+    # too: the member sync brings that person in when it can.
+    core._room_service.let_go_of_people.assert_awaited_once_with(
+        ROOM.id, bridge_id=OLD_BRIDGE
+    )
     assert (
         "Could not bring ada (U1) into room room-1" in caplog.text
         or "Failed bringing ada (U1) into room room-1" in caplog.text
@@ -577,7 +583,9 @@ async def test_a_take_over_carries_its_people_before_saying_it_is_done() -> None
     ada = _person("U1", "ada")
     core = _core(taken=_taken(ada))
     order: list[str] = []
-    core._room_service.let_go_of_people.side_effect = lambda *a: order.append("let go")
+    core._room_service.let_go_of_people.side_effect = lambda *a, **k: order.append(
+        "let go"
+    )
     real_admin_message = core._adapter.admin_message
 
     async def admin_message(channel_id: str, content: str, *a: Any, **k: Any) -> str:

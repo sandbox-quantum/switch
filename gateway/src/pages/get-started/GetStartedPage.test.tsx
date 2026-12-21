@@ -72,7 +72,7 @@ const SERVER_PROVIDERS = [
   ["opencode", "OpenCode"],
   ["antigravity", "Antigravity"],
   ["cursor", "Cursor CLI"],
-  ["hermes", "Hermes Agent"],
+  ["kiro", "Kiro CLI"],
 ].map(([id, label]) => servedProvider(id, label));
 vi.mock("../../data/management", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../data/management")>()),
@@ -322,7 +322,7 @@ describe("GetStartedPage", () => {
     expect(managementClient.startBrowserSignIn).not.toHaveBeenCalled();
 
     setDevice(snapshot());
-    await waitFor(() => expect(managementClient.startBrowserSignIn).toHaveBeenCalledWith("c1", "claude"));
+    await waitFor(() => expect(managementClient.startBrowserSignIn).toHaveBeenCalledWith("c1", "claude", undefined));
     expect(screen.queryByText(/Waiting for Switch Cloud to start…/)).toBeNull();
   });
 
@@ -335,11 +335,13 @@ describe("GetStartedPage", () => {
     expect(screen.getByRole("button", { name: "Sign in with ChatGPT" })).toBeTruthy();
     expect(screen.getByLabelText("API key")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "All providers" }));
-    // OpenCode takes only an OpenCode Go key; Cursor and Antigravity only their browser sign-in.
+    // OpenCode takes an OpenCode Go key, first, or a model provider's key; Cursor and
+    // Antigravity only their browser sign-in.
     fireEvent.click(await screen.findByRole("button", { name: /OpenCode/, pressed: false }));
     expect(screen.queryByLabelText("Sign in with browser")).toBeNull();
     expect(screen.queryByLabelText("Sign-in file")).toBeNull();
-    expect(screen.getByLabelText("OpenCode Go API key")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "OpenCode Go API key", pressed: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Model provider key", pressed: false })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "All providers" }));
     for (const [name, hint] of [
       [/Cursor CLI/, /Sign in with your Cursor account/],
@@ -379,7 +381,7 @@ describe("GetStartedPage", () => {
     expect((screen.getByRole("button", { name: /^Claude Code/, pressed: false }) as HTMLButtonElement).disabled).toBe(
       false,
     );
-    expect(screen.queryByRole("button", { name: /^Hermes Agent/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Kiro CLI/ })).toBeNull();
     expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
 
@@ -395,7 +397,7 @@ describe("GetStartedPage", () => {
     expect(await screen.findByText("This server does not support cloud agents.")).toBeTruthy();
     expect(await screen.findByText("This server does not support cloud agents.")).toBeTruthy();
     expect(screen.queryByText(/Checking Switch Cloud|Switch Cloud is starting/)).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Hermes Agent/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Kiro CLI/ })).toBeNull();
   });
 
   it("goes back to the providers with the device's reason when the login does not work", async () => {
@@ -618,7 +620,7 @@ describe("GetStartedPage", () => {
     expect(screen.getByText(/Sign in with your ChatGPT account/)).toBeTruthy();
     expect(screen.queryByText("Connect Codex with an API key")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Sign in with ChatGPT" }));
-    await waitFor(() => expect(managementClient.startBrowserSignIn).toHaveBeenCalledWith("c1", "codex"));
+    await waitFor(() => expect(managementClient.startBrowserSignIn).toHaveBeenCalledWith("c1", "codex", undefined));
     cleanup();
 
     renderPage();
@@ -859,7 +861,7 @@ describe("GetStartedPage", () => {
     expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
     for (const name of [/Claude Code/, /Codex/, /OpenCode/, /Antigravity/, /Cursor CLI/])
       expect(card(name).disabled).toBe(false);
-    expect(screen.queryByRole("button", { name: /^Hermes Agent/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Kiro CLI/ })).toBeNull();
 
     setDevice(
       snapshot({
@@ -878,7 +880,7 @@ describe("GetStartedPage", () => {
     expect(card(/Codex/).disabled).toBe(true);
     expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
     expect(screen.queryByText(/Checking Switch Cloud/)).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Hermes Agent/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Kiro CLI/ })).toBeNull();
     expect(card(/OpenCode/).disabled).toBe(false);
     expect(card(/Antigravity/).disabled).toBe(false);
   });
@@ -906,16 +908,10 @@ describe("GetStartedPage", () => {
   });
 
   it("leaves out the providers no Switch Cloud device runs, before and after it reports", async () => {
-    managementClient.providers.mockResolvedValue([
-      ...SERVER_PROVIDERS,
-      servedProvider("kiro", "Kiro CLI"),
-      servedProvider("deepseek-harness", "DeepSeek Harness"),
-      servedProvider("mistral-vibe", "Mistral Vibe"),
-    ]);
     device.snapshot = snapshot({ machine: machine({ state: "provisioning" }), controller: null });
     renderPage();
     await screen.findByText(PROVIDER_ASK);
-    const left = [/^Hermes Agent/, /^Kiro CLI/, /^DeepSeek Harness/, /^Mistral Vibe/];
+    const left = [/^Kiro CLI/];
     const shownLeft = () => left.filter((name) => screen.queryByRole("button", { name, pressed: false }));
     expect(screen.getByRole("button", { name: /^Claude Code/, pressed: false })).toBeTruthy();
     expect(shownLeft()).toEqual([]);
@@ -991,9 +987,10 @@ describe("GetStartedPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /OpenCode/, pressed: false }));
     expect(screen.queryByRole("button", { name: "Sign-in file" })).toBeNull();
     expect(screen.getByText(/OpenCode Go subscription/)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("OpenCode Go API key"), {
-      target: { value: " oc_sk_placeholder " },
-    });
+    const goKey = screen
+      .getAllByLabelText("OpenCode Go API key")
+      .find((element) => element.tagName === "INPUT")!;
+    fireEvent.change(goKey, { target: { value: " oc_sk_placeholder " } });
     fireEvent.click(screen.getByRole("button", { name: "Start with OpenCode" }));
     await waitFor(() =>
       expect(onboarding.giveMachineLogin).toHaveBeenCalledWith(
@@ -1159,7 +1156,7 @@ describe("GetStartedPage", () => {
   }, 15000);
 
   it("signs Kiro in on a device of your own with an AWS Builder ID or a Kiro API key", async () => {
-    managementClient.providers.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("kiro", "Kiro CLI")]);
+    managementClient.providers.mockResolvedValue(SERVER_PROVIDERS);
     device.snapshot = snapshot({ available: false, machine: null, controller: null });
     setControllers([reporting(["kiro"])]);
     renderPage();
@@ -1337,7 +1334,7 @@ describe("GetStartedPage", () => {
     expect(screen.queryByPlaceholderText("Setup token")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Sign in with Claude" }));
 
-    await waitFor(() => expect(managementClient.startBrowserSignIn).toHaveBeenCalledWith("c1", "claude"));
+    await waitFor(() => expect(managementClient.startBrowserSignIn).toHaveBeenCalledWith("c1", "claude", undefined));
     const page = await screen.findByRole("link", { name: /Open sign-in page/ }, { timeout: 4000 });
     expect(page.getAttribute("href")).toBe(url);
     fireEvent.change(screen.getByLabelText("Sign-in code"), { target: { value: "abc#def" } });

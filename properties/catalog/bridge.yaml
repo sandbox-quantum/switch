@@ -215,3 +215,52 @@ properties:
       `bridge.slack-markup-roundtrip`; extending generative markup tests to
       Mattermost, Discord, Teams, and Telegram will promote this property to
       `checked`.
+  - id: bridge.slack-one-suggestion-per-agent
+    title: Slack suggests each agent once, and only leftovers are switched off
+    statement: >
+      Once a Slack connection has synced its agents and cleared up after
+      connections and agents that were deleted, each of the workspace's agents
+      has exactly one Switch user group carrying its id in the Slack org,
+      apart from groups other connections that still exist keep and groups
+      naming no connection, and that group is in the workspace the connection
+      keeps its groups in. No group this connection made for an agent the
+      workspace no longer has is left on. Clearing up never switches off a
+      workspace's own group, a group without an agent id or connection, a
+      group of a connection that exists as it is switched off, or another
+      connection's group of an agent that is not the workspace's; nor
+      anything once this process no longer holds the connection. A pass that
+      Slack refuses or that loses the connection partway is finished by a
+      later one.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `bridges/collaboration/slack/adapter.py` (`_sweep_agent_groups` and
+      `_sweep_verdict`, run after the first `sync_agent_identities`, hourly,
+      and on `tenant_bridge_removed`, which `lifecycle_service.py` calls on
+      the tenant's other bridges this process runs once one's row is gone;
+      other processes hear of it when they next reconcile the row, and the
+      hourly pass covers a process that never ran the removed bridge). Slack's
+      `@` menu shows the groups of every workspace in an Enterprise org, so a
+      group a deleted connection left is the agent shown twice. A connection
+      is told apart only by the first 8 characters of its id: a mark that is
+      none of the tenant's stored connections counts as gone, so in an org
+      two tenants share, one tenant's duplicate of an agent id the other also
+      has would be taken for a leftover (agent ids are UUIDs, so this does not
+      arise). Checked by `test_slack_group_sweep.py` on generated orgs (one
+      workspace, or three with a Home workspace) holding groups of every kind
+      above, before and after connections are deleted; its first pass may
+      meet a workspace or group Slack refuses, the hold lost after some
+      groups, or a connection removed, or added with a group, while a group is
+      switched off or a workspace listed. Each switch-off is checked against
+      the connections stored at that moment, and what it reached is counted
+      (`SHOULD_REACH`). Seen to fail with these planted: a live connection's
+      groups switched off, the agent's own group switched off, groups naming
+      no connection switched off, other agents' or untagged groups switched
+      off, this connection's groups of deleted agents left on outside Home
+      workspace, only Home workspace cleared, a deletion not clearing up after
+      itself, the stored connections read before a workspace is listed, a
+      refused workspace never looked at again, and (under the nightly
+      profile) no hold check between groups.

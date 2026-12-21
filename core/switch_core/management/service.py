@@ -127,6 +127,7 @@ from switch_core.management.schemas import (
     ControllerDescription,
     CreateManagedAgentRequest,
     DefinitionV1,
+    KiroSignInChoice,
     StatusReport,
     assignment_entry,
     can_sign_in_through_a_browser,
@@ -137,6 +138,7 @@ from switch_core.management.schemas import (
     operation_wire,
     sealed_login_view,
     supports_isolated_skills,
+    takes_kiro_choice,
     takes_model_logins,
     workspaces_dir_of,
 )
@@ -2239,6 +2241,8 @@ class ManagementService:
         owner_id: str,
         controller_id: str,
         provider: str,
+        *,
+        kiro: KiroSignInChoice | None,
     ) -> dict[str, Any]:
         """Have the owner's machine sign `provider` in through a browser: a
         `provider.login` operation with `method: "browser"`, in which the
@@ -2246,7 +2250,10 @@ class ManagementService:
         as progress, takes a code pasted back (`give_sign_in_code`) when the
         page shows one, and keeps the login it ends with as a login given to
         it, sealed to its own key (`keep_browser_login`). A sign-in already
-        running for the provider there is cancelled: only the newest stands."""
+        running for the provider there is cancelled: only the newest stands.
+        `kiro` names the account a Kiro sign-in is with (`params.kiro`), for
+        a controller that takes it (`provider.login.kiro_choice`); without
+        it Kiro signs in with its default, a Builder ID."""
         controller = await self._sealing_target(
             session, tenant_id, owner_id, controller_id, provider
         )
@@ -2286,14 +2293,30 @@ class ManagementService:
                 "This device has no key to keep a login with yet. Update its "
                 "controller, which registers one when it next runs.",
             )
-        params = {"provider": provider, "method": "browser"}
+        params: dict[str, Any] = {"provider": provider, "method": "browser"}
+        if kiro is not None:
+            if provider != "kiro":
+                raise ManagementError(
+                    422,
+                    reason_codes.VALIDATION_ERROR,
+                    f"Only a Kiro sign-in takes the account to sign in with, not {provider}'s.",
+                )
+            if not takes_kiro_choice(controller):
+                raise ManagementError(
+                    409,
+                    reason_codes.VALIDATION_ERROR,
+                    "This machine's controller signs Kiro in only with an AWS Builder ID. "
+                    "Update it to sign in with Google, GitHub or Identity Center.",
+                )
+            params["kiro"] = kiro.as_param()
         await self._wake_for_provider(session, controller)
+        # Any open browser sign-in for the provider, whichever account it was for.
         replaced = await self.operations.cancel_open_matching(
             session,
             tenant_id,
             controller_id=controller_id,
             kind="provider.login",
-            params=params,
+            params={"provider": provider, "method": "browser"},
         )
         operation = await self.operations.create(
             session,

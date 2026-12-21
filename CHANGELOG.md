@@ -179,6 +179,28 @@ version of their own to them without also giving them a release of their own.
   leaves a Google sign-in the box keeps; only a Remove with no given login
   left signs it out. The Remove dialog says which it does: taking back an
   unused login no longer warns that agents stop working.
+- **Mistral Vibe runs on Switch Cloud, and takes a model provider's key.**
+  Beside a Mistral API key, which a box keeps in its agents' environment, it
+  can be given an Anthropic or OpenAI key or an Amazon Bedrock API key, with
+  the model to use (else that provider's usual one), on a box or a machine of
+  your own. On a box the provider gateway holds that key and Vibe gets the
+  gateway as the provider's endpoint. Vibe's telemetry and crash reports are
+  off there. Offered with `additional_agent_providers` on; the hosted egress
+  lists open Mistral's hosts to a box's agents only where that flag is on.
+- **DeepSeek Harness runs on Switch Cloud.** The box's provider gateway holds
+  its DeepSeek API key, and dsh reaches DeepSeek's Anthropic-shaped API and its
+  web search and fetch through the gateway, or the model provider key it was
+  given instead (Anthropic, OpenAI or an Amazon Bedrock API key). Its
+  telemetry is off on a box. Offered with `additional_agent_providers` on.
+- **Hermes Agent takes a model provider's key, and runs on Switch Cloud.** It
+  can be given an Anthropic or OpenAI key or an Amazon Bedrock API key, with
+  the model to use (else that provider's usual one), on a box or a machine of
+  your own. The login goes in a Hermes home of the agent's own, written as the
+  agent starts (on your own computer a profile of your Hermes home), so
+  neither a key in your own Hermes `.env` nor a Hermes daemon already running
+  on another setup takes its place, and your own setup is left as it is. On a
+  box the provider gateway holds the key, and a daemon started on an earlier
+  login is stopped. Offered with `additional_agent_providers` on.
 - **One Slack app can serve a whole Enterprise org.** A Switch app made
   org-ready in Slack and installed across the org works in every workspace it
   is added to: Switch names the workspace on the Slack calls that need one,
@@ -559,6 +581,25 @@ version of their own to them without also giving them a release of their own.
   address fails a check asked again**, rather than that and the earlier
   success with the next steps still open, and no longer checks the address
   again when the field is left as it was.
+- **Slack suggests each agent once after you delete an old connection.**
+  Slack's `@` menu shows user groups from every workspace in an Enterprise
+  org, and deleting a connection left its agent groups on, so each agent
+  showed up again for every Switch app that had made groups. The Slack
+  connection that stays now turns those leftovers off in the background, in
+  every workspace it's in, at Slack's pace (about 20 a minute): as soon as
+  another connection is deleted, and every hour. It only turns off a second
+  group for an agent that already has its own, made by a connection that's
+  gone or by itself, and its own groups for deleted agents. Groups it can't trace to
+  your agents and connections are counted in the log and left alone, and a
+  workspace that refuses is named once in the log and skipped.
+- **A bot joining a Slack channel is no longer added to its room as a
+  person.** Switch already left bots out when lining a room up with its
+  channel, but not when one joined live, so adding an app to a channel added
+  it to the room. When a channel moved to another Switch app of the same
+  org, the old app added the new one's bot this way, and a room of one
+  person and one agent stopped counting as one. When a move finishes, every
+  account of the old app still in the room is taken out, including any added
+  while it ran.
 - **An answered card the platform won't take back is no longer asked for
   without end.** Where answered request cards are removed (Slack, Teams,
   Telegram), a card the platform refused to delete and to redraw set two waits
@@ -7636,6 +7677,17 @@ version of their own to them without also giving them a release of their own.
   turn as context it is told not to answer, without marking those messages
   as worked on. The newest messages are kept when they would not fit, and
   one already passed into the turn is not said again.
+- **Codex's and OpenCode's sign-in file hints ask for a sign-in made for the
+  machine.** They used to point at `~/.codex/auth.json` and
+  `~/.local/share/opencode/auth.json`, the files the person's own computer
+  uses. A ChatGPT sign-in renews with a token that works once, so a computer
+  and a machine sharing one file sign each other out. The hints now say to
+  sign in with `CODEX_HOME` or `XDG_DATA_HOME` set to a new, empty folder and
+  pick the file written there, and not to pick a file used anywhere else.
+  Console's "This computer's sign-in" for Codex and OpenCode warns that a
+  ChatGPT sign-in sent this way is shared with the machine, so either can
+  sign the other out when it renews, and says to sign in on the machine
+  itself to avoid that.
 - **The Vertex AI login form names its two ways the same everywhere**:
   "Service account key (recommended)" or "Your Google Cloud sign-in", read
   from this computer, switch-buddy's setup included. It refuses a sign-in
@@ -7711,6 +7763,16 @@ version of their own to them without also giving them a release of their own.
   slightly differently.
 
 #### Fixed
+- **Codex agents on a ChatGPT sign-in keep working after it renews.** Each
+  Codex session used to take its own copy of the computer's `auth.json`. A
+  ChatGPT sign-in renews with a token that works once, so after the first
+  renewal the other sessions, and the person's own `codex` in a terminal,
+  were told their refresh token was already used and had to sign in again.
+  Sessions now link the computer's `auth.json` instead of copying it. Codex
+  writes a renewal back into that one file and rereads it before renewing,
+  so one renewal serves them all. A copy an earlier version left in a
+  session is replaced with the link as the session starts. If the computer's
+  own Codex was already signed out by this, run `codex login` once.
 - **Antigravity runs again when it signs in through Vertex AI.** agy 1.5.30
   asks Google for its model list before it runs a model, billed to the Vertex
   project, and Google refuses unless the account may use the project

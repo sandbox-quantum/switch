@@ -236,6 +236,7 @@ describe('runController', () => {
     const withSecrets = [
       'provider.login.browser',
       'skills.isolated',
+      'provider.login.kiro_choice',
       'agent.secrets',
       'controller.unsupervised',
     ];
@@ -250,6 +251,7 @@ describe('runController', () => {
     expect(await features({ secrets: memory })).toEqual([
       'provider.login.browser',
       'skills.isolated',
+      'provider.login.kiro_choice',
       'controller.unsupervised',
     ]);
   });

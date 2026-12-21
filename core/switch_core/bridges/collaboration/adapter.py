@@ -3108,6 +3108,19 @@ class PlatformAdapter(ABC):
         """
         return None
 
+    def set_tenant_bridges_reader(
+        self, read: Callable[[], Awaitable[frozenset[str]]]
+    ) -> None:
+        """How the adapter reads the ids of every connection its tenant has
+        stored, this one included. A no-op by default; Slack uses it to tell
+        which connections are gone."""
+        return None
+
+    def tenant_bridge_removed(self) -> None:
+        """Another of the tenant's connections was removed. A no-op by
+        default; Slack switches off the user groups it left behind."""
+        return None
+
     def set_tenant_id(self, tenant_id: str) -> None:
         """Tell the adapter which tenant its bridge belongs to.
 

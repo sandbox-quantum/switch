@@ -430,6 +430,9 @@ class CollaborationBridgeLifecycleService:
         self._bridge_facts: dict[str, tuple[str, object]] = {}
         # Each started bridge's display name, so an alert can say which one died.
         self._bridge_names: dict[str, str] = {}
+        # Each bridge's tenant, kept from its row so the tenant's other bridges
+        # can be told once it is gone, even if its copy here never started.
+        self._bridge_tenants: dict[str, str] = {}
         # Bridges the deployment's setup step registered rather than a person,
         # read off the row at start like `_bridge_facts`. Onboarding telemetry
         # leaves these out: a bundled connector coming up is a deployment
@@ -1465,6 +1468,7 @@ class CollaborationBridgeLifecycleService:
             )
             if tenant_id is None:
                 raise ValueError(f"Bridge not found: {bridge_id}")
+            self._bridge_tenants[bridge_id] = tenant_id
             async with tenant_session(self._session_factory, tenant_id) as session:
                 bridge = await self._bridge_store.get(session, bridge_id)
                 archived = await is_archived(session, tenant_id)
@@ -1568,6 +1572,9 @@ class CollaborationBridgeLifecycleService:
             adapter.set_hold_check(lambda: self._owned.surely_holds(bridge_id))
             adapter.set_tenant_id(tenant_id)
             adapter.set_bridge_id(bridge_id)
+            adapter.set_tenant_bridges_reader(
+                lambda: self._tenant_bridge_ids(tenant_id)
+            )
             adapter.set_session_factory(self._session_factory)
             adapter.set_outbound_policy(self._config.outbound_policy)
             adapter.set_feature_flags(self._config.feature_flags)
@@ -2615,6 +2622,12 @@ class CollaborationBridgeLifecycleService:
                 )
                 await self._owned.drop(bridge_id)
                 await self.stop(bridge_id)
+            if bridge is None:
+                tenant_id = self._bridge_tenants.pop(bridge_id, None)
+                if tenant_id is not None:
+                    self._tell_tenant_bridge_removed(tenant_id)
+            else:
+                self._bridge_tenants[bridge_id] = bridge.tenant_id
             return
         if not self._owned.wants(bridge_id):
             # New here: which process holds it is settled first, so it starts
@@ -2743,8 +2756,8 @@ class CollaborationBridgeLifecycleService:
                 await running.adapter.withdraw(
                     [
                         other.adapter
-                        for other_id, other in self._bridges.items()
-                        if other_id != bridge_id and other.tenant_id == tenant_id
+                        for other in self.bridges_for_tenant(tenant_id)
+                        if other is not running
                     ]
                 )
             except Exception:
@@ -2864,6 +2877,7 @@ class CollaborationBridgeLifecycleService:
             len(removed),
         )
         self._announce(bridge_id)
+        self._tell_tenant_bridge_removed(tenant_id)
 
         if bridge is not None:
             emit_safely(
@@ -2884,6 +2898,7 @@ class CollaborationBridgeLifecycleService:
         # Bridge ids are fresh UUIDs, so a deployment that repeatedly connects
         # and removes connectors grows these without bound otherwise.
         self._bridge_facts.pop(bridge_id, None)
+        self._bridge_tenants.pop(bridge_id, None)
         self._preconfigured.discard(bridge_id)
         self._connect_failures.pop(bridge_id, None)
         self._connect_started.pop(bridge_id, None)
@@ -3002,6 +3017,22 @@ class CollaborationBridgeLifecycleService:
             )
             for bridge_id in sorted(self._started)
         ]
+
+    async def _tenant_bridge_ids(self, tenant_id: str) -> frozenset[str]:
+        """Every bridge `tenant_id` has stored, running or not
+        (`PlatformAdapter.set_tenant_bridges_reader`)."""
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            return frozenset(
+                bridge.id for bridge in await self._bridge_store.get_all(session)
+            )
+
+    def _tell_tenant_bridge_removed(self, tenant_id: str) -> None:
+        """A bridge of `tenant_id` is gone: each of the tenant's bridges this
+        process holds clears up after it (`PlatformAdapter.
+        tenant_bridge_removed`)."""
+        for sibling in self.bridges_for_tenant(tenant_id):
+            if sibling.active:
+                sibling.adapter.tenant_bridge_removed()
 
     def bridges_for_tenant(self, tenant_id: str) -> list[CollaborationCore]:
         """Running bridges belonging to `tenant_id`, and none other.

@@ -25,8 +25,14 @@ export const PROTOCOL_VERSION = 2;
  * version. A controller older than the field lists nothing.
  * `provider.login.browser`: it runs a `provider.login` with `method: "browser"`.
  * `skills.isolated`: it delivers multi-file skills per session without writing into `<cwd>`.
+ * `provider.login.kiro_choice`: a Kiro browser sign-in takes `params.kiro`,
+ * the account to sign in with (Builder ID, Google, GitHub or Identity Center).
  */
-export const CONTROLLER_FEATURES = ['provider.login.browser', 'skills.isolated'] as const;
+export const CONTROLLER_FEATURES = [
+  'provider.login.browser',
+  'skills.isolated',
+  'provider.login.kiro_choice',
+] as const;
 /**
  * Listed beside those only by a controller that delivers agent secrets: it
  * keeps a sealing key and runs agents' sessions in its own process, as its

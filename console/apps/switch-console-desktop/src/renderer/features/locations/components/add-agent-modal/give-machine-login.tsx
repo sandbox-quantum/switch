@@ -196,12 +196,13 @@ export function browserSignInHost(
   provider: AgentProviderId
 ): BrowserSignInHost {
   return {
-    start: async () =>
+    start: async (options) =>
       (
         await rpc.managedAgents.startMachineBrowserSignIn({
           serverId,
           machineId: machine.id,
           provider,
+          ...(options?.kiro ? { kiro: options.kiro } : {}),
         })
       ).operationId,
     read: (operationId) =>
@@ -216,9 +217,9 @@ export function browserSignInHost(
 function readyFirst(host: BrowserSignInHost, ready: () => Promise<void>): BrowserSignInHost {
   return {
     ...host,
-    start: async () => {
+    start: async (options) => {
       await ready();
-      return host.start();
+      return host.start(options);
     },
   };
 }

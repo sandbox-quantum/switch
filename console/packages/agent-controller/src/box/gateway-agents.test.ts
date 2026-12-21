@@ -216,20 +216,21 @@ describe('a gateway-backed login', () => {
 
 describe('a login the gateway can’t front', () => {
   it('isn’t handed to the agent at all: no plaintext login in the file, and no token', async () => {
-    const cursor = given('1', { provider: 'cursor', kind: 'api-key', credential: 'cursor-key' });
+    // A box keeps Antigravity's Google sign-in itself: a sign-in file given for it is no use there.
+    const agy = given('1', { provider: 'antigravity', kind: 'auth-json', credential: 'agy-file' });
     await ensure(null);
-    await ensure(cursor);
+    await ensure(agy);
     const file = runtime.credentials.get(AGENT)!;
     expect(file.providerLogin).toBeNull();
     expect(file.gateway).toBeUndefined();
-    expect(JSON.stringify(file)).not.toContain('cursor-key');
+    expect(JSON.stringify(file)).not.toContain('agy-file');
   });
 
   it('moving from a gateway-backed login to one it can’t front withdraws: the token stops at once', async () => {
     await ensure(given('1'));
     const token = runtime.credentials.get(AGENT)!.gateway!.token;
-    const cursor = given('2', { provider: 'cursor', kind: 'api-key', credential: 'cursor-key' });
-    expect(await ensure(cursor)).toBe('withdrawn');
+    const agy = given('2', { provider: 'antigravity', kind: 'auth-json', credential: 'agy-file' });
+    expect(await ensure(agy)).toBe('withdrawn');
     expect(await callAs(deps, token)).toBe(401);
     expect(runtime.credentials.get(AGENT)!.gateway).toBeUndefined();
     expect(runtime.credentials.get(AGENT)!.providerLogin).toBeNull();
@@ -269,8 +270,9 @@ describe('a key its provider’s agents hold on a box', () => {
     const resolve = (login: GivenLogin, owner?: string) =>
       resolveGateway(AGENT, owner, login, null, deps);
     expect(resolve(copilot('1')).fileLogin).not.toBeNull();
-    // A Cursor key isn't a login a box takes: a box signs Cursor in with its browser.
-    expect(resolve(given('1', { provider: 'cursor', credential: 'k' })).refused).toBe(true);
+    // Cursor's key is one too, beside the browser sign-in a box keeps; Kiro's isn't (no box runs Kiro).
+    expect(resolve(given('1', { provider: 'cursor', credential: 'k' })).fileLogin).not.toBeNull();
+    expect(resolve(given('1', { provider: 'kiro', credential: 'k' })).refused).toBe(true);
     expect(resolve(given('1', { provider: 'copilot', kind: 'auth-json' })).refused).toBe(true);
     expect(resolve({ ...copilot('1'), owner: 'someone' }, 'owner').refused).toBe(true);
   });
