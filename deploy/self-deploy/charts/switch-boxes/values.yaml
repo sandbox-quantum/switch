@@ -115,6 +115,11 @@ drain:
   # The placer's placement numbers; empty uses the code's defaults.
   target: ""
   ceiling: ""
+  # One Base box's room, as the drain worker asks for it (drain_actions PLACEHOLDER_CPU/MEMORY); the placeholder
+  # policy admits exactly this.
+  placeholder:
+    cpu: 500m
+    memory: 11776Mi
   resources:
     requests: {cpu: 20m, memory: 96Mi}
     limits: {memory: 192Mi}

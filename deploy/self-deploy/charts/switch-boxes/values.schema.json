@@ -478,6 +478,23 @@
             }
           },
           "additionalProperties": false
+        },
+        "placeholder": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "cpu",
+            "memory"
+          ],
+          "description": "One Base box's room, as the drain worker asks for it; the placeholder policy admits exactly this.",
+          "properties": {
+            "cpu": {
+              "type": "string"
+            },
+            "memory": {
+              "type": "string"
+            }
+          }
         }
       }
     },

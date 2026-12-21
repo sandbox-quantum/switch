@@ -1,0 +1,84 @@
+{{- if and .Values.admission.enabled .Values.drain.enabled }}
+{{- $v := .Values }}
+{{- $p := $v.drain.placeholder }}
+{{- $pause := include "boxes.image" (list "extra_images.pause" $v.extra_images.pause) }}
+{{- $zones := printf "['%s']" (join "', '" $v.operator.zones) }}
+{{- $taint := $v.box_node_taint }}
+{{- $no := list }}
+{{- range $f := list "hostname" "subdomain" "volumes" "hostPID" "hostIPC" "shareProcessNamespace" "initContainers" "ephemeralContainers" "affinity" "hostAliases" "dnsConfig" "readinessGates" "topologySpreadConstraints" "nodeName" "imagePullSecrets" "activeDeadlineSeconds" "setHostnameAsFQDN" "os" "hostUsers" "schedulingGates" "resourceClaims" "resources" }}
+{{- $no = append $no (printf "!has(object.spec.%s)" $f) }}
+{{- end }}
+{{- $noSec := list }}
+{{- range $f := list "fsGroup" "fsGroupChangePolicy" "runAsUser" "runAsGroup" "supplementalGroups" "supplementalGroupsPolicy" "sysctls" "seLinuxOptions" "seLinuxChangePolicy" "windowsOptions" "appArmorProfile" }}
+{{- $noSec = append $noSec (printf "!has(object.spec.securityContext.%s)" $f) }}
+{{- end }}
+{{- $noC := list }}
+{{- range $f := list "command" "args" "workingDir" "ports" "envFrom" "volumeMounts" "volumeDevices" "livenessProbe" "readinessProbe" "startupProbe" "lifecycle" "stdin" "stdinOnce" "tty" "restartPolicy" "resizePolicy" }}
+{{- $noC = append $noC (printf "!has(c.%s)" $f) }}
+{{- end }}
+---
+# The drain worker's placeholder: one pause container holding exactly one Base box's room on one agents machine in one
+# zone, under plain gVisor, at priority 0 or below, with no token, volumes or host access.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: switch-operator-placeholder-shape
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: in-the-drain-room
+      expression: request.namespace == {{ $v.namespaces.drainRoom | squote }}
+  validations:
+    - expression: object.metadata.name.matches('^drain-room-[a-z0-9]{1,20}$')
+      message: a placeholder is named drain-room-<id>
+    - expression: >-
+        object.spec.containers.size() == 1 && object.spec.containers[0].image == {{ $pause | squote }} &&
+        !has(object.spec.containers[0].env)
+      message: a placeholder is one pause container
+    - expression: object.spec.containers.all(c, {{ join " && " $noC }})
+      message: a placeholder's container may only carry the listed keys
+    - expression: >-
+        object.spec.containers.all(c, has(c.resources.requests) && has(c.resources.limits) &&
+        c.resources.requests == {'cpu': {{ $p.cpu | squote }}, 'memory': {{ $p.memory | squote }}} &&
+        c.resources.limits == c.resources.requests)
+      message: a placeholder is exactly one Base box in size
+    - expression: {{ join " && " $no | quote }}
+      message: a placeholder's spec may only carry the listed keys
+    - expression: "!has(object.spec.securityContext) || ({{ join " && " $noSec }})"
+      message: a placeholder's security settings may only carry the listed keys
+    - expression: has(object.spec.runtimeClassName) && object.spec.runtimeClassName == 'gvisor'
+      message: a placeholder runs under gVisor
+    - expression: >-
+        has(object.spec.priorityClassName) && object.spec.priorityClassName == 'switch-placeholder' &&
+        (!has(object.spec.priority) || object.spec.priority <= 0)
+      message: a placeholder has priority 0 or below
+    - expression: "!has(object.spec.schedulerName) || object.spec.schedulerName == 'default-scheduler'"
+      message: a placeholder uses the default scheduler
+    - expression: >-
+        !has(object.spec.tolerations) || object.spec.tolerations.all(t,
+        (has(t.key) && t.key == {{ $taint.key | squote }} && has(t.value) && t.value == {{ $taint.value | squote }}) ||
+        (has(t.key) && t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] &&
+        has(t.effect) && t.effect == 'NoExecute'))
+      message: a placeholder tolerates only the agents machines' taint (and Kubernetes' own not-ready and unreachable)
+    - expression: >-
+        has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken &&
+        !has(object.spec.volumes) &&
+        !(has(object.spec.hostNetwork) && object.spec.hostNetwork) &&
+        !(has(object.spec.hostPID) && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC)
+      message: a placeholder has no token, no volumes and no host access
+    - expression: >-
+        has(object.spec.nodeSelector) && 'topology.kubernetes.io/zone' in object.spec.nodeSelector &&
+        object.spec.nodeSelector['topology.kubernetes.io/zone'] in {{ $zones }} &&
+        object.spec.nodeSelector.all(k, k == 'topology.kubernetes.io/zone' ||
+        {{- range $k, $val := $v.box_node_selector }} (k == {{ $k | squote }} && object.spec.nodeSelector[k] == {{ $val | squote }}) ||{{ end }} false)
+      message: a placeholder asks only for an agents machine in one zone
+{{ include "boxes.binding" (dict "root" . "name" "switch-operator-placeholder-shape") }}
+{{- end }}

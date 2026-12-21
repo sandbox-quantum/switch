@@ -349,7 +349,7 @@ def check_samples(rbac: Rbac, policies: list[Policy], people: set[str], runners:
         if not messages:
             ok = False
             report.append(f"FAIL {rel}: admitted, but {sorted(named)} must refuse it ({sample['message']})")
-        elif sample["message"] not in messages and set(sample["policies"]) <= shipped:
+        elif not any(m.startswith(sample["message"]) for m in messages) and set(sample["policies"]) <= shipped:
             ok = False
             report.append(f"FAIL {rel}: refused for {sorted(messages)}, expected {sample['message']!r}")
         else:

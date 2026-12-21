@@ -67,6 +67,7 @@ Shipped as ValidatingAdmissionPolicies (Deny), each checked against the contract
 - `switch-scaler-nudge-only` (the scaler's nudge, so `SWITCH_SCALER_NUDGE` is on only with admission);
 - `switch-operator-box-image-only` (the box update; the listed digests are `release.box` plus
   `extra_images.allowed_box_images`);
+- `switch-operator-placeholder-shape` (the drain worker's placeholder: `drain.placeholder` is its size);
 - `switch-gvisor-class-scope`, `switch-box-namespace-identity`, `switch-pool-lists-add-only`;
 - `switch-node-gate-scope` (hand-written, as its RBAC: check namespaces only, the check role only, its own taint only).
 
@@ -74,7 +75,7 @@ Shipped as ValidatingAdmissionPolicies (Deny), each checked against the contract
 
 - the cross-object list rules: `switch-v0-p5-box-map` (a re-map only from a namespace in `box-removals`),
   `switch-reaper-deletes-unclaimed-pool-boxes`, `switch-remover-deletes-listed-boxes`;
-- the box template's shape: `switch-v0-p1` to `p8`, and `switch-operator-placeholder-shape`;
+- the box template's shape: `switch-v0-p1` to `p8`;
 - the migration runner's: `switch-migration-m1` to `m8` (off with the runners);
 - `pod-security` samples: the box namespaces' own `restricted` label covers them in a real cluster.
 
