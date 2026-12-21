@@ -1661,6 +1661,89 @@ it('fills target_room_id from the tool pipe when a host omits item payload (Anti
   }
 }, 20000);
 
+it('does not attach a cross-room target_room_id to an earlier in-room post when both answer before reporting', async () => {
+  const host = await start({ rooms: true });
+  const asks = (type: string) =>
+    host.parent.sent.filter(
+      (message): message is typeof message & { id: number; ask: Record<string, unknown> } =>
+        message.kind === 'ask' && message.ask?.type === type
+    );
+  const answer = (id: number, value: unknown) =>
+    host.parent.port.emit('message', { kind: 'answer', id, ok: true, value });
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Post here and in B') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+
+    // Both calls answer on the tool pipe BEFORE either item.completed is reported.
+    const inRoom = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { body: 'On it' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(1));
+    answer(asks('tool')[0]!.id, {
+      content: [{ type: 'text', text: '{"event_id":"e1","room_id":"room"}' }],
+    });
+    await inRoom;
+
+    const crossRoom = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: 'room-b', body: 'hi B' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(2));
+    answer(asks('tool')[1]!.id, {
+      content: [{ type: 'text', text: '{"event_id":"e2","room_id":"room-b"}' }],
+    });
+    await crossRoom;
+
+    // Now the provider emits both completed rows without payload.
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-inroom',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-cross',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+
+    await until(() =>
+      expect(
+        activity().filter((row) => row.item_id === JSON.stringify([turnId, 'call-cross'])).length
+      ).toBeGreaterThan(0)
+    );
+    const inRoomRow = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-inroom']))
+      .at(-1);
+    const crossRow = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-cross']))
+      .at(-1);
+    expect(inRoomRow).not.toHaveProperty('target_room_id');
+    expect(crossRow).toMatchObject({ target_room_id: 'room-b' });
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
 it('tells the session to rejoin its room once a reset asked for there has applied', async () => {
   const host = await start({ resettable: true });
   try {

@@ -559,7 +559,7 @@ export async function runSharedHost(
     const SWITCH_POST_TOOLS = new Set(['post_message', 'send_targeted_message', 'send_attachment']);
     const SWITCH_POST_TITLE =
       /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])?(post_message|send_targeted_message|send_attachment)(?:[\s:]|$)/;
-    const answeredTargetRooms = new Map<string, string[]>();
+    const answeredTargetRooms = new Map<string, (string | undefined)[]>();
     const hosted = host;
     stopHearingTools =
       parentChannel?.onToolAnswered((name, result, args) => {
@@ -567,7 +567,7 @@ export async function runSharedHost(
           typeof args?.room_id === 'string' && args.room_id.trim()
             ? args.room_id.trim()
             : undefined;
-        if (SWITCH_POST_TOOLS.has(name) && callRoomId) {
+        if (SWITCH_POST_TOOLS.has(name)) {
           const queue = answeredTargetRooms.get(name) ?? [];
           queue.push(callRoomId);
           answeredTargetRooms.set(name, queue);

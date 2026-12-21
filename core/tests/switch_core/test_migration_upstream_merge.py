@@ -169,9 +169,11 @@ _AFTER_SEVENTEENTH = (
     "3b7e1c9a5d24",  # cloud_machines box rollback and no-room retries
     "44f12dc6c6a7",  # collaboration_bridges.adapter_state
     "52f9cd717c8f",  # the index for the turns running in a room
-    "c8f1a2b4d903",  # session activity: target_room_id for cross-room posts
 )
-_HEAD = _AFTER_SEVENTEENTH[-1]
+_TARGET_ROOM_ID = "c8f1a2b4d903"
+_TARGET_ROOM_ID_PARENT = "3b7e1c9a5d24"
+_EIGHTEENTH_MERGE = "9a4e7c2f1b86"
+_HEAD = _EIGHTEENTH_MERGE
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -416,8 +418,15 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # Ours after the seventeenth merge last, in order, then that merge, and
+    # Eighteenth merge last, with target_room_id once after its parent, then
+    # ours after the seventeenth merge in order, then that merge, and
     # the support requests revision once, somewhere after its parent.
+    assert ran[-1] == _EIGHTEENTH_MERGE
+    ran = ran[:-1]
+    assert ran.count(_TARGET_ROOM_ID) == 1
+    if _TARGET_ROOM_ID_PARENT in ran:
+        assert ran.index(_TARGET_ROOM_ID) > ran.index(_TARGET_ROOM_ID_PARENT)
+    ran = [r for r in ran if r != _TARGET_ROOM_ID]
     assert ran[-len(_AFTER_SEVENTEENTH) :] == list(_AFTER_SEVENTEENTH)
     ran = ran[: -len(_AFTER_SEVENTEENTH)]
     assert ran[-1] == _SEVENTEENTH_MERGE
@@ -517,6 +526,16 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    eighteenth = script.get_revision(_EIGHTEENTH_MERGE)
+    assert eighteenth is not None
+    assert set(eighteenth._all_down_revisions) == {
+        _AFTER_SEVENTEENTH[-1],
+        _TARGET_ROOM_ID,
+    }
+    assert (
+        script.get_revision(_TARGET_ROOM_ID).down_revision  # type: ignore[union-attr]
+        == _TARGET_ROOM_ID_PARENT
+    )
     # Ours after the seventeenth merge, a straight line down to it; it joins
     # the last of ours after the sixteenth with the support requests revision.
     below = _SEVENTEENTH_MERGE
@@ -1303,6 +1322,51 @@ async def test_a_database_at_the_eleventh_merge_runs_mains_three_then_ours(
             *_AFTER_MERGE,
         ]
         assert await _version(engine) == [_HEAD]
+    finally:
+        await engine.dispose()
+        await _drop(postgres_url)
+
+
+async def test_a_database_at_target_room_id_upgrades_to_head_and_runs_mains_two_revisions(
+    postgres_url: str,
+) -> None:
+    """A database already at `c8f1a2b4d903` (branched off `3b7e1c9a5d24`)
+    upgrades to `head` through the merge migration and gets main's two newer
+    revisions (`44f12dc6c6a7` and `52f9cd717c8f`)."""
+    engine = await _engine(postgres_url, _TARGET_ROOM_ID)
+    try:
+        ran: list[str] = []
+        async with engine.begin() as connection:
+            await connection.run_sync(_upgrade("head", ran))
+        assert ran == ["44f12dc6c6a7", "52f9cd717c8f", _EIGHTEENTH_MERGE]
+        assert await _version(engine) == [_HEAD]
+        assert (
+            await _scalar(
+                engine,
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_name = 'collaboration_bridges' "
+                "AND column_name = 'adapter_state'",
+            )
+            == 1
+        )
+        assert (
+            await _scalar(
+                engine,
+                "SELECT count(*) FROM pg_indexes "
+                "WHERE tablename = 'session_activity_items' "
+                "AND indexname = 'ix_session_activity_items_running_turns'",
+            )
+            == 1
+        )
+        assert (
+            await _scalar(
+                engine,
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_name = 'session_activity_items' "
+                "AND column_name = 'target_room_id'",
+            )
+            == 1
+        )
     finally:
         await engine.dispose()
         await _drop(postgres_url)
