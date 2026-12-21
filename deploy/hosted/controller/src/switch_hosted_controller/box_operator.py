@@ -2787,10 +2787,9 @@ class BoxOperator:
         - The namespace must be the machine's live box in the box map.
         - `forward`: to the configured target, only while the rollout is open to it (`_update_open`); or, when the
           target moved on since its owner pressed, to the version pressed for, if still allowed and the rollout neither
-          paused, stopped nor held (`_press_allowed`). Never in the rollout's own watch: a press failing doesn't stop
-          the fleet's rollout.
+          paused, stopped nor held (`_press_allowed`). Never in the rollout's own watch: Core watches the start.
         - `back`: to the image Core names, only one still allowed and not the target. It's raised to the team (a
-          paging ALERT); the rollout goes on.
+          paging ALERT), and counts towards the rollout's stop as a failed wake does (`note_moved_back`).
         - Only while the box is asleep (read again just before the write, at the version read)."""
         namespace = action.namespace
         failed_at: str | None = None
@@ -2846,11 +2845,13 @@ class BoxOperator:
                 except HTTPError:
                     raise ProvisionFailed("object_refused") from None
             if action.direction == "back":
-                note_moved_back(self._rollout, namespace)
+                # A failed press counts towards the stop, as a failed wake of the rollout's own does.
+                owners = self._health.owners if self._health is not None else {}
+                note_moved_back(self._rollout, namespace, self._settings(), owners.get(namespace))
             else:
-                # Pressed: Core watches its start now (and moves it back if it fails), so it leaves the rollout's own
-                # watch, even if the rollout's pass moved it while Core had it asleep for the press. A press never
-                # stops the fleet's rollout.
+                # Pressed: Core watches its start now (and moves it back if it fails, which counts towards the stop),
+                # so it leaves the rollout's own watch, even if the rollout's pass moved it while Core had it asleep
+                # for the press.
                 self._rollout.moved.pop(namespace, None)
                 self._rollout.pressed.add(namespace)
                 self._rollout.checks.pop(namespace, None)

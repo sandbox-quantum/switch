@@ -18,7 +18,7 @@ moved it or not and however long it slept first (`_check_wakes`). A wake is prov
 container restart. One that doesn't come ready within `ready_within_s` of its wake (or isn't proven by `soak_s` after
 that), or goes back to sleep after `ASLEEP_FAILURE_AFTER_S` awake without coming ready, fails. Failed wakes count
 towards the stop threshold (`stop_after_failures` failed wakes, or `stop_failure_share` of the wakes
-checked if more). A stop (an alert) holds until the target changes or `rollout.resume` is given a new word.
+checked if more), and so does a box Core moved back after its owner's press didn't start on the target. A stop (an alert) holds until the target changes or `rollout.resume` is given a new word.
 `paused` stops it at the next pass.
 """
 
@@ -228,11 +228,12 @@ class Rollout:
     # saved: a restarted operator's first pass, run before its first claim, finds it again.
     update_open: bool = False
     # Boxes a press moved back because they didn't start on this target: known-bad for it, so the rollout leaves them
-    # on their old image (never moved to it again, never watched, never a reason to stop) until the target changes.
+    # on their old image (never moved to it again, never watched) until the target changes. Each counted once towards
+    # the stop (`note_moved_back`).
     # Saved beside the progress, in a key of its own an older operator never reads (`box_operator.PRESS_HELD_DATA`).
     press_held: set[str] = field(default_factory=set)
     # Boxes their owner had moved to this target (an `update` action): Core watches those starts, so the rollout's
-    # own check of wakes leaves them out, and a press never stops the fleet's rollout.
+    # own check of wakes leaves them out. One Core moves back counts towards the stop (`note_moved_back`).
     pressed: set[str] = field(default_factory=set)
     # The automatic rollback (`_roll_back`), all for this target: each moved box's image before its move, kept
     # until its wake on the target is proven; the boxes seen ready on the target (a box that came ready there
@@ -601,21 +602,7 @@ def rollout_pass(
         state.ask = frozenset(state.checks) | frozenset(state.capacity)
         return state
     if failed is not None:
-        state.stopped = failed
-        state.held = True
-        state.movable = frozenset()
-        state.ask = frozenset()
-        state.backlog = []
-        state.update_open = False
-        logger.error(
-            "Box operator ALERT: a box didn't come ready on its new image; rollout stopped: namespace=%s"
-            " reason=%s failures=%d checked=%d boxes=%s (set a new rollout.resume to carry on)",
-            failed,
-            state.stop_reason,
-            state.failures,
-            state.checked,
-            ",".join(sorted(state.counted)[:MAX_NAMED_FAILURES]),
-        )
+        _stop(state, failed)
         return state
     state.update_open = True
     state.blocked = None
@@ -766,14 +753,19 @@ def _roll_back(
         )
 
 
-def note_moved_back(state: Rollout, namespace: str) -> None:
+def note_moved_back(
+    state: Rollout,
+    namespace: str,
+    settings: RolloutSettings | None = None,
+    owner: str | None = None,
+) -> bool:
     """A box Core moved back to its previous image because it didn't start on the target after its owner's press.
 
-    The automatic rollout goes on: one press failing, perhaps for the cluster's own reasons (no room, a slow pull),
-    says too little about the image to stop every other box's update. It is raised to the team instead (this ALERT
-    line pages, and Core raises its own alert for the box), and the rollout's own watch of the boxes it moves still
-    stops it if the image doesn't come ready for them. A press's box is never in that watch: it isn't the rollout's
-    move, and the rollout leaves it on its old image (`press_held`) until the target changes."""
+    It's raised to the team (this ALERT line pages, and Core raises its own alert for the box), and, given the
+    rollout's `settings`, it counts towards the stop as a failed wake of the rollout's own does: once per box, and
+    at most one box per owner (`owner`, by keyed id, where known). Reaching the threshold stops the rollout here and
+    now, so Update now is no longer offered. Whether it stopped. The rollout leaves the box on its old image
+    (`press_held`) until the target changes."""
     state.moved.pop(namespace, None)
     state.checks.pop(namespace, None)
     state.press_held.add(namespace)
@@ -781,6 +773,50 @@ def note_moved_back(state: Rollout, namespace: str) -> None:
         "Box operator ALERT: a box didn't start on its new image at its owner's press and was moved back: "
         "namespace=%s",
         namespace,
+    )
+    if settings is None or state.stopped is not None or state.image != settings.image:
+        return False
+    if namespace in state.counted or (owner is not None and owner in state.counted_owners):
+        state.uncounted.add(namespace)
+        return False
+    if owner is not None:
+        state.counted_owners.add(owner)
+    state.counted.add(namespace)
+    state.failed.add(namespace)
+    state.checked += 1
+    state.failures += 1
+    logger.warning(
+        "Box didn't start on the target image at its owner's press: namespace=%s failures=%d checked=%d",
+        namespace,
+        state.failures,
+        state.checked,
+    )
+    needed = max(
+        settings.stop_after_failures, math.ceil(settings.stop_failure_share * state.checked)
+    )
+    if state.failures < needed:
+        return False
+    state.stop_reason = "failures"
+    _stop(state, namespace)
+    return True
+
+
+def _stop(state: Rollout, namespace: str) -> None:
+    """Stop the rollout on `namespace`'s failure, the one that reached the threshold."""
+    state.stopped = namespace
+    state.held = True
+    state.movable = frozenset()
+    state.ask = frozenset()
+    state.backlog = []
+    state.update_open = False
+    logger.error(
+        "Box operator ALERT: a box didn't come ready on its new image; rollout stopped: namespace=%s"
+        " reason=%s failures=%d checked=%d boxes=%s (set a new rollout.resume to carry on)",
+        namespace,
+        state.stop_reason,
+        state.failures,
+        state.checked,
+        ",".join(sorted(state.counted)[:MAX_NAMED_FAILURES]),
     )
 
 

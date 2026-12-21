@@ -325,7 +325,8 @@ version of their own to them without also giving them a release of their own.
   on its old image waiting for its turn. An owner's Update button is offered
   as soon as the target is published (never while the rollout is paused or
   stopped), with no canary boxes needed. A box that doesn't come ready still
-  stops the rollout, and critical updates are unchanged. An older
+  stops the rollout, and so does a failed press once the failures reach the
+  threshold; Update is then no longer offered. Critical updates are unchanged. An older
   configuration's `rollout.canary` is accepted and ignored with one warning,
   and progress saved by an older operator carries on the same way.
 - **Box updates check real health, and one slow box no longer stops them.**

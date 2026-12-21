@@ -409,7 +409,8 @@ within `rollout.ready_within_s` (15 minutes) and stay ready for
 controllers connected and no container restart. Failed wakes count towards
 `rollout.stop_after_failures` (3) or `rollout.stop_failure_share` (2%) of the
 wakes checked, whichever is more, at most one per owner; reaching it stops the
-rollout. To carry on after a stop, set `rollout.resume` to a new word.
+rollout and Update is no longer offered. A box moved back because it didn't
+start after its owner pressed Update counts as a failed wake too. To carry on after a stop, set `rollout.resume` to a new word.
 There are no canary boxes: a low or high update moves every asleep
 box from its first pass on the new target, and each owner can press Update in
 Settings › Devices as soon as the target is published (not while the rollout

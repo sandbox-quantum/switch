@@ -1612,3 +1612,31 @@ def test_a_second_failed_rollback_in_a_later_pass_does_not_raise_the_alert_again
     assert (
         sum("didn't come ready on their old image either" in r.message for r in caplog.records) == 1
     )
+
+
+def test_a_failed_press_counts_once_per_box_and_once_per_owner():
+    from switch_hosted_controller.box_image_rollout import note_moved_back
+
+    s = settings(stop_after_failures=3)
+    state = Rollout(image=NEW)
+    assert not note_moved_back(state, ns(1), s, owner="k1-alice")
+    assert not note_moved_back(state, ns(1), s, owner="k1-alice")  # the same box again
+    assert not note_moved_back(state, ns(2), s, owner="k1-alice")  # the same owner's other box
+    assert state.failures == 1 and state.uncounted == {ns(1), ns(2)}
+    assert not note_moved_back(state, ns(3), s, owner="k1-bob")
+    assert note_moved_back(state, ns(4), s)  # owner unknown: counts
+    assert state.stopped == ns(4) and state.stop_reason == "failures" and not state.update_open
+    assert state.press_held == {ns(1), ns(2), ns(3), ns(4)}
+
+
+def test_failed_presses_and_failed_wakes_add_up_to_the_stop():
+    from switch_hosted_controller.box_image_rollout import note_moved_back
+
+    kube = Kube({ns(i): OLD for i in range(1, 5)})
+    s = settings(ready_within_s=60, stop_after_failures=2)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    assert not note_moved_back(state, ns(4), s)
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(kube, kube.sts, s, state, 100)
+    assert state.stopped == ns(1) and state.failures == 2

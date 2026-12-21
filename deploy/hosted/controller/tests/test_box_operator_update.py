@@ -247,7 +247,7 @@ def test_back_moves_to_an_allowed_previous_image_and_alerts_without_stopping_the
     op.run_once()
     assert rollout_kube.written == [(BOX_A, OLD)]
     assert core.calls == [("result", "u1", "done", BOX_A, None)]
-    assert op._rollout.stopped is None  # one press failing doesn't stop the fleet's rollout
+    assert op._rollout.stopped is None  # one press failing is below the threshold
     assert BOX_A not in op._rollout.moved
     assert op.report()[CANARIES_KEY] is True
     assert (
@@ -503,8 +503,8 @@ def test_a_box_the_rollout_moved_then_pressed_never_stops_the_rollout():
 def test_a_box_moved_back_at_a_press_is_left_alone_by_the_rollout_until_a_new_target():
     """Found on a local cluster: the operator moved a box back after its owner's update didn't start, and the
     automatic rollout moved it straight back onto the broken target, which then stopped the fleet. A box a press moved
-    back for target T is known-bad for T: the rollout leaves it on its old image, it never stops the rollout, presses
-    stay open, and a new target makes it eligible again."""
+    back for target T is known-bad for T: the rollout leaves it on its old image, below the threshold presses stay
+    open, and a new target makes it eligible again."""
     rollout_kube = RolloutKube([BOX_A, BOX_B])
     rollout_kube.sts[BOX_A]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
     clock = Clock()
@@ -535,3 +535,25 @@ def test_a_box_moved_back_at_a_press_is_left_alone_by_the_rollout_until_a_new_ta
     op._rollout_checked = None
     op.rollout_once()
     assert BOX_A not in op._rollout.press_held
+
+
+def test_a_failed_press_counts_towards_the_stop_and_closes_update_now(caplog):  # type: ignore[no-untyped-def]
+    """P1 criterion 33: a press Core moved back counts towards the rollout's threshold stop, and once the stop trips
+    Update now is no longer offered (a press is refused as the rollout closed)."""
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    rollout_kube.sts[BOX_A]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
+    clock = Clock()
+    core = FakeCore([update_action(direction="back", image_digest=OLD_DIGEST)])
+    op = operator_with(core, rollout_kube, clock, rollout={"stop_after_failures": 1})
+    _open(op)
+    assert op._update_open()
+    op._rollout_checked = clock.now
+    op.run_once()
+    assert rollout_kube.written[-1] == (BOX_A, OLD)
+    assert op._rollout.stopped == BOX_A and op._rollout.failures == 1
+    assert not op._update_open()
+    assert "rollout stopped: namespace=" + BOX_A in caplog.text
+    # The next press is refused: the rollout is stopped.
+    core.actions = [update_action(action_id="u2", machine_id=MACHINE_B, namespace=BOX_B)]
+    core.calls.clear()
+    assert _refused(op, core) == "update_rollout_closed"
