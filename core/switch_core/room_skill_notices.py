@@ -94,14 +94,22 @@ async def post_room_notice(client_lifecycle: Any, room: Room, body: str) -> None
     """Post `body` in `room` as Switch. Whatever it says of has committed and
     stands either way, so a notice that can't be posted is logged, not
     raised."""
-    admin = next(
-        (
-            client
-            for client in client_lifecycle.get_by_type("admin", room.tenant_id)
-            if hasattr(client, "send_admin")
-        ),
-        None,
-    )
+    try:
+        admin = next(
+            (
+                client
+                for client in client_lifecycle.get_by_type("admin", room.tenant_id)
+                if hasattr(client, "send_admin")
+            ),
+            None,
+        )
+    except Exception:
+        logger.warning(
+            "Could not find who posts in room %s to tell it of a skill change",
+            room.id,
+            exc_info=True,
+        )
+        return
     if admin is None:
         logger.warning(
             "No admin client is running for tenant %s, so room %s was not told "
@@ -125,6 +133,15 @@ async def post_room_notice(client_lifecycle: Any, room: Room, body: str) -> None
 
 
 PRIVATE_SKILL_REMOVED = "🧩 a private skill was removed."
+
+
+def shared_skill_removed_notice(title: str) -> str:
+    """What a room is told when a shared skill on it comes off because its
+    owner left the workspace."""
+    return (
+        f"🧩 “{defuse_label_markup(title)}” was removed; agents here no longer get it."
+    )
+
 
 _PENDING = "room_skill_notices_pending"
 _posting: set[asyncio.Task[None]] = set()

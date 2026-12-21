@@ -461,3 +461,17 @@ async def test_an_archived_room_takes_no_skill_changes_from_an_agent(
     async with session_factory() as session:
         on = await _STORE.list_room_attachments(session, [w["room"].id])
     assert [a.skill.slug for a in on] == ["triage"]
+
+
+async def test_a_notice_that_cant_find_its_poster_never_fails_the_change() -> None:
+    """The change has committed; the room just isn't told."""
+    from types import SimpleNamespace
+
+    from switch_core.room_skill_notices import post_room_notice
+
+    class _Broken:
+        def get_by_type(self, *_: Any) -> list[Any]:
+            raise RuntimeError("no lifecycle here")
+
+    room = SimpleNamespace(id="r", tenant_id="t", transport_room_id="!r:test")
+    await post_room_notice(_Broken(), room, "🧩 a private skill was removed.")

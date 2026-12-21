@@ -291,10 +291,11 @@ async def _hand_over_to_heir(
     )
     # Their skills stay theirs and stop being shared: nobody is left who
     # could change one. Other people's agents that use one keep a copy.
+    # Their skills reach nobody in the rooms they were put on once they stop
+    # being shared: taken off first, so a shared one is still named there.
+    await RoomStore().drop_room_skills_of_owner(session, user_id)
     restart = await SkillStore().stop_sharing_for_owner(session, user_id, "owner_left")
     await restart_agents_on_commit(session, tenant_id, restart)
-    # Now private, their skills reach nobody in the rooms they were put on.
-    await RoomStore().drop_room_skills_of_owner(session, user_id)
     return heir, handed
 
 

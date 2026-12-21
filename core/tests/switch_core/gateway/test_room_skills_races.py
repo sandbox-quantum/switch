@@ -18,13 +18,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Room, Skill, User, room_agents
 from switch_core.db.stores.skill_store import SkillStore
+from switch_core.gateway import dependencies
 from switch_core.gateway.skills import SkillSharingSetting, put_skill_sharing_setting
+from switch_core.room_skill_notices import settle_room_notices
 from switch_core.skill_delivery import set_skills_change_notifier
 from switch_core.skills_service import (
     SkillAttachConflictError,
     attach_skill_to_room,
     resolve_agents_room_skills,
 )
+from tests.switch_core.bridges.agent.test_room_skill_tools import _Admin, _Lifecycle
 from tests.switch_core.gateway.agent_route_harness import add_agent
 from tests.switch_core.gateway.test_skills_sharing_races import (
     _request,
@@ -107,8 +110,11 @@ def _attach(user: User, room_id: str, skill_id: str, store: SkillStore):  # type
 
 async def test_an_unshare_waiting_on_an_attach_resyncs_the_agents_it_reached(
     session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ada, grace, bot, room, skill = await _world(session_factory)
+    poster = _Admin()
+    monkeypatch.setitem(dependencies._state, "client_lifecycle", _Lifecycle(poster))
     notifier = _RecordingNotifier()
     set_skills_change_notifier(notifier)
     try:
@@ -120,14 +126,19 @@ async def test_an_unshare_waiting_on_an_attach_resyncs_the_agents_it_reached(
         held.go.set()
         assert await asyncio.wait_for(attach, 10) is True
         await asyncio.wait_for(unshare, 10)
-        # The unshare ran second, saw the attachment, and re-synced Grace's
-        # agent, which now gets nothing of it.
-        # Re-synced twice: by the attach, and again by the change after it.
-        assert sum(bot in changed for changed in notifier.changed) == 2
+        # The unshare ran second and saw the attachment. Ada takes no part in
+        # Grace's room, so her now-private skill came off it, and the room was
+        # told so, unnamed; Grace's agent, re-synced, gets nothing of it.
+        assert sum(bot in changed for changed in notifier.changed) >= 2
+        await settle_room_notices()
         async with session_factory() as session:
-            got = (await resolve_agents_room_skills(session, [bot]))[bot]
-        assert got.rooms == {}
-        assert got.status[(room, skill)] == "owner_cannot_use"
+            on = await _STORE.list_room_attachments(session, [room])
+            got = (await resolve_agents_room_skills(session, [bot])).get(bot)
+        assert on == []
+        assert got is None or got.rooms == {}
+        assert [body for _room, body in poster.sent] == [
+            "🧩 a private skill was removed."
+        ]
     finally:
         set_skills_change_notifier(None)
 

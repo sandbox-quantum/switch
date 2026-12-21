@@ -430,6 +430,11 @@ async def transfer_ownership(
         await SkillStore().detach_unreadable_from_agent(
             session, resource.id, new_owner_id
         )
+        # Its previous owner may have taken part in its rooms only through it.
+        rooms = await RoomStore().room_ids_by_agent(session, [resource.id])
+        await RoomStore().drop_private_skills_of_absent_owners(
+            session, rooms.get(resource.id, set())
+        )
     await record_audit_event(
         session,
         tenant_id=tenant_id,

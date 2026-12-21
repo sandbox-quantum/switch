@@ -520,6 +520,12 @@ async def attach_skill_to_room(
     skill = await store.get(session, skill_id, for_update=True)
     if skill is None or not can_read_skill(skill, user_id, sharing_on=sharing_on):
         raise SkillNotReadable("Skill not found")
+    # A backstop for any way out of a room nothing else prunes: a private
+    # skill whose owner has gone counts toward nothing before it can block
+    # this attach.
+    from switch_core.db.stores.room_store import RoomStore
+
+    await RoomStore().drop_private_skills_of_absent_owners(session, [room_id])
     on_room = await store.list_room_attachments(session, [room_id])
     if any(a.skill.id == skill.id for a in on_room):
         return skill, False

@@ -245,3 +245,21 @@ async def test_a_displaced_client_cannot_rewrite_the_holders_placements(
     assert refused.value.status_code == 409
     assert refused.value.detail["code"] == "taken_over"  # type: ignore[index]
     assert protocol.connections.connection_placements(conn) == {"session-1": ROOM_A}
+
+
+@pytest.mark.asyncio
+async def test_a_failure_recording_the_rooms_used_doesnt_undo_the_placements(
+    db_buffer: EventBuffer,
+) -> None:
+    protocol = _Protocol(db_buffer)
+
+    async def fails(*_: object) -> None:
+        raise RuntimeError("database away")
+
+    protocol.note_rooms_used = fails  # type: ignore[method-assign]
+    conn = _open(protocol, "watcher")
+
+    result = await _place(protocol, conn, {"session-1": ROOM_A})
+
+    assert result["ok"] is True
+    assert result["placements"] == {"session-1": ROOM_A}

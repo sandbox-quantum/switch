@@ -33,6 +33,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_blob_store import (
     SkillBlobConflictError,
     SkillBlobStorageUnavailableError,
@@ -1845,6 +1846,12 @@ async def unshare_skill(
                 told = await _active_rooms_of(session, store, bundle.skill.id)
             kept = await store.keep_copies_for_others(session, bundle.skill, "unshared")
             await store.set_read_visibility(session, bundle.skill, "private")
+            # A room its owner no longer takes part in loses it outright
+            # (and is told so), rather than keeping a skill nobody gets.
+            dropped = await RoomStore().drop_private_skills_of_absent_owners(
+                session, await store.room_ids_of_skill(session, bundle.skill.id)
+            )
+            told = [room for room in told if room.id not in dropped]
             # Attached agents, nobody unless a copy had to take another short
             # name; but other people's agents in the rooms it is on lose it.
             revisions = await _notify_agent_skills_changed(
