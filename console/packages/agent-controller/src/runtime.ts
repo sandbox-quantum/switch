@@ -42,6 +42,7 @@ import {
   WatcherControl,
   type WatcherHealthFile,
   watcherHealthFileSchema,
+  skillIndexFileState,
   watchFlagsSchema,
   withSkillIndexFile,
 } from '@switch-console/agent-providers';
@@ -109,11 +110,21 @@ export type AgentObservation = {
   /**
    * `too_large`: the saved `config.json` is larger than this controller reads
    * (`MAX_CONFIG_BYTES`), written before skills moved out of it; the next
-   * start rewrites it, keeping its identity. `unreadable`: it isn't JSON in
-   * the shape this controller knows (written by a newer one, or damaged);
-   * the agent is left as it is, and only it. `configured` is null for both.
+   * start rewrites it, keeping its identity. `newer`: it is JSON this
+   * controller doesn't know the shape of, as a newer one writes; the agent is
+   * left as it is, and only it. `damaged`: it isn't JSON at all; the next
+   * start writes it afresh. `unobservable`: the agent's files couldn't be
+   * read at all (set by reconcile, never by a runtime). `configured` is null
+   * for each.
    */
-  configProblem?: 'too_large' | 'unreadable';
+  configProblem?: 'too_large' | 'newer' | 'damaged' | 'unobservable';
+  /**
+   * The skill index beside the config (`skill-index.json`): `missing` when
+   * there is none (normal for inline skills), `damaged` when it is there and
+   * doesn't read, which leaves the agent without its skills. Absent from a
+   * runtime that can't look (a split box).
+   */
+  skillIndex?: 'present' | 'missing' | 'damaged';
 };
 
 /** What an agent with no agent host root at all looks like. */
@@ -661,7 +672,17 @@ export async function readRoot(
     try {
       parsed = parseUntrustedJson(config, sharedConfigSchema, configPath);
     } catch {
-      return { configured: null, configProblem: 'unreadable', ...(await readRootRest(root)) };
+      let json = true;
+      try {
+        JSON.parse(config);
+      } catch {
+        json = false;
+      }
+      return {
+        configured: null,
+        configProblem: json ? 'newer' : 'damaged',
+        ...(await readRootRest(root)),
+      };
     }
     configured = {
       provider: parsed.start.provider,
@@ -670,7 +691,7 @@ export async function readRoot(
       permissionMode: parsed.start.input.agentDefinition?.permissionMode ?? null,
     };
   }
-  return { configured, ...(await readRootRest(root)) };
+  return { configured, skillIndex: await skillIndexFileState(root), ...(await readRootRest(root)) };
 }
 
 /**

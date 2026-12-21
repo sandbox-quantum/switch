@@ -2,7 +2,7 @@ import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type * as fsPromises from 'node:fs/promises';
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as runtime from '@sandboxaq/switch-agent-runtime';
@@ -38,7 +38,12 @@ import {
 import { createSessionSecretsDir, sessionSecretsDir } from './session-secret-files';
 import type * as sessionServices from './session-services';
 import { sharedConfigSchema } from './shared-config';
-import { splitSkillIndex, writeSkillIndexFile } from './skill-index-file';
+import {
+  SKILL_INDEX_FILE,
+  splitSkillIndex,
+  withSkillIndexFile,
+  writeSkillIndexFile,
+} from './skill-index-file';
 import { clearTakenOver, recordTakenOver } from './taken-over';
 import { SESSION_STARTING_MESSAGE, WatcherControl } from './watcher-tools';
 
@@ -3614,4 +3619,97 @@ describe('room for sessions on this machine', () => {
     );
     expect(vi.mocked(ensureSharedProcess)).toHaveBeenCalledTimes(1);
   });
+});
+
+it('restarts idle sessions written by the real launch only when their skills really change', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-sync-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const digest = (n: number) => String(n).repeat(64);
+  const index = (d: number) => ({
+    skills: [
+      { name: 'runbook', digest: digest(d) },
+      { name: 'room-only', digest: digest(7) },
+    ],
+    own: [0],
+    rooms: { room: [1] },
+  });
+  await writeSkillIndexFile(root, { index: index(1) });
+  const template = await withSkillIndexFile(root, config);
+  const actual = await vi.importActual<typeof import('./launch')>('./launch');
+  const hosts = sessionHosts();
+  hosts.supervision.stop = async () => {};
+  const a = await existing(root, config);
+  const b = await existing(root, config);
+  // Each session as the real launch writes it under the template: its skills beside its config.
+  for (const [s, room] of [
+    [a, 'room'],
+    [b, null],
+  ] as const) {
+    const saved = sharedConfigSchema.parse(
+      JSON.parse(await readFile(join(s.sessionRoot, 'config.json'), 'utf8'))
+    );
+    await rm(join(s.sessionRoot, 'config.json'));
+    await actual.ensureSharedProcess({
+      root: s.sessionRoot,
+      config: withDefinitionOf(saved, template, room),
+      resuming: false,
+      watcher: false,
+      restart: false,
+      supervision: hosts.supervision,
+      startSource: null,
+    });
+    await startedWith(s.sessionRoot, '[]');
+  }
+  await assignTo(root, config, 1, 'room', a.sessionId);
+  await assignTo(root, config, 2, 'elsewhere', b.sessionId);
+  grantsNow.shape = '[]';
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await hosts.start(a.sessionRoot);
+  await hosts.start(b.sessionRoot);
+  hosts.busy(a.sessionRoot, false);
+  hosts.busy(b.sessionRoot, false);
+  const restarted: string[] = [];
+  vi.mocked(ensureSharedProcess).mockImplementation(async (input) => {
+    restarted.push(input.root);
+    return actual.ensureSharedProcess(input);
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 600));
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    template,
+    abort.signal,
+    hosts.supervision,
+    new WatcherControl(),
+    openSwitchStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    // About 30 definition checks with nothing changed: nothing restarts.
+    await settle();
+    expect(restarted).toEqual([]);
+    // A skill edited: each session is redone once, then left alone.
+    await writeSkillIndexFile(root, { index: index(2) });
+    await writeFile(join(root, 'config.json.next'), JSON.stringify(config));
+    await replaceFile(join(root, 'config.json.next'), join(root, 'config.json'));
+    await settle();
+    const once = restarted.length;
+    expect(new Set(restarted)).toEqual(new Set([a.sessionRoot, b.sessionRoot]));
+    await settle();
+    expect(restarted).toHaveLength(once);
+    // Something at a session's index path that can't be written: no temp files pile up.
+    await rm(join(a.sessionRoot, SKILL_INDEX_FILE));
+    await mkdir(join(a.sessionRoot, SKILL_INDEX_FILE));
+    await settle();
+    const leftovers = (await readdir(a.sessionRoot)).filter((name) =>
+      name.startsWith(`${SKILL_INDEX_FILE}.`)
+    );
+    expect(leftovers).toEqual([]);
+  } finally {
+    abort.abort();
+    await run;
+    grantsNow.shape = null;
+  }
 });

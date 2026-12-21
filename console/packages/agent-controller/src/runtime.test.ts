@@ -19,6 +19,7 @@ import {
   bundleIdentity,
   type OpenAgentStream,
   readSharedCredentials,
+  SKILL_INDEX_FILE,
 } from '@switch-console/agent-providers';
 import {
   SERVICE_ACCOUNT_KEY_FIXTURE,
@@ -219,6 +220,18 @@ describe('InProcessRuntime', () => {
     expect(opened[0]!.signal.aborted).toBe(true);
   });
 
+  it('says when the skill index beside an agent’s config is there but doesn’t read', async () => {
+    const root = join(dir, 'data', 'watchers', 'agent-1');
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, 'config.json'), JSON.stringify(template()));
+    const observe = () => observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null);
+    expect((await observe()).skillIndex).toBe('missing');
+    writeFileSync(join(root, SKILL_INDEX_FILE), '{"index": ');
+    expect((await observe()).skillIndex).toBe('damaged');
+    writeFileSync(join(root, SKILL_INDEX_FILE), JSON.stringify({ index: { skills: [], own: [] } }));
+    expect((await observe()).skillIndex).toBe('present');
+  });
+
   it('observes an agent whose config from before is too large to read, and only that', async () => {
     const root = join(dir, 'data', 'watchers', 'agent-1');
     mkdirSync(root, { recursive: true });
@@ -233,7 +246,13 @@ describe('InProcessRuntime', () => {
     writeFileSync(join(root, 'config.json'), '{"session":');
     expect(await observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null)).toMatchObject({
       configured: null,
-      configProblem: 'unreadable',
+      configProblem: 'damaged',
+    });
+    // JSON of a shape this controller doesn't know: a newer one's.
+    writeFileSync(join(root, 'config.json'), JSON.stringify({ ...template(), fromLater: true }));
+    expect(await observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null)).toMatchObject({
+      configured: null,
+      configProblem: 'newer',
     });
   });
 

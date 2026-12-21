@@ -58,6 +58,12 @@ export type StartAction = {
   why: string;
   /** Box mode: false for a restart nobody in its rooms asked for, so a cut-off turn owes its line. */
   asked?: boolean;
+  /**
+   * Only to bring its skills in line, on a host already running what it was
+   * given: a launch that fails is tried again with backoff, never recorded
+   * as the agent failing.
+   */
+  skillsRetry?: true;
 };
 
 export type Action =
@@ -66,8 +72,10 @@ export type Action =
   | { kind: 'stop'; agentId: string; revision: number; write: boolean }
   | { kind: 'remove'; agentId: string }
   | { kind: 'invalid'; agentId: string; revision: number; detail: string; stop: boolean }
-  /** Its saved config can't be read here (`configProblem: 'unreadable'`): left as it is, and said. */
-  | { kind: 'unreadable'; agentId: string; revision: number }
+  /** Its saved config is a newer controller's (`configProblem: 'newer'`): left as it is, and said. */
+  | { kind: 'unreadable'; agentId: string; revision: number; detail: string }
+  /** Its saved config reads again: the failure that said it couldn't goes. */
+  | { kind: 'readable'; agentId: string }
   /** Outside box mode: not started, because this machine already runs as many agent hosts as it has room for. */
   | { kind: 'over_capacity'; agentId: string; revision: number; detail: string }
   | {
@@ -78,9 +86,16 @@ export type Action =
       owedCredentials?: true;
     };
 
-/** What an agent's status says while its saved config can't be read here. */
-export const UNREADABLE_CONFIG_DETAIL =
-  "This agent's saved settings on this device can't be read by this version of Switch, so it is left as it is. Updating Switch on this device fixes this.";
+/** How long a config too large to write waits before it is built again. */
+export const CONFIG_TOO_LARGE_RETRY_MS = 5 * 60_000;
+
+/** What an agent's status says while its files on this device can't be read at all. */
+export const UNOBSERVABLE_DETAIL =
+  "This agent's files on this device can't be read right now, so it is left as it is. Switch tries again on its next check.";
+
+/** What an agent's status says while its saved config is a newer Switch's. */
+export const NEWER_CONFIG_DETAIL =
+  "This agent's saved settings on this device were written by a newer version of Switch, so it is left as it is. Updating Switch on this device fixes this.";
 
 /** Box mode: how long a restart for new credentials waits for a session's turn to end before it goes ahead anyway. */
 export const CREDENTIAL_RESTART_WAIT_MS = 10 * 60 * 1000;
@@ -250,13 +265,6 @@ export function planReconcile(input: {
     const observation = input.observations.get(agentId);
     if (!observation) throw new Error(`No observation of agent ${agentId} to reconcile against.`);
     const applied = row?.appliedRevision ?? null;
-    if (observation.configProblem === 'unreadable') {
-      // Nothing is written over what can't be read: a newer controller's, say,
-      // after a downgrade. Only this agent waits; said once per revision.
-      if (row?.failure?.revision !== entry.revision || row.failure.reason !== 'internal')
-        actions.push({ kind: 'unreadable', agentId, revision: entry.revision });
-      continue;
-    }
     const problem = definitionProblem(entry, input.context);
     if (problem) {
       if (row?.failure?.revision !== entry.revision || observation.alive)
@@ -294,6 +302,36 @@ export function planReconcile(input: {
         actions.push({ kind: 'stop', agentId, revision: entry.revision, write: false });
       continue;
     }
+    if (observation.configProblem === 'newer' || observation.configProblem === 'unobservable') {
+      // Nothing is written over what this controller can't read: a newer
+      // one's, after a downgrade, or files it can't open. Only this agent
+      // waits; said once per revision. Stopping it (above) needs no config.
+      const detail =
+        observation.configProblem === 'newer' ? NEWER_CONFIG_DETAIL : UNOBSERVABLE_DETAIL;
+      if (row?.failure?.revision !== entry.revision || row.failure.detail !== detail)
+        actions.push({ kind: 'unreadable', agentId, revision: entry.revision, detail });
+      continue;
+    }
+    if (observation.configProblem === 'damaged') {
+      // Not JSON at all: nothing in it to keep, so it is written afresh.
+      actions.push({
+        kind: 'start',
+        agentId,
+        entry,
+        relaunch: true,
+        restart: observation.alive,
+        replaceIdentity: true,
+        clearTakenOver: false,
+        why: 'its saved config is damaged; writing it afresh',
+      });
+      continue;
+    }
+    if (
+      row?.failure?.detail === NEWER_CONFIG_DETAIL ||
+      row?.failure?.detail === UNOBSERVABLE_DETAIL
+    )
+      // Readable again (Switch was updated): the failure no longer holds.
+      actions.push({ kind: 'readable', agentId });
     const suspended = input.suspended?.has(agentId) ?? false;
     if (suspended && applied !== null && applied >= entry.revision) continue;
     const credentialsChanged = input.credentialsChanged.has(agentId);
@@ -304,6 +342,15 @@ export function planReconcile(input: {
       relaunch: applied !== null || observation.configured !== null,
     };
     if (applied === null || applied < entry.revision) {
+      // A config too large to write was tried at this revision moments ago:
+      // trying again builds the same, and restarts a host that keeps dying
+      // on its last settings, so it waits.
+      if (
+        row?.failure?.reason === 'config_too_large' &&
+        row.failure.revision === entry.revision &&
+        input.nowMs - Date.parse(row.changedAt) < CONFIG_TOO_LARGE_RETRY_MS
+      )
+        continue;
       // The working directory is resolved when starting, and compared there too.
       const replaceIdentity =
         observation.configured !== null &&
@@ -376,7 +423,8 @@ export function planReconcile(input: {
           restart: false,
           replaceIdentity: false,
           clearTakenOver: false,
-          why: 'a skill it went out without is due another try',
+          why: 'its skills are due another try',
+          skillsRetry: true,
         });
       else if (
         observation.configured !== null &&
@@ -739,6 +787,16 @@ export async function startAgent(
     }
     const reason = reasonFor(error);
     const detail = errorMessage(error);
+    if (action.skillsRetry && reason !== 'config_too_large') {
+      // The host runs what it was given; only its skills are behind, and
+      // they are tried again, later.
+      deps.skills?.launchFailed(agentId);
+      deps.log.warn('Could not relaunch an agent to bring its skills in line; trying again later', {
+        agentId,
+        error: detail,
+      });
+      return null;
+    }
     deps.store.recordFailure(agentId, { revision: entry.revision, reason, detail }, now);
     deps.log.error('Could not start agent', {
       agentId,
@@ -802,7 +860,8 @@ async function skillsRetryDue(
       entry.desired_state !== 'running' ||
       !observations.get(agentId)?.alive ||
       applied.get(agentId) !== entry.revision ||
-      !skills.unchecked(agentId)
+      !skills.unchecked(agentId) ||
+      due.has(agentId)
     )
       continue;
     const store = deps.runtime.skillStore?.(agentId) ?? null;
@@ -910,12 +969,15 @@ export async function executeAction(action: Action, deps: ReconcileDeps): Promis
     case 'unreadable':
       deps.store.recordFailure(
         action.agentId,
-        { revision: action.revision, reason: 'internal', detail: UNREADABLE_CONFIG_DETAIL },
+        { revision: action.revision, reason: 'internal', detail: action.detail },
         now
       );
       deps.log.error('Agent’s saved config can’t be read; leaving it as it is', {
         agentId: action.agentId,
       });
+      return;
+    case 'readable':
+      deps.store.clearFailure(action.agentId);
       return;
     case 'over_capacity': {
       // Said once per revision and detail, not on every pass.
@@ -1048,7 +1110,7 @@ export async function reconcile(
         agentId: entry.agent_id,
         error: errorMessage(error),
       });
-      observations.set(entry.agent_id, { ...emptyObservation(), configProblem: 'unreadable' });
+      observations.set(entry.agent_id, { ...emptyObservation(), configProblem: 'unobservable' });
       continue;
     }
     if (entry.desired_state !== 'running' || definitionProblem(entry, context)) continue;

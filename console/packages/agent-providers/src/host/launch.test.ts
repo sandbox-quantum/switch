@@ -17,7 +17,7 @@ import { killProcessTree } from './process-fence';
 import { SessionLinks } from './session-channel';
 import { owedSessionStart, type HostStartSource } from './session-start';
 import { sharedConfigSchema, type SharedHostConfig } from './shared-config';
-import { SKILL_INDEX_FILE, withSkillIndexFile } from './skill-index-file';
+import { SKILL_INDEX_FILE, withSkillIndexFile, writeSkillIndexFile } from './skill-index-file';
 
 if (process.platform === 'win32') vi.setConfig({ testTimeout: 60_000 });
 
@@ -491,6 +491,35 @@ describe('skills by digest on disk', () => {
       expect(back.execution?.skillRefs).toEqual(input.config.execution?.skillRefs);
     }
   );
+
+  it('removes a damaged index once, rather than reading it on every check', async () => {
+    const input = await written('none', true);
+    const read = async () =>
+      withSkillIndexFile(
+        input.root,
+        sharedConfigSchema.parse(
+          JSON.parse(await readFile(join(input.root, 'config.json'), 'utf8'))
+        )
+      );
+    await writeFile(join(input.root, SKILL_INDEX_FILE), '{"refs":[{"na');
+    expect((await read()).execution?.skillRefs).toBeUndefined();
+    await expect(stat(join(input.root, SKILL_INDEX_FILE))).rejects.toThrow();
+    // A folder where it goes, which nothing could write over, goes too.
+    await mkdir(join(input.root, SKILL_INDEX_FILE));
+    await read();
+    await expect(stat(join(input.root, SKILL_INDEX_FILE))).rejects.toThrow();
+  });
+
+  it('leaves no temp file behind when its index can’t be written', async () => {
+    const input = await written('none', true);
+    await mkdir(join(input.root, SKILL_INDEX_FILE, 'in-the-way'), { recursive: true });
+    await expect(
+      writeSkillIndexFile(input.root, { refs: [{ name: 'runbook', digest: digest(1) }] })
+    ).rejects.toThrow();
+    expect(
+      (await readdir(input.root)).filter((name) => name.startsWith(`${SKILL_INDEX_FILE}.`))
+    ).toEqual([]);
+  });
 
   it('drops a stale index when the config no longer names skills by digest', async () => {
     const input = await written('index', true);

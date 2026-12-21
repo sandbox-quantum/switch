@@ -118,6 +118,8 @@ type Pending = {
   problems: SkillsProblem[];
   /** Whether a piece failed: that skill is tried again. */
   failed: boolean;
+  /** The digests the config it replaces names, as it was written. */
+  had: Set<string>;
 };
 
 export class SkillDelivery {
@@ -172,6 +174,11 @@ export class SkillDelivery {
     );
   }
 
+  /** Whether this controller wrote the agent's config with a skill index. */
+  indexed(agentId: string): boolean {
+    return this.written.has(agentId);
+  }
+
   /** Whether the agent's pieces are still to be checked since this controller started. */
   unchecked(agentId: string): boolean {
     return !this.checked.has(agentId);
@@ -189,14 +196,18 @@ export class SkillDelivery {
     definition: Pick<AgentDefinition, 'skills' | 'skill_index'>,
     store: PieceStore
   ): Promise<boolean> {
-    this.checked.add(agentId);
     const { pool } = poolOf(definition);
-    if (pool.length === 0) return true;
     try {
       const written = await store.written();
       const present = await store.present(pool);
       const named = new Set(written?.skills.map((ref) => ref.digest) ?? []);
-      return pool.every((entry) => present.has(entry.digest) && named.has(entry.digest));
+      const whole = pool.every((entry) => present.has(entry.digest) && named.has(entry.digest));
+      // Checked once a launch writing its set commits (`committed`); until
+      // then it is due a try, and stays due if that launch doesn't land.
+      if (whole) this.checked.add(agentId);
+      else if (!this.retries.has(agentId))
+        this.retries.set(agentId, { at: this.deps.now(), step: -1 });
+      return whole;
     } catch (error) {
       this.deps.log.warn('Could not check the agent’s skills on this machine', {
         agentId,
@@ -204,6 +215,31 @@ export class SkillDelivery {
       });
       return true;
     }
+  }
+
+  /**
+   * A launch to bring the agent's skills in line didn't land: tried again
+   * after the next wait, rather than on every pass.
+   */
+  launchFailed(agentId: string): void {
+    // What its status says: what the delivery said, and any skill the config
+    // it still runs lacks, whose launch is what failed.
+    const pending = this.pending.get(agentId);
+    this.pending.delete(agentId);
+    if (pending) {
+      const had = pending.had;
+      const told = new Set(pending.problems.flatMap((problem) => problem.names));
+      const lacking = (pending.index?.skills ?? [])
+        .filter((ref) => !had.has(ref.digest) && !told.has(ref.name))
+        .map((ref) => ref.name);
+      this.problems.set(agentId, [
+        ...pending.problems,
+        ...(lacking.length > 0 ? [{ code: 'write_failed' as const, names: lacking.sort() }] : []),
+      ]);
+    }
+    const retry = this.retries.get(agentId) ?? { at: 0, step: -1 };
+    const step = Math.min(retry.step + 1, SKILL_RETRY_DELAYS_MS.length - 1);
+    this.retries.set(agentId, { at: this.deps.now() + SKILL_RETRY_DELAYS_MS[step]!, step });
   }
 
   /** The agent is gone from this machine. */
@@ -321,7 +357,13 @@ export class SkillDelivery {
         const skill = piece && skillOfPiece(piece);
         if (skill) skills.push(skill);
       }
-      this.pending.set(agentId, { digests: null, index: null, problems, failed: failed.size > 0 });
+      this.pending.set(agentId, {
+        digests: null,
+        index: null,
+        problems,
+        failed: failed.size > 0,
+        had: new Set(),
+      });
       return { kind: 'inline', skills };
     }
     const index = reindexed(pool, own, rooms, failed, standIn);
@@ -330,6 +372,7 @@ export class SkillDelivery {
       index,
       problems,
       failed: failed.size > 0,
+      had: new Set(had?.skills.map((ref) => ref.digest) ?? []),
     });
     return { kind: 'index', index };
   }

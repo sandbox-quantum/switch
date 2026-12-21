@@ -121,6 +121,7 @@ export type { SkillIndex, SkillPiece, SkillRef } from './host/skill-pieces';
 export {
   readSkillIndexFile,
   SKILL_INDEX_FILE,
+  skillIndexFileState,
   splitSkillIndex,
   withSkillIndexFile,
   writeSkillIndexFile,

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { open, rename, unlink } from 'node:fs/promises';
+import { open, rename, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { SharedHostConfig } from './shared-config';
@@ -74,11 +74,44 @@ export async function withSkillIndexFile(
 ): Promise<SharedHostConfig> {
   if (!config.execution) return config;
   const skills = await readSkillIndexFile(root);
-  if (!skills) return config;
+  if (!skills) {
+    // A damaged one names nothing, and would be read (and warned about) on
+    // every check: it goes, once. The next write of this root's config
+    // writes a good one where it should have one.
+    if ((await skillIndexFileState(root)) === 'damaged')
+      await rm(join(root, SKILL_INDEX_FILE), { recursive: true, force: true }).catch(() => {});
+    return config;
+  }
   const execution = { ...config.execution };
   if (skills.index && execution.skillIndex === undefined) execution.skillIndex = skills.index;
   if (skills.refs && execution.skillRefs === undefined) execution.skillRefs = skills.refs;
   return { ...config, execution };
+}
+
+/**
+ * Whether `skill-index.json` in `root` is there and reads: `damaged` when it
+ * is there but unreadable or malformed, which leaves its agent without its
+ * skills.
+ */
+export async function skillIndexFileState(
+  root: string
+): Promise<'present' | 'missing' | 'damaged'> {
+  let text: string | null;
+  try {
+    text = await readUntrusted(join(root, SKILL_INDEX_FILE), {
+      maxBytes: SKILL_INDEX_FILE_MAX_BYTES,
+      within: root,
+    });
+  } catch {
+    return 'damaged';
+  }
+  if (text === null) return 'missing';
+  try {
+    skillIndexFileSchema.parse(JSON.parse(text));
+    return 'present';
+  } catch {
+    return 'damaged';
+  }
 }
 
 /**
@@ -110,10 +143,16 @@ async function writeAtomic(path: string, text: string): Promise<void> {
   const temporary = `${path}.${randomUUID()}`;
   const file = await open(temporary, 'wx', 0o600);
   try {
-    await file.writeFile(text);
-    await file.sync();
-  } finally {
-    await file.close();
+    try {
+      await file.writeFile(text);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(temporary, path);
+  } catch (error) {
+    // Never left behind: whatever stood in the way, it is tried again later.
+    await unlink(temporary).catch(() => {});
+    throw error;
   }
-  await rename(temporary, path);
 }

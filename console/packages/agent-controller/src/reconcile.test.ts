@@ -19,7 +19,9 @@ import {
   planReconcile,
   reconcile,
   type ReconcileDeps,
-  UNREADABLE_CONFIG_DETAIL,
+  NEWER_CONFIG_DETAIL,
+  UNOBSERVABLE_DETAIL,
+  CONFIG_TOO_LARGE_RETRY_MS,
   configTooLargeDetail,
 } from './reconcile';
 import { emptyObservation } from './runtime';
@@ -949,30 +951,62 @@ it('rewrites a live agent stuck on a config too large to read, at the revision i
   expect(runtime.calls.filter((call) => call.kind === 'stop')).toEqual([]);
 });
 
-it('leaves an agent whose saved config it can’t read as it is, and goes on with the others', async () => {
+it('leaves an agent whose config a newer Switch wrote as it is, and goes on with the others', async () => {
   const two = () => assignment(agent(), agent({ agent_id: 'agent-2' }, { name: 'other' }));
-  runtime.observation('agent-1').configProblem = 'unreadable';
+  runtime.observation('agent-1').configProblem = 'newer';
   await reconcile(two(), deps());
   expect(runtime.launches('agent-1')).toEqual([]);
   expect(runtime.launches('agent-2')).toHaveLength(1);
   expect(store.agent('agent-1')?.failure).toEqual({
     revision: 1,
     reason: 'internal',
-    detail: UNREADABLE_CONFIG_DETAIL,
+    detail: NEWER_CONFIG_DETAIL,
   });
-  // An agent whose files can't be read at all holds back only itself too.
-  runtime.observation('agent-1').configProblem = undefined;
+});
+
+it('clears the failure an unreadable config left once it reads again, without a launch', async () => {
+  await reconcile(assignment(agent()), deps());
+  const running = runtime.observation('agent-1');
+  running.alive = true;
+  running.flags = { enabled: true, spawn: true };
+  running.configProblem = 'newer';
+  await reconcile(assignment(agent()), deps());
+  expect(store.agent('agent-1')?.failure?.detail).toBe(NEWER_CONFIG_DETAIL);
+  // Switch was updated: it reads again, and nothing about the agent changed.
+  running.configProblem = undefined;
+  await reconcile(assignment(agent()), deps());
+  expect(runtime.launches('agent-1')).toHaveLength(1);
+  expect(store.agent('agent-1')?.failure).toBeNull();
+});
+
+it('stops an agent asked to stop, whatever its config', async () => {
+  await reconcile(assignment(agent()), deps());
+  const running = runtime.observation('agent-1');
+  running.alive = true;
+  running.flags = { enabled: true, spawn: true };
+  running.configProblem = 'newer';
+  await reconcile(assignment(agent({ revision: 2, desired_state: 'stopped' })), deps());
+  expect(runtime.calls.filter((call) => call.kind === 'stop')).toHaveLength(1);
+});
+
+it('writes a damaged config afresh', async () => {
+  runtime.observation('agent-1').configProblem = 'damaged';
+  await reconcile(assignment(agent()), deps());
+  const [launch] = runtime.launches('agent-1');
+  expect(launch!.options).toMatchObject({ replaceIdentity: true });
+  expect(store.agent('agent-1')?.failure).toBeNull();
+});
+
+it('holds back only an agent whose files can’t be read at all', async () => {
   const observe = runtime.observe.bind(runtime);
   runtime.observe = async (agentId) => {
     if (agentId === 'agent-1') throw new Error('EACCES');
     return observe(agentId);
   };
-  await reconcile(
-    assignment(agent(), agent({ agent_id: 'agent-2', revision: 2 }, { name: 'other' })),
-    deps()
-  );
+  await reconcile(assignment(agent(), agent({ agent_id: 'agent-2' }, { name: 'other' })), deps());
   expect(runtime.launches('agent-1')).toEqual([]);
-  expect(runtime.launches('agent-2')).toHaveLength(2);
+  expect(runtime.launches('agent-2')).toHaveLength(1);
+  expect(store.agent('agent-1')?.failure?.detail).toBe(UNOBSERVABLE_DETAIL);
 });
 
 describe('a skill that can’t be got holds back nothing else', () => {
@@ -1119,6 +1153,44 @@ describe('a skill that can’t be got holds back nothing else', () => {
     expect(skillsOf()).toEqual([{ name: 'runbook', digest: v2.digest }]);
   });
 
+  it('after a restart, tries again with backoff when the launch that would add a skill fails, never marking the agent failed', async () => {
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: delivery() });
+    runtime.observation('agent-1').alive = true;
+    failing.add(v2.digest);
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: delivery() });
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
+    // A new controller, the edit now available, but its one launch fails.
+    failing.clear();
+    const restarted = delivery();
+    runtime.failNextLaunch = new Error('the launcher went away');
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: restarted });
+    expect(store.agent('agent-1')?.failure).toBeNull();
+    expect(restarted.problemsOf('agent-1')).toEqual([{ code: 'write_failed', names: ['runbook'] }]);
+    // It waits, then tries again, and lands.
+    const launches = runtime.launches('agent-1').length;
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: restarted });
+    expect(runtime.launches('agent-1')).toHaveLength(launches);
+    clock += 30_000;
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: restarted });
+    expect(runtime.launches('agent-1')).toHaveLength(launches + 1);
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v2.digest }]);
+    expect(restarted.problemsOf('agent-1')).toEqual([]);
+  });
+
+  it('after a restart, tries again when the launch that would add a skill goes unanswered', async () => {
+    failing.add(v1.digest);
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: delivery() });
+    runtime.observation('agent-1').alive = true;
+    failing.clear();
+    const restarted = delivery();
+    runtime.failNextLaunch = new LaunchOutcomeUnknown('timed_out');
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: restarted });
+    const launches = runtime.launches('agent-1').length;
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: restarted });
+    expect(runtime.launches('agent-1')).toHaveLength(launches + 1);
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
+  });
+
   it('forgets the retry of an agent removed from this machine', async () => {
     const skills = delivery();
     const withSkills = { ...deps(), skills };
@@ -1170,6 +1242,13 @@ it('starts a stopped host on its last settings when its new ones are too large, 
   expect(launches).toHaveLength(2);
   expect(launches[1]!.template).toEqual(firstConfig);
   expect(store.agent('agent-1')?.failure?.detail).toBe(configTooLargeDetail('instructions', true));
+  // Its host dying again on those settings isn't restarted on every pass.
+  runtime.observation('agent-1').alive = false;
+  await reconcile(assignment(big), deps());
+  expect(runtime.launches('agent-1')).toHaveLength(2);
+  clock += CONFIG_TOO_LARGE_RETRY_MS;
+  await reconcile(assignment(big), deps());
+  expect(runtime.launches('agent-1')).toHaveLength(3);
   // Where what was written can't be read back, it says it isn't running.
   runtime.readsWrittenConfig = false;
   runtime.observation('agent-1').alive = false;
@@ -1177,7 +1256,7 @@ it('starts a stopped host on its last settings when its new ones are too large, 
     assignment(agent({ revision: 3 }, { instructions: 'y'.repeat(1100 * 1024) })),
     deps()
   );
-  expect(runtime.launches('agent-1')).toHaveLength(2);
+  expect(runtime.launches('agent-1')).toHaveLength(3);
   expect(store.agent('agent-1')?.failure?.detail).toBe(configTooLargeDetail('instructions', false));
 });
 

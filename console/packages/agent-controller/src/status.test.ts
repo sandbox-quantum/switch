@@ -146,6 +146,24 @@ describe('mapAgentProcess', () => {
     });
   });
 
+  it('reports an agent running on its last settings, its new ones too large, as running and why', () => {
+    const tooLarge = row({
+      failure: { revision: entry().revision, reason: 'config_too_large', detail: 'Too large.' },
+    });
+    expect(map(observed({ alive: true, health: health('connected') }), tooLarge)).toEqual({
+      process: 'running',
+      attached: true,
+      since: '2026-01-01T11:30:00Z',
+      reason: 'config_too_large',
+      detail: 'Too large.',
+    });
+    // Down, it is failed, as any agent that couldn't start.
+    expect(map(observed({ alive: false }), tooLarge)).toMatchObject({
+      process: 'failed',
+      reason: 'config_too_large',
+    });
+  });
+
   it('says why a running agent host could not start a session, until one starts', () => {
     const failing = (kind: 'no_login' | 'setup') =>
       observed({
@@ -2627,6 +2645,8 @@ describe('StatusCollector', () => {
       { revision: entry().revision, reason: 'config_too_large', detail: 'Too large.' },
       '2026-01-01T11:00:00Z'
     );
+    // Its skill index beside its config doesn't read: it runs without its skills.
+    runtime.agents.set('agent-1', observed({ skillIndex: 'damaged' }));
     const report = await collector.collect(assignment);
     expect(statusReportSchema.safeParse({ ...report, seq: 1 }).success).toBe(true);
     expect(report.agents[0]).toMatchObject({
@@ -2635,6 +2655,7 @@ describe('StatusCollector', () => {
       skills_problem: [
         { code: 'fetch_failed', names: ['runbook'], previous: true },
         { code: 'fetch_failed', names: ['checklist'] },
+        { code: 'unreadable', names: [] },
       ],
     });
   });
