@@ -173,13 +173,6 @@ def agent_secrets_enabled(flags: Mapping[str, bool]) -> bool:
     return flags.get(AGENT_SECRETS, False)
 
 
-# The standard install on SSH hosts: Switch Console installs the self-updating
-# controller, at the release this server names, on an SSH host it sets up,
-# rather than carrying its own bundle there. Console asks
-# `GET /gateway/management/controller-release`, which names no release with it
-# off, and Console then installs as it always has.
-CONSOLE_STANDARD_HOST_INSTALL = "console_standard_host_install"
-
 # Plug-ins: what a workspace installs on top of Switch from one manifest (a
 # store keeping items in rooms, a web app's screens, room kinds and their
 # actions, agents, settings). Off, the gateway's `/plugins` and room-item
@@ -278,7 +271,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         CUSTOM_CONNECTORS,
         SKILLS,
         AGENT_SECRETS,
-        CONSOLE_STANDARD_HOST_INSTALL,
         PLUGINS,
     }
 )

@@ -72,7 +72,6 @@ from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.feature_flags import (
     ADDITIONAL_AGENT_PROVIDERS,
-    CONSOLE_STANDARD_HOST_INSTALL,
     GROK_BUILD,
     SKILLS,
 )
@@ -247,7 +246,6 @@ def build_harness(
     additional_agent_providers: bool = True,
     grok_build: bool = False,
     skills: bool = False,
-    console_standard_host_install: bool = False,
     controller_release: ControllerRelease | None = None,
     signal_engine: Callable[[], Any] = _no_listening_engine,
     workspace_allowed: Callable[[str], bool] = lambda _tenant_id: True,
@@ -276,7 +274,6 @@ def build_harness(
             ADDITIONAL_AGENT_PROVIDERS: additional_agent_providers,
             GROK_BUILD: grok_build,
             SKILLS: skills,
-            CONSOLE_STANDARD_HOST_INSTALL: console_standard_host_install,
         },
         controller_release=controller_release,
         session_factory=session_factory,

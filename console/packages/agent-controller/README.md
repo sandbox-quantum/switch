@@ -707,7 +707,7 @@ previous release, nor a first install, which has nothing to go back to.
 
 ### Installed by Switch Console on an SSH host
 
-When its server names a release and turns on `console_standard_host_install`,
+When its server names a release (`switchCore.controllerRelease` is set),
 Switch Console sets an SSH host up with this controller, the server's exact
 release, rather than with its own. Over SSH it runs Console's controller once
 as a bootstrap: `install-release --prefix <base>/package-<version> --version

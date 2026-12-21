@@ -51,7 +51,7 @@ export type HostControllerRuns =
 
 /** What the server offers to install on an SSH host, and whether this Console is a development build. */
 export type HostControllerSetupOffer = {
-  /** The release the server names for the standard install; null when it names none (or the flag is off). */
+  /** The release the server names for the standard install; null when it names none. */
   release: { version: string } | null;
   devBuild: boolean;
 };

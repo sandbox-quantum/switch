@@ -129,7 +129,7 @@ export const MachineConsentPrompt = observer(function MachineConsentPrompt({
     queryKey: ['host-controller-setup-offer', workspaceId],
     queryFn: () => rpc.hostControllers.setupOffer({ workspaceId: workspaceId! }),
     enabled: sshHost !== null && workspaceId !== null,
-    // Asked afresh each time: the server's flag or release may have changed.
+    // Asked afresh each time: the release the server names may have changed.
     staleTime: 0,
     // Not asked again and again: a server that can't be asked offers no
     // release here, so the prompt shows no choice and Turn on works.

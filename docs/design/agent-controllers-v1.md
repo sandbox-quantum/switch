@@ -168,8 +168,7 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
     `properties/contracts/controller-release-vectors.json`.
 - `GET    /gateway/management/controller-release` returns `{controller_release: {version, url, sha256} | null}`:
   the release Switch Console installs on an SSH host it sets up the standard way. Null
-  unless the `console_standard_host_install` flag is on and a release is configured; an
-  older server's 404 reads as null in Console. Same access as creating an enrollment code.
+  unless a release is configured; an older server's 404 reads as null in Console. Same access as creating an enrollment code.
 - `PATCH  /gateway/management/controllers/{id}`
   - Body: `{name?, description?}`, at least one. Renames the machine and/or changes its
     description; `description: null` (or blank) clears it. Same limits as at enrollment;
@@ -423,8 +422,8 @@ exactly the answer a missing one does.
   store's schema (the old files kept in `store-before-revert-<attempt>/`), records the
   attempt (held for a day; an hour for other failures; keyed by version and SHA-256), and
   starts the service. The previous release reports `update {state: "failed", problem}`.
-- **Standard install on an SSH host** (Switch Console, `host-controller-service.ts`): with
-  `console_standard_host_install` on and a release named, Console runs its own bundle once
+- **Standard install on an SSH host** (Switch Console, `host-controller-service.ts`): with a
+  release named, Console runs its own bundle once
   as a bootstrap for `install-release` into `server-<server id>/package-<version>`, then
   `enroll` and `install-service` from the release. Records are in Console's
   `host-controllers/standard.json`, apart from `state.json`, which older Consoles read. It

@@ -2269,14 +2269,10 @@ class TestTheReleaseConsoleInstalls:
     """`GET /gateway/management/controller-release`: what Switch Console
     installs on an SSH host it sets up the standard way."""
 
-    async def test_the_release_with_the_flag_on(
+    async def test_the_release_configured(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        harness = build_harness(
-            session_factory,
-            controller_release=_RELEASE,
-            console_standard_host_install=True,
-        )
+        harness = build_harness(session_factory, controller_release=_RELEASE)
         owner = await add_member(harness.session_factory, "ada")
         async with harness.client() as client:
             answered = await client.get(
@@ -2293,22 +2289,10 @@ class TestTheReleaseConsoleInstalls:
         }
         assert stranger.status_code == 401
 
-    @pytest.mark.parametrize(
-        ("flag", "release"),
-        [(False, _RELEASE), (True, None)],
-        ids=["flag off", "no release"],
-    )
-    async def test_none_with_the_flag_off_or_no_release(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        flag: bool,
-        release: ControllerRelease | None,
+    async def test_none_with_no_release_configured(
+        self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        harness = build_harness(
-            session_factory,
-            controller_release=release,
-            console_standard_host_install=flag,
-        )
+        harness = build_harness(session_factory, controller_release=None)
         owner = await add_member(harness.session_factory, "ada")
         async with harness.client() as client:
             answered = await client.get(

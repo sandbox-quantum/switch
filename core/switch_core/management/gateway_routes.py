@@ -33,7 +33,6 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.user_store import UserStore
 from switch_core.deeplinks import gateway_url_is_loopback, url_host_address
-from switch_core.feature_flags import CONSOLE_STANDARD_HOST_INSTALL
 from switch_core.gateway.auth import (
     caller_principal,
     get_current_user,
@@ -193,13 +192,11 @@ async def controller_release(
     user: CurrentUser, management: Management
 ) -> dict[str, Any]:
     """The release Switch Console installs on an SSH host it sets up the
-    standard way, for whoever may ask for an enrollment code. Null with
-    `console_standard_host_install` off, or with no release configured:
-    Console then installs as it always has."""
+    standard way, for whoever may ask for an enrollment code. Null with no
+    release configured: Console then installs as it always has."""
     del user  # Signed in, as for an enrollment code; the release names no one.
-    settings = management.settings
-    release = settings.controller_release
-    if release is None or not settings.feature_flags.get(CONSOLE_STANDARD_HOST_INSTALL):
+    release = management.settings.controller_release
+    if release is None:
         return {"controller_release": None}
     return {
         "controller_release": {

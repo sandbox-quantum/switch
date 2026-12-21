@@ -6782,9 +6782,8 @@ export async function issueEnrollmentCode(server: SwitchServer): Promise<string>
 
 /**
  * The release the server names for the standard install on an SSH host
- * (`GET /gateway/management/controller-release`): null when it names none,
- * when its `console_standard_host_install` flag is off, and from a server
- * without the route.
+ * (`GET /gateway/management/controller-release`): null when it names none
+ * (no release is configured there), and from a server without the route.
  */
 export async function fetchControllerRelease(
   server: SwitchServer

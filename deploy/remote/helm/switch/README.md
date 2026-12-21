@@ -642,15 +642,14 @@ version on a server that names development builds, or the reverse): from this
 upgrade on they stop updating until reinstalled, so tell their owners or
 reinstall them first.
 
-**Switch Console's standard install.** With `console_standard_host_install` in
-`switchCore.featureFlags.enabled` and a release named, Switch Console installs
-that release on the SSH hosts it sets up, as a controller that updates itself
-from here on, instead of carrying its own controller there. With the flag off
-or no release named, Console installs as before. A host with no route to the
-release URL, without systemd or npm, or not on Linux falls back to Console's
-controller, and Console says why. Name a release that has the start guard
-before turning the flag on, so these hosts get back on their own from a
-release that doesn't start.
+**Switch Console's standard install.** With a release named in
+`switchCore.controllerRelease`, Switch Console installs that release on the SSH
+hosts it sets up, as a controller that updates itself from here on, instead of
+carrying its own controller there. With no release named, Console installs as
+before. A host with no route to the release URL, without systemd or npm, or not
+on Linux falls back to Console's controller, and Console says why. Naming a
+release is what turns this on, so name one that has the start guard: these
+hosts then get back on their own from a later release that doesn't start.
 
 ## Hosted agents
 

@@ -159,9 +159,8 @@ export interface HostManagementPort {
   revoke(workspaceId: string, controllerId: string): Promise<'revoked' | 'already_gone'>;
   /**
    * The release the server names for the standard install
-   * (`GET /gateway/management/controller-release`): null when it names none,
-   * when `console_standard_host_install` is off, and from a server without
-   * the route.
+   * (`GET /gateway/management/controller-release`): null when it names none
+   * (no release is configured there), and from a server without the route.
    */
   controllerRelease(workspaceId: string): Promise<OfferedRelease | null>;
 }
@@ -259,8 +258,8 @@ function parseLast<T>(stdout: string, parse: (value: unknown) => T): T {
  * An SSH host as a machine, per Switch server. Two ways to run the agents
  * controller there:
  *
- * - **The standard install**, where the server names a release and turned
- *   `console_standard_host_install` on, and the host can take it (Linux,
+ * - **The standard install**, where the server names a release (one is
+ *   configured there) and the host can take it (Linux,
  *   systemd with lingering, npm): this Console's bundle, copied there as a
  *   bootstrap, installs that release into a package of its own under
  *   `server-<id>`, then the release's own `enroll` and `install-service`
