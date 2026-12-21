@@ -237,6 +237,9 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("chat_reads", "user_id"): "database cascades",
     ("service_connections", "user_id"): "database cascades",
     ("custom_connectors", "owner_id"): "database cascades",
+    # A plugin, an item and an app stay the workspace's, by a former member.
+    ("plugins", "created_by"): "database clears",
+    ("room_items", "created_by"): "database clears",
     ("sign_in_flows", "user_id"): "database cascades",
     ("browser_handoffs", "user_id"): "database cascades",
     # A schedule speaks for its author, so it goes with them.
@@ -1487,7 +1490,7 @@ class AccountDeletion:
                         session, transport_user_id=sender_id, limit=RENAME_BATCH
                     )
                     await retention.delete_bridge_mappings(session, deleted.event_ids)
-                    await retention.delete_agent_copies(session, deleted.message_keys)
+                    await retention.delete_agent_copies(session, deleted)
                     await retention.delete_unreferenced_files(session, deleted.uris)
                 total += len(deleted.event_ids)
                 if len(deleted.event_ids) < RENAME_BATCH:
@@ -1518,7 +1521,7 @@ class AccountDeletion:
                     session, transport_user_id=sender_id, limit=RENAME_BATCH
                 )
                 await retention.delete_bridge_mappings(session, deleted.event_ids)
-                await retention.delete_agent_copies(session, deleted.message_keys)
+                await retention.delete_agent_copies(session, deleted)
                 await retention.delete_unreferenced_files(session, deleted.uris)
                 total += len(deleted.event_ids)
                 if len(deleted.event_ids) < RENAME_BATCH:

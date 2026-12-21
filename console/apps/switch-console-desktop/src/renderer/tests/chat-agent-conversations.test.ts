@@ -1,8 +1,8 @@
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import {
   agentConversations,
   byLatestDirectChat,
 } from '@switch-console/chat-ui/model/agent-conversations';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { describe, expect, it } from 'vitest';
 import type { RemoteAgentRoom } from '@shared/core/switch-servers/switch-servers';
 

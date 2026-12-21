@@ -1,3 +1,4 @@
+import { failureText } from '@switch-console/switch-client/model/failures';
 import {
   type ComponentType,
   type ReactNode,
@@ -13,13 +14,13 @@ import {
   boxLoginCardNote,
   boxLoginInUse,
   MODEL_LOGIN_CONFIG_KEY,
+  unlistedModelsNote,
 } from '../model/box-model-logins';
 import {
   MACHINE_REST_BADGE,
   type MachineRest,
   machineRestSentence,
 } from '../model/cloud-machine-state';
-import { failureText } from '../model/failures';
 import type { ModelProvider } from '../model/model-key-login';
 import {
   type NewAgentFormDeps,
@@ -155,8 +156,8 @@ export type NewAgentHost = {
   devicesError: unknown;
   providers: NewAgentProvider[] | undefined;
   providersError: unknown;
-  /** What a Switch Cloud card says of a provider kept off Switch Cloud (`offCloudTag`), else null. */
-  offCloud?: (providerId: string) => string | null;
+  /** Whether no Switch Cloud machine runs the provider (`keptOffCloud`): left out on Switch Cloud. */
+  keptOffCloud?: (providerId: string) => boolean;
   /** Names already taken where the agent is made. */
   takenNames: ReadonlySet<string>;
   /** What the app calls a computer that runs agents. */
@@ -166,7 +167,8 @@ export type NewAgentHost = {
   /** Who a device reports to, after "last reported to". */
   reportedTo: string;
   formRules: Pick<NewAgentFormDeps, 'namePattern' | 'slugify'>;
-  permissionsFor: (providerId: string | null) => NewAgentFormDeps['permissions'];
+  /** A new agent's permissions on `providerId`, placed on a Switch Cloud machine when `cloud`. */
+  permissionsFor: (providerId: string | null, cloud: boolean) => NewAgentFormDeps['permissions'];
   initialPolicy: () => AddressingPolicy | null;
   thirdPartyAvatarsEnabled: boolean | null;
   iconPicker: (form: NewAgentFormState) => ReactNode;
@@ -341,16 +343,16 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
   /** Created, but its settings could not all be set. */
   const [incomplete, setIncomplete] = useState<{ agentId: string; message: string } | null>(null);
 
+  const devices = host.devices;
+  const device = devices?.find((candidate) => candidate.id === deviceId) ?? null;
+
   const form = useNewAgentForm({
     ...host.formRules,
     providerId,
-    permissions: host.permissionsFor(providerId),
+    permissions: host.permissionsFor(providerId, device?.cloud ?? false),
     initialPolicy: host.initialPolicy,
     thirdPartyAvatarsEnabled: host.thirdPartyAvatarsEnabled,
   });
-
-  const devices = host.devices;
-  const device = devices?.find((candidate) => candidate.id === deviceId) ?? null;
   const word = host.machineWord;
 
   // The first device that can take an agent, once they are listed.
@@ -636,7 +638,7 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
             loginOffered={host.loginOffered}
             loginInCard
             giveLogin={(id, onClose) => host.giveLogin(device, id, onClose)}
-            offCloud={host.offCloud}
+            keptOffCloud={host.keptOffCloud}
             note={(id) => {
               const report = boxReport(id);
               const used =
@@ -668,7 +670,7 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
             fields={fields}
             fieldNote={(field) =>
               field.key === MODEL_FIELD.key || field.catalogue
-                ? `Couldn't read ${device.name}'s models, so this isn't checked. You can enter a model alias or ID.`
+                ? unlistedModelsNote(device.name, usedLogin)
                 : undefined
             }
             renderInput={(field) => (

@@ -20,7 +20,11 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.account_links import new_prompt_choices, new_prompt_token
+from switch_core.account_links import (
+    new_prompt_choices,
+    new_prompt_token,
+    prompt_offer_in,
+)
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.models import (
     DirectMessageUnavailable,
@@ -260,6 +264,10 @@ async def answer_prompt(
     locked while it is decided, so a tap and a code posted at the same moment
     cannot both confirm it, and a tap racing a newer code finds the newer code
     has retired its token.
+
+    A press whose platform carried no token names the prompt by the numbers
+    it offered (`prompt_offer_value`), which find the request among the
+    presser's own: the same request, since a newer code offers new numbers.
     """
     position = parse_answer_position(interaction.action_id)
     # What to tell the presser alone, or what to replace the prompt with once
@@ -267,9 +275,19 @@ async def answer_prompt(
     # connection is held while the platform is asked.
     notice: str | None = None
     outcome: str | None = None
+    offered = prompt_offer_in(interaction.value)
     async with tenant_session(session_factory, tenant_id) as session:
-        found = await external_user_store.lock_link_request_by_prompt(
-            session, interaction.value
+        found = (
+            await external_user_store.lock_link_request_by_prompt(
+                session, interaction.value
+            )
+            if offered is None
+            else await external_user_store.lock_link_request_by_offer(
+                session,
+                bridge_id=bridge_id,
+                external_user_id=interaction.sender_id,
+                choices=offered,
+            )
         )
         if found is None:
             # Told rather than written over the message: a second tap racing

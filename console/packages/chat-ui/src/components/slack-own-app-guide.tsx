@@ -10,10 +10,7 @@ import { Button } from '../primitives/button';
 import { Field, FieldLabel } from '../primitives/field';
 import { Input } from '../primitives/input';
 import { Spinner } from '../primitives/spinner';
-import { GuideStatus, GuideStep } from './own-app-guide-parts';
-
-/** How long to wait after typing stops before checking a token. */
-const CHECK_DELAY_MS = 600;
+import { configText, GuideStatus, GuideStep, useSettled } from './own-app-guide-parts';
 
 /** The pictures of Slack's pages the steps point at. */
 export type SlackSetupShot = 'install-app' | 'app-level-tokens';
@@ -51,21 +48,6 @@ function WithShot({ shot, children }: { shot: ReactNode; children: ReactNode }) 
       {shot}
     </div>
   );
-}
-
-function text(config: SlackOwnAppGuideProps['config'], key: string): string {
-  const value = config[key];
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-/** `value`, once it has stopped changing for a moment. */
-function useSettled<T>(value: T): T {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), CHECK_DELAY_MS);
-    return () => clearTimeout(timer);
-  }, [value]);
-  return settled;
 }
 
 /**
@@ -188,8 +170,8 @@ export function SlackOwnAppGuide({
     queryKey: ['slack-own-app-setup', host.scope],
     queryFn: host.setup,
   });
-  const botToken = useSettled(text(config, 'bot_token'));
-  const appToken = useSettled(text(config, 'app_token'));
+  const botToken = useSettled(configText(config, 'bot_token'));
+  const appToken = useSettled(configText(config, 'app_token'));
   const ready = botToken.length > 0 && appToken.length > 0;
   const check = useQuery({
     queryKey: ['slack-own-app-check', host.scope, botToken, appToken],

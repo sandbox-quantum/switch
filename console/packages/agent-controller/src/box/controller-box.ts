@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import {
+  flaggedLogin,
   type OpenAgentStream,
   type SealingKeyPair,
+  type SecretOpener,
   sealProviderLogin,
 } from '@switch-console/agent-providers';
 import {
@@ -208,6 +210,17 @@ export function frontable(login: GivenLogin, gateway: LoginCaches): boolean {
   }
 }
 
+/**
+ * Whether the box takes `login` up: one the gateway fronts or the agents
+ * hold (`frontable`), and one only the server's `additional_agent_providers`
+ * flag offers (`flaggedLogin`: Claude Code's Bedrock login, Antigravity's
+ * Gemini API key, OpenCode's model keys, Cursor's API key) only with it on.
+ */
+export function usableOnBox(login: GivenLogin, gateway: LoginCaches, flagOn: boolean): boolean {
+  if (!flagOn && flaggedLogin(login)) return false;
+  return frontable(login, gateway);
+}
+
 function sameGivenLogin(a: GivenLogin, b: GivenLogin): boolean {
   return a.provider === b.provider && a.kind === b.kind && a.revision === b.revision;
 }
@@ -339,11 +352,15 @@ export class BoxController {
     };
   }
 
-  /** Each agent host's stream, carrying the box valve. */
-  openStream(hub: AgentHub): (agentId: string) => OpenAgentStream {
+  /** Each agent host's stream, carrying the box valve and the agent's secret opener. */
+  openStream(
+    hub: AgentHub,
+    openSecret: (agentId: string) => SecretOpener
+  ): (agentId: string) => OpenAgentStream {
     return (agentId) =>
       Object.assign((streamDeps: Parameters<OpenAgentStream>[0]) => hub.open(agentId, streamDeps), {
         boxValve: this.valve,
+        openSecret: openSecret(agentId),
       });
   }
 
@@ -651,8 +668,7 @@ export class BoxController {
     return {
       ...(gateway
         ? {
-            usable: (login: GivenLogin) =>
-              (login.kind !== 'bedrock' || offered()) && frontable(login, gateway),
+            usable: (login: GivenLogin) => usableOnBox(login, gateway, offered()),
           }
         : {}),
       ...(this.deps.checkGivenLogin ? { checkLogin: this.deps.checkGivenLogin } : {}),

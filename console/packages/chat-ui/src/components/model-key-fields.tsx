@@ -1,4 +1,5 @@
 import {
+  bedrockDefaultModel,
   type ModelKeySupport,
   type ModelProvider,
   modelKeyHint,
@@ -64,9 +65,43 @@ export function keyIsServiceAccount(provider: ModelProvider): boolean {
 }
 
 /** The model field's placeholder, by model provider: the shape of an id there. */
-const MODEL_PLACEHOLDERS: Partial<Record<ModelProvider, string>> = {
-  'amazon-bedrock': 'eu.anthropic.claude-sonnet-5',
-};
+const MODEL_PLACEHOLDERS: Partial<Record<ModelProvider, string>> = {};
+
+/** A Bedrock model field's placeholder: the region's own model once a region is typed. */
+export function bedrockModelPlaceholder(region: string, cli?: string): string {
+  return bedrockDefaultModel(region, cli) ?? 'eu.anthropic.claude-opus-5-5';
+}
+
+/** The model field's placeholder for `draft`, for the CLI `cli`. */
+function modelPlaceholder(
+  draft: { provider: ModelProvider; region: string },
+  cli: string
+): string | undefined {
+  if (draft.provider === 'amazon-bedrock') return bedrockModelPlaceholder(draft.region, cli);
+  return MODEL_PLACEHOLDERS[draft.provider];
+}
+
+/**
+ * Under an empty Bedrock model field, the model used instead for the region
+ * typed, by the CLI given the login (`cli`; Qwen Code has one of its own): a
+ * CLI's own Bedrock default can be one a key from another region is refused,
+ * or one the CLI doesn't list.
+ */
+export function BedrockModelDefault({
+  model,
+  region,
+  cli,
+}: {
+  model: string;
+  region: string;
+  cli?: string;
+}) {
+  const fallback = model.trim() === '' ? bedrockDefaultModel(region, cli) : null;
+  if (!fallback) return null;
+  return (
+    <span className="block text-[11px] text-foreground-muted">Left empty, {fallback} is used.</span>
+  );
+}
 
 /** Whether the form asks for an endpoint for `provider`'s key: where the CLI takes one, and the provider's API can stand in. */
 function showsEndpoint(support: ModelKeySupport, provider: ModelProvider): boolean {
@@ -120,11 +155,14 @@ export function ModelKeyProvider({
 
 /** The model, and the endpoint, region or project where the model provider takes one. */
 export function ModelKeyDetails({
+  cli,
   support,
   draft,
   disabled,
   onChange,
 }: {
+  /** The CLI the login is for, whose Bedrock default the model field names. */
+  cli: string;
   support: ModelKeySupport;
   draft: ModelKeyDraft;
   disabled: boolean;
@@ -155,11 +193,14 @@ export function ModelKeyDetails({
             aria-label="Model"
             autoComplete="off"
             spellCheck={false}
-            placeholder={MODEL_PLACEHOLDERS[draft.provider]}
+            placeholder={modelPlaceholder(draft, cli)}
             value={draft.model}
             onChange={(event) => onChange({ ...draft, model: event.target.value })}
             disabled={disabled}
           />
+          {draft.provider === 'amazon-bedrock' && support.model === 'optional' && (
+            <BedrockModelDefault model={draft.model} region={draft.region} cli={cli} />
+          )}
         </label>
       )}
       {region !== null && (

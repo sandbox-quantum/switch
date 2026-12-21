@@ -3,12 +3,11 @@ import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useEffect, useState } from "react";
 import {
-  alreadySentText,
   type EmailConfirmationRequested,
-  fetchAuthConfig,
-  fetchMe,
-  requestEmailConfirmation,
-} from "../../data/api";
+  alreadySentText,
+} from "@switch-console/switch-client/contracts/account";
+import { fetchAuthConfig } from "../../data/signIn";
+import { accountClient } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import { keepInviteForConfirmation, readPendingInvite, storePendingInvite } from "../../data/sessionState";
 import { oidcSignInButtons } from "@switch-console/chat-ui/model/sign-in-options";
@@ -41,7 +40,7 @@ export default function ConfirmEmailNotice({
 
   useEffect(() => {
     let current = true;
-    Promise.all([fetchMe(), fetchAuthConfig()]).then(
+    Promise.all([accountClient.me(), fetchAuthConfig()]).then(
       ([me, config]) => {
         if (!current || !me.has_password || !config.oidc_enabled) return;
         const [first] = oidcSignInButtons(config.oidc_login_options ?? [], config.oidc_provider_label ?? null);
@@ -59,7 +58,7 @@ export default function ConfirmEmailNotice({
     setSending(true);
     setError(null);
     try {
-      setRequested(await requestEmailConfirmation());
+      setRequested(await accountClient.requestEmailConfirmation());
       if (inviteToken !== undefined && session?.user)
         keepInviteForConfirmation(inviteToken, session.user.id);
     } catch (err) {

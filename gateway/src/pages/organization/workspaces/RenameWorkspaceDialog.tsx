@@ -10,7 +10,7 @@ import {
   TextField,
 } from "@mui/material";
 import { useId, useState } from "react";
-import { WORKSPACE_NAME_MAX } from "../../../data/api";
+import { WORKSPACE_NAME_MAX } from "@switch-console/switch-client/contracts/workspace";
 import { duplicateWorkspaceNameError } from "./copy";
 
 interface Props {

@@ -83,6 +83,7 @@ function signal(
     directorySearchHint: 'Your name or handle',
     attention,
     attentionAction,
+    agentBotsOwner: null,
     teamPlacementSupported: false,
     channelIdsRefused: null,
     privateChannels: null,

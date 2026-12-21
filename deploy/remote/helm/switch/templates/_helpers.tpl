@@ -479,6 +479,69 @@ elsewhere), else nothing, and the official Signal app is not offered.
 {{- end }}
 
 {{/*
+The env var switch-core reads a plug-in's shared secret from, for an entry of
+plugins.declared: SWITCH_PLUGIN_SECRET_<SLUG>, the slug upper-cased with
+hyphens as underscores. Pass the slug.
+*/}}
+{{- define "switch.pluginSecretEnv" -}}
+{{- printf "SWITCH_PLUGIN_SECRET_%s" (. | upper | replace "-" "_") -}}
+{{- end }}
+
+{{/*
+plugins.declared, checked and as switch-core's SWITCH_PLUGINS takes them: each
+entry's manifest with secretEnv set where it has items. A JSON list, empty
+when none.
+*/}}
+{{- define "switch.declaredPlugins" -}}
+{{- if and .Values.plugins.declared (not (has "plugins" .Values.switchCore.featureFlags.enabled)) -}}
+{{- fail "plugins.declared needs the plugins feature flag: add plugins to switchCore.featureFlags.enabled." -}}
+{{- end -}}
+{{- $out := list -}}
+{{- range $index, $entry := .Values.plugins.declared -}}
+{{- $where := printf "plugins.declared[%d]" $index -}}
+{{- if not (kindIs "map" $entry.manifest) -}}
+{{- fail (printf "%s needs manifest: the plug-in's whole manifest (slug, name and its parts)." $where) -}}
+{{- end -}}
+{{- $manifest := deepCopy $entry.manifest -}}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{0,39}$" (toString $manifest.slug)) -}}
+{{- fail (printf "%s.manifest.slug must be a lowercase letter, then up to 39 lowercase letters, digits or hyphens. Got %q." $where (toString $manifest.slug)) -}}
+{{- end -}}
+{{- if hasKey $manifest "secretEnv" -}}
+{{- fail (printf "%s.manifest sets secretEnv: leave it out and name the Secret in secret (name, key); the chart sets it." $where) -}}
+{{- end -}}
+{{- $secret := $entry.secret | default dict -}}
+{{- if $manifest.items -}}
+{{- if not (and $secret.name $secret.key) -}}
+{{- fail (printf "%s keeps items, so it shares a secret with Switch: set secret.name and secret.key, the existing Secret and its entry holding it." $where) -}}
+{{- end -}}
+{{- $_ := set $manifest "secretEnv" (include "switch.pluginSecretEnv" $manifest.slug) -}}
+{{- else if or $secret.name $secret.key -}}
+{{- fail (printf "%s keeps no items, so it shares no secret: leave out secret." $where) -}}
+{{- end -}}
+{{- $out = append $out $manifest -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end }}
+
+{{/*
+SWITCH_PLUGINS for switch-core: plugins.declared, with no slug twice. Empty
+when there are none.
+*/}}
+{{- define "switch.allPluginDeclarations" -}}
+{{- $all := include "switch.declaredPlugins" . | fromJsonArray -}}
+{{- $slugs := dict -}}
+{{- range $all -}}
+{{- if hasKey $slugs .slug -}}
+{{- fail (printf "Plug-in %q is declared twice in plugins.declared: give each its own slug." .slug) -}}
+{{- end -}}
+{{- $_ := set $slugs .slug true -}}
+{{- end -}}
+{{- if $all -}}
+{{- $all | toJson -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Public origin of the Teams bridge listener: the value the bridge's
 public_base_url must be set to.
 
@@ -788,6 +851,11 @@ Pass `omitOwnerCredentials: true` in the context for the serving container:
 it gets no DB_OWNER_* and DB_MIGRATE_ON_BOOT=false, because its init container
 has already migrated as the owner. Only the init container and the Job hold
 the owner's password.
+
+Pass `declarePlugins: true` for the serving container alone: SWITCH_PLUGINS
+and the plug-ins' secrets it names are what it serves with, and the migrating
+containers and hooks neither need them nor may read a Secret that does not
+exist yet.
 
 Pass `omitTeamsApp: true` for the two that migrate: they run no Teams app and
 mount no federated token, so TEAMS_APP_FEDERATED_TOKEN_FILE would name a file
@@ -1219,6 +1287,27 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 {{- if .Values.switchCore.gatewayPublicUrl }}
 - name: GATEWAY_PUBLIC_URL
   value: {{ .Values.switchCore.gatewayPublicUrl | quote }}
+{{- end }}
+{{- with .Values.switchCore.tlsTerminatedHosts }}
+- name: TLS_TERMINATED_HOSTS
+  value: {{ toJson . | quote }}
+{{- end }}
+- name: PLUGIN_RELAY_MAX_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "plugins.relayMaxBytes" "value" .Values.plugins.relayMaxBytes "min" 1024) | quote }}
+{{- if .declarePlugins }}
+{{- with include "switch.allPluginDeclarations" . }}
+- name: SWITCH_PLUGINS
+  value: {{ . | quote }}
+{{- end }}
+{{- range .Values.plugins.declared }}
+{{- if .manifest.items }}
+- name: {{ include "switch.pluginSecretEnv" .manifest.slug }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ .secret.name | quote }}
+      key: {{ .secret.key | quote }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- if not .Values.switchCore.serveDashboard }}
 {{- /* The image points it at its dashboard build; empty serves none. */}}
@@ -1673,6 +1762,18 @@ fractional floats, and values below `min`.
 Proxy body size (e.g. "26m") derived from switchCore.skills.uploadMaxBytes:
 ceil(uploadMaxBytes / 1 MiB) + 1 MiB for multipart framing.
 */}}
+{{/*
+The managed Ingress's proxy-body-size: the larger of the skills upload size
+(switch.skillsProxyBodySize) and what agents may send a plug-in's store
+through Switch's relay (plugins.relayMaxBytes), each rounded up to MiB plus 1.
+*/}}
+{{- define "switch.ingressProxyBodySize" -}}
+{{- $skills := int64 (trimSuffix "m" (include "switch.skillsProxyBodySize" .)) -}}
+{{- $bytes := int64 (include "switch.skillLimitInt" (dict "name" "plugins.relayMaxBytes" "value" .Values.plugins.relayMaxBytes "min" 1024)) -}}
+{{- $relay := add (div (add $bytes 1048575) 1048576) 1 -}}
+{{- printf "%dm" (max $skills $relay) -}}
+{{- end }}
+
 {{- define "switch.skillsProxyBodySize" -}}
 {{- $skills := .Values.switchCore.skills | default dict -}}
 {{- $raw := $skills.uploadMaxBytes | default 26214400 -}}

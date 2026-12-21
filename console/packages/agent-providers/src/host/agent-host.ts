@@ -6,10 +6,12 @@ import {
   EVICTION_HEARTBEAT_LAPSED,
   EVICTION_TAKEN_OVER,
   SwitchEventStream,
+  type AgentBridgeEvent,
   type SwitchEventStreamDeps,
 } from '@sandboxaq/switch-agent-runtime';
 import type { SwitchIdentity } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
+import { withoutProviderTag } from '../adapter';
 import { isProcessAlive } from '../process-alive';
 import { secretInstantNow } from '../sealed-secret';
 import {
@@ -64,7 +66,7 @@ import { readSharedCredentials, sharedConfigSchema, type SharedHostConfig } from
 import { untilReady } from './start-limiter';
 import { readTakenOver, recordTakenOver } from './taken-over';
 import { awaitWatchChange, onConfigReplaced, readWatchFlags } from './watch-flags';
-import type { SessionState } from './watcher-tools';
+import type { SessionState, StartFailureReport } from './watcher-tools';
 import {
   announceLine,
   announceSessionStart,
@@ -1039,9 +1041,9 @@ export type OpenAgentStream = ((deps: AgentStreamDeps) => AgentEventStream) & {
   /** A host in the controller's own process: the controller's box valve, directly. */
   boxValve?: BoxValve;
   /**
-   * A host in the controller's own process: opens the agent's secrets with
-   * the controller's key, which never leaves that process. Absent elsewhere,
-   * where a session cannot be given its secrets.
+   * Opens the agent's secrets with the controller's key, which never leaves
+   * the controller's process: directly for a host in that process, or over
+   * its hub. Absent elsewhere, where a session cannot be given its secrets.
    */
   openSecret?: SecretOpener;
 };
@@ -1992,6 +1994,34 @@ export async function runAgentHost(
      */
     const held = new Map<string, { events: Held[]; since: number }>();
     /**
+     * A message nobody asked the agent, passed to it while it works in a room
+     * whose threads are one conversation: offered to the session attending
+     * the room while that session is busy, and otherwise dropped. It never
+     * starts, wakes or holds a session, and nothing keeps it: the next
+     * message the agent is asked there brings the room's messages with it.
+     */
+    const passContext = async (event: AgentBridgeEvent) => {
+      const placed = placements.sessionIn(event.room_id);
+      if (!placed) return;
+      const sessionRoot = sharedSessionRoot(placed);
+      if (!links.ready(sessionRoot) || links.busy(sessionRoot)?.busy !== true) return;
+      try {
+        await links.request(
+          sessionRoot,
+          {
+            type: 'context',
+            roomId: event.room_id,
+            event: { type: event.type, payload: event.payload },
+          },
+          0
+        );
+      } catch (error) {
+        console.warn(
+          `Could not pass a room message to session ${placed} as context: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    };
+    /**
      * Ask the host of one of this agent's sessions, if it runs here. False
      * when it is not this agent's, or nothing is running it.
      */
@@ -2101,7 +2131,7 @@ export async function runAgentHost(
           root: sharedSessionRoot(sessionId),
           cwd: config.start.input.cwd,
           threadId: threadOf(event.event),
-          line: (owner) => bx!.keptLine(kind, owner, config.start.provider),
+          line: (owner) => bx!.keptLine(kind, owner, config.start.provider, config.session.agentId),
         });
         return true;
       })().catch((error: unknown) => {
@@ -2224,6 +2254,14 @@ export async function runAgentHost(
       pump(entry.config);
       return true;
     };
+    /**
+     * Box mode: sessions that could not start, newest last, while none of
+     * them has taken a message since. The newest is reported in the watcher's
+     * health (`startFailure`), for the agent's owner to see why on its page.
+     */
+    const startFailures = new Map<string, StartFailureReport>();
+    const reportStartFailure = () =>
+      control.report({ startFailure: [...startFailures.values()].at(-1) ?? null });
     const pump = (config: SharedHostConfig) => {
       const sessionId = config.session.sessionId;
       const entry = pumps.get(sessionId)!;
@@ -2241,6 +2279,7 @@ export async function runAgentHost(
             );
             entry.queue.shift();
             entry.restarts = 0;
+            if (startFailures.delete(sessionId)) reportStartFailure();
             // Answered: off the wait list, so its limit can't also let it go.
             waits.removeWhere(
               (waiter) =>
@@ -2256,8 +2295,19 @@ export async function runAgentHost(
               console.error(
                 `Session ${sessionId} could not start: ${error.failure} Its ${entry.queue.length} room message(s) stay queued; it is started again when the room next addresses the agent or the session is restarted from Console.`
               );
-              if (bx)
-                await keepAfterFailure(config, entry, await bx.readStartFailureKind(sessionRoot));
+              if (bx) {
+                const kind = await bx.readStartFailureKind(sessionRoot);
+                if (kind !== 'unknown') {
+                  startFailures.delete(sessionId);
+                  startFailures.set(sessionId, {
+                    kind,
+                    detail: withoutProviderTag(error.failure),
+                    at: new Date().toISOString(),
+                  });
+                  reportStartFailure();
+                }
+                await keepAfterFailure(config, entry, kind);
+              }
               // Answer the newest message: it is the one somebody just sent.
               else void announce(config, entry.queue.at(-1) ?? event, error.failure);
               break;
@@ -2944,13 +2994,26 @@ export async function runAgentHost(
         const spawning = spawn;
         pending = pending.then(async () => {
           const messageId = roomInputId(event);
-          if (!messageId) return;
+          if (!messageId) {
+            if (
+              event.type === 'message' &&
+              'context' in event.payload &&
+              event.payload.context === true
+            )
+              await passContext(event);
+            return;
+          }
           const assignment: Handoff = {
             sequence: z.number().int().positive().parse(event.sequence),
             roomId: event.room_id,
             messageId,
             // The session builds its prompt from this; nothing else keeps it.
-            event: { type: event.type, payload: event.payload, missed: event.missed ?? null },
+            event: {
+              type: event.type,
+              payload: event.payload,
+              missed: event.missed ?? null,
+              room_context: event.room_context ?? null,
+            },
           };
           // The connection is this agent's reachability; starting a session is
           // a separate permission it may not have. Without it a session that

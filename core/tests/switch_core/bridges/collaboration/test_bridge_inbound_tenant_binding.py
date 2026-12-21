@@ -35,6 +35,7 @@ from switch_core.bridges.collaboration.collaboration_core import (
     MEMBERSHIP_EVENTS_AT_ONCE,
     CollaborationCore,
 )
+from switch_core.bridges.collaboration.models import InboundAgentJoin
 from switch_core.tenant_context import current_tenant_id, tenant_scope
 
 BRIDGE_TENANT = "tenant-bridge"
@@ -283,6 +284,29 @@ class TestBridgeLevelWorkBindsTheBridgesTenant:
 
         assert seen == [BRIDGE_TENANT]
 
+    async def test_the_registered_agent_check_binds_it(self) -> None:
+        """Whether a username is one of this bridge's agents is a question about
+        the bridge's tenant, so an agent of the same name in another tenant does
+        not cause a person's message or join here to be dropped as an echo."""
+        seen: list[str | None] = []
+        bridge = self._bridge_with_store(seen)
+
+        class _ScopedAgentStore:
+            async def get_by_name(self, session: Any, name: str) -> Any:
+                agents = {
+                    (BRIDGE_TENANT, "worker"): SimpleNamespace(name="worker"),
+                    ("tenant-other", "alice"): SimpleNamespace(name="alice"),
+                }
+                return agents.get((current_tenant_id(), name))
+
+        bridge._agent_store = _ScopedAgentStore()  # type: ignore[assignment]
+
+        with tenant_scope("tenant-other"):
+            assert await bridge._is_registered_agent("alice") is False
+            assert await bridge._is_registered_agent("worker") is True
+
+        assert seen == [BRIDGE_TENANT, BRIDGE_TENANT]
+
     async def test_the_identity_task_unbinds_and_then_binds_it(self) -> None:
         """The provisioning task is spawned from `CollaborationCore.start`; it must
         not keep whatever created it, and the read it does must still be the
@@ -314,3 +338,55 @@ class TestBridgeLevelWorkBindsTheBridgesTenant:
 
         assert inside == [None], "the identity task kept its creator's tenant"
         assert seen == [BRIDGE_TENANT]
+
+    async def test_the_agent_join_handler_binds_it(self) -> None:
+        """An inbound agent join looks up the agent in this bridge's tenant so
+        an agent of the same name in another tenant is ignored rather than
+        added to a room or triggering room creation on this bridge."""
+        seen: list[str | None] = []
+        bridge = self._bridge_with_store(seen)
+        bridge._channel_to_room = {"C1": ("room-1", "!one:test")}
+        added: list[tuple[str, list[str]]] = []
+
+        class _ScopedAgentStore:
+            async def get_by_name(self, session: Any, name: str) -> Any:
+                agents = {
+                    (BRIDGE_TENANT, "worker"): SimpleNamespace(name="worker"),
+                    ("tenant-other", "finance-bot"): SimpleNamespace(
+                        name="finance-bot"
+                    ),
+                }
+                return agents.get((current_tenant_id(), name))
+
+        async def add_agents_to_room(
+            room_id: str, *, agent_names: list[str], added_by_kind: str
+        ) -> None:
+            added.append((room_id, agent_names))
+
+        bridge._agent_store = _ScopedAgentStore()  # type: ignore[assignment]
+        bridge._room_service = SimpleNamespace(  # type: ignore[assignment]
+            add_agents_to_room=add_agents_to_room
+        )
+
+        with tenant_scope("tenant-other"):
+            await bridge._handle_agent_joined_channel_locked(
+                InboundAgentJoin(
+                    channel_id="C1",
+                    channel_type="channel_public",
+                    agent_name="finance-bot",
+                    adder_unknown=False,
+                )
+            )
+            assert added == []
+
+            await bridge._handle_agent_joined_channel_locked(
+                InboundAgentJoin(
+                    channel_id="C1",
+                    channel_type="channel_public",
+                    agent_name="worker",
+                    adder_unknown=False,
+                )
+            )
+            assert added == [("room-1", ["worker"])]
+
+        assert seen == [BRIDGE_TENANT, BRIDGE_TENANT]

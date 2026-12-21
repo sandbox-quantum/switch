@@ -162,6 +162,7 @@ EXPORTED: dict[str, Scope] = {
     "room_documents": "workspace",
     "room_packages": "workspace",
     "room_references": "workspace",
+    "room_items": "workspace",
     "room_skills": "workspace",
     "clients": "workspace",
     "client_rooms": "workspace",
@@ -208,6 +209,7 @@ EXPORTED: dict[str, Scope] = {
     # Connectors and messaging integrations.
     "service_connections": "workspace",
     "custom_connectors": "workspace",
+    "plugins": "workspace",
     "service_grants": "workspace",
     "service_token_issuances": "workspace",
     "collaboration_bridges": "workspace",
@@ -313,6 +315,10 @@ EXCLUDED_TABLES: dict[str, str] = {
         "When a person pressed Update on their hosted box and how it went: "
         "global, as cloud_machines is, and operational."
     ),
+    "box_update_targets": (
+        "The box image updates Core has seen (a digest, an urgency, two "
+        "times): global and operational, nothing of a person or workspace."
+    ),
     "hosted_operator_reports": "The hosted box operator's report about itself.",
     "hosted_pool_boxes": "Warm-pool boxes that belong to no one yet.",
     "identity_sessions": (
@@ -391,6 +397,7 @@ EXCLUDED_COLUMNS: dict[str, dict[str, str]] = {
     "machine_workspaces": {"enrollment_code_encrypted": _CREDENTIAL},
     "provider_connections": {"encrypted_credential": _CREDENTIAL},
     "service_connections": {"encrypted_secret": _CREDENTIAL},
+    "plugins": {"encrypted_secret": _CREDENTIAL},
     "service_token_issuances": {
         "token_sha256": _HASH,
         "encrypted_token": _CREDENTIAL,
@@ -508,6 +515,9 @@ NOT_SECRET: dict[str, dict[str, str]] = {
     },
     "service_connections": {
         "secret_revision": "A counter bumped each time the secret is replaced.",
+    },
+    "session_activity_items": {
+        "output_tokens": "How many tokens the agent wrote in a turn: a count.",
     },
 }
 

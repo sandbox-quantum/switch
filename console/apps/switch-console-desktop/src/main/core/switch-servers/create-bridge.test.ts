@@ -102,6 +102,7 @@ describe('createBridgeOnServer', () => {
         directorySearchHint: 'Your name or handle',
         attention: null,
         attentionAction: null,
+        agentBotsOwner: null,
         teamPlacementSupported: false,
         channelIdsRefused: null,
         privateChannels: null,

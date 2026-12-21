@@ -78,7 +78,8 @@ export function DeviceDetails({
   const removed = machine.state === 'revoked';
   const cloudUpdate = removed ? null : host.cloudUpdate(machine);
   // A cloud device's update section says what the controller release's notice would.
-  const notices = machineNotices(machine).filter(
+  const usedProviders = mine === null ? null : new Set(placed.map((agent) => agent.providerId));
+  const notices = machineNotices(machine, usedProviders).filter(
     (notice) => !(cloudUpdate && notice.key === 'release')
   );
   const actions = host.useDeviceActions(machine, placedState);
@@ -344,7 +345,11 @@ function SoftwareCard({
         </Row>
         {machine.updatedBy && (
           <Row label="Updates">
-            {machine.updatedBy === 'console' ? 'Updated with Switch Console' : 'Updates itself'}
+            {machine.cloud
+              ? 'Updated with each Switch Cloud release'
+              : machine.updatedBy === 'console'
+                ? 'Updated with Switch Console'
+                : 'Updates itself'}
           </Row>
         )}
         {machine.workspacesDir && (
@@ -467,7 +472,7 @@ function AgentsCard({
                           </DropdownMenuItem>
                           {moveAgent && (
                             <DropdownMenuItem onClick={() => moveAgent(agent)}>
-                              Move to another device…
+                              Change device or AI provider…
                             </DropdownMenuItem>
                           )}
                         </DropdownMenuContent>

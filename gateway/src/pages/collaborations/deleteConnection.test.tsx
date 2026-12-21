@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BridgeDetail, InstalledApp } from "../../data/api";
+import type { BridgeDetail, InstalledApp } from "@switch-console/switch-client/contracts/messaging";
 import DeleteConnectionText from "./DeleteConnectionText";
 import { deleteConnection } from "./deleteConnection";
 

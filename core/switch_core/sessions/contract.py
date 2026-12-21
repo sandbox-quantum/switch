@@ -126,6 +126,12 @@ class Item(_Model):
     # For a user message sent while another turn ran: "steered" into that
     # turn, or "queued" behind it. None for every other item.
     delivery: Literal["steered", "queued"] | None = None
+    # For a tool call: what it is for, in the agent's own words, where the
+    # agent said ("Run the unit tests"). None where it did not.
+    description: str | None = None
+    # For a tool call: the name of the tool called ("Bash", "Read",
+    # "mcp__switch__post_message"), where the host said.
+    tool: str | None = None
 
 
 class ApprovalOption(_Model):
@@ -248,11 +254,25 @@ class SessionUpsert(_Model):
     session: Session
 
 
+class BackgroundTask(_Model):
+    """Work the agent left running in the background: a subagent or a shell."""
+
+    task_id: Id
+    description: str
+    kind: Literal["subagent", "shell", "other"]
+
+
 class TurnUpsert(_Model):
     type: Literal["turn.upsert"]
     turn_id: Id
     status: Literal["queued", "running", "completed", "interrupted", "error"]
     command_id: Id | None
+    # Tokens the agent has written so far in this turn, where its host counts
+    # them as they stream. None where it does not.
+    output_tokens: Counter | None = None
+    # The work the agent has running in the background. None where its host
+    # does not report it.
+    background: list[BackgroundTask] | None = None
 
 
 TURN_ENDED = frozenset({"completed", "interrupted", "error"})

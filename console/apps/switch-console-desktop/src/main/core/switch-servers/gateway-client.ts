@@ -16,12 +16,14 @@ import {
   signalDaemonCheckedFromJson,
 } from '@switch-console/chat-ui/client/device-links-wire';
 import {
-  roomRouting,
-  type RoomAutoRouteJson,
-  type RoomRoutingJson,
-  roomRoutingState,
-  roomTriageState,
-} from '@switch-console/chat-ui/client/room-settings-client';
+  zulipAccountBody,
+  zulipAccountCheckedFromJson,
+  zulipAgentBotsBody,
+  zulipBotBody,
+  zulipBotCheckedFromJson,
+  zulipServerBody,
+  zulipServerInfoFromJson,
+} from '@switch-console/chat-ui/client/zulip-setup-wire';
 import type {
   AgentSecret,
   AgentSecretDelivery,
@@ -37,18 +39,19 @@ import type {
   DecisionTestOutcome,
   DefaultRouting,
 } from '@switch-console/chat-ui/contracts/decision-routing';
-import type {
-  DefaultRoutingMode,
-  RoomRoutingChange,
-  RoomRoutingState,
-  RoomTriageState,
-} from '@switch-console/chat-ui/contracts/room-settings';
+import type { BrowserSignInOptions } from '@switch-console/chat-ui/contracts/machine-logins';
 import type {
   DeviceLink,
   DeviceLinkStart,
   DeviceLinkTarget,
   OwnDaemon,
   SignalDaemonChecked,
+  ZulipAccount,
+  ZulipAccountChecked,
+  ZulipAccountToCheck,
+  ZulipBot,
+  ZulipBotChecked,
+  ZulipServerInfo,
 } from '@switch-console/chat-ui/contracts/switch-servers';
 import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
@@ -71,11 +74,24 @@ import type {
 } from '@switch-console/chat-ui/model/custom-connectors';
 import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
 import { roomAccessForChannel } from '@switch-console/chat-ui/model/room-access';
+import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
+import {
+  roomRouting,
+  type RoomAutoRouteJson,
+  type RoomRoutingJson,
+  roomRoutingState,
+  roomTriageState,
+} from '@switch-console/switch-client/client/room-settings-client';
+import type {
+  DefaultRoutingMode,
+  RoomRoutingChange,
+  RoomRoutingState,
+  RoomTriageState,
+} from '@switch-console/switch-client/contracts/room-settings';
 import type {
   RoomAgentSettings,
   RoomSettingField,
-} from '@switch-console/chat-ui/model/room-agent-settings';
-import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
+} from '@switch-console/switch-client/contracts/room-settings';
 import { z } from 'zod';
 import type { KnownAgentType } from '@main/core/agents/known-agent-type';
 import {
@@ -2250,6 +2266,7 @@ type AgentSummaryJson = {
   known_agent_options?: Record<string, unknown> | null;
   addressing_policy?: AddressingPolicy | null;
   mid_turn_delivery?: 'steer' | 'queue';
+  steers_mid_turn?: boolean | null;
   icon_url?: string | null;
   created_at: string;
 };
@@ -2270,6 +2287,7 @@ function toRemoteAgentSummary(json: AgentSummaryJson): RemoteAgentSummary {
     knownAgentOptions: json.known_agent_options ?? null,
     addressingPolicy: json.addressing_policy ?? null,
     midTurnDelivery: json.mid_turn_delivery,
+    steersMidTurn: json.steers_mid_turn ?? null,
     iconUrl: json.icon_url ?? null,
     createdAt: json.created_at,
   };
@@ -2701,6 +2719,8 @@ type BridgeJson = {
   // Absent on a server predating it, which offered nothing to do about an
   // attention from here.
   attention_action?: 'link_again' | 'link_again_own_daemon' | null;
+  // Absent on a server predating it, which never said.
+  agent_bots_owner?: string | null;
   channel_ids_refused?: string | null;
   // Both absent on a server predating them, which could make a private
   // channel on every platform but Teams; see `RemoteBridge.privateChannels`.
@@ -2740,6 +2760,7 @@ function mapBridge(b: BridgeJson): RemoteBridge {
     directorySearchHint: b.directory_search_hint ?? DEFAULT_DIRECTORY_SEARCH_HINT,
     attention: b.attention ?? null,
     attentionAction: attentionAction(b.attention_action),
+    agentBotsOwner: b.agent_bots_owner ?? null,
     teamPlacementSupported: b.team_placement_supported ?? false,
     channelIdsRefused: b.channel_ids_refused ?? null,
     privateChannels: b.private_channels_supported ?? null,
@@ -3056,10 +3077,12 @@ export async function checkSlackTokens(
   server: SwitchServer,
   tokens: { botToken: string; appToken: string }
 ): Promise<SlackTokensChecked> {
-  const res = await ownAppCheck(server, '/collaborations/setup/slack/check', {
-    bot_token: tokens.botToken,
-    app_token: tokens.appToken,
-  });
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/slack/check',
+    { bot_token: tokens.botToken, app_token: tokens.appToken },
+    null
+  );
   const body = z
     .object({ workspace_id: z.string(), workspace_name: z.string(), bot_name: z.string() })
     .parse(await res.json());
@@ -3070,17 +3093,111 @@ export async function checkSlackTokens(
   };
 }
 
+/**
+ * What a server older than Zulip's guided setup is told. With its additional
+ * platforms on, such a server lists Zulip all the same, though it has none of
+ * the routes the guide asks.
+ */
+const ZULIP_SETUP_UNSUPPORTED =
+  'This Switch server is too old to connect Zulip. Ask whoever runs it to update it, then try again.';
+
+/**
+ * A Zulip organization as its server describes itself: its own address, its
+ * name and version, and whether Switch works with it. A refusal (the address
+ * does not answer, or is not a Zulip) is raised with the server's own sentence,
+ * and a server without the route says it is too old.
+ */
+export async function checkZulipServer(
+  server: SwitchServer,
+  serverUrl: string
+): Promise<ZulipServerInfo> {
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/server',
+    zulipServerBody(serverUrl),
+    ZULIP_SETUP_UNSUPPORTED
+  );
+  return zulipServerInfoFromJson(await res.json());
+}
+
+/**
+ * Whether a person's Zulip account, from their zuliprc, can make the Switch
+ * bot, the name Zulip gives the person, and how Switch will show progress in
+ * the organization. A refusal is raised with the server's own sentence. The
+ * key is not logged nor quoted in errors.
+ */
+export async function checkZulipAccount(
+  server: SwitchServer,
+  account: ZulipAccountToCheck
+): Promise<ZulipAccountChecked> {
+  // Asked only once the server check passed, so the route is there: a 404
+  // is the server's own sentence that it no longer offers Zulip.
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/account',
+    zulipAccountBody(account),
+    null
+  );
+  return zulipAccountCheckedFromJson(await res.json());
+}
+
+/**
+ * Whether a Zulip bot's email and key work, who owns the bot, and how Switch
+ * will show progress in its organization; with `bot.owner`, also whether that
+ * account can make the agents' bots, and its name. A refusal is raised with
+ * the server's own sentence, which says what is wrong with the bot or the
+ * account. The keys are not logged nor quoted in errors.
+ */
+export async function checkZulipBot(server: SwitchServer, bot: ZulipBot): Promise<ZulipBotChecked> {
+  // Asked only once the server check passed, so the route is there: a 404
+  // is the server's own sentence that it no longer offers Zulip.
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/check',
+    zulipBotBody(bot),
+    null
+  );
+  return zulipBotCheckedFromJson(await res.json());
+}
+
+/**
+ * A check the server makes with the platform itself, which can take several
+ * of the platform's calls, each with a time limit of its own on the server.
+ * It waits as long as a long call does, so a platform that does not answer
+ * gets the server's sentence rather than a timeout here. A refusal is raised
+ * with that sentence; `missing`, where given, is said instead when the server
+ * is older than the route. Only a 404 without a sentence of its own (FastAPI's
+ * bare "Not Found", or a proxy's page) means the route is missing: a current
+ * server answers its own 404s with a sentence, such as that it doesn't offer
+ * the platform.
+ */
 async function ownAppCheck(
   server: SwitchServer,
   path: string,
-  body: Record<string, string | null>
+  body: Record<string, string>,
+  missing: string | null
 ): Promise<Response> {
   try {
-    return await gatewayFetch(server, path, { authenticated: true, method: 'POST', body });
+    return await gatewayFetch(server, path, {
+      authenticated: true,
+      method: 'POST',
+      body,
+      long: true,
+    });
   } catch (error) {
+    if (missing !== null && isMissingRoute(error)) throw new Error(missing);
     if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
     throw error;
   }
+}
+
+/** Whether `cause` is the 404 of a route the server doesn't have. */
+function isMissingRoute(cause: unknown): boolean {
+  return (
+    cause instanceof GatewayError &&
+    cause.status === 404 &&
+    (cause.detail === undefined || cause.detail === 'Not Found')
+  );
 }
 
 export async function createBridge(
@@ -3137,6 +3254,28 @@ export async function updateBridge(
         ? { connection_config: params.connectionConfig }
         : {}),
     },
+  });
+  return mapBridge((await res.json()) as BridgeJson);
+}
+
+/**
+ * Name the account that makes a Zulip connection's agent bots, or with null
+ * turn agent bots off (admin-only `PATCH /collaborations/{id}`). The server
+ * signs in to Zulip as that account before saving, refusing a bot, a guest or
+ * a wrong key with a sentence of its own, then restarts the connection; it
+ * waits as long as a long call does, like the same check at setup. The key
+ * goes in the body alone: do not log it.
+ */
+export async function setZulipAgentBotsOwner(
+  server: SwitchServer,
+  bridgeId: string,
+  owner: ZulipAccount | null
+): Promise<RemoteBridge> {
+  const res = await gatewayFetch(server, `/collaborations/${encodeURIComponent(bridgeId)}`, {
+    authenticated: true,
+    method: 'PATCH',
+    body: zulipAgentBotsBody(owner),
+    long: true,
   });
   return mapBridge((await res.json()) as BridgeJson);
 }
@@ -6514,6 +6653,12 @@ export type ManagementController = {
    * server's `model_logins`); null, or absent, from a server too old to say.
    */
   modelLogins?: boolean | null;
+  /**
+   * It is a Switch Cloud box whose controller runs Antigravity on a Vertex AI
+   * login (the server's `antigravity_vertex`); null, or absent, from a server
+   * too old to say.
+   */
+  antigravityVertex?: boolean | null;
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
@@ -6633,6 +6778,7 @@ type ManagementControllerJson = {
   version?: string | null;
   browser_sign_in?: boolean;
   model_logins?: boolean;
+  antigravity_vertex?: boolean;
   /**
    * Whether its controller restarts itself when asked: true from one listing
    * `controller.restart`, false from one listing `controller.unsupervised`,
@@ -6783,6 +6929,8 @@ export async function fetchManagementControllers(
     browserSignIn: typeof json.browser_sign_in === 'boolean' ? json.browser_sign_in : null,
     deliversSecrets: reportsFeature(json.status, 'agent.secrets'),
     modelLogins: typeof json.model_logins === 'boolean' ? json.model_logins : null,
+    antigravityVertex:
+      typeof json.antigravity_vertex === 'boolean' ? json.antigravity_vertex : null,
     connection: json.connection
       ? {
           connectedAt: json.connection.connected_at,
@@ -6932,12 +7080,18 @@ export async function fetchMachineOperation(
 export async function startMachineBrowserSignIn(
   server: SwitchServer,
   controllerId: string,
-  provider: string
+  provider: string,
+  options: BrowserSignInOptions = {}
 ): Promise<{ operationId: string }> {
   const res = await managementFetch(
     server,
     `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}/browser`,
-    { method: 'POST', authenticated: true }
+    {
+      method: 'POST',
+      authenticated: true,
+      // Kiro's account choice; a body only where there is one, as before it.
+      ...(options.kiro ? { body: { kiro: options.kiro } } : {}),
+    }
   );
   const body = z.object({ operation: z.object({ id: z.string() }) }).parse(await res.json());
   return { operationId: body.operation.id };

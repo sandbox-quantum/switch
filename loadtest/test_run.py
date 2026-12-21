@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from kube import Refused  # noqa: E402
+from kube import Kube, Refused  # noqa: E402
 from run import (  # noqa: E402
     broken,
     kept_record,
@@ -334,3 +335,28 @@ def test_admin_bulk_clicks_must_start_inside_the_window():
         _args("--scenarios", "admin-bulk", "--duration", "60", "--bulk-at", "60")
     a = _args("--scenarios", "admin-bulk", "--duration", "60", "--bulk-at", "10")
     assert a.bulk_rooms == 400 and a.bulk_batch == 200
+
+
+def test_a_refused_accounts_command_says_why_on_one_line(monkeypatch):
+    # What `kubectl exec` leaves on standard error: the command's import
+    # warnings, then its refusal, then kubectl's own line.
+    stderr = (
+        b"/app/.venv/lib/python3.12/site-packages/authlib/x.py:5: "
+        b"AuthlibDeprecationWarning: The httpx module is deprecated.\n"
+        b"  from ._compat import httpx2\n"
+        b"Refused: Accounts here are WorkOS users.\n"
+        b"command terminated with exit code 1\n"
+    )
+    kube = Kube("", "switch-staging")
+    monkeypatch.setattr(kube, "core_pods", lambda: [{"name": "core-0", "ready": True}])
+    monkeypatch.setattr(
+        "kube.subprocess.run",
+        lambda *a, **kw: subprocess.CompletedProcess(a, 1, b"", stderr),
+    )
+
+    with pytest.raises(RuntimeError) as refused:
+        kube.accounts("create", "a@example.com", stdin="pw\n")
+
+    assert str(refused.value) == (
+        "switch-accounts create: Refused: Accounts here are WorkOS users."
+    )

@@ -843,6 +843,93 @@ it('routes to the session Console moved the room to, and tells Switch where ever
   });
 });
 
+/** A message nobody asked the agent, passed to it while it works in the room. */
+const passedAsContext = (sequence: number, roomId: string): AgentBridgeEvent => ({
+  type: 'message',
+  room_id: roomId,
+  sequence,
+  payload: {
+    addressed: false,
+    context: true,
+    sender: '@someone:example.test',
+    sender_name: 'Someone',
+    message_id: `context-${sequence}`,
+    body: 'The deploy moved to Friday',
+    timestamp: sequence,
+  },
+});
+
+const roomContext = {
+  messages: [
+    {
+      id: '$earlier',
+      thread_id: null,
+      sender: '@someone:example.test',
+      sender_name: 'Someone',
+      body: 'Settled in another topic',
+      timestamp: 0,
+      attachments: [],
+    },
+  ],
+  earlier: 0,
+  reason: null,
+};
+
+it('passes a room message as context to the busy session attending the room, and starts nothing for it', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'shared-watch-context-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const placed = await existing(root, config);
+  const hosts = sessionHosts();
+  const control = new WatcherControl();
+
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    config,
+    abort.signal,
+    hosts.supervision,
+    control,
+    openSwitchStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    await control.place(placed.sessionId, 'room');
+    // Nothing runs the room's session yet: the message waits for nobody.
+    await streams[0]!.onEvent!(passedAsContext(1, 'room'));
+    await streams[0]!.onEvent!({ ...addressed(2, 'room'), room_context: roomContext });
+    await eventually(() => settled(root));
+    hosts.busy(placed.sessionRoot, true);
+    await streams[0]!.onEvent!(passedAsContext(3, 'room'));
+    // A room no session attends: nothing is started for it.
+    await streams[0]!.onEvent!(passedAsContext(4, 'other'));
+    hosts.busy(placed.sessionRoot, false);
+    await streams[0]!.onEvent!(passedAsContext(5, 'room'));
+  } finally {
+    abort.abort();
+    await run;
+  }
+
+  expect(hosts.to(placed.sessionRoot)).toMatchObject([
+    {
+      type: 'room',
+      handoff: { sequence: 2, messageId: 'message-2', event: { room_context: roomContext } },
+    },
+    {
+      type: 'context',
+      roomId: 'room',
+      event: { type: 'message', payload: { context: true, message_id: 'context-3' } },
+    },
+  ]);
+  expect(
+    new Set(
+      vi.mocked(ensureSharedProcess).mock.calls.map((call) => call[0].config.session.sessionId)
+    )
+  ).toEqual(new Set([placed.sessionId]));
+  expect((await AgentHostAssignments.open(root)).sessions()).toEqual([]);
+});
+
 it('warms a room once: starts its session unasked, and the first message goes to it', async () => {
   const root = await mkdtemp(join(tmpdir(), 'shared-watch-warm-'));
   roots.push(root);
@@ -2181,7 +2268,9 @@ it.each([0, 1])(
     const openStream: OpenAgentStream = Object.assign(
       (deps: AgentStreamDeps) => openSwitchStream(deps),
       {
-        openSecret: Object.assign(() => 'example-secret-value', { controllerId: 'controller-1' }),
+        openSecret: Object.assign(async () => 'example-secret-value', {
+          controllerId: 'controller-1',
+        }),
       }
     );
 
@@ -2288,7 +2377,9 @@ it('hands a running session a secret given after it started, records it, and sto
   hosts.busy(session.sessionRoot, false);
   const openStream: OpenAgentStream = Object.assign(
     (deps: AgentStreamDeps) => openSwitchStream(deps),
-    { openSecret: Object.assign(() => 'example-live-value', { controllerId: 'controller-1' }) }
+    {
+      openSecret: Object.assign(async () => 'example-live-value', { controllerId: 'controller-1' }),
+    }
   );
   const abort = new AbortController();
   const run = runAgentHost(

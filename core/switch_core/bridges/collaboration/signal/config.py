@@ -246,6 +246,36 @@ def editable_keys(config: Mapping[str, object]) -> frozenset[str]:
     return frozenset({"daemon_url", "daemon_secret", "account"})
 
 
+SECRET_FOR_ANOTHER_DAEMON = (
+    "Enter the daemon's secret again to point this connection at another "
+    "address: Switch never sends the secret it keeps anywhere but the address "
+    "it was given for."
+)
+
+
+def edit_needs_secret(
+    current: Mapping[str, object], changes: Mapping[str, object]
+) -> str | None:
+    """Why an edit of an own connection's settings (`changes`, as sent) must
+    carry the daemon's secret again: it points the connection at another
+    daemon while a secret is kept, and checking the edit sends that secret,
+    as a Bearer token, to the new address. An edit that sets the secret, or
+    clears it, sends the kept one nowhere. An address that does not parse is
+    left to the settings' own check, which refuses it before anything is
+    sent."""
+    if "daemon_secret" in changes or not current.get("daemon_secret"):
+        return None
+    new, old = changes.get("daemon_url"), current.get("daemon_url")
+    if not isinstance(new, str) or not isinstance(old, str):
+        return None
+    try:
+        if daemon_origin(new) == daemon_origin(old):
+            return None
+    except ValueError:
+        return None
+    return SECRET_FOR_ANOTHER_DAEMON
+
+
 @dataclass(frozen=True)
 class OwnDaemonCheck:
     version: str

@@ -22,15 +22,13 @@ import {
 import { useCallback, useMemo, useState } from "react";
 import { Link as RouterLink, useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import {
-  type AskPlatformResult,
-  type MakeRoomsPrivateResult,
-  type PrivateChannelRoom,
-  type PrivateChannelRoomCaution,
-  askPlatformAboutRooms,
-  makeRoomsPrivate,
-  previewPrivateChannelRooms,
-} from "../../data/api";
+import type {
+  AskPlatformResult,
+  MakeRoomsPrivateResult,
+  PrivateChannelRoom,
+  PrivateChannelRoomCaution,
+} from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import { platformLabel } from "../../theme/format";
 import { useLoad } from "./useLoad";
@@ -165,7 +163,7 @@ export default function PrivateChannelRoomsPage() {
   const { session } = useAuth();
   const tenantId = session?.tenant?.id ?? "";
   const navigate = useNavigate();
-  const load = useCallback(() => previewPrivateChannelRooms(tenantId), [tenantId]);
+  const load = useCallback(() => workspaceClient.previewPrivateChannelRooms(tenantId), [tenantId]);
   const { data: rooms, error, loading, refetch } = useLoad(load);
 
   const [selected, setSelected] = useState<Set<string> | null>(null);
@@ -217,7 +215,7 @@ export default function PrivateChannelRoomsPage() {
   const apply = async () => {
     const names = new Map(all.map((r) => [r.room_id, r.name]));
     // A refusal is shown in the dialog, which stays open (`ConfirmDialog`).
-    const outcome = await makeRoomsPrivate(tenantId, [...ticked]);
+    const outcome = await workspaceClient.makeRoomsPrivate(tenantId, [...ticked]);
     setConfirming(false);
     // The list first, so the message never sits over rooms it says changed.
     await reload();
@@ -228,7 +226,7 @@ export default function PrivateChannelRoomsPage() {
     setAsking(true);
     setActionError(null);
     try {
-      const outcome = await askPlatformAboutRooms(tenantId);
+      const outcome = await workspaceClient.askPlatformAboutRooms(tenantId);
       await reload();
       setNotice(describeAsk(outcome));
     } catch (err) {

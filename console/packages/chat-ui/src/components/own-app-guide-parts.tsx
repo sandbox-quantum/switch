@@ -1,6 +1,25 @@
 import { CircleCheck, CircleX } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { cn } from '../model/cn';
+
+/** How long to wait after typing stops before checking what was typed. */
+const CHECK_DELAY_MS = 600;
+
+/** `value`, once it has stopped changing for a moment. */
+export function useSettled<T>(value: T): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(value), CHECK_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [value]);
+  return settled;
+}
+
+/** A text field of the connect form, trimmed; empty when it holds none. */
+export function configText(config: Record<string, string | boolean>, key: string): string {
+  const value = config[key];
+  return typeof value === 'string' ? value.trim() : '';
+}
 
 /** One numbered step of an own-app guide, ticked once what it asks for is done. */
 export function GuideStep({
@@ -38,6 +57,7 @@ export function GuideStep({
 export function GuideStatus({ ok, children }: { ok: boolean; children: ReactNode }) {
   return (
     <p
+      role={ok ? 'status' : 'alert'}
       className={cn(
         'flex items-start gap-1.5 text-xs',
         ok ? 'text-foreground' : 'text-destructive'

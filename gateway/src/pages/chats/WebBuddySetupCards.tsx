@@ -2,7 +2,7 @@ import {
   type BuddySetupServices,
   BuddySetupCards,
 } from "@switch-console/chat-ui/components/buddy-setup-cards";
-import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
+import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import { useChatHost } from "@switch-console/chat-ui/host";
 import {
   type BuddyRefusal,
@@ -19,7 +19,9 @@ import { observer } from "mobx-react-lite";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { type BridgeDetail, fetchBridges, fetchMyIdentities, fetchRoom } from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
+import { roomsClient } from "../../data/clients";
 import { openChannelLink } from "../../data/channelLinks";
 import { useRereadWhileStarting } from "../collaborations/deviceLinkCalls";
 import { ConnectMessagingAppContent } from "../collaborations/RegisterMessagingAppDialog";
@@ -28,13 +30,16 @@ import { LinkAccountPanel } from "../messaging-apps/LinkAccountDialog";
 import { LINKED_PARAM } from "../messaging-apps/linkReturn";
 import { isListed } from "../../telemetry/events";
 import { report } from "../../telemetry/report";
-import { ChatRequestError, webChatsClient } from "./webChatClient";
+import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
+import { webChatsClient } from "./webChatClient";
+
+const fetchMyIdentities = (...args: Parameters<typeof messagingClient.myIdentities>) => messagingClient.myIdentities(...args);
 
 /** What the person says in the Welcome chat when they choose to stay in the dashboard's chat. */
 export const WEB_BUDDY_STAY_MESSAGE = "I’ll stay here in Switch for now.";
 
 function refusalOf(cause: unknown): BuddyRefusal | null {
-  if (!(cause instanceof ChatRequestError) || !cause.apiCode) return null;
+  if (!(cause instanceof GatewayRequestError) || !cause.apiCode) return null;
   if (!REFUSAL_CODES.includes(cause.apiCode)) return null;
   return { code: cause.apiCode as BuddyRefusal["code"], message: cause.message };
 }
@@ -48,7 +53,7 @@ export function useWorkspaceBridges() {
   const { session } = useAuth();
   return useQuery({
     queryKey: ["workspace-bridges", session?.tenant?.id ?? "none"],
-    queryFn: async () => (await fetchBridges()) ?? [],
+    queryFn: async () => (await messagingClient.bridges()) ?? [],
   });
 }
 
@@ -131,7 +136,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
     try {
       return await handOff(bridge, requestId, true);
     } catch (cause) {
-      if (cause instanceof ChatRequestError && cause.apiCode === "NO_SUCH_OPERATION") return null;
+      if (cause instanceof GatewayRequestError && cause.apiCode === "NO_SUCH_OPERATION") return null;
       throw cause;
     }
   };
@@ -182,7 +187,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
     refusalOf,
     failureText,
     roomChannel: async (id) => {
-      const room = await fetchRoom(id);
+      const room = await roomsClient.get(id);
       return {
         channelName: room?.linked_channel_name ?? null,
         channelUrl: room?.external_channel_url ?? null,

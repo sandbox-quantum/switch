@@ -3100,7 +3100,7 @@ class TestHealth:
         self, running: Open, fake: FakeSignalCli
     ) -> None:
         b = await running(config=shared_config())
-        await b.adapter.withdraw()
+        await b.adapter.withdraw([])
         assert fake.sent("deleteLocalAccountData") == [
             {"ignoreRegistered": True, "account": ACCOUNT}
         ]
@@ -3110,7 +3110,7 @@ class TestHealth:
         self, running: Open, fake: FakeSignalCli
     ) -> None:
         b = await running()
-        await b.adapter.withdraw()
+        await b.adapter.withdraw([])
         assert fake.sent("deleteLocalAccountData") == []
 
     async def test_withdrawing_leaves_an_account_another_connection_holds(
@@ -3119,7 +3119,7 @@ class TestHealth:
         """A leftover connection deleted after its account was linked into
         another workspace must not take the account from that one."""
         b = await running(config=shared_config(), holder="another_connection")
-        await b.adapter.withdraw()
+        await b.adapter.withdraw([])
         assert fake.sent("deleteLocalAccountData") == []
         assert ACCOUNT in fake.accounts
         assert (TENANT, ACCOUNT, BRIDGE) in b.holder_asked

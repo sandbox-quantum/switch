@@ -235,7 +235,7 @@ test *args:
 # Measure both core suites under coverage, with per-test contexts and timings
 test-baseline:
     mkdir -p build/test-suite
-    COVERAGE_FILE=build/test-suite/core.coverage uv run --frozen --project core pytest -c core/pyproject.toml core/tests/ -n {{ test_workers }} --dist worksteal --timeout 300 -p no:cacheprovider --junitxml build/test-suite/core.junit.xml --cov core/switch_core --cov deploy/hosted/controller/src --cov-context=test --cov-report=
+    COVERAGE_FILE=build/test-suite/core.coverage uv run --frozen --project core pytest -c core/pyproject.toml core/tests/ -n {{ test_workers }} --dist worksteal --timeout 300 -p no:cacheprovider --junitxml build/test-suite/core.junit.xml --cov-config=core/pyproject.toml --cov core/switch_core --cov deploy/hosted/controller/src --cov-context=test --cov-report=
     cd deploy/hosted/controller && COVERAGE_FILE=../../../build/test-suite/controller.coverage uv run --frozen --extra test pytest -p no:cacheprovider --junitxml ../../../build/test-suite/controller.junit.xml --cov src --cov-context=test --cov-report=
 
 # One row per test file: cost, database use, mocks, unique coverage
@@ -366,6 +366,14 @@ gateway-test:
 # and `just run`; safe to run again.
 seed-dev-roles:
     uv run --project core python scripts/seed_dev_roles.py
+
+# Install a plug-in in the local Switch on :8000 as the .env's gateway admin,
+# from its manifest (see scripts/plugins/register.py), and print PLUGIN_ID,
+# PLUGIN_SLUG and, the first time, PLUGIN_SECRET for its store's configuration.
+# Needs `just up` and `just run`. Pass --replace after the manifest to change
+# an installed plug-in to it (its id, secret and items stay).
+plugin-register manifest *args:
+    python3 scripts/plugins/register.py --switch http://127.0.0.1:8000 --email "$GATEWAY_ADMIN_EMAIL" --password "$GATEWAY_ADMIN_PASSWORD" --manifest {{ manifest }} {{ args }}
 
 # ── Standalone deployment (all-in-one Docker, no host toolchain) ──────────────
 # Repo users build from source: the build override re-adds the `build:` blocks

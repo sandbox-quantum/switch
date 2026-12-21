@@ -1,3 +1,9 @@
+import {
+  mayReplaceToken,
+  offersTokenReplacement,
+  tokenFields,
+} from '@switch-console/chat-ui/model/replace-token';
+import { offersAgentBots } from '@switch-console/chat-ui/model/zulip-agent-bots';
 import { Alert, AlertAction, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -12,6 +18,7 @@ import {
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQueries, useQueryClient, useQuery } from '@tanstack/react-query';
 import {
+  Bot,
   CircleAlert,
   Clock,
   Copy,
@@ -60,7 +67,6 @@ import {
   unrecognisedMessagingApps,
   unrecognisedMessagingAppsMessage,
 } from './messaging-apps-warning';
-import { mayReplaceToken, offersTokenReplacement, tokenFields } from './replace-token';
 import { switchRoomsStore } from './switch-rooms-store';
 import { switchServersStore } from './switch-servers-store';
 import { unconfirmedLinksQuery } from './unconfirmed-links';
@@ -96,6 +102,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   const showDisconnectMessagingApp = useShowModal('disconnectMessagingAppModal');
   const showReplaceToken = useShowModal('replaceTokenModal');
   const showLinkAgain = useShowModal('linkAgainModal');
+  const showZulipAgentBots = useShowModal('zulipAgentBotsModal');
   const showConnectChat = useShowModal('connectChatModal');
   const showRequireLinkConfirmation = useShowModal('requireLinkConfirmationModal');
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
@@ -172,7 +179,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
     enabled: workspaceId !== null && isAdmin,
   });
   const tokenFieldsOf = (bridge: RemoteBridge) =>
-    tokenFields(typesQuery.data?.find((t) => t.key === bridge.type)?.fields ?? []);
+    tokenFields(bridge.type, typesQuery.data?.find((t) => t.key === bridge.type)?.fields ?? []);
   // Linking again is offered exactly where the server says it resolves the
   // attention: never for the phone's confirmation or a captcha. On the
   // server's own app that is its connect dialog, which links into the install
@@ -424,6 +431,22 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
                         })
                     : null
                 }
+                onAgentBots={
+                  agentBotsOffered(isAdmin, bridge.type) && workspaceId !== null
+                    ? () =>
+                        showZulipAgentBots({
+                          workspaceId,
+                          bridgeId: bridge.id,
+                          bridgeDisplayName: bridge.displayName,
+                          orgUrl: bridge.homeUrl,
+                          owner: bridge.agentBotsOwner,
+                          onSuccess: () =>
+                            void queryClient.invalidateQueries({
+                              queryKey: ['remote-bridges', workspaceId],
+                            }),
+                        })
+                    : null
+                }
                 onRestart={() => void handleRestart(bridge)}
                 onDisconnect={() => {
                   if (workspaceId === null) return;
@@ -479,7 +502,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
  * has exactly one thing worth doing to it, and burying that is what would make
  * the row's warning unactionable. Everything else — changing or dropping the
  * account, requiring older links be confirmed, channel creation, opening the
- * app, restarting it, replacing its token, disconnecting it —
+ * app, restarting it, replacing its token, its agent bots, disconnecting it —
  * is in the menu.
  */
 export function MessagingAppRow({
@@ -496,6 +519,7 @@ export function MessagingAppRow({
   onConnectChat,
   onLinkAgain,
   onReplaceToken,
+  onAgentBots,
   onRestart,
   onDisconnect,
 }: {
@@ -524,6 +548,8 @@ export function MessagingAppRow({
   onLinkAgain: (() => void) | null;
   /** Set on a connection to the workspace's own bot, for an admin. */
   onReplaceToken: (() => void) | null;
+  /** Set on a connection whose agents can each post as a bot of their own (Zulip), for an admin. */
+  onAgentBots: (() => void) | null;
   /** Stop and start the app, so it learns its platform again. Admin-only. */
   onRestart: () => void;
   onDisconnect: () => void;
@@ -882,6 +908,12 @@ export function MessagingAppRow({
                     Replace token…
                   </DropdownMenuItem>
                 )}
+                {onAgentBots !== null && (
+                  <DropdownMenuItem onClick={onAgentBots}>
+                    <Bot className="size-4" />
+                    Agent bots…
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem variant="destructive" onClick={onDisconnect}>
                   <Trash2 className="size-4" />
                   Disconnect app…
@@ -983,6 +1015,11 @@ async function copyWebhookAddress(url: string): Promise<void> {
 }
 
 /** Turn a failed channel-creation toggle into something the user can act on. */
+/** Whether a row offers to change who owns the agents' bots: to an admin, where the platform makes them. */
+export function agentBotsOffered(isAdmin: boolean, bridgeType: string): boolean {
+  return isAdmin && offersAgentBots(bridgeType);
+}
+
 function messageForUpdate(result: { kind: string; message?: string }): string {
   switch (result.kind) {
     case 'unauthenticated':

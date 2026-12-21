@@ -50,6 +50,8 @@ const item = z.strictObject({
   attachments: z.array(attachmentSchema),
   origin: origin.nullable(),
   delivery: z.enum(['steered', 'queued']).optional(),
+  description: z.string().optional(),
+  tool: z.string().optional(),
 });
 const option = z.strictObject({
   optionId: id,
@@ -130,11 +132,18 @@ export const sessionSchema = z.object({
     .nullable()
     .optional(),
 });
+const backgroundTask = z.strictObject({
+  taskId: id,
+  description: z.string(),
+  kind: z.enum(['subagent', 'shell', 'other']),
+});
 const turn = z.strictObject({
   type: z.literal('turn.upsert'),
   turnId: id,
   status: z.enum(['queued', 'running', 'completed', 'interrupted', 'error']),
   commandId: id.nullable(),
+  outputTokens: counter.optional(),
+  background: z.array(backgroundTask).optional(),
 });
 const settlement = z.strictObject({
   type: z.literal('request.settled'),

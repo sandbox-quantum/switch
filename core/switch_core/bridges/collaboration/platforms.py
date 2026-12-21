@@ -61,7 +61,11 @@ from switch_core.bridges.collaboration.zulip.adapter import (
     ZulipAdapter,
     ZulipConnectionConfig,
 )
-from switch_core.feature_flags import ADDITIONAL_MESSAGING_PLATFORMS, SIGNAL_MESSAGING
+from switch_core.feature_flags import (
+    ADDITIONAL_MESSAGING_PLATFORMS,
+    SIGNAL_MESSAGING,
+    ZULIP_MESSAGING,
+)
 
 if TYPE_CHECKING:
     from switch_core.bridges.collaboration.lifecycle_service import (
@@ -75,49 +79,55 @@ class PlatformRegistration(NamedTuple):
     key: str
     adapter: type[PlatformAdapter]
     config: type[BridgeConnectionConfig]
-    #: The feature flag that offers the platform, or None when every
-    #: deployment has it.
-    flag: str | None
+    #: The feature flags that offer the platform, any one of them enough;
+    #: empty when every deployment has it.
+    flags: frozenset[str]
 
+
+_EVERYWHERE: frozenset[str] = frozenset()
+_ADDITIONAL = frozenset({ADDITIONAL_MESSAGING_PLATFORMS})
 
 PLATFORMS: tuple[PlatformRegistration, ...] = (
     PlatformRegistration(
-        "mattermost", MattermostAdapter, MattermostConnectionConfig, None
+        "mattermost", MattermostAdapter, MattermostConnectionConfig, _EVERYWHERE
     ),
-    PlatformRegistration("slack", SlackAdapter, SlackConnectionConfig, None),
-    PlatformRegistration("teams", TeamsAdapter, TeamsConnectionConfig, None),
-    PlatformRegistration("discord", DiscordAdapter, DiscordConnectionConfig, None),
-    PlatformRegistration("telegram", TelegramAdapter, TelegramConnectionConfig, None),
+    PlatformRegistration("slack", SlackAdapter, SlackConnectionConfig, _EVERYWHERE),
+    PlatformRegistration("teams", TeamsAdapter, TeamsConnectionConfig, _EVERYWHERE),
+    PlatformRegistration(
+        "discord", DiscordAdapter, DiscordConnectionConfig, _EVERYWHERE
+    ),
+    PlatformRegistration(
+        "telegram", TelegramAdapter, TelegramConnectionConfig, _EVERYWHERE
+    ),
     PlatformRegistration(
         "whatsapp",
         WhatsAppAdapter,
         WhatsAppConnectionConfig,
-        ADDITIONAL_MESSAGING_PLATFORMS,
+        _ADDITIONAL,
     ),
     PlatformRegistration(
         "google_chat",
         GoogleChatAdapter,
         GoogleChatConnectionConfig,
-        ADDITIONAL_MESSAGING_PLATFORMS,
+        _ADDITIONAL,
     ),
     PlatformRegistration(
-        "zulip", ZulipAdapter, ZulipConnectionConfig, ADDITIONAL_MESSAGING_PLATFORMS
+        "zulip",
+        ZulipAdapter,
+        ZulipConnectionConfig,
+        frozenset({ZULIP_MESSAGING, ADDITIONAL_MESSAGING_PLATFORMS}),
     ),
     PlatformRegistration(
-        "signal", SignalAdapter, SignalConnectionConfig, SIGNAL_MESSAGING
+        "signal", SignalAdapter, SignalConnectionConfig, frozenset({SIGNAL_MESSAGING})
     ),
-    PlatformRegistration(
-        "matrix", MatrixAdapter, MatrixConnectionConfig, ADDITIONAL_MESSAGING_PLATFORMS
-    ),
+    PlatformRegistration("matrix", MatrixAdapter, MatrixConnectionConfig, _ADDITIONAL),
     PlatformRegistration(
         "rocketchat",
         RocketChatAdapter,
         RocketChatConnectionConfig,
-        ADDITIONAL_MESSAGING_PLATFORMS,
+        _ADDITIONAL,
     ),
-    PlatformRegistration(
-        "webex", WebexAdapter, WebexConnectionConfig, ADDITIONAL_MESSAGING_PLATFORMS
-    ),
+    PlatformRegistration("webex", WebexAdapter, WebexConnectionConfig, _ADDITIONAL),
 )
 
 
@@ -146,7 +156,15 @@ def is_shared_account(bridge_type: str, external_user_id: str) -> bool:
 def register_platforms(
     lifecycle: CollaborationBridgeLifecycleService, flags: Mapping[str, bool]
 ) -> None:
-    """Make every platform in `PLATFORMS` whose flag is on available to `lifecycle`."""
+    """Make every platform in `PLATFORMS` that one of its flags offers (or
+    that needs none) available to `lifecycle`, and tell it which of the rest
+    would need which flags."""
     for platform in PLATFORMS:
-        if platform.flag is None or flags[platform.flag]:
+        if not platform.flags or any(flags[flag] for flag in platform.flags):
             lifecycle.register_adapter(platform.key, platform.adapter, platform.config)
+        else:
+            lifecycle.register_unoffered(
+                platform.key,
+                platform.adapter.describe(platform.key).display_name,
+                platform.flags,
+            )

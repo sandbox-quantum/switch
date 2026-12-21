@@ -4,7 +4,9 @@ import { icon } from './icon';
 /**
  * The release Switch installs, Hermes v1.0.0 (2026-12-08): the commit its
  * `v1.0.0` tag points to, since the installer pins a commit rather than a tag.
- * Move it with the pin in agent-providers' `scripts/install-pinned-cli.sh`.
+ * Move it with the pin in agent-providers' `scripts/install-pinned-cli.sh`
+ * and the box image's `HERMES_COMMIT` (with its installer's checksum), which
+ * a test holds to this.
  */
 export const HERMES_COMMIT = '2e0157dd930767521e3f9ed1a7f61a7b59a0576d';
 

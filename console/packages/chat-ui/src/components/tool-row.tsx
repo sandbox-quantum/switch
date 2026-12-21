@@ -1,14 +1,20 @@
-import { useState } from 'react';
-import type { ChatActivityItem } from '../contracts/activity';
-import type { ToolDetail } from '../contracts/reasoning';
-import { toolDuration, toolStartedAt, type ToolState } from '../model/activity-join';
-import { cn } from '../model/cn';
+import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
+import type { ToolDetail } from '@switch-console/switch-client/contracts/reasoning';
 import {
+  toolDuration,
+  toolStartedAt,
+  type ToolState,
+} from '@switch-console/switch-client/model/activity-join';
+import {
+  customConnectorSlug,
   presentTool,
   shortPath,
   type ToolDetailView,
   type ToolPresentation,
-} from '../model/tool-presentation';
+} from '@switch-console/switch-client/model/tool-presentation';
+import { useState } from 'react';
+import { useChatHost } from '../host';
+import { cn } from '../model/cn';
 import {
   DoneMark,
   LiveElapsed,
@@ -135,13 +141,16 @@ export function ToolRow({
   item,
   state,
   detail,
+  serverId,
 }: {
   item: ChatActivityItem;
   state: ToolState;
   detail: ToolDetail | null;
+  serverId: string;
 }) {
   const [open, setOpen] = useState(false);
-  const presentation = presentTool(item, detail);
+  const connectorName = useChatHost().useConnectorName(serverId, customConnectorSlug(item, detail));
+  const presentation = presentTool(item, detail, connectorName);
   const { details, truncated } = presentation;
   const failed = state === 'failed';
   return (

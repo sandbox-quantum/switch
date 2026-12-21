@@ -1,4 +1,4 @@
-import { chatMessageSchema } from '@switch-console/chat-ui/contracts/chats';
+import { chatMessageSchema } from '@switch-console/switch-client/contracts/chats';
 import { describe, expect, it, vi } from 'vitest';
 import { gatewayFetch } from '@main/core/switch-servers/gateway-client';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';

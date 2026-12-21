@@ -93,6 +93,10 @@ from switch_core.bridges.agent.protocol.positions import (
     room_of,
     room_source,
 )
+from switch_core.bridges.agent.protocol.room_context import (
+    RoomContext,
+    read_room_context,
+)
 from switch_core.bridges.agent.protocol.types import AgentEvent
 from switch_core.clients.admin_messages import platform_replies_in_channel
 from switch_core.db.models import TICKET_FLOOR as TICKET_FLOOR
@@ -117,6 +121,7 @@ from switch_core.db.session_scope import (
     shared_tenant_session,
     tenant_session,
 )
+from switch_core.messaging_platforms import threads_share_context_named
 from switch_core.observability.catalogue import (
     AGENT_BUFFER_SCAN_DURATION,
     AGENT_BUFFER_SCANNED,
@@ -250,19 +255,59 @@ class CursorExpiredError(Exception):
 
 
 def is_notifiable(event: AgentEvent) -> bool:
-    """Whether an event is addressed at the agent rather than ambient context.
+    """Whether an event is for the agent itself rather than the room's conversation.
 
-    Addressed messages and the room_join / room_leave events the agent is
-    configured to listen for. Excludes conversation and admin command events.
-    This is the `addressed` delivery filter: a supervising connection watching
-    every room wants only these, while a session in a single room wants
-    everything.
+    Addressed messages, the messages passed to an agent as context while it
+    works (`MessagePayload.context`), and the room_join / room_leave events
+    the agent is configured to listen for. Excludes conversation and admin
+    command events. This is the `addressed` delivery filter: a supervising
+    connection watching every room wants only these, while a session in a
+    single room wants everything.
     """
     if event.type == "message":
-        return getattr(event.payload, "addressed", False)
+        return getattr(event.payload, "addressed", False) or getattr(
+            event.payload, "context", False
+        )
     if event.type in ("room_join", "room_leave"):
         return getattr(event.payload, "listening", False)
     return False
+
+
+def is_context(event: AgentEvent) -> bool:
+    """Whether an event is a message passed to the agent as context while it
+    works (`MessagePayload.context`)."""
+    return event.type == "message" and getattr(event.payload, "context", False)
+
+
+def _without_context(
+    own_events: list[BufferedEvent], rooms: Collection[str]
+) -> list[BufferedEvent]:
+    """`own_events` less the context passed to the agent in `rooms`, whose
+    conversation the reader also reads: it would get those messages twice.
+    A context event stores no message key, so the conversation read does not
+    leave its message out as it does an addressed one's."""
+    return [
+        item
+        for item in own_events
+        if not (item.room_id in rooms and is_context(item.event))
+    ]
+
+
+def is_asked(event: AgentEvent) -> bool:
+    """Whether an event is a message the agent is asked, rather than one
+    passed to it as context while it works (`MessagePayload.context`)."""
+    return event.type == "message" and getattr(event.payload, "addressed", False)
+
+
+def hands_room_context(event: AgentEvent) -> bool:
+    """Whether an event is a message the agent is asked in a room whose people
+    read its threads as one conversation, by the platform the message names
+    as it was written (`MessagePayload.platform`): only those are handed the
+    room's messages (`room_context.py`), so a hand-over in any other room
+    reads nothing more."""
+    return is_asked(event) and threads_share_context_named(
+        getattr(event.payload, "platform", None)
+    )
 
 
 @dataclass(frozen=True)
@@ -1755,6 +1800,7 @@ class EventBuffer:
         looked: Position = {}
         if len(own_events) < limit and bound > after:
             looked[OWN_EVENTS] = bound
+        own_events = _without_context(own_events, conversation_rooms)
         conversation = await self.read_conversation(
             tenant_id,
             agent_id,
@@ -2064,6 +2110,27 @@ class EventBuffer:
                     )
         return counts
 
+    async def room_context(
+        self,
+        tenant_id: str,
+        agent_id: str,
+        positions: Iterable[tuple[str, int]],
+    ) -> dict[tuple[str, int], RoomContext]:
+        """The room's messages handed over with each message the agent is
+        asked at (room, `messages.seq`) in `positions`, keyed by the pair, for
+        the rooms whose people treat threads as one conversation; positions
+        in any other room are left out (`room_context.py`)."""
+        wanted = list(positions)
+        if not wanted:
+            return {}
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            return await read_room_context(
+                session,
+                agent_id=agent_id,
+                positions=wanted,
+                retention_seconds=self._retention_seconds,
+            )
+
     # ------------------------------------------------------------------
     # Leaving
     # ------------------------------------------------------------------
@@ -2353,6 +2420,7 @@ class EventBuffer:
         moved = merged(position, {OWN_EVENTS: max(through, after)})
         found: list[list[BufferedEvent]] = [own_events]
         if conversation:
+            found = [_without_context(own_events, rooms)]
             said = await self.read_conversation(
                 tenant_id,
                 agent_id,

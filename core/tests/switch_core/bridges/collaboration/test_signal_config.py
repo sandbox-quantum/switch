@@ -134,6 +134,52 @@ class TestDeclarations:
             "account",
         }
 
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"daemon_url": "https://elsewhere.example.com"},
+            {"daemon_url": "http://127.0.0.1:8081"},
+            {"daemon_url": "https://127.0.0.1:8080", "account": ACI},
+        ],
+    )
+    def test_another_daemon_needs_the_secret_again(
+        self, changes: dict[str, Any]
+    ) -> None:
+        assert "secret again" in (
+            SignalAdapter.edit_needs_credentials(own(daemon_secret="kept"), changes)
+            or ""
+        )
+
+    @pytest.mark.parametrize(
+        ("current", "changes"),
+        [
+            (own(daemon_secret="kept"), {"daemon_url": "HTTP://127.0.0.1:8080/"}),
+            (
+                own(daemon_secret="kept"),
+                {"daemon_url": "https://elsewhere.example.com", "daemon_secret": "new"},
+            ),
+            (
+                own(daemon_secret="kept"),
+                {"daemon_url": "http://127.0.0.1:8081", "daemon_secret": None},
+            ),
+            (own(daemon_secret="kept"), {"account": ACI}),
+            (own(daemon_secret="kept"), {"daemon_url": "not an address"}),
+            (own(), {"daemon_url": "https://elsewhere.example.com"}),
+        ],
+        ids=[
+            "same-daemon",
+            "new-secret",
+            "secret-cleared",
+            "account",
+            "unparsed",
+            "no-secret",
+        ],
+    )
+    def test_an_edit_that_sends_the_kept_secret_nowhere_new_is_let_through(
+        self, current: dict[str, Any], changes: dict[str, Any]
+    ) -> None:
+        assert SignalAdapter.edit_needs_credentials(current, changes) is None
+
     def test_only_an_own_daemon_is_an_outbound_url(self) -> None:
         assert SignalAdapter.outbound_urls(own()) == ["http://127.0.0.1:8080"]
         assert SignalAdapter.outbound_urls(shared()) == []

@@ -10,10 +10,11 @@ import {
   DialogTitle,
 } from "@switch-console/chat-ui/primitives/dialog";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { BridgeDetail } from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
 import { useAuth } from "../../data/AuthContext";
 import { platformLabel } from "../../theme/format";
-import { LINK_CALLS, describeError } from "../collaborations/deviceLinkCalls";
+import { describeError } from "../collaborations/describeError";
+import { LINK_CALLS } from "../collaborations/deviceLinkCalls";
 
 const linkQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 

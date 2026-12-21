@@ -536,6 +536,121 @@ describe('ClaudeAdapter event translation', () => {
     ).toHaveLength(1);
   });
 
+  it('counts the tokens a turn writes, estimated while a message streams and exact once it ends', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'hi' });
+    const query = sdk.latest();
+    const stream = (uuid: string, event: Record<string, unknown>, parent: string | null = null) =>
+      query.emit({
+        type: 'stream_event',
+        parent_tool_use_id: parent,
+        uuid,
+        session_id: 'native-1',
+        event,
+      });
+
+    stream('a', { type: 'message_start', message: { id: 'msg_1' } });
+    stream('b', {
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'text', text: '' },
+    });
+    stream('c', {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'text_delta', text: 'x'.repeat(40) },
+    });
+    stream('d', { type: 'message_delta', delta: {}, usage: { output_tokens: 12 } });
+    stream('e', { type: 'message_start', message: { id: 'msg_2' } });
+    stream('f', {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'input_json_delta', partial_json: 'y'.repeat(8) },
+    });
+    stream(
+      'g',
+      {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'text_delta', text: 'z'.repeat(400) },
+      },
+      'parent-tool'
+    );
+
+    await recorder.waitFor('turn.progress', (event) => event.outputTokens === 14, 1_000);
+    expect(recorder.ofType('turn.progress').map((event) => event.outputTokens)).toEqual([
+      10, 12, 14,
+    ]);
+    expect(recorder.ofType('turn.progress').every((event) => event.turnId === 'turn-1')).toBe(true);
+  });
+
+  it("carries the agent's own description of a command, and of no other tool", async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'hi' });
+    const query = sdk.latest();
+    query.emit(
+      assistantMessage('msg_1', [
+        {
+          type: 'tool_use',
+          id: 'call-1',
+          name: 'Bash',
+          input: { command: 'npm test', description: 'Run the unit tests' },
+        },
+        {
+          type: 'tool_use',
+          id: 'call-2',
+          name: 'mcp__atlassian__createJiraIssue',
+          input: { summary: 'Bug', description: 'Steps to reproduce' },
+        },
+      ])
+    );
+    const command = await recorder.waitFor(
+      'item.started',
+      (event) => event.item.id === 'call-1',
+      1_000
+    );
+    const other = await recorder.waitFor(
+      'item.started',
+      (event) => event.item.id === 'call-2',
+      1_000
+    );
+    expect(command.item.description).toBe('Run the unit tests');
+    expect(other.item.description).toBeUndefined();
+  });
+
+  it('carries the raw name of every tool called, a subagent call included', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'hi' });
+    sdk.latest().emit(
+      assistantMessage('msg_1', [
+        { type: 'tool_use', id: 'call-1', name: 'Bash', input: { command: 'npm test' } },
+        {
+          type: 'tool_use',
+          id: 'call-2',
+          name: 'mcp__atlassian__getJiraIssue',
+          input: { issueIdOrKey: 'ABC-1' },
+        },
+        {
+          type: 'tool_use',
+          id: 'call-3',
+          name: 'Task',
+          input: { subagent_type: 'reviewer', description: 'Review the diff', prompt: 'Go' },
+        },
+      ])
+    );
+    const started = await Promise.all(
+      ['call-1', 'call-2', 'call-3'].map((id) =>
+        recorder.waitFor('item.started', (event) => event.item.id === id, 1_000)
+      )
+    );
+    expect(started.map((event) => event.item.tool)).toEqual([
+      'Bash',
+      'mcp__atlassian__getJiraIssue',
+      'Task',
+    ]);
+    expect(started[2]!.item.toolName).toBe('reviewer');
+  });
+
   it('falls back to the whole assistant message when no partials arrived', async () => {
     const { sdk, adapter, recorder } = await startSession();
     await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'hi' });
@@ -1511,6 +1626,27 @@ describe('ClaudeAdapter background subagents', () => {
       })
     );
     await vi.waitFor(() => expect(adapter.hasBackgroundWork(SESSION)).toBe(true));
+    await adapter.stopAll();
+  });
+
+  it('reports the live background work, shells included, without ambient tasks', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    sdk.latest().emit(
+      task('background_tasks_changed', {
+        tasks: [
+          { task_id: 'agent-1', task_type: 'local_agent', description: 'Review the diff' },
+          { task_id: 'bash-1', task_type: 'local_bash', description: 'Watch the build' },
+          { task_id: 'mcp-1', task_type: 'mcp_task', description: 'Export the report' },
+          { task_id: 'watcher', task_type: 'local_bash', description: 'w', ambient: true },
+        ],
+      })
+    );
+    const background = await recorder.waitFor('session.background', () => true, 1_000);
+    expect(background.tasks).toEqual([
+      { taskId: 'agent-1', description: 'Review the diff', kind: 'subagent' },
+      { taskId: 'bash-1', description: 'Watch the build', kind: 'shell' },
+      { taskId: 'mcp-1', description: 'Export the report', kind: 'other' },
+    ]);
     await adapter.stopAll();
   });
 });

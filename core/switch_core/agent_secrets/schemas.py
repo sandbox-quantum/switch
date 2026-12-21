@@ -32,6 +32,7 @@ from switch_core.sealed_envelope import SealedLogin, _decoded
 
 MAX_NAME_LENGTH = 128
 MAX_NOTE_LENGTH = 2000
+SECRETS_OFF = "Agent secrets are not enabled on this Switch server."
 # Must match MAX_SECRET_CIPHERTEXT_BYTES in console/packages/agent-providers/src/sealed-secret.ts.
 MAX_SECRET_CIPHERTEXT_BYTES = 16384 * 6 + 12 + 16
 

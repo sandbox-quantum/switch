@@ -37,6 +37,7 @@ import {
   DEEPSEEK_HARNESS_SUPPORT,
   DROID_SUPPORT,
   GOOSE_SUPPORT,
+  HERMES_SUPPORT,
   JUNIE_SUPPORT,
   KIRO_SUPPORT,
   MISTRAL_VIBE_SUPPORT,
@@ -179,6 +180,23 @@ export interface ProviderRuntime extends ProviderSupport {
    * same as `new_agent_auto_approve` in switch-core's `providers/registry.py`.
    */
   newAgentAutoApprove: boolean;
+  /**
+   * Whether a new agent on it placed on a Switch Cloud machine starts with
+   * bypass permissions on, as `newAgentAutoApprove` does everywhere. Only for
+   * a provider with no auto mode (Pi): on a cloud box its agents work in the
+   * box's own workspace, while on a person's own computer they keep asking.
+   * The same as `new_agent_auto_approve_on_cloud` in switch-core's
+   * `providers/registry.py`. Read it through `newAgentPermissions`.
+   */
+  newAgentAutoApproveOnCloud: boolean;
+  /**
+   * Whether a message sent while its agent works can reach the running turn:
+   * its adapter's `capabilities.steering` on the CLI Switch installs. Where it
+   * can't, every such message waits for the turn to end, whatever the agent's
+   * `mid_turn_delivery` says. The same as `steers_mid_turn` in switch-core's
+   * `providers/registry.py`.
+   */
+  steersMidTurn: boolean;
   createAdapter(options: ProviderRuntimeOptions): ProviderAdapter;
   /** Whether the CLI is signed in, answered without signing it in. */
   checkSignIn(input: SignInCheckInput): Promise<ProviderReadiness>;
@@ -209,7 +227,7 @@ export interface ProviderRuntime extends ProviderSupport {
 /** How auto mode stands for a provider, and what a new agent on it starts with. */
 export type ProviderAutoMode = Pick<
   ProviderRuntime,
-  'supportsAutoMode' | 'newAgentAutoMode' | 'newAgentAutoApprove'
+  'supportsAutoMode' | 'newAgentAutoMode' | 'newAgentAutoApprove' | 'newAgentAutoApproveOnCloud'
 >;
 
 /** Auto mode is the provider's own review: offered, and a new agent starts in it. */
@@ -217,6 +235,7 @@ export const REVIEWED_AUTO_MODE: ProviderAutoMode = {
   supportsAutoMode: true,
   newAgentAutoMode: true,
   newAgentAutoApprove: false,
+  newAgentAutoApproveOnCloud: false,
 };
 
 /**
@@ -228,6 +247,7 @@ export const OPT_IN_AUTO_MODE: ProviderAutoMode = {
   supportsAutoMode: true,
   newAgentAutoMode: false,
   newAgentAutoApprove: false,
+  newAgentAutoApproveOnCloud: false,
 };
 
 /** No review of the provider's own to turn on: auto mode is not offered, and a new agent starts asking. */
@@ -235,6 +255,7 @@ export const NO_AUTO_MODE: ProviderAutoMode = {
   supportsAutoMode: false,
   newAgentAutoMode: true,
   newAgentAutoApprove: false,
+  newAgentAutoApproveOnCloud: false,
 };
 
 /**
@@ -266,6 +287,7 @@ export function acpProviderRuntime(
     ...(hooks.nativeSkillsDirUsable ? { nativeSkillsDirUsable: hooks.nativeSkillsDirUsable } : {}),
     ...(hooks.skillsDirLayout ? { skillsDirLayout: hooks.skillsDirLayout } : {}),
     defaultBinary: hooks.defaultBinary,
+    steersMidTurn: hooks.capabilities.steering,
     createAdapter: ({ binaryPath, logger }: ProviderRuntimeOptions) =>
       createAcpAdapter(hooks, { binaryPath, logger }),
     checkSignIn: (input: SignInCheckInput) => checkAcpSignIn(hooks, input),
@@ -295,6 +317,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
     ...REVIEWED_AUTO_MODE,
+    steersMidTurn: true,
     createAdapter: ({ binaryPath, logger }) =>
       createClaudeAdapter({ claudeExecutablePath: binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkClaudeSignIn,
@@ -310,6 +333,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
     ...REVIEWED_AUTO_MODE,
+    steersMidTurn: true,
     createAdapter: ({ binaryPath, logger }) =>
       createCodexAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkCodexSignIn,
@@ -325,6 +349,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     // OpenCode's auto mode answers every permission ask itself, as its own
     // `--auto` does: no person and no classifier sees a command first.
     ...OPT_IN_AUTO_MODE,
+    steersMidTurn: true,
     createAdapter: ({ binaryPath, logger, skill, serviceSkills, agentSkills }) =>
       createOpencodeRuntimeAdapter({
         binaryPath,
@@ -350,6 +375,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     supportsAutoMode: false,
     newAgentAutoMode: true,
     newAgentAutoApprove: true,
+    newAgentAutoApproveOnCloud: false,
   }),
   // Its `auto` permission preset is reserved, not built: Switch's own gate
   // asks before every tool that does more than read.
@@ -376,6 +402,11 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     unsupportedPlatforms: {},
     // Pi never asks before a tool runs; only Switch's own gate does.
     ...NO_AUTO_MODE,
+    // With no review to turn on, asking before every command was judged too
+    // much on a Switch Cloud box, where it works in the box's own workspace;
+    // on a person's own computer it keeps asking.
+    newAgentAutoApproveOnCloud: true,
+    steersMidTurn: true,
     createAdapter: ({ binaryPath, logger }) =>
       createPiAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkPiSignIn,
@@ -393,7 +424,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   // (its `approvals.mode` may have a reviewer judge those), and runs any other
   // command unasked in every mode. No ACP mode changes that, so auto mode has
   // no review to turn on.
-  acpProviderRuntime(hermesAcp, NO_SUPPORT, NO_AUTO_MODE),
+  acpProviderRuntime(hermesAcp, HERMES_SUPPORT, NO_AUTO_MODE),
   {
     ...MUSE_SUPPORT,
     id: 'muse',
@@ -404,6 +435,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     selfUpdateOffEnv: { MUSE_NO_AUTO_UPDATE: '1' },
     unsupportedPlatforms: {},
     ...REVIEWED_AUTO_MODE,
+    steersMidTurn: false,
     createAdapter: ({ binaryPath, logger }) =>
       createMuseAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkMuseSignIn,
@@ -426,17 +458,21 @@ export function providerUnsupportedReason(id: string, platform: NodeJS.Platform)
 }
 
 /**
- * The permission settings a new agent on `providerId` starts with, wherever it
- * runs: bypass as its runtime's `newAgentAutoApprove` says, and auto mode as
- * its `newAgentAutoMode` says where it has one (`supportsAutoMode`).
+ * The permission settings a new agent on `providerId` starts with: bypass as
+ * its runtime's `newAgentAutoApprove` says, or on a Switch Cloud machine
+ * (`cloud`) its `newAgentAutoApproveOnCloud`, and auto mode as its
+ * `newAgentAutoMode` says where it has one (`supportsAutoMode`).
  */
-export function newAgentPermissions(providerId: string): {
+export function newAgentPermissions(
+  providerId: string,
+  { cloud = false }: { cloud?: boolean } = {}
+): {
   autoApprove: boolean;
   autoMode: boolean;
 } {
   const runtime = providerRuntime(providerId);
   return {
-    autoApprove: runtime.newAgentAutoApprove,
+    autoApprove: runtime.newAgentAutoApprove || (cloud && runtime.newAgentAutoApproveOnCloud),
     autoMode: runtime.supportsAutoMode && runtime.newAgentAutoMode,
   };
 }

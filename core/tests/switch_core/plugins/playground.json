@@ -1,0 +1,128 @@
+{
+  "slug": "playground",
+  "name": "Design playground",
+  "description": "Design web pages with an agent, shown live beside the chat.",
+  "items": {
+    "baseUrl": "http://localhost:8300",
+    "types": [
+      {
+        "name": "design",
+        "accesses": [
+          "read",
+          "write"
+        ],
+        "instructions": "A design: a static web page the room's people see beside the chat. Publish a version with a write pass; read it with a read pass."
+      }
+    ],
+    "openPaths": [
+      "/publish.py"
+    ],
+    "selfCheckedPaths": [
+      "/v/"
+    ]
+  },
+  "screens": {
+    "urls": [
+      "http://localhost:5174/"
+    ]
+  },
+  "rooms": {
+    "kinds": [
+      "design"
+    ],
+    "actions": [
+      {
+        "name": "new-design",
+        "title": "New design",
+        "agentsMayRun": true,
+        "template": {
+          "version": 2,
+          "params": {
+            "name": {
+              "type": "string",
+              "required": true,
+              "description": "The design's name: its room's and its design's."
+            },
+            "designer": {
+              "type": "agent",
+              "required": true,
+              "description": "The agent that makes the design, by name: the plug-in's settings.designerAgent unless another is chosen."
+            },
+            "other_agents": {
+              "type": "agent",
+              "multiple": true,
+              "required": false,
+              "description": "Other agents in the room, by name, answering when mentioned."
+            },
+            "people": {
+              "type": "person",
+              "multiple": true,
+              "required": false,
+              "description": "Other people in the room, by user id. Each may ask the agents of whoever starts the design for changes, in this room."
+            },
+            "route_to_designer": {
+              "type": "boolean",
+              "default": true,
+              "description": "Whether a message that names nobody goes to the designer; otherwise only to the agents it mentions."
+            },
+            "brief": {
+              "type": "string",
+              "required": false,
+              "multiline": true,
+              "description": "The first request, posted as the person who starts the design once the room is set up; empty for none."
+            }
+          },
+          "resources": {
+            "design": {
+              "type": "room",
+              "name": "{name}",
+              "description": "Designing {name}",
+              "bridge": "Switch Console",
+              "kind": "design",
+              "agents": [
+                "{designer}",
+                "{other_agents}"
+              ],
+              "people": [
+                "{people}"
+              ],
+              "routing": [
+                {
+                  "if": "{route_to_designer}",
+                  "value": {
+                    "mode": "one_agent",
+                    "agent": "{designer}"
+                  }
+                },
+                {
+                  "value": {
+                    "mode": "mentions_only"
+                  }
+                }
+              ],
+              "items": [
+                {
+                  "plugin": "playground",
+                  "type": "design",
+                  "title": "Home"
+                }
+              ],
+              "let_people_in": true,
+              "brief": "{brief}"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "agents": [
+    {
+      "key": "designer",
+      "description": "Builds and publishes the pages of a design room.",
+      "instructions": "Build each page the room asks for and publish it to its design item with a write pass."
+    }
+  ],
+  "settings": {
+    "designerAgent": "designer"
+  }
+}

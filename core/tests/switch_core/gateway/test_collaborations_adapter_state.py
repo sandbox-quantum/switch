@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+from fastapi import HTTPException
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -119,3 +121,43 @@ async def test_the_listing_never_returns_it(
     assert "adapter_state" not in BridgeDetail.model_fields
     assert "123456" not in detail.model_dump_json()
     assert "adapter_state" not in BridgeUpdateRequest.model_fields
+
+
+class _SecretBoundLifecycle(_Lifecycle):
+    """A platform whose stored secret may not follow the settings elsewhere,
+    and a credential check that must never be reached."""
+
+    def edit_needs_credentials(
+        self, bridge_type: str, current: object, changes: Any
+    ) -> str | None:
+        return "Enter the key again." if "url" in changes else None
+
+    async def check_edited_connection_config(self, **kwargs: Any) -> None:
+        raise AssertionError("the stored secret was checked against the new address")
+
+
+async def test_an_edit_that_needs_the_secret_again_is_refused_before_any_check(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(HTTPException) as refused:
+            await update_bridge(
+                bridge_id,
+                BridgeUpdateRequest.model_validate(
+                    {"connection_config": {"url": "https://elsewhere.example.com"}}
+                ),
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                _SecretBoundLifecycle(),  # type: ignore[arg-type]
+                _admin(),
+            )
+
+    assert refused.value.status_code == 422
+    assert refused.value.detail == "Enter the key again."
+    stored = await _stored(session_factory, bridge_id)
+    assert "url" not in (stored.connection_config or {})

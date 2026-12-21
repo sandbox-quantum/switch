@@ -1,6 +1,6 @@
 [project]
 name = "switch-core"
-version = "0.33.3"
+version = "0.33.4"
 description = "Switch — AI agent orchestration and governance platform"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -140,3 +140,8 @@ warn_unused_configs = true
 ignore_missing_imports = true
 exclude = ["dependencies/"]
 plugins = ["pydantic.mypy"]
+
+[tool.coverage.run]
+# SQLAlchemy's async layer runs inside greenlets; without both greenlet and
+# thread here, coverage.py loses or miscredits lines after a database await.
+concurrency = ["greenlet", "thread"]

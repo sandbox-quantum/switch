@@ -6,6 +6,7 @@ import {
   SlackOwnAppGuide,
   type SlackSetupShot,
 } from '@switch-console/chat-ui/components/slack-own-app-guide';
+import { ZulipOwnAppGuide } from '@switch-console/chat-ui/components/zulip-own-app-guide';
 import { bridgePlatformLabel, bridgeSetupDocsUrl } from '@renderer/lib/components/bridge-platform';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
@@ -19,11 +20,11 @@ const SHOTS: Record<SlackSetupShot, string> = {
 };
 
 /**
- * The shared own-app setup for the platforms that have one, reaching the
- * server through Console's IPC: Slack's, with its pictures expandable to full
- * size, and Signal's, which checks the workspace's daemon and can link a phone
- * to it. Discord has no way to pre-fill an app, so it keeps the setup guide
- * alone.
+ * The shared own-app setup of each platform that has one, reaching the server
+ * through Console's IPC: Slack's, with its pictures expandable to full size,
+ * Zulip's, and Signal's, which checks the workspace's daemon and can link a
+ * phone to it. Discord has no way to pre-fill an app, so it keeps the setup
+ * guide alone.
  */
 export function OwnAppGuide({
   workspaceId,
@@ -66,6 +67,22 @@ export function OwnAppGuide({
             checkDaemon: (daemon) => rpc.workspaces.checkSignalDaemon({ workspaceId, ...daemon }),
             docsUrl: bridgeSetupDocsUrl('signal'),
             openExternal: openExternalUrl,
+          }}
+        />
+      );
+    case 'zulip':
+      return (
+        <ZulipOwnAppGuide
+          {...props}
+          host={{
+            scope: workspaceId,
+            checkServer: (serverUrl) => rpc.workspaces.checkZulipServer({ workspaceId, serverUrl }),
+            checkAccount: (account) =>
+              rpc.workspaces.checkZulipAccount({ workspaceId, ...account }),
+            checkBot: (bot) => rpc.workspaces.checkZulipBot({ workspaceId, ...bot }),
+            docsUrl: bridgeSetupDocsUrl('zulip'),
+            openExternal: openExternalUrl,
+            describeError: failureText,
           }}
         />
       );

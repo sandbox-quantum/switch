@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CmdExeLineBreakError,
   CmdExePercentExpansionError,
+  CmdExeQuoteError,
   getWindowsEnvValue,
   escapeCmdExeArgument,
   escapeCmdExeCommand,
@@ -31,25 +32,30 @@ describe('getWindowsEnvValue', () => {
 });
 
 describe('escapeCmdExeCommand', () => {
-  it('caret-escapes a space and other metacharacters in a program path', () => {
+  it('quotes a program path so spaces and other metacharacters stay in the command token', () => {
     expect(escapeCmdExeCommand('C:\\Program Files (x86)\\npm.cmd')).toBe(
-      'C:\\Program^ Files^ ^(x86^)\\npm.cmd'
+      '"C:\\Program Files (x86)\\npm.cmd"'
     );
     expect(escapeCmdExeCommand('C:\\dir\twith=delim\\npm.cmd')).toBe(
-      'C:\\dir^\twith^=delim\\npm.cmd'
+      '"C:\\dir\twith=delim\\npm.cmd"'
     );
   });
 
   it('normalizes forward slashes to backslashes so cmd.exe does not parse them as switches', () => {
     expect(escapeCmdExeCommand('C:/Program Files/nodejs/npm.cmd')).toBe(
-      'C:\\Program^ Files\\nodejs\\npm.cmd'
+      '"C:\\Program Files\\nodejs\\npm.cmd"'
     );
-    expect(escapeCmdExeCommand('cmd/c/calc.exe;.bat')).toBe('cmd\\c\\calc.exe^;.bat');
+    expect(escapeCmdExeCommand('cmd/c/calc.exe;.bat')).toBe('"cmd\\c\\calc.exe;.bat"');
   });
 
   it('refuses a program path with a line break, which no escaping neutralises', () => {
     for (const command of ['C:\\app\nname.cmd', 'C:\\app\rname.cmd'])
       expect(() => escapeCmdExeCommand(command)).toThrow(CmdExeLineBreakError);
+  });
+
+  it('refuses a program path with a double quote, which would invert cmd.exe quote state', () => {
+    for (const command of ['test\\foo".cmd', 'C:\\"Program Files"\\npm.cmd'])
+      expect(() => escapeCmdExeCommand(command)).toThrow(CmdExeQuoteError);
   });
 
   it('refuses a program path with percent expansion', () => {
@@ -65,10 +71,10 @@ describe('escapeCmdExeCommand', () => {
 });
 
 describe('escapeCmdExeArgument', () => {
-  it('quotes, then caret-escapes twice for the batch file’s own pass', () => {
-    expect(escapeCmdExeArgument('a&b')).toBe('^^^"a^^^&b^^^"');
-    expect(escapeCmdExeArgument('100%')).toBe('^^^"100^^^%^^^"');
-    expect(escapeCmdExeArgument('a\tb=c')).toBe('^^^"a^^^\tb^^^=c^^^"');
+  it('quotes arguments without inserting literal carets inside double quotes', () => {
+    expect(escapeCmdExeArgument('a&b')).toBe('"a&b"');
+    expect(escapeCmdExeArgument('100%')).toBe('"100%"');
+    expect(escapeCmdExeArgument('a\tb=c')).toBe('"a\tb=c"');
   });
 
   it('refuses an argument with a line break, which cmd.exe reads as a new command', () => {
@@ -118,10 +124,10 @@ describe('escapeCmdExeArgument', () => {
   });
 
   it('escapes an embedded quote and the backslashes before it for the C runtime and cmd.exe', () => {
-    expect(escapeCmdExeArgument('say "hi"')).toBe('^^^"say^^^ ^^^"^^^"hi^^^"^^^"^^^"');
-    expect(escapeCmdExeArgument('say \\"hi\\"')).toBe('^^^"say^^^ \\\\^^^"^^^"hi\\\\^^^"^^^"^^^"');
-    expect(escapeCmdExeArgument('test"&calc.exe')).toBe('^^^"test^^^"^^^"^^^&calc.exe^^^"');
-    expect(escapeCmdExeArgument('C:\\dir\\')).toBe('^^^"C:\\dir\\\\^^^"');
+    expect(escapeCmdExeArgument('say "hi"')).toBe('"say ""hi"""');
+    expect(escapeCmdExeArgument('say \\"hi\\"')).toBe('"say \\\\""hi\\\\"""');
+    expect(escapeCmdExeArgument('test"&calc.exe')).toBe('"test""&calc.exe"');
+    expect(escapeCmdExeArgument('C:\\dir\\')).toBe('"C:\\dir\\\\"');
   });
 });
 
@@ -235,7 +241,7 @@ describe('resolveExecFileSpawn', () => {
       '/d',
       '/s',
       '/c',
-      '"C:\\Program^ Files\\nodejs\\npm.CMD ^^^"root^^^" ^^^"-g^^^""',
+      '""C:\\Program Files\\nodejs\\npm.CMD" "root" "-g""',
     ]);
     expect(spawn.windowsVerbatimArguments).toBe(true);
   });
@@ -255,7 +261,7 @@ describe('resolveExecFileSpawn', () => {
       '/d',
       '/s',
       '/c',
-      '"C:\\Program^ Files\\nodejs\\npm.cmd ^^^"--version^^^""',
+      '""C:\\Program Files\\nodejs\\npm.cmd" "--version""',
     ]);
     expect(spawn.windowsVerbatimArguments).toBe(true);
   });
@@ -287,7 +293,7 @@ describe('resolveExecFileSpawn', () => {
     });
 
     expect(spawn.command).toBe('C:\\Windows\\System32\\cmd.exe');
-    expect(spawn.args).toEqual(['/d', '/s', '/c', '"scripts\\build.cmd"']);
+    expect(spawn.args).toEqual(['/d', '/s', '/c', '""scripts\\build.cmd""']);
     expect(spawn.windowsVerbatimArguments).toBe(true);
   });
   it('spawns a resolved .exe directly', () => {
@@ -316,7 +322,7 @@ describe('resolveExecFileSpawn', () => {
     });
 
     expect(spawn.command).toBe('C:\\Windows\\System32\\cmd.exe');
-    expect(spawn.args[3]).toBe('"D:\\tools\\claude.cmd ^^^"--version^^^""');
+    expect(spawn.args[3]).toBe('""D:\\tools\\claude.cmd" "--version""');
   });
 
   it('normalizes forward slashes in a batch path so cmd.exe cannot read them as switches', () => {
@@ -329,8 +335,20 @@ describe('resolveExecFileSpawn', () => {
     });
 
     expect(spawn.command).toBe('C:\\Windows\\System32\\cmd.exe');
-    expect(spawn.args).toEqual(['/d', '/s', '/c', '"cmd\\c\\calc.exe^;.bat"']);
+    expect(spawn.args).toEqual(['/d', '/s', '/c', '""cmd\\c\\calc.exe;.bat""']);
     expect(spawn.windowsVerbatimArguments).toBe(true);
+  });
+
+  it('refuses a batch path containing a double quote so it cannot invert argument quoting', () => {
+    expect(() =>
+      resolveExecFileSpawn({
+        command: 'test\\foo".cmd',
+        args: ['& calc.exe &'],
+        platform: 'win32',
+        env: WINDOWS_ENV,
+        fileExists: () => true,
+      })
+    ).toThrow(CmdExeQuoteError);
   });
 
   it('refuses to build a batch command line from an argument with a line break', () => {

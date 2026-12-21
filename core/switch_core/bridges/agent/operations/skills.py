@@ -29,6 +29,7 @@ from switch_core.bridges.agent.operations.turn_asker import (
     turn_asker,
 )
 from switch_core.db.audit import AuditAction, record_audit_event
+from switch_core.db.integrity import is_unique_violation
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -75,6 +76,9 @@ from switch_core.skills_service import (
     attach_skill_for_user,
     notify_agent_skills_changed,
     nudge_after_commit,
+    remove_skill_from_agent,
+    store_new_skill,
+    store_skill_changes,
 )
 
 #: Registry group for the Library skill tools (`list_skills`, `save_skill`,
@@ -133,14 +137,6 @@ def _skill_url(protocol: Any, tenant_id: str, skill_id: str) -> str | None:
 def _require_skills_enabled(protocol: Any) -> None:
     if not skills_enabled(protocol.config.feature_flags):
         raise ValueError("Skills are not enabled on this Switch server.")
-
-
-def _is_unique_violation(exc: IntegrityError) -> bool:
-    orig = exc.orig
-    if orig is None:
-        return False
-    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
-    return sqlstate == "23505"
 
 
 async def _load_caller_agent(session: AsyncSession, agent_id: str) -> Agent:
@@ -809,13 +805,16 @@ async def save_skill(
         revisions: dict[str, int] = {}
         if existing_id is not None:
             try:
-                saved = await _SKILL_STORE.update_fields(
+                saved = await store_skill_changes(
                     session,
                     existing_id,
                     title=effective_title,
                     description=effective_desc,
                     content=canonical_content,
                     files=effective_files if files is not None else None,
+                    change="edit",
+                    updated_by_kind="agent",
+                    telemetry=protocol.telemetry,
                 )
             except SkillBlobStorageUnavailableError as exc:
                 raise RuntimeError(
@@ -841,14 +840,15 @@ async def save_skill(
                 source_kind="agent",
             )
             try:
-                saved = await _SKILL_STORE.create_with_files(
+                saved = await store_new_skill(
                     session,
                     skill_row,
                     content=canonical_content,
                     files=effective_files,
+                    telemetry=protocol.telemetry,
                 )
             except IntegrityError as exc:
-                if _is_unique_violation(exc):
+                if is_unique_violation(exc):
                     raise ValueError(
                         f"Skill {slug!r} was created concurrently; try again."
                     ) from exc
@@ -986,6 +986,8 @@ async def attach_skill(
                 user_id=owner_id,
                 agent_id=target.id,
                 skill_id=resolved_skill_id,
+                attached_by_kind="agent",
+                telemetry=protocol.telemetry,
                 store=_SKILL_STORE,
                 definition_store=_DEFINITION_STORE,
                 hold_shared_extra_files=True,
@@ -1179,7 +1181,14 @@ async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, An
         if skill is None:
             raise ValueError(f"Skill {slug!r} is not attached to {target.name}.")
 
-        removed = await _SKILL_STORE.detach_from_agent(session, target.id, skill.id)
+        removed = await remove_skill_from_agent(
+            session,
+            target,
+            skill.id,
+            detached_by_kind="agent",
+            telemetry=protocol.telemetry,
+            store=_SKILL_STORE,
+        )
         if removed:
             revisions = await _bump_and_nudge(session, [target.id])
             await record_audit_event(

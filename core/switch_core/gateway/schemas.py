@@ -11,6 +11,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    SecretStr,
     StringConstraints,
     TypeAdapter,
     ValidationError,
@@ -567,6 +568,10 @@ class AgentSummary(BaseModel):
     # exactly that, and per-agent reads would make it a request storm.
     addressing_policy: AddressingPolicy | None = None
     mid_turn_delivery: Literal["steer", "queue"] = "steer"
+    # Whether the agent's CLI can take a message into a running turn at all:
+    # false where `mid_turn_delivery` changes nothing (every such message
+    # waits for the turn to end), null for an agent of no known provider.
+    steers_mid_turn: bool | None = None
 
 
 class AgentToolSummary(BaseModel):
@@ -1039,6 +1044,10 @@ class BridgeDetail(BaseModel):
     # connection uses (`own_bridge_id` on the link). None for a note resolved
     # some other way, and while there is none.
     attention_action: Literal["link_again", "link_again_own_daemon"] | None = None
+    # The email of the account the connection makes a bot per agent with
+    # (Zulip's agent bots owner), for an admin; None when it makes none, or to
+    # anyone else.
+    agent_bots_owner: str | None = None
     # Whether the workspace chooses, here, which of the platform's teams the
     # connection's app is in (the distributed Teams app); see
     # `/collaborations/{id}/teams`. False while the bridge is not running.
@@ -2314,6 +2323,12 @@ class AuthConfigResponse(BaseModel):
     # can tell Switch Cloud from a server someone runs.
     telemetry_enabled: bool
     deployment_kind: DeploymentKind
+    # The web apps besides the dashboard that a single sign-on started with
+    # `next` set to an address under one of them lands back in: every URL an
+    # plug-in installed in any workspace is served at (`plugins/urls.py`), so an app
+    # not listed can say signing in that way lands on the dashboard. Where
+    # each app is served, not secret.
+    client_app_urls: list[str]
 
 
 class ContractRangeResponse(BaseModel):
@@ -3191,6 +3206,54 @@ class SignalAccountSummary(BaseModel):
 class SignalDaemonChecked(BaseModel):
     version: str
     accounts: list[SignalAccountSummary]
+
+
+class ZulipServerCheck(BaseModel):
+    server_url: str
+
+
+class ZulipServerChecked(BaseModel):
+    # The organization's own address, from its server settings: what the
+    # connection is saved with, whatever address was typed.
+    realm_url: str
+    realm_name: str
+    zulip_version: str
+    feature_level: int
+    # Whether Switch can run on this version of Zulip.
+    supported: bool
+
+
+class ZulipBotCheck(BaseModel):
+    server_url: str
+    bot_email: str
+    api_key: SecretStr
+    # The account that makes one bot per agent, where the person gives one;
+    # both or neither.
+    owner_email: str | None = None
+    owner_api_key: SecretStr | None = None
+
+
+class ZulipBotChecked(ZulipServerChecked):
+    bot_full_name: str
+    bot_email: str
+    owner_name: str | None
+    # The agent bots owner, as Zulip names them; None where none was given.
+    agent_bots_owner_name: str | None
+    # How a turn shows: by editing Switch's message ("live"), where the
+    # organization lets messages be edited any time, else by reactions.
+    turn_mode: Literal["live", "reactions"]
+
+
+class ZulipAccountCheckRequest(BaseModel):
+    server_url: str
+    email: str
+    api_key: SecretStr
+
+
+class ZulipAccountChecked(ZulipServerChecked):
+    # The account as Zulip names it: whoever Switch makes the bot with.
+    full_name: str
+    turn_mode: Literal["live", "reactions"]
 
 
 # ── Data retention ──────────────────────────────────────────────────────────

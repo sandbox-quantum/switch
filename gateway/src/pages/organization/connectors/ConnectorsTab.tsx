@@ -19,13 +19,12 @@ import ConnectorAvailability from "../../../components/connectors/ConnectorAvail
 import ConnectorCard from "../../../components/connectors/ConnectorCard";
 import { replacedNote } from "../../../components/connectors/replacedNote";
 import InfoTip from "../../../components/InfoTip";
-import {
-  type ConnectorApp,
-  type OrganizationService,
-  type OrganizationServices,
-  clearOrganizationService,
-  setOrganizationService,
-} from "../../../data/api";
+import type {
+  OrganizationService,
+  OrganizationServices,
+} from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../../data/clients";
+import type { ConnectorApp } from "@switch-console/switch-client/contracts/connectors";
 import {
   POLICIES,
   type Policy,
@@ -131,8 +130,8 @@ export default function ConnectorsTab({
     const setting = settingOf(to);
     const { warning: left } =
       setting === null
-        ? await clearOrganizationService(service.slug)
-        : await setOrganizationService(service.slug, setting);
+        ? await workspaceClient.clearOrganizationService(service.slug)
+        : await workspaceClient.setOrganizationService(service.slug, setting);
     setWarning(left);
     onChanged(policyChanged(service.name, to));
   };

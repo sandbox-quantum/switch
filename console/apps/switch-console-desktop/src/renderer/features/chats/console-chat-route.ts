@@ -1,4 +1,4 @@
-import { type ChatAgent, chatAgentLabel } from '@switch-console/chat-ui/contracts/chats';
+import { type ChatAgent, chatAgentLabel } from '@switch-console/switch-client/contracts/chats';
 
 export type ConsoleChatRoute =
   | {

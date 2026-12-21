@@ -1,13 +1,10 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { InstalledApp } from "@switch-console/switch-client/contracts/messaging";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as api from "../../data/api";
-import type { InstalledApp } from "../../data/api";
+import { messagingClient } from "../../data/clients";
 import DisconnectAppDialog from "./DisconnectAppDialog";
 
-vi.mock("../../data/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../data/api")>()),
-  disconnectApp: vi.fn(),
-}));
+vi.mock("../../data/clients", () => ({ messagingClient: { disconnectApp: vi.fn() } }));
 
 const install: InstalledApp = {
   id: "i1",
@@ -76,7 +73,7 @@ describe("DisconnectAppDialog", () => {
   it("says what disconnecting left that the server can't remove, then closes", async () => {
     const said =
       "This server's official Signal app is turned off, so Switch's copy of the account was not deleted from the daemon that held it.";
-    vi.mocked(api.disconnectApp).mockResolvedValue({
+    vi.mocked(messagingClient.disconnectApp).mockResolvedValue({
       ...install,
       platform: "signal",
       status: "disconnected",
@@ -100,7 +97,7 @@ describe("DisconnectAppDialog", () => {
   });
 
   it("closes straight away when nothing was left behind", async () => {
-    vi.mocked(api.disconnectApp).mockResolvedValue({ ...install, status: "disconnected", left_behind: null });
+    vi.mocked(messagingClient.disconnectApp).mockResolvedValue({ ...install, status: "disconnected", left_behind: null });
     const onDisconnected = vi.fn();
     render(<DisconnectAppDialog install={install} onClose={() => {}} onDisconnected={onDisconnected} />);
 

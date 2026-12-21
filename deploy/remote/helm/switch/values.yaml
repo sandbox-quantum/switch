@@ -34,9 +34,10 @@ ingress:
   className: ""
   host: ""
   # Extra annotations, merged over the managed defaults below (yours win).
-  # Managed mode sets `nginx.ingress.kubernetes.io/proxy-body-size` from
-  # `switchCore.skills.uploadMaxBytes` (+ 1 MiB for multipart framing; "26m"
-  # by default) so skill uploads aren't rejected by ingress-nginx's 1 MB default.
+  # Managed mode sets `nginx.ingress.kubernetes.io/proxy-body-size` from the
+  # larger of `switchCore.skills.uploadMaxBytes` and `plugins.relayMaxBytes`
+  # (+ 1 MiB; "51m" by default) so skill uploads and agents' uploads to a
+  # plug-in's store aren't rejected by ingress-nginx's 1 MB default.
   # For cert-manager TLS, add e.g.:
   #   cert-manager.io/cluster-issuer: letsencrypt-prod
   annotations: {}
@@ -77,6 +78,10 @@ ingress:
     - /oauth
     - /.well-known
     - /messaging
+    # Plug-ins telling Switch one of their items changed, signed with the
+    # secret each shares with Switch, and agents reaching plug-ins' stores
+    # through Switch's relay, with a pass.
+    - /plugins
     - /health
   # Path prefixes served by the Teams bridge listener rather than the FastAPI
   # app, because that listener is a separate HTTP server on its own port. Used
@@ -114,6 +119,50 @@ networkPolicy:
   #       podSelector:
   #         matchLabels: {app.kubernetes.io/name: ingress-nginx}
   ingressFrom: []
+
+# ── Plug-ins run elsewhere ────────────────────────────────────────────────────
+# Plug-ins this server installs in every workspace (switch-core's
+# SWITCH_PLUGINS) whose services run outside this chart, such as another
+# release in the namespace (docs/design/plugins-v1.md). Nobody installs them
+# from the dashboard, and nobody can change or remove them there.
+# Needs the `plugins` feature flag (switchCore.featureFlags.enabled); the
+# render fails with plugins.declared set and the flag off.
+plugins:
+  # Each entry: `manifest`, the plug-in's whole manifest (slug, name,
+  # description, items {baseUrl, types}, screens {urls}, rooms {kinds,
+  # actions}, agents with their instructions written in, settings; every part
+  # but slug and name optional), and, for one with items, `secret`: the
+  # existing Secret and its key holding the secret its store shares with
+  # Switch. switch-core reads it as SWITCH_PLUGIN_SECRET_<SLUG> (upper-cased,
+  # hyphens as underscores); leave secretEnv out of the manifest. A slug may
+  # be declared once.
+  # E.g.
+  #   declared:
+  #     - manifest:
+  #         slug: playground
+  #         name: Design playground
+  #         items: {baseUrl: "https://designs.example.com", types: [...]}
+  #         screens: {urls: ["https://play.example.com/playground/"]}
+  #         rooms: {kinds: [design], actions: [...]}
+  #         settings: {designerAgent: designer}
+  #       secret: {name: design-playground-plugin, key: secret}
+  declared: []
+  # NetworkPolicyPeer entries admitted to switch-core's API port, for those
+  # plug-ins' pods: their stores send change notices there, and their web
+  # apps forward /gateway to it. E.g., pods of another release here:
+  #   ingressFrom:
+  #     - podSelector:
+  #         matchLabels: {app.kubernetes.io/instance: design-playground}
+  # Takes effect where switch-core's NetworkPolicy renders
+  # (networkPolicy.ingressFrom set).
+  ingressFrom: []
+  # The largest body an agent may send a plug-in's store through Switch's
+  # relay, and the largest answer passed back (PLUGIN_RELAY_MAX_BYTES; 50
+  # MiB). The managed Ingress's proxy-body-size is raised to fit it. A store
+  # the relay reaches at a private address must be listed in
+  # switchCore.outbound.allowedPrivateHosts, and its own NetworkPolicy must
+  # admit switch-core.
+  relayMaxBytes: 52428800
 
 # ── Secrets ───────────────────────────────────────────────────────────────────
 # Two ways to supply secrets:
@@ -259,7 +308,7 @@ switchCore:
   gitlabClientSecret: ""
   # Existing Secret with client.json ({"client_id", "client_secret"}): the
   # External Client App for the Salesforce connection (its consumer key and
-  # secret), with the scopes mcp_api, refresh_token and openid, and the
+  # secret), with the scopes api, refresh_token and openid, and the
   # callback URL
   # https://<public URL>/gateway/service-connections/salesforce/flows/callback.
   # Without it or one saved under Connectors, Salesforce shows as not set up.
@@ -503,6 +552,13 @@ switchCore:
   # platforms. Leave empty to
   # post the raw switchdash:// deeplink.
   gatewayPublicUrl: ""
+  # Hosts callers reach switch-core at over TLS ended in front of it by
+  # something that sends no forwarded headers it trusts (a load balancer
+  # passing plain TCP, a private link, a tailnet proxy), as host names
+  # (TLS_TERMINATED_HOSTS). Addresses Switch hands an agent from the address
+  # it called (the plug-in relay's) use https on these hosts. The host of an
+  # https gatewayPublicUrl counts without being listed.
+  tlsTerminatedHosts: []
   # switch-core serves the operator dashboard on its own port beside the API,
   # from the build in its image. Its pages answer without credentials, as the
   # gateway's do, and include /agents and /agents/<id>, which agentApiPaths
@@ -719,12 +775,16 @@ switchCore:
   # them while the server runs. An unknown flag stops switch-core at startup.
   # Known flags: ecosystem.show_owners, switch_cloud, hosted_agents,
   # additional_messaging_platforms (WhatsApp, Google Chat, Zulip, Matrix,
-  # Rocket.Chat, Webex), signal_messaging (Signal), additional_agent_providers (DeepSeek
+  # Rocket.Chat, Webex), zulip_messaging (Zulip alone), signal_messaging
+  # (Signal), additional_agent_providers (DeepSeek
   # Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code, Factory
   # Droid, Cline, Junie, Hermes Agent), grok_build (the cursor provider as
   # Grok Build, which Cursor became), skills (the skills Library and attaching
   # skills to agents), custom_connectors (people add their own remote MCP
-  # servers as connectors) and hosted_awake_budgets (hosted agents v2).
+  # servers as connectors), agent_secrets (people give their agents secrets
+  # sealed in Switch Console), plugins (what a workspace installs on top of
+  # Switch: Settings → Plug-ins, their agent tools, and plugins.declared) and
+  # hosted_awake_budgets (hosted agents v2).
   # agent_chats, group_chats, agent_management, service_connections,
   # follow_the_conversation, decision_routing, switch_buddy,
   # buddy_slack_handoff, organization_connector_apps and gateway_chats are

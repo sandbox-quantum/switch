@@ -62,11 +62,26 @@ export async function readStartFailureKind(sessionRoot: string): Promise<StartFa
 }
 
 /**
- * The one "kept" line a message gets when its session can't start, in the
- * agreed wording. Never the raw failure: that names
- * commands a hosted user can't run and goes to the log and Console.
+ * The agent's page, as a Markdown link: it opens the page in Switch Console,
+ * and Switch rewrites it for a chat app to the web dashboard's, which shows
+ * why the agent can't start.
  */
-export function keptLine(kind: StartFailureKind, owner: string | null, provider: string): string {
+export function agentPageLink(agentId: string): string {
+  return `[this agent's page](switchdash://open/agent/${encodeURIComponent(agentId)}?tab=settings)`;
+}
+
+/**
+ * The one "kept" line a message gets when its session can't start, in the
+ * agreed wording. Never the raw failure: that names commands a hosted user
+ * can't run, and goes to the log and to the agent's page (`agentPageLink`),
+ * which only its owner reads.
+ */
+export function keptLine(
+  kind: StartFailureKind,
+  owner: string | null,
+  provider: string,
+  agentId: string
+): string {
   const who = owner ? `My owner (@${owner})` : 'My owner';
   switch (kind) {
     case 'no_login':
@@ -74,7 +89,7 @@ export function keptLine(kind: StartFailureKind, owner: string | null, provider:
     case 'setup':
       // The no-login line with its middle sentence changed; "there's no AI
       // login" would be untrue here, so the opening stops at "yet".
-      return `I can't start yet. ${who} can see why in Your Agents in Switch Console. I've kept your message, so there's no need to send it again. I'll answer as soon as I can.`;
+      return `I can't start yet. ${who} can see why on ${agentPageLink(agentId)}. I've kept your message, so there's no need to send it again. I'll answer as soon as I can.`;
     case 'unknown':
       return "I can't start a session right now. I've kept your message and I'll answer as soon as I can.";
   }

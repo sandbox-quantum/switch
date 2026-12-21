@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { LeavePreview } from "../../data/api";
+import type { LeavePreview } from "@switch-console/switch-client/contracts/account";
 import { useAuth } from "../../data/AuthContext";
 import { answerFetch } from "../../test/answerFetch";
 import LeaveOrganizationDialog from "./LeaveOrganizationDialog";

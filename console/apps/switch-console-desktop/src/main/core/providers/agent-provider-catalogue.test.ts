@@ -17,7 +17,12 @@ const plugin = (metadata: {
 
 const runtime = (
   id: string,
-  autoMode = { supportsAutoMode: true, newAgentAutoMode: true, newAgentAutoApprove: false }
+  autoMode = {
+    supportsAutoMode: true,
+    newAgentAutoMode: true,
+    newAgentAutoApprove: false,
+    newAgentAutoApproveOnCloud: false,
+  }
 ) => ({
   id,
   loginCommand: `${id} login`,
@@ -51,6 +56,7 @@ describe('buildAgentProviderCatalogue', () => {
         supportsAutoMode: true,
         newAgentAutoMode: true,
         newAgentAutoApprove: false,
+        newAgentAutoApproveOnCloud: false,
         support: {
           id: 'beta',
           loginKinds: [],
@@ -92,10 +98,26 @@ describe('buildAgentProviderCatalogue', () => {
           supportsAutoMode: false,
           newAgentAutoMode: true,
           newAgentAutoApprove: true,
+          newAgentAutoApproveOnCloud: false,
         }),
       ]
     );
     expect(entry).toMatchObject({ supportsAutoMode: false, newAgentAutoApprove: true });
+  });
+
+  it('takes whether a new agent on a Switch Cloud machine starts with bypass from its runtime', () => {
+    const [entry] = buildAgentProviderCatalogue(
+      [plugin({ id: 'pi' })],
+      [
+        runtime('pi', {
+          supportsAutoMode: false,
+          newAgentAutoMode: true,
+          newAgentAutoApprove: false,
+          newAgentAutoApproveOnCloud: true,
+        }),
+      ]
+    );
+    expect(entry).toMatchObject({ newAgentAutoApprove: false, newAgentAutoApproveOnCloud: true });
   });
 
   it("takes whether a new agent starts in auto mode from the provider's runtime", () => {
@@ -106,6 +128,7 @@ describe('buildAgentProviderCatalogue', () => {
           supportsAutoMode: true,
           newAgentAutoMode: false,
           newAgentAutoApprove: false,
+          newAgentAutoApproveOnCloud: false,
         }),
       ]
     );

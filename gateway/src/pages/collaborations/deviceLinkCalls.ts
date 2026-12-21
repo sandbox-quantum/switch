@@ -1,21 +1,14 @@
 import type { DeviceLinkHost } from "@switch-console/chat-ui/components/link-device-panel";
 import { rereadWhileStarting } from "@switch-console/chat-ui/model/device-link";
 import { useCallback, useEffect, useRef } from "react";
-import { ApiError, beginMessagingAppLink, cancelMessagingAppLink, fetchMessagingAppLink } from "../../data/api";
+import { messagingClient } from "../../data/clients";
 
 /** Linking a phone as a device, through the gateway's link routes. */
 export const LINK_CALLS: Pick<DeviceLinkHost, "beginLink" | "readLink" | "cancelLink"> = {
-  beginLink: (platform, target) => beginMessagingAppLink(platform, target),
-  readLink: (platform, linkId) => fetchMessagingAppLink(platform, linkId),
-  cancelLink: (platform, linkId) => cancelMessagingAppLink(platform, linkId),
+  beginLink: (platform, target) => messagingClient.beginMessagingAppLink(platform, target),
+  readLink: (platform, linkId) => messagingClient.messagingAppLink(platform, linkId),
+  cancelLink: (platform, linkId) => messagingClient.cancelMessagingAppLink(platform, linkId),
 };
-
-/** The server's sentence where it wrote one for a person, else the fallback with what went wrong. */
-export function describeError(error: unknown, fallback: string): string {
-  const raw = (error instanceof Error ? error.message : String(error)).trim();
-  if (error instanceof ApiError && /^[A-Z].{10,}[.!?]$/.test(raw)) return raw;
-  return raw ? `${fallback} (${raw})` : fallback;
-}
 
 /**
  * What to call when a link dialog closed while a linked phone's connection was

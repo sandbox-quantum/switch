@@ -42,6 +42,7 @@ def with_lobby_pacing(bridge: Any) -> Any:
     bridge._lobby_notices_today_in_this_process = deque()
     bridge._lobby_cap_said_at = None
     bridge._account_refusals = {}
+    bridge._lobby_commands = {}
     if not hasattr(bridge, "_bridge_id"):
         bridge._bridge_id = "bridge-1"
     if not hasattr(bridge, "_is_linked_member"):

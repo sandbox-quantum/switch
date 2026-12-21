@@ -104,6 +104,11 @@ export function ConnectLevelChoice({
  * line. Any other service is said in general terms.
  */
 const PRODUCT_WORDS: Record<string, { reaches: string; read: string; write: string }> = {
+  gmail: {
+    reaches: 'your mail',
+    read: 'Read and search mail.',
+    write: 'Read and search mail, and send it as you.',
+  },
   'google-calendar': {
     reaches: 'your calendar',
     read: 'View calendar events.',

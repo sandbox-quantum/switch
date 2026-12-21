@@ -6,7 +6,7 @@
  * containing only what the shared agent management UI needs.
  */
 
-import type { CloudVersion } from '../model/cloud-update';
+import type { CloudMachine } from '@switch-console/switch-client/contracts/cloud-machines';
 
 export type SwitchServer = {
   id: string;
@@ -66,52 +66,7 @@ export type SwitchServerDeclaration = {
   contracts: Record<string, { speaks: number; accepts: number }>;
 };
 
-export type CloudMachine = {
-  machine_id: string;
-  state:
-    | 'queued'
-    | 'provisioning'
-    | 'ready'
-    | 'stopping'
-    | 'stopped'
-    | 'error'
-    | 'retained'
-    | 'deleting'
-    | 'deleted';
-  desired_state: 'running' | 'stopped' | 'retained' | 'deleted';
-  stop_reason: 'idle' | 'owner' | null;
-  stopped_by_admin: boolean;
-  sleeping: boolean;
-  revision: number;
-  instance_type: string | null;
-  error: string | null;
-  error_code: string | null;
-  retain_until: string | null;
-  heartbeat_at: string | null;
-  disk: { total_bytes: number; available_bytes: number } | null;
-  memory: { total_bytes: number; available_bytes: number } | null;
-  agents: string[];
-  controller_id: string | null;
-  /** `box` for a Switch Cloud box; absent from servers without a box cluster. */
-  backend?: 'vm' | 'box';
-  /**
-   * A box still starting: `kind` is `first` until it has ever been ready, then
-   * `wake`; `since` when the request that needed it came in; `from_pool` true
-   * when a waiting box was handed out, false when one is being built (absent
-   * from servers that don't say). Null otherwise; absent without a box cluster.
-   */
-  start?: {
-    kind: 'first' | 'wake';
-    since: string | null;
-    waiting_for_room: boolean;
-    from_pool?: boolean;
-  } | null;
-  /**
-   * Its version and any update the owner asked for; absent from servers from
-   * before a cloud device could be updated on request.
-   */
-  version?: CloudVersion;
-};
+export type { CloudMachine };
 
 export type RemoteBridge = {
   id: string;
@@ -217,60 +172,16 @@ export type MessagingAppOffers = {
   linkable: string[];
 };
 
-/** An account on a linkable platform: its phone number where it has one, and its stable id. */
-export type LinkedAccount = { number: string | null; aci: string };
-
-/** A workspace's own daemon, to link a phone against instead of the server's. */
-export type OwnDaemon = { daemonUrl: string; daemonSecret: string | null };
-
-/**
- * Where a link runs: the server's own app; a workspace's own daemon, as
- * entered; or the daemon an own connection already uses, to link its account
- * again. The connection is named by id alone: the server reads the daemon's
- * address and secret from it, so they never leave the server.
- */
-export type DeviceLinkTarget =
-  | { kind: 'official' }
-  | { kind: 'own-daemon'; daemon: OwnDaemon }
-  | { kind: 'own-connection'; bridgeId: string };
-
-export type DeviceLinkStatus = 'waiting_for_scan' | 'linked' | 'failed' | 'expired' | 'cancelled';
-
-/**
- * A link just started: the code to scan, and how many seconds it had left
- * when the server answered, by the server's own clock. A countdown runs from
- * when the answer arrived, so it never depends on this machine's clock.
- */
-export type DeviceLinkStarted = { id: string; qrSvg: string; secondsLeft: number };
-
-/** Starting a link, or the server's reason it would not start one. */
-export type DeviceLinkStart =
-  | { kind: 'started'; link: DeviceLinkStarted }
-  /** Another link is under way, for this workspace or on the daemon. */
-  | { kind: 'busy'; message: string; retryAfterSeconds: number | null }
-  /** Too many links this hour. */
-  | { kind: 'rate-limited'; message: string; retryAfterSeconds: number | null }
-  /** The daemon refused or could not be reached. */
-  | { kind: 'refused'; message: string };
-
-/**
- * Where a link has got to. Once linked, a link against the server's own app
- * names its new connection and, until the phone confirms it, the code the
- * phone sends; one against the workspace's own daemon names the account; one
- * linking an own connection again names it once it has restarted.
- */
-export type DeviceLink = {
-  id: string;
-  status: DeviceLinkStatus;
-  expiresAt: string;
-  error: string | null;
-  account: LinkedAccount | null;
-  bridgeId: string | null;
-  confirmation: { code: string; confirmed: boolean } | null;
-};
-
-/** A workspace's own signal-cli daemon answered: its version and the accounts it holds. */
-export type SignalDaemonChecked = { version: string; accounts: LinkedAccount[] };
+export type {
+  DeviceLink,
+  DeviceLinkStart,
+  DeviceLinkStarted,
+  DeviceLinkStatus,
+  DeviceLinkTarget,
+  LinkedAccount,
+  OwnDaemon,
+  SignalDaemonChecked,
+} from '@switch-console/switch-client/contracts/device-links';
 
 /** A one-time link and code that connect a chat, and the bot's handle to search for. */
 export type ChatClaim = {
@@ -288,3 +199,13 @@ export type SlackOwnAppSetup = {
 
 /** Both tokens of a Slack app work, and the workspace they belong to. */
 export type SlackTokensChecked = { workspaceId: string; workspaceName: string; botName: string };
+
+export type {
+  ZulipAccount,
+  ZulipAccountChecked,
+  ZulipAccountToCheck,
+  ZulipBot,
+  ZulipBotChecked,
+  ZulipServerInfo,
+  ZulipTurnMode,
+} from '@switch-console/switch-client/contracts/zulip-setup';

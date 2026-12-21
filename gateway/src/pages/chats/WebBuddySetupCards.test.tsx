@@ -1,12 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { STARTING_REREAD_GAP_MS, STARTING_REREADS } from "@switch-console/chat-ui/model/device-link";
-import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
+import type { ChatsStore } from "@switch-console/switch-client/stores/chats-store";
 import { withChatHost } from "@switch-console/chat-ui/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { platformLabel } from "../../theme/format";
-import { ChatRequestError } from "./webChatClient";
+import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
 import { WEB_BUDDY_STAY_MESSAGE, WebBuddySetupCards } from "./WebBuddySetupCards";
 
 const auth = vi.hoisted(() => ({ canAdminTenant: true }));
@@ -18,12 +18,12 @@ vi.mock("../../data/AuthContext", () => ({
   }),
 }));
 
-const api = vi.hoisted(() => ({
-  fetchBridges: vi.fn(),
-  fetchMyIdentities: vi.fn(),
-  fetchRoom: vi.fn(),
+const messaging = vi.hoisted(() => ({
+  bridges: vi.fn(),
+  myIdentities: vi.fn(),
 }));
-vi.mock("../../data/api", () => api);
+const rooms = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock("../../data/clients", () => ({ messagingClient: messaging, roomsClient: rooms }));
 
 const client = vi.hoisted(() => ({ createChat: vi.fn() }));
 vi.mock("./webChatClient", async (importOriginal) => ({
@@ -128,10 +128,10 @@ function renderCards(address = "/chats/agents/a1?chat=r1") {
 
 beforeEach(() => {
   auth.canAdminTenant = true;
-  api.fetchBridges.mockResolvedValue([]);
-  api.fetchMyIdentities.mockResolvedValue([]);
+  messaging.bridges.mockResolvedValue([]);
+  messaging.myIdentities.mockResolvedValue([]);
   client.createChat.mockRejectedValue(
-    new ChatRequestError("http", "No such operation", 404, "NO_SUCH_OPERATION"),
+    new GatewayRequestError("http", "No such operation", 404, "NO_SUCH_OPERATION"),
   );
 });
 
@@ -154,21 +154,21 @@ describe("WebBuddySetupCards", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Slack/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Connect Slack" }));
     await screen.findByRole("dialog");
-    await waitFor(() => expect(api.fetchBridges).toHaveBeenCalled());
-    const before = api.fetchBridges.mock.calls.length;
+    await waitFor(() => expect(messaging.bridges).toHaveBeenCalled());
+    const before = messaging.bridges.mock.calls.length;
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       fireEvent.click(screen.getByRole("button", { name: "Leave while the connection starts" }));
       await act(async () => vi.advanceTimersByTime(STARTING_REREAD_GAP_MS * STARTING_REREADS));
 
-      expect(api.fetchBridges).toHaveBeenCalledTimes(before + STARTING_REREADS);
+      expect(messaging.bridges).toHaveBeenCalledTimes(before + STARTING_REREADS);
     } finally {
       vi.useRealTimers();
     }
   });
 
   it("asks to link an account on a connected app, inside the walk-through", async () => {
-    api.fetchBridges.mockResolvedValue([slack()]);
+    messaging.bridges.mockResolvedValue([slack()]);
     renderCards();
     fireEvent.click(await screen.findByRole("button", { name: "Link account" }));
     const dialog = await screen.findByRole("dialog");
@@ -177,8 +177,8 @@ describe("WebBuddySetupCards", () => {
   });
 
   it("makes the private channel once the app is connected and the account linked", async () => {
-    api.fetchBridges.mockResolvedValue([slack()]);
-    api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b1", external_user_id: "U1" }]);
+    messaging.bridges.mockResolvedValue([slack()]);
+    messaging.myIdentities.mockResolvedValue([{ bridge_id: "b1", external_user_id: "U1" }]);
     renderCards();
     const create = await screen.findByRole("button", { name: /Create channel and continue/ });
     client.createChat.mockResolvedValue({ roomId: "r2", name: "dm" });
@@ -199,8 +199,8 @@ describe("WebBuddySetupCards", () => {
   });
 
   it("opens the person's chat with the Switch app on Teams, once the account is linked", async () => {
-    api.fetchBridges.mockResolvedValue([teams(null)]);
-    api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
+    messaging.bridges.mockResolvedValue([teams(null)]);
+    messaging.myIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
     renderCards();
     expect(await screen.findByText("Continue in a Microsoft Teams chat")).toBeTruthy();
     client.createChat.mockResolvedValue({ roomId: "r3", name: "switch-buddy-ada · Acme Teams" });
@@ -221,8 +221,8 @@ describe("WebBuddySetupCards", () => {
   });
 
   it("guides by invite on Teams while Switch is in no team there", async () => {
-    api.fetchBridges.mockResolvedValue([teams(NO_TEAM)]);
-    api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
+    messaging.bridges.mockResolvedValue([teams(NO_TEAM)]);
+    messaging.myIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
     renderCards();
     expect(await screen.findByText("Continue in Microsoft Teams")).toBeTruthy();
     expect(screen.getByText("!invite-agent @switch-buddy-ada")).toBeTruthy();
@@ -230,8 +230,8 @@ describe("WebBuddySetupCards", () => {
   });
 
   it("opens the walk-through on the channel step coming back from linking in the app", async () => {
-    api.fetchBridges.mockResolvedValue([slack()]);
-    api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b1", external_user_id: "U1" }]);
+    messaging.bridges.mockResolvedValue([slack()]);
+    messaging.myIdentities.mockResolvedValue([{ bridge_id: "b1", external_user_id: "U1" }]);
     renderCards("/chats/agents/a1?chat=r1&linked=b1");
     const dialog = await screen.findByRole("dialog");
     await waitFor(() => expect(dialog.textContent).toContain("Continue in a private Slack channel"));
@@ -239,8 +239,8 @@ describe("WebBuddySetupCards", () => {
   });
 
   it("leaves the walk-through closed without the mark of a link just made", async () => {
-    api.fetchBridges.mockResolvedValue([slack()]);
-    api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b1", external_user_id: "U1" }]);
+    messaging.bridges.mockResolvedValue([slack()]);
+    messaging.myIdentities.mockResolvedValue([{ bridge_id: "b1", external_user_id: "U1" }]);
     renderCards();
     expect(await screen.findByRole("button", { name: /Create channel and continue/ })).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -255,7 +255,7 @@ describe("WebBuddySetupCards", () => {
   });
 
   it("offers an admin the apps connected beside Switch, and the rest on a row to connect", async () => {
-    api.fetchBridges.mockResolvedValue([discord()]);
+    messaging.bridges.mockResolvedValue([discord()]);
     renderCards();
     await screen.findByText("Or connect another app");
     expect(tileRows()).toEqual([
@@ -275,7 +275,7 @@ describe("WebBuddySetupCards", () => {
 
   it("offers a member only the apps connected, and never a Connect step", async () => {
     auth.canAdminTenant = false;
-    api.fetchBridges.mockResolvedValue([discord()]);
+    messaging.bridges.mockResolvedValue([discord()]);
     renderCards();
     expect(await screen.findByRole("button", { name: "Link account" })).toBeTruthy();
     expect(tileRows()).toEqual([["Discord", "Switch"]]);
@@ -297,7 +297,7 @@ describe("WebBuddySetupCards", () => {
 
   it("tells a member with only Mattermost connected that it is, and what setup here covers", async () => {
     auth.canAdminTenant = false;
-    api.fetchBridges.mockResolvedValue([
+    messaging.bridges.mockResolvedValue([
       {
         bridge_id: "b3",
         bridge_type: "mattermost",
@@ -318,15 +318,15 @@ describe("WebBuddySetupCards", () => {
 
   it("never tells a member nothing is connected when the apps could not be read", async () => {
     auth.canAdminTenant = false;
-    api.fetchBridges.mockRejectedValue(new Error("down"));
+    messaging.bridges.mockRejectedValue(new Error("down"));
     renderCards();
     expect(await screen.findByText("Couldn’t check your messaging apps")).toBeTruthy();
     expect(screen.queryByText(/No messaging app is connected/)).toBeNull();
   });
 
   it("lets an admin put Switch in a team from the Teams step", async () => {
-    api.fetchBridges.mockResolvedValue([teams(NO_TEAM)]);
-    api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
+    messaging.bridges.mockResolvedValue([teams(NO_TEAM)]);
+    messaging.myIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
     renderCards();
 
     expect(await screen.findByText(NO_TEAM)).toBeTruthy();
@@ -337,8 +337,8 @@ describe("WebBuddySetupCards", () => {
 
   it("tells a member on the Teams step to ask an admin", async () => {
     auth.canAdminTenant = false;
-    api.fetchBridges.mockResolvedValue([teams(NO_TEAM)]);
-    api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
+    messaging.bridges.mockResolvedValue([teams(NO_TEAM)]);
+    messaging.myIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
     renderCards();
 
     expect(await screen.findByText(NO_TEAM)).toBeTruthy();

@@ -10,13 +10,13 @@ import {
 } from '@switch-console/chat-ui/components/chat-actions';
 import { ChatPanel } from '@switch-console/chat-ui/components/chat-panel';
 import { ChatRow, RoomRow, UnsavedChatRow } from '@switch-console/chat-ui/components/chat-row';
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import { useChatHost } from '@switch-console/chat-ui/host';
 import { agentConversations } from '@switch-console/chat-ui/model/agent-conversations';
 import { isConsoleDirectChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
 import { buddySetupCardsEnabled } from '@switch-console/chat-ui/model/buddy-setup-step';
 import { roomActivityAt } from '@switch-console/chat-ui/model/room-order';
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useRef } from 'react';
 import { useOpenGroupAsRoom } from '@renderer/features/chats/console-chat-redirect';
@@ -77,7 +77,7 @@ export function useAgentSection(
   const sections = agentSections(
     flags.service_connections,
     grants.data,
-    secrets.data,
+    flags.agent_secrets === true ? secrets.data : null,
     skillsSupported,
     isOwner
   );

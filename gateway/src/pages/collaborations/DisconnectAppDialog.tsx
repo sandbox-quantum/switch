@@ -9,7 +9,8 @@ import {
   DialogTitle,
 } from "@mui/material";
 import { useState } from "react";
-import { type InstalledApp, disconnectApp } from "../../data/api";
+import type { InstalledApp } from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
 import { platformLabel } from "../../theme/format";
 
 /**
@@ -149,7 +150,7 @@ export default function DisconnectAppDialog({
     setSubmitting(true);
     setError(null);
     try {
-      const ended = await disconnectApp(install.id);
+      const ended = await messagingClient.disconnectApp(install.id);
       if (ended.left_behind) {
         setLeftBehind(ended.left_behind);
       } else {

@@ -7,11 +7,13 @@ import { useEffect, useRef } from "react";
 import { Link as RouterLink } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { buddySetupOffered } from "../../data/capabilities";
-import { fetchManagedAgents } from "../../data/management";
+import { managementClient } from "../../data/clients";
 import { pendingBuddyPath } from "../get-started/paths";
 import { MANAGED_AGENTS_QUERY_KEY } from "../get-started/buddyPresence";
 import { type ReadyProvider, useReadyProvider } from "../get-started/readyProvider";
 import { WEB_SERVER_ID } from "./webServer";
+
+const listManagedAgents = () => managementClient.managedAgents();
 
 /** The Chats address that shows the switch-buddy not set up yet: `/chats?buddy=setup`. */
 export const PENDING_BUDDY_PARAM = "buddy";
@@ -111,7 +113,7 @@ export function useFreshOwnManagedAgents(
   const queryClient = useQueryClient();
   useQuery({
     queryKey: MANAGED_AGENTS_QUERY_KEY,
-    queryFn: fetchManagedAgents,
+    queryFn: listManagedAgents,
     enabled: offered,
     ...keepFresh,
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ProviderStatus } from "../../data/management";
+import type { ProviderStatus } from "@switch-console/switch-client/contracts/management";
 import { providerReport } from "../ai-providers/DeviceProviders";
 import { providerProblem } from "./deviceHealth";
 

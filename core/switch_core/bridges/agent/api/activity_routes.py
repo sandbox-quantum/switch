@@ -28,6 +28,7 @@ from switch_core.bridges.agent.dependencies import (
 from switch_core.db.models import Agent, ApprovalRequest, require_tenant_id
 from switch_core.session_activity.allowance import ActivityAllowance
 from switch_core.session_activity.service import (
+    MAX_BACKGROUND_TASKS,
     MAX_DETAIL_CHARS,
     MAX_MODEL_CHARS,
     MAX_MODELS_PER_TURN,
@@ -85,6 +86,14 @@ class TokenUsageIn(BaseModel):
     cache_write_tokens: int = Field(ge=0, le=MAX_TOKENS)
 
 
+class BackgroundTaskIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: _Id
+    description: str = Field(max_length=MAX_TITLE_CHARS)
+    kind: Literal["subagent", "shell", "other"]
+
+
 class ActivityReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
     turn_id: _Id
@@ -109,6 +118,20 @@ class ActivityReport(BaseModel):
     # On a user message sent while another turn ran: "steered" into that turn,
     # or "queued" behind it. Hosts that predate steering do not send it.
     delivery: Literal["steered", "queued"] | None = None
+    # On a tool call: what it is for, in the agent's own words. Hosts that
+    # predate it do not send it.
+    description: str | None = Field(default=None, max_length=MAX_TITLE_CHARS)
+    # On a tool call: the name of the tool the agent called ("Bash",
+    # "mcp__switch__post_message"). Hosts that predate it do not send it.
+    tool: str | None = Field(default=None, max_length=MAX_TITLE_CHARS)
+    # On the turn's own row: tokens written so far. Hosts that predate it do
+    # not send it.
+    output_tokens: int | None = Field(default=None, ge=0, le=MAX_TOKENS)
+    # On the turn's own row: the agent's live background work. Hosts that
+    # predate it do not send it.
+    background: list[BackgroundTaskIn] | None = Field(
+        default=None, max_length=MAX_BACKGROUND_TASKS
+    )
     # Hosts that predate usage reporting do not send it.
     usage: list[TokenUsageIn] = Field(
         default_factory=list, max_length=MAX_MODELS_PER_TURN
@@ -263,6 +286,14 @@ async def report_activity(
         subagent=body.subagent,
         delivery=body.delivery,
         error_kind=body.error_kind,
+        description=body.description,
+        tool=body.tool,
+        output_tokens=body.output_tokens,
+        background=(
+            [task.model_dump() for task in body.background]
+            if body.background is not None
+            else None
+        ),
         revision=body.revision,
         status=body.status,
         title=body.title,

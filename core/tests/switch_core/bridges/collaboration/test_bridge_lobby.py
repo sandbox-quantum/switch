@@ -92,6 +92,7 @@ async def test_a_lobby_message_with_no_buddy_room_goes_no_further() -> None:
         _already_handed_in=_not_handed_in,
         _buddy_dm_room=_buddy_dm_room,
         _remember_lobby_sender=_remember_lobby_sender,
+        _lobby_commands={},
         _ensure_human_in_room=_ensure_human_in_room,
         _handle_text_answer=_no_text_answer,
         _channel_to_room={},

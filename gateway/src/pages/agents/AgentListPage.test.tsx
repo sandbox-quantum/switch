@@ -4,7 +4,8 @@ import { userEvent } from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentListEntry, Session } from "../../data/api";
+import type { Session } from "@switch-console/switch-client/contracts/workspace";
+import type { AgentListEntry } from "@switch-console/switch-client/contracts/agents";
 import { useAuth } from "../../data/AuthContext";
 import { capabilitiesOf } from "../../data/capabilities";
 import { ALL_OFF, type FeatureFlags } from "../../data/featureFlags";
@@ -843,6 +844,54 @@ describe("AgentListPage", () => {
       expect(await within(dialog).findByText("Run location")).toBeTruthy();
       expect(within(dialog).queryByText("Runs on your Switch Cloud device.")).toBeNull();
       expect(await within(dialog).findByText("Runs as a managed agent on Switch Cloud.")).toBeTruthy();
+    });
+
+    it.each([
+      ["a Switch Cloud device", "ec2", true],
+      ["the person's own device", "daemon", false],
+    ])("starts a new Pi agent on %s with bypass %s", async (_where, kind, bypass) => {
+      signedInAs("member", { ...managed, additional_agent_providers: true });
+      const device = {
+        ...cloudDevice,
+        kind,
+        status: {
+          providers: [
+            { provider: "pi", installed: true, auth: "ok", version: "1.8.0", auth_source: "sealed", checked_at: "2026-11-25T08:00:00Z" },
+          ],
+        },
+      };
+      answer({
+        "GET /hosted-machines": [200, { available: false, machines: [] }],
+        "GET /agents": [200, []],
+        "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: true }],
+        "GET /management/controllers": [200, [device]],
+        "GET /management/providers": [200, { providers: [servedProvider("pi", "Pi")] }],
+        "POST /management/agents": [201, { agent_id: "a9", name: "helper" }],
+        "PUT /agents/a9/addressing-policy": [200, {}],
+      });
+      render(
+        <MemoryRouter initialEntries={["/agents"]}>
+          <Routes>
+            <Route path="/agents" element={<AgentListPage />} />
+            <Route path="/chats/agents/:id" element={<p>agent page</p>} />
+          </Routes>
+        </MemoryRouter>,
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: "Add agent" }));
+      const dialog = await screen.findByRole("dialog");
+      await waitFor(() =>
+        expect(within(dialog).getByRole("button", { name: /^Pi/ }).getAttribute("aria-pressed")).toBe("true"),
+      );
+      fireEvent.change(within(dialog).getByPlaceholderText("Name this agent"), { target: { value: "helper" } });
+      fireEvent.change(within(dialog).getByPlaceholderText("What is this agent for?"), { target: { value: "Helps" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Add agent" }));
+
+      expect(await screen.findByText("agent page")).toBeTruthy();
+      const post = vi.mocked(fetch).mock.calls.find(([input, init]) => init?.method === "POST" && String(input).endsWith("/management/agents"));
+      expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
+        definition: { provider: "pi", auto_mode: false, auto_approve: bypass },
+      });
     });
 
     it("says which of Switch Cloud's model logins a provider uses, asks which where several fit, and stores it", async () => {

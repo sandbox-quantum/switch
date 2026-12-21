@@ -3,7 +3,7 @@ import { Box, Chip, Stack, Tooltip, Typography } from "@mui/material";
 import { type ReactNode, useMemo } from "react";
 import DataTable, { type FilterOption, type SelectFilter, type TableColumn } from "../../components/DataTable";
 import RowActionsMenu, { type RowAction } from "../../components/RowActionsMenu";
-import type { DeviceType, WorkspaceDevice } from "../../data/management";
+import type { DeviceType, WorkspaceDevice } from "@switch-console/switch-client/contracts/management";
 import { EM_DASH, MONO_SX, absoluteTitle, formatRelative } from "../../theme/format";
 import { MACHINE_REST_BADGE, type MachineRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { connectionDetail, deviceProblems } from "./deviceHealth";

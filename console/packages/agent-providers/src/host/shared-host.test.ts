@@ -660,6 +660,87 @@ it('steers a command typed in the session itself from Console into the running t
   }
 });
 
+it('passes a room message into the running turn as context, once, and leaves it out of the next handover', async () => {
+  const host = await start({ rooms: true, steering: true });
+  const context = (messageId: string, body: string) => ({
+    type: 'context' as const,
+    roomId: 'room',
+    event: {
+      type: 'message',
+      payload: {
+        addressed: false,
+        context: true,
+        sender: '@bob:test',
+        sender_name: 'Bob',
+        message_id: messageId,
+        body,
+        timestamp: 0,
+        thread_id: null,
+        platform: 'Zulip',
+      },
+    },
+  });
+  try {
+    expect(await host.parent.ask(context('$early', 'before any turn'))).toMatchObject({
+      ok: true,
+      value: { taken: false },
+    });
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Update the README') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const asked = host.turns[0]!.turnId;
+
+    expect(
+      await host.parent.ask({ ...context('$other', 'in another room'), roomId: 'elsewhere' })
+    ).toMatchObject({ ok: true, value: { taken: false } });
+    const passed = context('$said', 'the README moved to docs/');
+    expect(await host.parent.ask(passed)).toMatchObject({ ok: true, value: { taken: true } });
+    expect(await host.parent.ask(passed)).toMatchObject({ ok: true, value: { taken: true } });
+    expect(host.steered).toHaveLength(1);
+    expect(host.steered[0]!.into).toBe(asked);
+    expect(host.steered[0]!.text).toContain(
+      '[Switch] While you work, Bob posted in room room on Zulip'
+    );
+    expect(host.steered[0]!.text).toContain('the README moved to docs/');
+
+    host.emit({ type: 'turn.completed', turnId: asked, outcome: 'completed', usage: [] });
+    const next = roomMessage(2, 'Anything else?');
+    const said = (id: string, body: string) => ({
+      id,
+      thread_id: null,
+      sender_name: 'Bob',
+      body,
+      timestamp: 0,
+      attachments: [],
+    });
+    await host.parent.ask({
+      type: 'room',
+      handoff: {
+        ...next,
+        event: {
+          ...next.event,
+          room_context: {
+            messages: [
+              said('$said', 'the README moved to docs/'),
+              said('$after', 'and CI is green'),
+            ],
+            earlier: 0,
+            reason: null,
+          },
+        },
+      },
+    });
+    await until(() => expect(host.turns).toHaveLength(2));
+    const text = host.turns[1]!.text;
+    expect(text).toMatch(
+      /\(message_id \$after, thread_id none\):\nBEGIN ([0-9a-f]{16})\nand CI is green\nEND \1/
+    );
+    expect(text).not.toContain('(message_id $said,');
+    expect(text).not.toContain('unaddressed room messages arrived');
+  } finally {
+    expect(await host.stop()).toBeNull();
+  }
+});
+
 it('runs a command its controller relayed from Console, once', async () => {
   const host = await start();
   try {
@@ -1254,6 +1335,116 @@ it('reports what an ended turn spent on its row, and the row alone to a server t
     expect(ended()[1]!.body).toHaveProperty('usage');
     expect(ended()[2]!.body).not.toHaveProperty('usage');
     expect(ended()[2]!.body).toMatchObject({ turn_id: host.turns[1]!.turnId });
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
+it('leaves the status line fields and background work out for good once Switch refuses them', async () => {
+  const host = await start({ rooms: true });
+  host.switchCore.state.refusesStatusLine = true;
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Run the tests') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+    host.emit({ type: 'turn.progress', turnId, outputTokens: 50 });
+    host.emit({
+      type: 'session.background',
+      tasks: [{ taskId: 'b1', description: 'Watch the build', kind: 'shell' }],
+    });
+    host.emit({
+      type: 'session.background',
+      tasks: [{ taskId: 'b2', description: 'Watch the deploy', kind: 'shell' }],
+    });
+    host.emit({
+      type: 'item.started',
+      turnId,
+      item: {
+        id: 'call-1',
+        type: 'command_execution',
+        status: 'in_progress',
+        title: 'npm test',
+        description: 'Run the unit tests',
+      },
+    });
+    host.emit({
+      type: 'item.started',
+      turnId,
+      item: {
+        id: 'call-2',
+        type: 'command_execution',
+        status: 'in_progress',
+        title: 'npm run lint',
+        description: 'Check the style',
+      },
+    });
+    await until(() =>
+      expect(activity().filter((row) => row.title === 'npm run lint').length).toBeGreaterThan(0)
+    );
+    expect(activity().filter((row) => 'output_tokens' in row)).toHaveLength(1);
+    expect(activity().filter((row) => 'description' in row)).toHaveLength(1);
+    expect(activity().filter((row) => 'background' in row)).toHaveLength(1);
+    expect(
+      activity()
+        .filter((row) => row.title === 'npm test')
+        .at(-1)
+    ).not.toHaveProperty('description');
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
+it('retries a tool call without its tool name once Switch refuses it, and leaves it out for good', async () => {
+  const host = await start({ rooms: true });
+  host.switchCore.state.refusesTool = true;
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Run the tests') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+    host.emit({
+      type: 'item.started',
+      turnId,
+      item: {
+        id: 'call-1',
+        type: 'command_execution',
+        status: 'in_progress',
+        title: 'npm test',
+        tool: 'Bash',
+      },
+    });
+    await until(() =>
+      expect(
+        activity().filter((row) => row.title === 'npm test' && !('tool' in row)).length
+      ).toBeGreaterThan(0)
+    );
+    host.emit({
+      type: 'item.started',
+      turnId,
+      item: {
+        id: 'call-2',
+        type: 'command_execution',
+        status: 'in_progress',
+        title: 'npm run lint',
+        tool: 'Bash',
+      },
+    });
+    await until(() =>
+      expect(activity().filter((row) => row.title === 'npm run lint').length).toBeGreaterThan(0)
+    );
+    expect(activity().filter((row) => 'tool' in row)).toHaveLength(1);
+    expect(
+      activity()
+        .filter((row) => row.title === 'npm run lint')
+        .every((row) => !('tool' in row))
+    ).toBe(true);
   } finally {
     await host.stop();
   }

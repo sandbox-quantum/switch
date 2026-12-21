@@ -13,7 +13,7 @@ import { Input } from '../primitives/input';
 import { RadioChoice, RadioGroup } from '../primitives/radio-group';
 import { Spinner } from '../primitives/spinner';
 import { cancelledText, type DeviceLinkHost, LinkDevicePanel } from './link-device-panel';
-import { GuideStatus, GuideStep } from './own-app-guide-parts';
+import { configText, GuideStatus, GuideStep } from './own-app-guide-parts';
 
 /** The choice that links a phone instead of picking one of the daemon's accounts. */
 const LINK_NEW = 'link-new';
@@ -47,11 +47,6 @@ type Check =
   | { kind: 'checked'; daemon: OwnDaemon; found: SignalDaemonChecked }
   | { kind: 'failed'; message: string };
 
-function text(config: SignalOwnAppGuideProps['config'], key: string): string {
-  const value = config[key];
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 /**
  * Connecting a signal-cli daemon of the workspace's own: its address and
  * secret, checked against the daemon itself, then which of its accounts to
@@ -67,8 +62,8 @@ export function SignalOwnAppGuide({
   setInput,
   unavailable,
 }: SignalOwnAppGuideProps & { host: SignalGuideHost }) {
-  const daemonUrl = text(config, 'daemon_url');
-  const daemonSecret = text(config, 'daemon_secret');
+  const daemonUrl = configText(config, 'daemon_url');
+  const daemonSecret = configText(config, 'daemon_secret');
   const [check, setCheck] = useState<Check>({ kind: 'idle' });
   const [choice, setChoice] = useState<string | null>(null);
   const [linked, setLinked] = useState<LinkedAccount[]>([]);
@@ -136,7 +131,7 @@ export function SignalOwnAppGuide({
           ...checked.found.accounts,
           ...linked.filter((each) => !checked.found.accounts.some((a) => a.aci === each.aci)),
         ];
-  const account = text(config, 'account');
+  const account = configText(config, 'account');
 
   return (
     <section className="space-y-2">

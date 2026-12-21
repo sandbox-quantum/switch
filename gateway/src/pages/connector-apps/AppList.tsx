@@ -2,7 +2,7 @@ import { ChevronRight, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { Box, Button, Chip, Drawer, IconButton, Stack, Typography } from "@mui/material";
 import BrandTile from "../../components/connectors/BrandTile";
-import type { ConnectorApp, ConnectorAppCheck } from "../../data/api";
+import type { ConnectorApp, ConnectorAppCheck } from "@switch-console/switch-client/contracts/connectors";
 import ConnectorAppCard from "./ConnectorAppCard";
 import { SIDE_PANEL_PAPER } from "./SetupDialog";
 

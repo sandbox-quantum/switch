@@ -7,12 +7,16 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
 
-from switch_core.bridges.collaboration.adapter import TurnActivity
+from switch_core.bridges.collaboration.adapter import (
+    RichContentThrottled,
+    TurnActivity,
+)
+from switch_core.bridges.collaboration.session.renderers.slack import status_line
 from switch_core.db.models import Agent, BridgeMessageMap, Message
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.session_activity import publisher as publisher_module
@@ -47,6 +51,37 @@ class StatusPlatform(RecordingPlatform):
     keeps_stopped_status: bool = True
     statuses: list[tuple[str, TurnActivity | None]] = field(default_factory=list)
     alone: list[tuple[str, str | None]] = field(default_factory=list)
+    status_errors: dict[str, Exception] = field(default_factory=dict)
+    status_errors_once: dict[str, Exception] = field(default_factory=dict)
+    permanent_errors: set[type[Exception]] = field(default_factory=set)
+    status_attempts: list[tuple[str, TurnActivity | None]] = field(default_factory=list)
+    fail_remove_mark: bool = False
+
+    def classify_refusal(self, error: BaseException) -> str:
+        if any(isinstance(error, kind) for kind in self.permanent_errors):
+            return "permanent"
+        return super().classify_refusal(error)
+
+    async def mark_activity(
+        self,
+        channel_id: str,
+        message_ref: str,
+        *,
+        agent_name: str,
+        mark: str,
+        on: bool,
+        force: bool = False,
+    ) -> None:
+        if not on and self.fail_remove_mark:
+            raise RuntimeError("reactions rate limited")
+        await super().mark_activity(
+            channel_id,
+            message_ref,
+            agent_name=agent_name,
+            mark=mark,
+            on=on,
+            force=force,
+        )
 
     async def post_status(
         self,
@@ -63,6 +98,13 @@ class StatusPlatform(RecordingPlatform):
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None
     ) -> None:
+        self.status_attempts.append((message_ref, activity))
+        once = self.status_errors_once.pop(message_ref, None)
+        if once is not None:
+            raise once
+        error = self.status_errors.get(message_ref)
+        if error is not None:
+            raise error
         self.statuses.append((message_ref, activity))
 
     def status_on(self, ref: str) -> TurnActivity | None:
@@ -216,6 +258,58 @@ async def test_a_turn_that_ends_well_with_nothing_said_takes_its_status_down(
     assert platform.sent() == []
 
 
+async def test_a_turn_with_a_subagent_still_at_work_keeps_its_status_until_it_ends(
+    service, publisher, platform, bridged
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="agent-1",
+        kind="tool-activity",
+        status="in-progress",
+        revision=1,
+        title="Review the diff",
+        subagent=True,
+    )
+    await platform.wait_until(lambda: bool(platform.alone))
+    [(ref, _)] = platform.alone
+
+    await _turn(service, bridged.room_id, "completed", 2)
+
+    def in_background() -> bool:
+        status = platform.status_on(ref)
+        return status is not None and status.turn.status == "completed"
+
+    await platform.wait_until(in_background)
+    await asyncio.sleep(0.2)
+    status = platform.status_on(ref)
+    assert status is not None
+    line = status_line(
+        status.items, status.turn, elapsed_seconds=status.elapsed_seconds, awaiting=None
+    )
+    assert line is not None
+    assert line.startswith("Sub-agent: Review the diff")
+    assert (ref, None) not in platform.statuses
+    assert publisher._live_turns != {}
+    assert EYES_OFF not in platform.marks
+
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="agent-1",
+        kind="tool-activity",
+        status="completed",
+        revision=2,
+        title="Review the diff",
+        subagent=True,
+    )
+    await platform.wait_until(lambda: platform.statuses[-1] == (ref, None))
+    await platform.wait_until(lambda: publisher._live_turns == {})
+    await platform.wait_until(lambda: EYES_OFF in platform.marks)
+    assert platform.sent() == []
+
+
 async def test_a_stopped_turn_keeps_its_status(
     service, publisher, platform, bridged, session_factory
 ):
@@ -326,3 +420,112 @@ async def test_an_ended_turn_does_not_take_a_later_turns_post(
     await asyncio.sleep(0.3)
     assert platform.status_on("C:4.2") is None
     assert platform.statuses.count(("C:4.1", None)) == 1
+
+
+async def test_tick_respects_retry_backoff_after_transient_failure(
+    service, publisher, platform, bridged, session_factory, monkeypatch
+):
+    platform.redraws_for_elapsed_time = True
+    monkeypatch.setattr(publisher_module, "_RETRY_MIN_SECONDS", 60.0)
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: bool(platform.alone))
+
+    platform.status_errors["C:8.1"] = RuntimeError("transient slack failure")
+    await _agent_posts(session_factory, bridged, publisher, "C:8.1")
+    await platform.wait_until(
+        lambda: any(ref == "C:8.1" for ref, _ in platform.status_attempts)
+    )
+    attempts_before_ticks = sum(
+        1 for ref, _ in platform.status_attempts if ref == "C:8.1"
+    )
+
+    future = datetime.now(UTC) + timedelta(minutes=5)
+    for _ in range(5):
+        publisher._tick(future)
+    await asyncio.sleep(0.2)
+
+    attempts_after_ticks = sum(
+        1 for ref, _ in platform.status_attempts if ref == "C:8.1"
+    )
+    assert attempts_after_ticks == attempts_before_ticks
+
+
+class _CantUpdateMessage(Exception):
+    pass
+
+
+async def test_permanent_refusal_on_post_is_not_retried_and_resumes_on_new_post(
+    service, publisher, platform, bridged, session_factory
+):
+    platform.redraws_for_elapsed_time = True
+    platform.permanent_errors.add(_CantUpdateMessage)
+    platform.status_errors["C:9.1"] = _CantUpdateMessage("cant_update_message")
+
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: bool(platform.alone))
+
+    await _agent_posts(session_factory, bridged, publisher, "C:9.1")
+    await platform.wait_until(
+        lambda: any(ref == "C:9.1" for ref, _ in platform.status_attempts)
+    )
+    await asyncio.sleep(0.1)
+
+    turn_key = ("turn", AGENT, SESSION, "turn-1")
+    assert turn_key in publisher._live_turns
+    assert publisher._drawn[turn_key].clock_due == publisher_module._NEVER
+
+    # Neither clock ticks nor subsequent activity updates should retry C:9.1.
+    future = datetime.now(UTC) + timedelta(minutes=5)
+    for _ in range(5):
+        publisher._tick(future)
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="tool-1",
+        kind="tool-activity",
+        status="in-progress",
+        revision=1,
+        title="Still working",
+    )
+    await asyncio.sleep(0.3)
+    assert sum(1 for ref, _ in platform.status_attempts if ref == "C:9.1") == 1
+
+    # Posting a newer editable message resumes status drawing and completing
+    # the turn still clears the working mark.
+    await _agent_posts(session_factory, bridged, publisher, "C:9.2")
+    await platform.wait_until(lambda: platform.status_on("C:9.2") is not None)
+    await _turn(service, bridged.room_id, "completed", 2)
+    await platform.wait_until(lambda: EYES_OFF in platform.marks)
+    assert sum(1 for ref, _ in platform.status_attempts if ref == "C:9.1") == 1
+
+
+async def test_throttled_removal_of_previous_post_is_retried(
+    service, publisher, platform, bridged, session_factory
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: bool(platform.alone))
+
+    await _agent_posts(session_factory, bridged, publisher, "C:10.1")
+    await platform.wait_until(lambda: platform.status_on("C:10.1") is not None)
+
+    platform.status_errors_once["C:10.1"] = RichContentThrottled(
+        retry_after=0.05, text="rate limited"
+    )
+    await _agent_posts(session_factory, bridged, publisher, "C:10.2")
+    await platform.wait_until(lambda: platform.status_on("C:10.2") is not None)
+    assert ("C:10.1", None) in platform.statuses
+
+
+async def test_publish_on_posts_preserves_backoff_set_by_marks(
+    service, publisher, platform, bridged, monkeypatch
+):
+    monkeypatch.setattr(publisher_module, "_RETRY_MIN_SECONDS", 60.0)
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: EYES_ON in platform.marks)
+    await platform.wait_until(lambda: bool(platform.alone))
+
+    platform.fail_remove_mark = True
+    await _turn(service, bridged.room_id, "completed", 2)
+    turn_key = ("turn", AGENT, SESSION, "turn-1")
+    await platform.wait_until(lambda: publisher._retries.waiting(turn_key))
+    assert publisher._retries.waits[turn_key] == 120.0

@@ -2,7 +2,7 @@ import { Alert, Box, CircularProgress, Tab, Tabs, Typography } from "@mui/materi
 import { useCallback, useState } from "react";
 import { useSearchParams } from "react-router";
 import SuccessSnackbar from "../../../components/SuccessSnackbar";
-import { fetchCurrentOrganization, fetchOrganizationServices } from "../../../data/api";
+import { workspaceClient } from "../../../data/clients";
 import { useConnectorApps } from "../../../data/hooks";
 import { useLoad } from "../../workspace/useLoad";
 import AppsTab from "./AppsTab";
@@ -32,9 +32,9 @@ export default function OrganizationConnectorsSettings() {
   const openApp = params.get("app");
   const setupFor = params.get("setup");
 
-  const loadServices = useCallback(() => fetchOrganizationServices(), []);
+  const loadServices = useCallback(() => workspaceClient.organizationServices(), []);
   const services = useLoad(loadServices);
-  const loadOrganization = useCallback(() => fetchCurrentOrganization(), []);
+  const loadOrganization = useCallback(() => workspaceClient.currentOrganization(), []);
   const organization = useLoad(loadOrganization);
   const apps = useConnectorApps("organization");
   const [toast, setToast] = useState<string | null>(null);

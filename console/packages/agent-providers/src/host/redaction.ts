@@ -174,8 +174,11 @@ export class LogRedactor {
 
   private current(): Buffer[] {
     const values = this.source();
-    if (values.length !== this.seen.length) {
-      this.seen = values;
+    if (
+      values.length !== this.seen.length ||
+      values.some((value, index) => value !== this.seen[index])
+    ) {
+      this.seen = [...values];
       this.secrets = secretBuffers(values);
     }
     return this.secrets;

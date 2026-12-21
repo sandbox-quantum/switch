@@ -1,9 +1,9 @@
 """Answers to request cards, given on a platform, recorded against the request.
 
 The inbound half of `bridge_publisher`. A press carries the card's token and
-the option, or, on a platform whose vote cannot carry a token (a Signal poll,
-which is the card's own post), the positions voted for, and the card is found
-by its post; a typed answer names the card by its handle (`A3 yes`, `A3 q1=2
+the option, or, on a platform whose vote cannot carry a token (a Signal or
+Zulip poll, which is the card's own post), the positions voted for, and the
+card is found by its post; a typed answer names the card by its handle (`A3 yes`, `A3 q1=2
 q2=use staging`), or is a bare "yes" / "no" as the first reply to an approval
 card, or is one option of a single-question card, word for word or by number,
 replied in that card's thread. Either resolves to one `approval_request_posts` row, and from there to
@@ -103,8 +103,8 @@ def _picked(form: dict[str, Any], picked: list[str]) -> RequestResult | Unanswer
 
 def _voted_on(interaction: InboundInteraction) -> str | None:
     """The post a vote with no token was cast on, where the card is that post
-    (a Signal poll): the picks control, with positions and no token. None for
-    every other press, which names its card by its token."""
+    (a Signal or Zulip poll): the picks control, with positions and no token.
+    None for every other press, which names its card by its token."""
     if (
         interaction.action_id != PICKS_ACTION
         or interaction.value

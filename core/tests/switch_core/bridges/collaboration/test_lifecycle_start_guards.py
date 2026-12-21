@@ -260,10 +260,12 @@ async def test_a_restart_elsewhere_tries_a_bridge_refused_here_again(
 
 async def test_a_restart_elsewhere_rebuilds_the_copy_running_here(
     session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The request may reach a quiet copy, and what an adapter settles as it
     starts is settled in the process holding the bridge: that copy is rebuilt
     too, or the restart changes nothing a person can see."""
+    monkeypatch.setattr(lifecycle_module, "STOP_GRACE_SECONDS", 0.01)
     tenant, bridge_id = await _bridge(session_factory)
     quiet = _service(session_factory)
     holder = _service(session_factory)
@@ -330,4 +332,41 @@ async def test_bridges_sharing_a_workspace_are_reported_once_and_not_as_a_warnin
 
     shared = [r for r in caplog.records if "also connects" in r.getMessage()]
     assert [r.levelname for r in shared] == ["INFO"]
+    await service.stop_all()
+
+
+class _SharedBotAdapter(_SharedWorkspaceAdapter):
+    shared_claim_is_a_fault = True
+
+
+async def test_bridges_sharing_a_bot_where_that_is_a_fault_are_warned_and_shown(
+    session_factory: async_sessionmaker[AsyncSession],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every Zulip event queue on one bot gets every message, so two bridges
+    on it both relay everything: never intended, so a warning and an
+    attention on each, naming neither the other bridge nor its tenant."""
+    _, first = await _bridge(session_factory)
+    _, second = await _bridge(session_factory)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _SharedBotAdapter, _StubConfig)
+
+    async def _run(*_: object) -> None: ...
+
+    service._run_bridge = _run  # type: ignore[method-assign]
+    caplog.set_level("DEBUG", logger="switch_core.bridges.collaboration")
+
+    await service.start(first)
+    assert service.shared_claim_attention(first) is None
+    await service.start(second)
+
+    shared = [r for r in caplog.records if "also connects" in r.getMessage()]
+    assert [r.levelname for r in shared] == ["WARNING"]
+    for bridge_id, other in ((first, second), (second, first)):
+        note = service.shared_claim_attention(bridge_id)
+        assert note is not None and "same" in note
+        assert other not in note
+
+    await service.stop(second)
+    assert service.shared_claim_attention(first) is None
     await service.stop_all()

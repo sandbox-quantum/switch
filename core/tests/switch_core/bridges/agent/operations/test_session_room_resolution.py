@@ -401,7 +401,9 @@ def _protocol_for(
     the database: a test about the count passes a db-buffer, and every other
     one gets a stand-in that keeps nothing.
     """
-    room = SimpleNamespace(id=room_id, name="Room C", description="A room")
+    room = SimpleNamespace(
+        id=room_id, name="Room C", description="A room", room_kind=None
+    )
     profile = {
         "connection_model": "session_addressable",
         "message_exchange": True,
@@ -453,4 +455,5 @@ def _protocol_for(
             }
         ),
         list_room_roles=_returning([]),
+        list_room_items=_returning({"items": [], "item_types": []}),
     )

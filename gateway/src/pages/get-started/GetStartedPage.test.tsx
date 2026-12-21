@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { userEvent } from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CloudMachine, Controller, ManagedAgent } from "../../data/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
+import type { Controller, ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { GET_SWITCH_CONSOLE_URL } from "../templates/OpenInConsoleDialog";
 import { report } from "../../telemetry/report";
 import { MANAGED_AGENTS_QUERY_KEY } from "./buddyPresence";
@@ -25,7 +26,6 @@ vi.mock("../../data/AuthContext", () => ({
     dismissLinkNotice: vi.fn(),
   }),
 }));
-
 
 const device = vi.hoisted(() => ({
   snapshot: null as CloudSnapshot | null,
@@ -54,13 +54,16 @@ vi.mock("./useCloudDevice", async (importOriginal) => {
 });
 
 const management = vi.hoisted(() => ({
-  fetchControllers: vi.fn(),
-  cloudMachineLifecycle: vi.fn(),
-  fetchProviders: vi.fn(),
-  startBrowserSignIn: vi.fn(),
   browserSignIn: vi.fn(),
+}));
+const managementClient = vi.hoisted(() => ({
+  controllers: vi.fn(),
+  providers: vi.fn(),
+  cloudMachineLifecycle: vi.fn(),
+  startBrowserSignIn: vi.fn(),
   sendSignInCode: vi.fn(),
 }));
+vi.mock("../../data/clients", () => ({ managementClient }));
 
 /** What the server lists by default, in its order. */
 const SERVER_PROVIDERS = [
@@ -69,7 +72,7 @@ const SERVER_PROVIDERS = [
   ["opencode", "OpenCode"],
   ["antigravity", "Antigravity"],
   ["cursor", "Cursor CLI"],
-  ["hermes", "Hermes Agent"],
+  ["kiro", "Kiro CLI"],
 ].map(([id, label]) => servedProvider(id, label));
 vi.mock("../../data/management", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../data/management")>()),
@@ -84,7 +87,7 @@ function setDevice(snapshot: CloudSnapshot | null) {
 }
 
 function setControllers(controllers: Controller[]) {
-  management.fetchControllers.mockResolvedValue(controllers);
+  managementClient.controllers.mockResolvedValue(controllers);
 }
 
 const onboarding = vi.hoisted(() => ({
@@ -117,10 +120,12 @@ function codexConnected(): Controller {
 }
 
 const api = vi.hoisted(() => ({ fetchAuthConfig: vi.fn() }));
-vi.mock("../../data/api", () => api);
+vi.mock("../../data/signIn", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../data/signIn")>()),
+  fetchAuthConfig: api.fetchAuthConfig,
+}));
 
 vi.mock("../../telemetry/report");
-
 
 function machine(overrides: Partial<CloudMachine> = {}): CloudMachine {
   return {
@@ -227,8 +232,8 @@ beforeEach(() => {
   device.error = null;
   device.limited = false;
   device.snapshot = snapshot();
-  management.fetchControllers.mockResolvedValue([]);
-  management.fetchProviders.mockResolvedValue(SERVER_PROVIDERS);
+  managementClient.controllers.mockResolvedValue([]);
+  managementClient.providers.mockResolvedValue(SERVER_PROVIDERS);
   onboarding.welcomeChat.mockResolvedValue({ roomId: "r1", created: true });
   api.fetchAuthConfig.mockResolvedValue({ test_account_reset_enabled: false });
 });
@@ -305,7 +310,7 @@ describe("GetStartedPage", () => {
 
   it("signs Claude Code in with a browser on Switch Cloud once it has started", async () => {
     device.snapshot = snapshot({ machine: machine({ state: "provisioning" }), controller: null });
-    management.startBrowserSignIn.mockResolvedValue("op-b");
+    managementClient.startBrowserSignIn.mockResolvedValue({ id: "op-b" });
     management.browserSignIn.mockResolvedValue({ state: "starting" });
     renderPage();
     await screen.findByText(PROVIDER_ASK);
@@ -314,10 +319,10 @@ describe("GetStartedPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in with Claude" }));
 
     expect(await screen.findByText(/Waiting for Switch Cloud to start…/)).toBeTruthy();
-    expect(management.startBrowserSignIn).not.toHaveBeenCalled();
+    expect(managementClient.startBrowserSignIn).not.toHaveBeenCalled();
 
     setDevice(snapshot());
-    await waitFor(() => expect(management.startBrowserSignIn).toHaveBeenCalledWith("c1", "claude"));
+    await waitFor(() => expect(managementClient.startBrowserSignIn).toHaveBeenCalledWith("c1", "claude", undefined));
     expect(screen.queryByText(/Waiting for Switch Cloud to start…/)).toBeNull();
   });
 
@@ -330,11 +335,13 @@ describe("GetStartedPage", () => {
     expect(screen.getByRole("button", { name: "Sign in with ChatGPT" })).toBeTruthy();
     expect(screen.getByLabelText("API key")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "All providers" }));
-    // OpenCode takes only an OpenCode Go key; Cursor and Antigravity only their browser sign-in.
+    // OpenCode takes an OpenCode Go key, first, or a model provider's key; Cursor and
+    // Antigravity only their browser sign-in.
     fireEvent.click(await screen.findByRole("button", { name: /OpenCode/, pressed: false }));
     expect(screen.queryByLabelText("Sign in with browser")).toBeNull();
     expect(screen.queryByLabelText("Sign-in file")).toBeNull();
-    expect(screen.getByLabelText("OpenCode Go API key")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "OpenCode Go API key", pressed: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Model provider key", pressed: false })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "All providers" }));
     for (const [name, hint] of [
       [/Cursor CLI/, /Sign in with your Cursor account/],
@@ -348,7 +355,7 @@ describe("GetStartedPage", () => {
   });
 
   it("asks for a Grok or Cursor account where the server names Cursor Grok Build (grok_build)", async () => {
-    management.fetchProviders.mockResolvedValue(
+    managementClient.providers.mockResolvedValue(
       SERVER_PROVIDERS.map((provider) =>
         provider.id === "cursor"
           ? {
@@ -371,9 +378,10 @@ describe("GetStartedPage", () => {
     device.snapshot = snapshot({ machine: machine({ state: "stopped", sleeping: true }), controller: null });
     renderPage();
     await screen.findByText(PROVIDER_ASK);
-    expect(
-      (screen.getByRole("button", { name: /^Hermes Agent/, pressed: false }) as HTMLButtonElement).textContent,
-    ).toMatch(/Available once Switch Cloud has started/);
+    expect((screen.getByRole("button", { name: /^Claude Code/, pressed: false }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+    expect(screen.queryByRole("button", { name: /^Kiro CLI/ })).toBeNull();
     expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
 
@@ -389,9 +397,7 @@ describe("GetStartedPage", () => {
     expect(await screen.findByText("This server does not support cloud agents.")).toBeTruthy();
     expect(await screen.findByText("This server does not support cloud agents.")).toBeTruthy();
     expect(screen.queryByText(/Checking Switch Cloud|Switch Cloud is starting/)).toBeNull();
-    expect(
-      (screen.getByRole("button", { name: /^Hermes Agent/, pressed: false }) as HTMLButtonElement).textContent,
-    ).toMatch(/Available once Switch Cloud has started/);
+    expect(screen.queryByRole("button", { name: /^Kiro CLI/ })).toBeNull();
   });
 
   it("goes back to the providers with the device's reason when the login does not work", async () => {
@@ -453,7 +459,7 @@ describe("GetStartedPage", () => {
       machine: machine({ state: "stopped", desired_state: "stopped", stop_reason: "owner" }),
       controller: null,
     });
-    management.cloudMachineLifecycle.mockRejectedValue(
+    managementClient.cloudMachineLifecycle.mockRejectedValue(
       new Error("This server does not support cloud agents."),
     );
     renderPage();
@@ -461,10 +467,10 @@ describe("GetStartedPage", () => {
     expect(
       await screen.findByText("This server does not support cloud agents."),
     ).toBeTruthy();
-    expect(management.cloudMachineLifecycle).toHaveBeenCalledTimes(1);
+    expect(managementClient.cloudMachineLifecycle).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(management.cloudMachineLifecycle).toHaveBeenCalledTimes(2));
-    expect(management.cloudMachineLifecycle).toHaveBeenLastCalledWith("m1", "start", 1);
+    await waitFor(() => expect(managementClient.cloudMachineLifecycle).toHaveBeenCalledTimes(2));
+    expect(managementClient.cloudMachineLifecycle).toHaveBeenLastCalledWith("m1", "start", 1);
   });
 
   it("starts with the provider the device is already signed in to", async () => {
@@ -490,13 +496,55 @@ describe("GetStartedPage", () => {
     );
   });
 
-  it("gives Claude a Vertex AI login from a picked Google credential", async () => {
+  it("offers Claude's Vertex AI login both ways, and gives a pasted service account key", async () => {
     onboarding.giveMachineLogin.mockResolvedValue("op1");
     onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
     renderPage();
     await screen.findByText(PROVIDER_ASK);
     fireEvent.click(screen.getByRole("button", { name: /Claude/, pressed: false }));
     fireEvent.click(screen.getByRole("button", { name: "Vertex AI" }));
+    const sources = screen.getByRole("group", { name: "Google credential" });
+    expect(within(sources).getAllByRole("button").map((each) => each.textContent)).toEqual([
+      "Service account key (recommended)",
+      "Your Google Cloud sign-in",
+    ]);
+    expect(screen.getByText(/roles\/aiplatform\.user/)).toBeTruthy();
+    expect(screen.queryByText(/all of your Google Cloud access/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Google Cloud project"), {
+      target: { value: "my-project" },
+    });
+    const key = {
+      type: "service_account",
+      client_email: "vertex@my-project.iam.gserviceaccount.com",
+      private_key: "not-a-real-key",
+    };
+    fireEvent.change(screen.getByLabelText("Service account key"), {
+      target: { value: JSON.stringify(key) },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start with Claude Code" }));
+    await waitFor(() => expect(onboarding.giveMachineLogin).toHaveBeenCalled());
+    const login = onboarding.giveMachineLogin.mock.calls[0]![2] as { kind: string; credential: string };
+    expect(login.kind).toBe("vertex");
+    expect(JSON.parse(login.credential)).toEqual({
+      v: 1,
+      project: "my-project",
+      region: "global",
+      credentials: key,
+    });
+  });
+
+  it("gives Claude a Vertex AI login from the person's own Google sign-in, picked, and says what it gives", async () => {
+    onboarding.giveMachineLogin.mockResolvedValue("op1");
+    onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(screen.getByRole("button", { name: /Claude/, pressed: false }));
+    fireEvent.click(screen.getByRole("button", { name: "Vertex AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Your Google Cloud sign-in" }));
+    expect(screen.getByRole("note").textContent).toContain(
+      "This gives the device all of your Google Cloud access",
+    );
+    expect(screen.getByText(/application_default_credentials\.json/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Google Cloud project"), {
       target: { value: "my-project" },
     });
@@ -506,7 +554,7 @@ describe("GetStartedPage", () => {
       client_secret: "b",
       refresh_token: "c",
     };
-    fireEvent.change(screen.getByLabelText("Google credential file"), {
+    fireEvent.change(screen.getByLabelText("Google sign-in file"), {
       target: {
         files: [new File([JSON.stringify(google)], "adc.json", { type: "application/json" })],
       },
@@ -527,6 +575,34 @@ describe("GetStartedPage", () => {
     });
   });
 
+  it("refuses a Google sign-in given as a service account key, saying to choose the person's own sign-in", async () => {
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(screen.getByRole("button", { name: /Claude/, pressed: false }));
+    fireEvent.click(screen.getByRole("button", { name: "Vertex AI" }));
+    fireEvent.change(screen.getByLabelText("Google Cloud project"), {
+      target: { value: "my-project" },
+    });
+    fireEvent.change(screen.getByLabelText("Service account key"), {
+      target: {
+        value: JSON.stringify({ type: "authorized_user", client_id: "a", client_secret: "b", refresh_token: "c" }),
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start with Claude Code" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Choose Your Google Cloud sign-in to give it.");
+    expect(onboarding.giveMachineLogin).not.toHaveBeenCalled();
+  });
+
+  it("does not carry a key typed for one login into another", async () => {
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(screen.getByRole("button", { name: /Claude/, pressed: false }));
+    fireEvent.click(screen.getByRole("button", { name: "API key" }));
+    fireEvent.change(screen.getByLabelText("API key", { selector: "input" }), { target: { value: "sk-ant-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Vertex AI" }));
+    expect((screen.getByLabelText("Service account key") as HTMLTextAreaElement).value).toBe("");
+  });
+
   it("offers Codex on Switch Cloud a ChatGPT sign-in in a browser or an OpenAI API key, as tabs, and no sign-in file", async () => {
     device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
     renderPage();
@@ -544,7 +620,7 @@ describe("GetStartedPage", () => {
     expect(screen.getByText(/Sign in with your ChatGPT account/)).toBeTruthy();
     expect(screen.queryByText("Connect Codex with an API key")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Sign in with ChatGPT" }));
-    await waitFor(() => expect(management.startBrowserSignIn).toHaveBeenCalledWith("c1", "codex"));
+    await waitFor(() => expect(managementClient.startBrowserSignIn).toHaveBeenCalledWith("c1", "codex", undefined));
     cleanup();
 
     renderPage();
@@ -772,7 +848,7 @@ describe("GetStartedPage", () => {
     );
   });
 
-  it("shows every provider Switch runs, those the device can't run disabled with why", async () => {
+  it("shows every provider Switch Cloud runs, those the device can't run yet disabled with why", async () => {
     device.snapshot = snapshot({ machine: machine({ state: "provisioning" }), controller: null });
     renderPage();
     await screen.findByText(PROVIDER_ASK);
@@ -780,13 +856,12 @@ describe("GetStartedPage", () => {
       screen.getByRole("button", { name, pressed: false }) as HTMLButtonElement;
     await screen.findByRole("button", { name: /Antigravity/, pressed: false });
     // Before the device reports: what every cloud device installs can be picked,
-    // and the rest wait for it to start. Setting up waits for the device, so
-    // this page says nothing of it starting.
+    // and one no cloud device runs isn't offered. Setting up waits for the
+    // device, so this page says nothing of it starting.
     expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
     for (const name of [/Claude Code/, /Codex/, /OpenCode/, /Antigravity/, /Cursor CLI/])
       expect(card(name).disabled).toBe(false);
-    expect(card(/^Hermes Agent/).disabled).toBe(true);
-    expect(card(/^Hermes Agent/).textContent).toMatch(/Available once Switch Cloud has started/);
+    expect(screen.queryByRole("button", { name: /^Kiro CLI/ })).toBeNull();
 
     setDevice(
       snapshot({
@@ -804,14 +879,13 @@ describe("GetStartedPage", () => {
     await waitFor(() => expect(card(/Codex/).textContent).toMatch(/Coming soon/));
     expect(card(/Codex/).disabled).toBe(true);
     expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
-    // Not checked yet: it waits for the device's check rather than being left out.
-    expect(card(/^Hermes Agent/).textContent).toMatch(/Checking Switch Cloud/);
-    expect(card(/^Hermes Agent/).disabled).toBe(true);
+    expect(screen.queryByText(/Checking Switch Cloud/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Kiro CLI/ })).toBeNull();
     expect(card(/OpenCode/).disabled).toBe(false);
     expect(card(/Antigravity/).disabled).toBe(false);
   });
 
-  it("says a provider Switch Cloud left out of its settled report is coming soon, not checking", async () => {
+  it("lets one Switch Cloud runs be picked before its check, and calls it coming soon once a settled report leaves it out", async () => {
     const reported = (observedAt: string) =>
       ({
         ...reporting(["claude", "codex", "antigravity", "cursor"]),
@@ -824,38 +898,28 @@ describe("GetStartedPage", () => {
     device.snapshot = snapshot({ controller: reported("2026-11-26T10:00:20Z") });
     renderPage();
     await screen.findByText(PROVIDER_ASK);
-    const hermes = () => screen.getByRole("button", { name: /^Hermes Agent/, pressed: false }) as HTMLButtonElement;
-    expect(hermes().textContent).toMatch(/Checking Switch Cloud/);
+    const opencode = () => screen.getByRole("button", { name: /^OpenCode/, pressed: false }) as HTMLButtonElement;
+    expect(opencode().disabled).toBe(false);
+    expect(screen.queryByText(/Checking Switch Cloud/)).toBeNull();
 
     setDevice(snapshot({ controller: reported("2026-11-26T10:02:00Z") }));
-    await waitFor(() => expect(hermes().textContent).toMatch(/Coming soon/));
-    expect(hermes().disabled).toBe(true);
-    expect(screen.queryByRole("button", { name: "Sign in to Hermes Agent" })).toBeNull();
+    await waitFor(() => expect(opencode().textContent).toMatch(/Coming soon/));
+    expect(opencode().disabled).toBe(true);
   });
 
-  it("says Kiro, kept off Switch Cloud, runs on your own computer rather than coming soon", async () => {
-    management.fetchProviders.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("kiro", "Kiro CLI")]);
-    device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
+  it("leaves out the providers no Switch Cloud device runs, before and after it reports", async () => {
+    device.snapshot = snapshot({ machine: machine({ state: "provisioning" }), controller: null });
     renderPage();
     await screen.findByText(PROVIDER_ASK);
-    const kiro = () => screen.getByRole("button", { name: /^Kiro CLI/, pressed: false }) as HTMLButtonElement;
-    await waitFor(() => expect(kiro().textContent).toMatch(/Runs on your own computer/));
-    expect(kiro().disabled).toBe(true);
-    expect(kiro().textContent).not.toMatch(/Coming soon/);
-  });
+    const left = [/^Kiro CLI/];
+    const shownLeft = () => left.filter((name) => screen.queryByRole("button", { name, pressed: false }));
+    expect(screen.getByRole("button", { name: /^Claude Code/, pressed: false })).toBeTruthy();
+    expect(shownLeft()).toEqual([]);
 
-  it("says DeepSeek Harness, kept off Switch Cloud while it is a preview, runs on your own computer", async () => {
-    management.fetchProviders.mockResolvedValue([
-      ...SERVER_PROVIDERS,
-      servedProvider("deepseek-harness", "DeepSeek Harness"),
-    ]);
-    device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
-    renderPage();
-    await screen.findByText(PROVIDER_ASK);
-    const dsh = () => screen.getByRole("button", { name: /^DeepSeek Harness/, pressed: false }) as HTMLButtonElement;
-    await waitFor(() => expect(dsh().textContent).toMatch(/Runs on your own computer/));
-    expect(dsh().disabled).toBe(true);
-    expect(dsh().textContent).not.toMatch(/Coming soon/);
+    setDevice(snapshot({ controller: reporting(["claude", "codex"]) }));
+    await screen.findByRole("button", { name: /^Codex/, pressed: false });
+    expect(shownLeft()).toEqual([]);
+    expect(screen.queryByText(/Runs on your own computer|Checking Switch Cloud/)).toBeNull();
   });
 
   it("leaves a picked provider alone above its login, with the login's first field focused", async () => {
@@ -923,9 +987,10 @@ describe("GetStartedPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /OpenCode/, pressed: false }));
     expect(screen.queryByRole("button", { name: "Sign-in file" })).toBeNull();
     expect(screen.getByText(/OpenCode Go subscription/)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("OpenCode Go API key"), {
-      target: { value: " oc_sk_placeholder " },
-    });
+    const goKey = screen
+      .getAllByLabelText("OpenCode Go API key")
+      .find((element) => element.tagName === "INPUT")!;
+    fireEvent.change(goKey, { target: { value: " oc_sk_placeholder " } });
     fireEvent.click(screen.getByRole("button", { name: "Start with OpenCode" }));
     await waitFor(() =>
       expect(onboarding.giveMachineLogin).toHaveBeenCalledWith(
@@ -936,8 +1001,45 @@ describe("GetStartedPage", () => {
     );
   });
 
+  it("gives Antigravity a Vertex AI login at global on a box that runs it on one, saying why the region is fixed", async () => {
+    onboarding.giveMachineLogin.mockResolvedValue("op1");
+    onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
+    device.snapshot = snapshot({
+      controller: { ...reporting(["antigravity"]), antigravity_vertex: true } as Controller,
+    });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(await screen.findByRole("button", { name: /Antigravity/, pressed: false }));
+    fireEvent.click(screen.getByRole("button", { name: "Vertex AI" }));
+    const region = screen.getByLabelText("Region") as HTMLInputElement;
+    expect(region.disabled).toBe(true);
+    expect(region.value).toBe("global");
+    expect(
+      screen.getByText(
+        "Antigravity on Switch Cloud runs on Vertex AI at location global only, where Google serves its Gemini models.",
+      ),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Google Cloud project"), { target: { value: "my-project" } });
+    const key = {
+      type: "service_account",
+      client_email: "vertex@my-project.iam.gserviceaccount.com",
+      private_key: "not-a-real-key",
+    };
+    fireEvent.change(screen.getByLabelText("Service account key"), { target: { value: JSON.stringify(key) } });
+    fireEvent.click(screen.getByRole("button", { name: "Start with Antigravity" }));
+    await waitFor(() => expect(onboarding.giveMachineLogin).toHaveBeenCalled());
+    const [, provider, login] = onboarding.giveMachineLogin.mock.calls[0]! as [
+      unknown,
+      string,
+      { kind: string; credential: string },
+    ];
+    expect(provider).toBe("antigravity");
+    expect(login.kind).toBe("vertex");
+    expect(JSON.parse(login.credential)).toEqual({ v: 1, project: "my-project", region: "global", credentials: key });
+  });
+
   it("gives Goose on Switch Cloud an Anthropic or OpenAI key with its model, for the box's gateway", async () => {
-    management.fetchProviders.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("goose", "Goose")]);
+    managementClient.providers.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("goose", "Goose")]);
     onboarding.giveMachineLogin.mockResolvedValue("op1");
     onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
     device.snapshot = snapshot({ controller: reporting(["goose"]) });
@@ -1054,7 +1156,7 @@ describe("GetStartedPage", () => {
   }, 15000);
 
   it("signs Kiro in on a device of your own with an AWS Builder ID or a Kiro API key", async () => {
-    management.fetchProviders.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("kiro", "Kiro CLI")]);
+    managementClient.providers.mockResolvedValue(SERVER_PROVIDERS);
     device.snapshot = snapshot({ available: false, machine: null, controller: null });
     setControllers([reporting(["kiro"])]);
     renderPage();
@@ -1218,11 +1320,11 @@ describe("GetStartedPage", () => {
     const localController = controller("missing");
     setControllers([localController]);
     const url = "https://claude.ai/oauth/authorize?code=true";
-    management.startBrowserSignIn.mockResolvedValue("op-b");
+    managementClient.startBrowserSignIn.mockResolvedValue({ id: "op-b" });
     management.browserSignIn
       .mockResolvedValueOnce({ state: "open", url, userCode: null, needsCode: true })
       .mockResolvedValue({ state: "succeeded" });
-    management.sendSignInCode.mockResolvedValue(undefined);
+    managementClient.sendSignInCode.mockResolvedValue(undefined);
     onboarding.createBuddy.mockResolvedValue({ agentId: "a1", name: buddy.name });
     renderPage();
 
@@ -1232,12 +1334,12 @@ describe("GetStartedPage", () => {
     expect(screen.queryByPlaceholderText("Setup token")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Sign in with Claude" }));
 
-    await waitFor(() => expect(management.startBrowserSignIn).toHaveBeenCalledWith("c1", "claude"));
+    await waitFor(() => expect(managementClient.startBrowserSignIn).toHaveBeenCalledWith("c1", "claude", undefined));
     const page = await screen.findByRole("link", { name: /Open sign-in page/ }, { timeout: 4000 });
     expect(page.getAttribute("href")).toBe(url);
     fireEvent.change(screen.getByLabelText("Sign-in code"), { target: { value: "abc#def" } });
     fireEvent.click(screen.getByRole("button", { name: "Send code" }));
-    await waitFor(() => expect(management.sendSignInCode).toHaveBeenCalledWith("op-b", "abc#def"));
+    await waitFor(() => expect(managementClient.sendSignInCode).toHaveBeenCalledWith("op-b", "abc#def"));
 
     const signedIn = { ...localController, status: { providers: [{ provider: "claude", installed: true, auth: "ok", auth_source: "sealed" }] } } as Controller;
     setControllers([signedIn]);
@@ -1262,13 +1364,13 @@ describe("GetStartedPage", () => {
     expect(screen.getByRole("note").textContent).toBe("Update this machine to sign in with a browser.");
     expect(screen.getByRole("button", { name: "Setup token" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByPlaceholderText("Setup token")).toBeTruthy();
-    expect(management.startBrowserSignIn).not.toHaveBeenCalled();
+    expect(managementClient.startBrowserSignIn).not.toHaveBeenCalled();
   });
 
   it("goes back to the providers with the device's reason when the browser sign-in fails", async () => {
     device.snapshot = snapshot({ available: false, machine: null, controller: null });
     setControllers([controller("missing")]);
-    management.startBrowserSignIn.mockResolvedValue("op-b");
+    managementClient.startBrowserSignIn.mockResolvedValue({ id: "op-b" });
     management.browserSignIn.mockResolvedValue({ state: "failed", message: "That code wasn't accepted." });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }, { timeout: 6000 }));
@@ -1296,7 +1398,6 @@ describe("A cloud box in another workspace", () => {
     expect(screen.queryByText(/Each workspace has its own cloud box/)).toBeNull();
   });
 });
-
 
 describe("The per-person cloud box limit", () => {
   it("says it under its own title, as Console does, and not as an error", async () => {

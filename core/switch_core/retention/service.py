@@ -306,7 +306,7 @@ class RetentionService:
                     db, cutoff, limit=MESSAGE_BATCH
                 )
                 await self._retention.delete_bridge_mappings(db, batch.event_ids)
-                await self._retention.delete_agent_copies(db, batch.message_keys)
+                await self._retention.delete_agent_copies(db, batch)
             deleted += len(batch.event_ids)
             if len(batch.event_ids) < MESSAGE_BATCH:
                 return deleted, False

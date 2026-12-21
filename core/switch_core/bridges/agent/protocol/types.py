@@ -112,6 +112,8 @@ class RoomDescriptor(BaseModel):
     # Carried so a caller that already resolved the room does not have to read
     # it again to decide whether an outbound signal has anywhere to go.
     bridge_id: str | None = None
+    # The client app the room is for (`chats.ROOM_KIND_KEY`), or None.
+    room_kind: str | None = None
 
 
 # Whether an agent is up at all, outside any one room: `not_tracked` for an
@@ -230,6 +232,9 @@ class RoomDetailDescriptor(BaseModel):
     # An https link that opens the room's channel on its app, or None (no
     # channel, the bridge is down, or the app gives no web link).
     channel_url: str | None
+    # The client app the room is for (`chats.ROOM_KIND_KEY`); None for an
+    # ordinary room.
+    room_kind: str | None
     # The group this room belongs to (navigation layer), or null if standalone.
     # `group_path` is the human-readable ancestry, e.g. "Parent / Child".
     group_id: str | None
@@ -253,6 +258,10 @@ class RoomDetailDescriptor(BaseModel):
     # with presence), and `assumable_by_me`.
     roles: list[dict[str, Any]] = []
     archived: bool = False
+    # The items plugins keep in the room (`plugins/`), and for each plugin and
+    # type among them its instructions and accesses, as `list_room_items`.
+    items: list[dict[str, Any]]
+    item_types: list[dict[str, Any]]
 
 
 EventType = Literal[
@@ -304,6 +313,10 @@ class MessagePayload(BaseModel):
     # arrived: "admin" or "member". None for an agent, the platform,
     # or a person no Switch user has claimed.
     sender_role: str | None = None
+    # The messaging app the room is on, by its name for a reader ("Zulip"),
+    # so the agent can tell without looking the room up. None for a room on
+    # none, and on history replayed as context.
+    platform: str | None = None
     # The receiving agent's setting for messages sent while it works: "steer"
     # into the running turn, or "queue" behind it.
     mid_turn_delivery: Literal["steer", "queue"] = "steer"
@@ -330,6 +343,11 @@ class MessagePayload(BaseModel):
     # silent on such a message. None when the message named the agent, or was
     # routed (`routed_reason`).
     follow_up: FollowUp | None = None
+    # True for a message nobody asked this agent, passed to it as it arrived
+    # because the agent was working in the room, a room whose people read its
+    # threads as one conversation (Zulip): context for the work in hand,
+    # never a request, and never a reason to start work. `addressed` is False.
+    context: bool = False
 
 
 class CommandPayload(BaseModel):

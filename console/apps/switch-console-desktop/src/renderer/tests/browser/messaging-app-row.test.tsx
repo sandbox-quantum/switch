@@ -41,7 +41,10 @@ vi.mock('@renderer/lib/modal/modal-provider', () => ({
  * the badges tied to the app name, and everything rare or destructive behind
  * the row menu.
  */
-import { MessagingAppRow } from '@renderer/features/switch-servers/MessagingAppsCard';
+import {
+  agentBotsOffered,
+  MessagingAppRow,
+} from '@renderer/features/switch-servers/MessagingAppsCard';
 import type {
   LinkedIdentity,
   PendingIdentity,
@@ -82,6 +85,7 @@ function bridge(patch: Partial<RemoteBridge> = {}): RemoteBridge {
     directorySearchHint: 'Your name or handle',
     attention: null,
     attentionAction: null,
+    agentBotsOwner: null,
     teamPlacementSupported: false,
     channelIdsRefused: null,
     privateChannels: null,
@@ -127,6 +131,7 @@ function row(
     isAdmin?: boolean;
     onConnectChat?: (() => void) | null;
     onLinkAgain?: (() => void) | null;
+    onAgentBots?: (() => void) | null;
     onRestart?: () => void;
     onDisconnect?: () => void;
   } = {}
@@ -146,6 +151,7 @@ function row(
       onConnectChat={overrides.onConnectChat ?? null}
       onLinkAgain={overrides.onLinkAgain ?? null}
       onReplaceToken={() => {}}
+      onAgentBots={overrides.onAgentBots ?? null}
       onRestart={overrides.onRestart ?? (() => {})}
       onDisconnect={overrides.onDisconnect ?? (() => {})}
     />
@@ -480,6 +486,25 @@ describe('the row menu', () => {
     await act(async () => item!.click());
 
     expect(onRestart).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers an admin the agent bots of a connection that has them', async () => {
+    const onAgentBots = vi.fn();
+    const zulip = bridge({ id: 'b-zulip', type: 'zulip', displayName: 'Example Zulip' });
+    const el = await render(row({ bridge: zulip, isAdmin: true, onAgentBots }));
+    expect(await openMenu(el)).toContain('Agent bots…');
+
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (i) => i.textContent?.trim() === 'Agent bots…'
+    );
+    await act(async () => item!.click());
+
+    expect(onAgentBots).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers no agent bots where the card has none to offer', async () => {
+    const el = await render(row({ isAdmin: true, onAgentBots: null }));
+    expect(await openMenu(el)).not.toContain('Agent bots…');
   });
 
   it('offers a member no restart', async () => {
@@ -899,5 +924,13 @@ describe('the no-team notice on a Teams connection', () => {
       row({ isAdmin: true, bridge: teamless({ canCreateChannels: false }) })
     );
     expect(off.textContent).not.toContain(NO_TEAM);
+  });
+});
+
+describe('who is offered the agent bots setting', () => {
+  it('is an admin, on a platform that makes a bot per agent', () => {
+    expect(agentBotsOffered(true, 'zulip')).toBe(true);
+    expect(agentBotsOffered(false, 'zulip')).toBe(false);
+    expect(agentBotsOffered(true, 'slack')).toBe(false);
   });
 });

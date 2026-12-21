@@ -1162,7 +1162,10 @@ class RoomStore:
         `!list-agents` reported nobody. The conflict is a correct outcome
         rather than a failure — the membership exists, which is what the
         caller asked for — and this also closes the check-then-insert race
-        between two concurrent invitations.
+        between two concurrent invitations. Any unique index counts: two
+        writes that race past each other's check meet on whichever index they
+        reach first, and `uq_client_rooms_tenant_client_room` names the same
+        membership as the primary key.
 
         Whoever recorded it writes the arrival that announces it, and nobody
         else does: two writers racing for one membership must not greet the
@@ -1175,7 +1178,7 @@ class RoomStore:
         recorded = await session.scalar(
             pg_insert(ClientRoom)
             .values(client_id=client_id, room_id=room_id)
-            .on_conflict_do_nothing(index_elements=["client_id", "room_id"])
+            .on_conflict_do_nothing()
             .returning(ClientRoom.client_id)
         )
         # The client's consumer starts reading the room here, wherever and
@@ -1840,14 +1843,15 @@ class RoomStore:
         admin (`require_group_filing`, raising ``PermissionError``); making
         it standalone, or leaving it where it is, does not. Authorizing the
         room itself is the caller's job."""
+        tenant_id = require_tenant_id()
         room = await session.get(Room, room_id)
-        if room is None:
+        if room is None or getattr(room, "tenant_id", None) != tenant_id:
             raise ValueError(f"Room not found: {room_id}")
         if group_id is not None and group_id != room.group_id:
             require_group_filing(acting_is_admin)
         if group_id is not None:
             group = await session.get(RoomGroup, group_id)
-            if group is None:
+            if group is None or getattr(group, "tenant_id", None) != tenant_id:
                 raise ValueError(f"Room group not found: {group_id}")
         room.group_id = group_id
         await session.flush()
@@ -1863,15 +1867,21 @@ class RoomStore:
         """Assign many rooms to a group (or `None` for standalone) in one UPDATE.
 
         Putting rooms in a group needs a workspace admin
-        (`require_group_filing`). The caller is responsible for validating the
-        group and authorizing the rooms. Returns the number of rows updated.
+        (`require_group_filing`). The caller is responsible for authorizing the
+        rooms. Returns the number of rows updated.
         """
+        tenant_id = require_tenant_id()
         if group_id is not None:
             require_group_filing(acting_is_admin)
+            group = await session.get(RoomGroup, group_id)
+            if group is None or getattr(group, "tenant_id", None) != tenant_id:
+                raise ValueError(f"Room group not found: {group_id}")
         if not room_ids:
             return 0
         result = await session.execute(
-            update(Room).where(Room.id.in_(room_ids)).values(group_id=group_id)
+            update(Room)
+            .where(Room.tenant_id == tenant_id, Room.id.in_(room_ids))
+            .values(group_id=group_id)
         )
         await session.flush()
         return result.rowcount or 0  # type: ignore[attr-defined]

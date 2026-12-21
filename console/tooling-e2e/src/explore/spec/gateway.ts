@@ -201,7 +201,7 @@ const roomsCheck = extract((state) => {
   return page.switchExploreRoomsCheck ?? EMPTY_CHECK;
 });
 
-/** The gateway's base path, which the page's own client (`gateway/src/data/api.ts`) uses. */
+/** The gateway's base path, which the page's calls through switch-client use (`gateway/src/data/gatewayCall.ts`). */
 const GATEWAY = '/gateway';
 
 /** How many times a disagreeing page is looked at, and the wait between looks. */

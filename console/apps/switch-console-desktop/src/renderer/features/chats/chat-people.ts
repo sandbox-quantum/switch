@@ -1,4 +1,4 @@
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { useQuery } from '@tanstack/react-query';
 import { rpc } from '@renderer/lib/ipc';
 import { chatsStore } from './stores/chats';

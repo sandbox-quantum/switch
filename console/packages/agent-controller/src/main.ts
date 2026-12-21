@@ -1120,7 +1120,6 @@ async function runCommand(args: string[], box = false): Promise<number> {
           ? null
           : await readDeviceId(SYSTEM_SOURCES, values['device-root'] ?? deviceRoot(dataDir)),
         updatedBy,
-        agentsInProcess: agentRuntime === 'default',
         selfUpdate,
         supervised,
         box,

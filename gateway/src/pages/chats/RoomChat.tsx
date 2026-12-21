@@ -6,7 +6,8 @@ import {
   type RosterPerson,
   RoomRoster,
 } from "@switch-console/chat-ui/components/room-roster";
-import { type ChatSummary, chatAgentNaming } from "@switch-console/chat-ui/contracts/chats";
+import { type ChatSummary } from "@switch-console/switch-client/contracts/chats";
+import { chatAgentNaming } from "@switch-console/chat-ui/model/agent-naming";
 import {
   agentParticipant,
   type Participant,
@@ -28,18 +29,15 @@ import { observer } from "mobx-react-lite";
 import { type ComponentProps, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import {
-  type AgentListEntry,
-  addRoomAgents,
-  fetchRoom,
-  fetchRoomAgentCandidates,
-  loadAgents,
-  removeRoomAgent,
-} from "../../data/api";
+import type { AgentListEntry } from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
+import { roomsClient } from "../../data/clients";
 import { RoomConfigurationTab, RoomResourcesTab } from "./RoomSettingsTabs";
 import { useInvitePeople } from "../../layout/useInvitePeople";
 import { webChatsClient, webFailures } from "./webChatClient";
 import { WEB_PARTICIPANT_MARKS } from "./WebChatHost";
+
+const listAgentEntries = () => agentDirectory.listEntries();
 
 export type RoomTab = "chat" | "resources" | "configuration";
 
@@ -189,7 +187,7 @@ export const WebRoomRoster = observer(function WebRoomRoster({
 
   const room = useQuery({
     queryKey: ["chat-room-roster", roomId],
-    queryFn: () => fetchRoom(roomId),
+    queryFn: () => roomsClient.get(roomId),
     refetchInterval: 15_000,
   });
   const members = useQuery({
@@ -199,7 +197,7 @@ export const WebRoomRoster = observer(function WebRoomRoster({
     queryFn: () => webChatsClient.listChatMembers(roomId),
     enabled: inSwitch,
   });
-  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents });
+  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: listAgentEntries });
   const byId = new Map((agents.data ?? []).map((agent) => [agent.id, agent]));
   const chatAgents = new Map((chat?.agents ?? []).map((agent) => [agent.id, agent]));
   const detail = room.data ?? null;
@@ -258,7 +256,7 @@ export const WebRoomRoster = observer(function WebRoomRoster({
           }
         : manageRoom || (ownedHere && !inSwitch)
           ? async () => {
-              await removeRoomAgent(roomId, agentId);
+              await roomsClient.removeAgent(roomId, agentId);
               await refresh();
             }
           : null,
@@ -424,7 +422,7 @@ function AddToRoom({
   });
   const invitable = useQuery({
     queryKey: ["room-agent-candidates", roomId],
-    queryFn: () => fetchRoomAgentCandidates(roomId),
+    queryFn: () => roomsClient.agentCandidates(roomId),
     enabled: !inSwitch,
   });
   const people = useQuery({
@@ -434,9 +432,9 @@ function AddToRoom({
   });
   const offered = inSwitch
     ? new Set(allowed.data ?? [])
-    : invitable.data?.agent_ids === null
+    : invitable.data === null
       ? null
-      : new Set(invitable.data?.agent_ids ?? []);
+      : new Set(invitable.data ?? []);
   const candidates: Participant[] = [
     ...(agents ?? [])
       .filter((agent) => !agentIds.has(agent.id) && (offered === null || offered.has(agent.id)))
@@ -481,7 +479,7 @@ function AddToRoom({
         add={async (participant) => {
           if (participant.kind === "person") await webChatsClient.addChatMember(roomId, participant.id);
           else if (inSwitch) await webChatsClient.addChatAgent(roomId, participant.id);
-          else await addRoomAgents(roomId, [participant.id]);
+          else await roomsClient.addAgents(roomId, [participant.id], []);
           await onAdded();
         }}
         describe={describe}

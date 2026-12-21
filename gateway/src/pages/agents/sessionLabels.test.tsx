@@ -1,11 +1,11 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
-import type { AgentSessionDetail } from "../../data/api";
+import type { AgentSession } from "@switch-console/switch-client/contracts/agents";
 import { SessionsSection } from "./AgentDetailPage";
 import { sessionPlace, sessionRunner } from "./sessionLabels";
 
-function session(overrides: Partial<AgentSessionDetail>): AgentSessionDetail {
+function session(overrides: Partial<AgentSession>): AgentSession {
   return {
     room_id: "room-1",
     room_name: "design",
@@ -55,7 +55,7 @@ describe("sessionPlace", () => {
 describe("SessionsSection", () => {
   afterEach(cleanup);
 
-  function renderSessions(sessions: AgentSessionDetail[]) {
+  function renderSessions(sessions: AgentSession[]) {
     render(
       <MemoryRouter initialEntries={["/agents/a1"]}>
         <Routes>

@@ -49,6 +49,7 @@ from collections.abc import (
     Collection,
     Coroutine,
     Mapping,
+    Sequence,
 )
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -117,6 +118,7 @@ from switch_core.bridges.collaboration.signal.config import (
     SignalConnectionConfig,
     check_own_daemon,
     claimed_daemon,
+    edit_needs_secret,
     editable_keys,
     find_account,
 )
@@ -322,7 +324,7 @@ class SignalAdapter(PlatformAdapter):
     renders_custom_url_schemes: ClassVar[bool] = False
     draws_session_activity: ClassVar[bool] = True
     #: Signal's apps cap edits of one message at ten, which a turn outruns.
-    edits_messages: ClassVar[bool] = False
+    edits_messages: bool = False
     direct_chats_are_buddy_chats: ClassVar[bool] = True
     separate_attention_slot: ClassVar[bool] = True
     notifies_only_by_mention: ClassVar[bool] = False
@@ -470,6 +472,14 @@ class SignalAdapter(PlatformAdapter):
         """None of a shared connection's: they point the server's daemon at an
         account. All of an own one's, which are re-checked on edit."""
         return editable_keys(connection_config)
+
+    @classmethod
+    def edit_needs_credentials(
+        cls, current: Mapping[str, object], changes: Mapping[str, object]
+    ) -> str | None:
+        """An own connection moved to another daemon address needs the
+        daemon's secret again (`edit_needs_secret`)."""
+        return edit_needs_secret(current, changes)
 
     @classmethod
     async def verify_credentials(
@@ -909,14 +919,16 @@ class SignalAdapter(PlatformAdapter):
         if self._daemon is not None and not self._config.shared:
             await self._daemon.aclose()
 
-    async def withdraw(self) -> None:
+    async def withdraw(self, others: Sequence[PlatformAdapter]) -> None:
         """A shared connection's account is deleted from the server's daemon:
         its keys, sessions and messages. An own connection's daemon is the
         workspace's, and the account on it is left as it is. The installer
         has usually deleted it already (`SignalInstaller.release`), and
         deleting it again succeeds. Never once another connection's install
         holds the account: a leftover connection deleted after the account
-        was linked again elsewhere would take it from that connection."""
+        was linked again elsewhere would take it from that connection. That
+        is read from the installs, not `others`, which knows only this
+        process's bridges."""
         if not self._config.shared or self._daemon is None:
             return
         account = self._aci or self._config.account

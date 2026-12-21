@@ -1,0 +1,104 @@
+"""Every URL an installed plug-in's screens are served at, in any workspace,
+held in process.
+
+The Origin check (`gateway/origin_check.py`), the single sign-on landing
+(`gateway/oidc_routes._landing`) and `GET /auth/config` run before anyone
+knows which workspace a request is for, so they read the union over every
+workspace. That union is read once per workspace (`all_tenant_ids`, then a
+scoped read in each, as every cross-workspace pass does) and kept here. A
+plug-in written through this process forgets it at once (`forget`); one written
+through another replica is seen here once the union is older than
+`TTL_SECONDS`, when the next question reads it again. With plug-ins off
+(the `plugins` feature flag) there are none.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.plugin_store import PluginStore
+from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.gateway.origin_check import normalise_origin
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+logger = logging.getLogger(__name__)
+
+# How stale the union may be on one replica after a plug-in is installed,
+# changed or removed through another.
+TTL_SECONDS = 30.0
+
+
+class InstalledAppUrls:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        enabled: bool,
+        ttl_seconds: float,
+        clock: Callable[[], float],
+    ) -> None:
+        self._session_factory = session_factory
+        self._enabled = enabled
+        self._ttl = ttl_seconds
+        self._clock = clock
+        self._store = PluginStore()
+        self._urls: tuple[str, ...] | None = None
+        self._read_at = 0.0
+        self._lock = asyncio.Lock()
+
+    def forget(self) -> None:
+        """Read the union again at the next question: a plug-in was written."""
+        self._read_at = float("-inf")
+
+    async def urls(self) -> tuple[str, ...]:
+        """Every URL an installed plug-in is served at, sorted and once each."""
+        if not self._enabled:
+            return ()
+        if self._urls is not None and self._clock() - self._read_at < self._ttl:
+            return self._urls
+        async with self._lock:
+            if self._urls is not None and self._clock() - self._read_at < self._ttl:
+                return self._urls
+            try:
+                self._urls = await self._read()
+            except Exception:
+                if self._urls is None:
+                    raise
+                logger.error(
+                    "Could not read the installed plug-ins' URLs again; the Origin "
+                    "check and sign-in keep the ones read %.0f s ago",
+                    self._clock() - self._read_at,
+                    exc_info=True,
+                )
+            self._read_at = self._clock()
+            return self._urls
+
+    async def origins(self) -> frozenset[str]:
+        """Each installed plug-in URL's origin, for the Origin check."""
+        return frozenset(
+            origin
+            for url in await self.urls()
+            if (origin := normalise_origin(url)) is not None
+        )
+
+    async def _read(self) -> tuple[str, ...]:
+        found: set[str] = set()
+        for tenant_id in await all_tenant_ids(self._session_factory):
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                found.update(await self._store.urls(session))
+        return tuple(sorted(found))
+
+
+def installed_app_urls(
+    session_factory: async_sessionmaker[AsyncSession], *, enabled: bool
+) -> InstalledAppUrls:
+    return InstalledAppUrls(
+        session_factory, enabled=enabled, ttl_seconds=TTL_SECONDS, clock=time.monotonic
+    )

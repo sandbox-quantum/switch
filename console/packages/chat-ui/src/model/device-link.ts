@@ -69,12 +69,7 @@ export function rereadWhileStarting(read: () => void): () => void {
   return () => clearInterval(timer);
 }
 
-/** Whole seconds from `now` until `iso`, never below zero; zero for a time that does not parse. */
-export function secondsUntil(iso: string, now: number): number {
-  const at = Date.parse(iso);
-  if (Number.isNaN(at)) return 0;
-  return Math.max(0, Math.ceil((at - now) / 1000));
-}
+export { secondsUntil } from '@switch-console/switch-client/model/device-link';
 
 /** `m:ss`, as a countdown shows it. */
 export function countdown(seconds: number): string {

@@ -8,32 +8,27 @@ import {
   type MessagingAppCreated,
   type MessagingAppWords,
   type NewMessagingApp,
+  type OwnAppGuideProps,
   WebhookAddressStep,
 } from "@switch-console/chat-ui/components/connect-messaging-app";
 import { SignalOwnAppGuide } from "@switch-console/chat-ui/components/signal-own-app-guide";
 import { SlackOwnAppGuide, type SlackSetupShot } from "@switch-console/chat-ui/components/slack-own-app-guide";
+import { ZulipOwnAppGuide } from "@switch-console/chat-ui/components/zulip-own-app-guide";
 import { bridgeConfigFields, privateAddress } from "@switch-console/chat-ui/model/connect-messaging-app";
-import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { useAuth } from "../../data/AuthContext";
 import { openInstallTab } from "../../data/installTab";
-import {
-  ApiError,
-  beginAppInstall,
-  beginChatClaim,
-  checkSignalDaemon,
-  checkSlackTokens,
-  createBridge,
-  fetchBridges,
-  fetchBridgeTypes,
-  fetchInstallablePlatforms,
-  fetchSlackOwnAppSetup,
-} from "../../data/api";
+import { messagingClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { platformLabel } from "../../theme/format";
 import { useWebBridgeIcons } from "../chats/WebChatHost";
-import { LINK_CALLS, describeError } from "./deviceLinkCalls";
+import { describeError } from "./describeError";
+import { LINK_CALLS } from "./deviceLinkCalls";
+import { openExternal, WebConfirmButton } from "../../components/chatUiHost";
+
+const beginAppInstall = (...args: Parameters<typeof messagingClient.beginAppInstall>) => messagingClient.beginAppInstall(...args);
 
 const DOCS_URL = "https://docs.switchagents.ai/switch-rooms/deploy/messaging-apps";
 
@@ -63,11 +58,6 @@ interface Props {
   onLeftStarting: () => void;
 }
 
-function openExternal(url: string): Promise<boolean> {
-  window.open(url, "_blank", "noopener,noreferrer");
-  return Promise.resolve(true);
-}
-
 /** The platform's page opens in a tab of its own (`installTab.ts`); this one keeps watching for the new connection. */
 function openWhenReady() {
   const tab = openInstallTab();
@@ -82,7 +72,7 @@ function openWhenReady() {
 
 async function createApp(app: NewMessagingApp): Promise<MessagingAppCreated> {
   try {
-    const bridge = await createBridge(
+    const bridge = await messagingClient.createBridge(
       app.bridgeType,
       app.displayName,
       app.connectionConfig,
@@ -112,7 +102,7 @@ async function createApp(app: NewMessagingApp): Promise<MessagingAppCreated> {
 }
 
 async function messagingAppTypes() {
-  return ((await fetchBridgeTypes()) ?? []).map((type) => ({
+  return ((await messagingClient.bridgeTypes()) ?? []).map((type) => ({
     key: type.key,
     fields: bridgeConfigFields(type.config_schema),
     channelCreationSupported: type.channel_creation_supported,
@@ -123,15 +113,90 @@ async function messagingAppTypes() {
   }));
 }
 
-function WebConfirmButton(props: { onClick: () => void; disabled: boolean; children: ReactNode }) {
-  return <Button {...props} />;
+/**
+ * The shared own-app setup of each platform that has one, reaching Switch
+ * through the dashboard's API: Slack's, whose pictures open full size in a tab
+ * where Console expands them in place, and Zulip's.
+ */
+function OwnAppGuide({
+  tenantId,
+  docsUrl,
+  platform,
+  ...props
+}: OwnAppGuideProps & { tenantId: string; docsUrl: (platform: string) => string }) {
+  switch (platform) {
+    case "slack":
+      return (
+        <SlackOwnAppGuide
+          {...props}
+          host={{
+            scope: tenantId,
+            thisServer: WORDS.thisServer,
+            setup: async () => {
+              const setup = await messagingClient.slackOwnAppSetup();
+              return {
+                createUrl: setup.create_url,
+                manifestJson: setup.manifest ? JSON.stringify(setup.manifest, null, 2) : null,
+              };
+            },
+            checkTokens: async ({ botToken, appToken }) => {
+              const checked = await messagingClient.checkSlackTokens(botToken, appToken);
+              return {
+                workspaceId: checked.workspace_id,
+                workspaceName: checked.workspace_name,
+                botName: checked.bot_name,
+              };
+            },
+            docsUrl: docsUrl("slack"),
+            openExternal,
+            describeError,
+            // The picture opens full size in a tab, where Console expands it in place.
+            renderShot: (shot, alt) => (
+              <a href={SHOTS[shot]} target="_blank" rel="noopener noreferrer" className="block">
+                <img src={SHOTS[shot]} alt={alt} className="w-full rounded-lg" />
+              </a>
+            ),
+          }}
+        />
+      );
+    case "signal":
+      return (
+        <SignalOwnAppGuide
+          {...props}
+          host={{
+            scope: tenantId,
+            platformLabel,
+            describeError,
+            ...LINK_CALLS,
+            checkDaemon: (daemon) => messagingClient.checkSignalDaemon(daemon),
+            docsUrl: docsUrl("signal"),
+            openExternal,
+          }}
+        />
+      );
+    case "zulip":
+      return (
+        <ZulipOwnAppGuide
+          {...props}
+          host={{
+            scope: tenantId,
+            checkServer: (serverUrl) => messagingClient.checkZulipServer(serverUrl),
+            checkAccount: (account) => messagingClient.checkZulipAccount(account),
+            checkBot: (bot) => messagingClient.checkZulipBot(bot),
+            docsUrl: docsUrl("zulip"),
+            openExternal,
+            describeError,
+          }}
+        />
+      );
+  }
 }
 
 /**
  * Console's Connect a messaging app dialog, on the web: Switch's own apps in
- * one click first, then your own app, with Slack's setup walked through and
- * its tokens checked as they are pasted, and Signal's daemon checked and a
- * phone linked to it. A click outside leaves it open, as
+ * one click first, then your own app, with Slack's and Zulip's setup walked
+ * through and checked as it goes, and Signal's daemon checked and a phone
+ * linked to it. A click outside leaves it open, as
  * in Console; Escape closes it unless a connect is under way.
  */
 export default function RegisterMessagingAppDialog({ open, initialType, onClose, onSuccess, onLeftStarting }: Props) {
@@ -198,7 +263,7 @@ function ConnectApp({
   const offers = useQuery({
     queryKey: ["messaging-app-offers", tenantId],
     queryFn: async () => {
-      const found = await fetchInstallablePlatforms();
+      const found = await messagingClient.installablePlatforms();
       return {
         installable: [...found],
         claimable: (found.claimable ?? []).map((each) => ({
@@ -237,7 +302,7 @@ function ConnectApp({
     openWhenReady,
     describeError,
     listBridges: async () =>
-      ((await fetchBridges()) ?? []).map((bridge) => ({
+      ((await messagingClient.bridges()) ?? []).map((bridge) => ({
         id: bridge.bridge_id,
         type: bridge.bridge_type,
         displayName: bridge.display_name,
@@ -246,60 +311,14 @@ function ConnectApp({
     // Install reports are Switch Console's usage data; the dashboard sends none.
     appInstalled: () => {},
     beginChatClaim: async (key) => {
-      const claim = await beginChatClaim(key);
+      const claim = await messagingClient.beginChatClaim(key);
       return { url: claim.url, code: claim.code, botHandle: claim.bot_handle };
     },
     ...LINK_CALLS,
     leftWhileStarting: onLeftStarting,
     createBridge: createApp,
     setCloseGuard: setGuarded,
-    renderOwnAppGuide: ({ platform: guided, ...props }) =>
-      guided === "signal" ? (
-        <SignalOwnAppGuide
-          {...props}
-          host={{
-            scope: tenantId,
-            platformLabel,
-            describeError,
-            ...LINK_CALLS,
-            checkDaemon: (daemon) => checkSignalDaemon(daemon),
-            docsUrl: docsUrl("signal"),
-            openExternal,
-          }}
-        />
-      ) : (
-        <SlackOwnAppGuide
-          {...props}
-          host={{
-            scope: tenantId,
-            thisServer: WORDS.thisServer,
-            setup: async () => {
-              const setup = await fetchSlackOwnAppSetup();
-              return {
-                createUrl: setup.create_url,
-                manifestJson: setup.manifest ? JSON.stringify(setup.manifest, null, 2) : null,
-              };
-            },
-            checkTokens: async ({ botToken, appToken }) => {
-              const checked = await checkSlackTokens(botToken, appToken);
-              return {
-                workspaceId: checked.workspace_id,
-                workspaceName: checked.workspace_name,
-                botName: checked.bot_name,
-              };
-            },
-            docsUrl: docsUrl("slack"),
-            openExternal,
-            describeError,
-            // The picture opens full size in a tab, where Console expands it in place.
-            renderShot: (shot, alt) => (
-              <a href={SHOTS[shot]} target="_blank" rel="noopener noreferrer" className="block">
-                <img src={SHOTS[shot]} alt={alt} className="w-full rounded-lg" />
-              </a>
-            ),
-          }}
-        />
-      ),
+    renderOwnAppGuide: (props) => <OwnAppGuide {...props} tenantId={tenantId} docsUrl={docsUrl} />,
     renderWebhookStep: ({ platform: key, webhookUrl }) => (
       <WebhookAddressStep label={platformLabel(key)} webhookUrl={webhookUrl} words={WORDS} />
     ),

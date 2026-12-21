@@ -418,7 +418,10 @@ so a key OpenAI turns down never replaces one that works.
   `agy` CLI only, not the retired `antigravity-acp`) gets `AGY_ADC_AUTH=true`,
   `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_QUOTA_PROJECT` (the project),
   `GOOGLE_CLOUD_LOCATION` (the region) and the same
-  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked. Each agy
+  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked. Its copy of
+  the credential names the login's project as `quota_project_id`, which agy
+  bills over `GOOGLE_CLOUD_QUOTA_PROJECT`, and its login is taken only at
+  location `global`, `us` or `eu`, where Google serves agy's models. Each agy
   process also gets `BAICODE_MANAGEMENT_ENDPOINT_URL`, pointing at a loopback
   relay in the agent host that passes agy's Business AI Code calls to Google
   unchanged, but answers Google's refusal to bill the model catalog to a
@@ -497,12 +500,39 @@ provider cancels it) and when it stops. A code Claude Code refuses fails the
 sign-in at once with the CLI's words. A controller that keeps no key across
 starts cannot keep the login, so it refuses.
 
-In box mode (Switch Cloud) only Claude Code signs in through a browser
-(`BOX_BROWSER_SIGN_IN` in `box/gateway-logins.ts`): its setup token is kept as
-above and then goes through the provider gateway like a pasted one, so the
-agents' CLI never holds it. The others are refused: the gateway can't front
-Codex's or OpenCode's ChatGPT tokens, which refresh and rotate, and Cursor and
-Antigravity keep their login inside the CLI.
+In box mode (Switch Cloud) the providers in `BOX_BROWSER_SIGN_IN`
+(`box/gateway-logins.ts`) sign in through a browser, each as its runtime's
+`box` says: Claude Code's setup token and Codex's ChatGPT sign-in are kept as
+above and go through the provider gateway like a pasted one, so the agents'
+CLI never holds them (the gateway adds the beta flag Anthropic takes a setup
+token with, `oauth-2025-04-20`, which Claude Code doesn't send for a token in
+`ANTHROPIC_AUTH_TOKEN`); Cursor's, Antigravity's and Muse Code's login files are
+put in the agents' home; and Copilot's device sign-in ends in its token, kept
+as above and then handed to the agents' environment as a pasted Copilot token
+is. The others are refused. `box/BOX-MODE.md` has the details.
+
+### Agent secrets
+
+A person's own secrets given to an agent are sealed to the same machine key, and
+the controller reports `agent.secrets` whenever it keeps that key across starts.
+Each session's agent host reads the agent's grants from Switch, and the
+controller opens each one with its key, for its own id and the agent it runs,
+never for ones Switch names. The key never leaves the controller's process:
+
+- An agent host in the controller's process is handed the opener directly.
+- An agent host that runs as a user of its own (`--separate-users`), or in a
+  split box's agents container, asks the controller over its hub
+  (`open_secret`, answered `secret`). The agent is the one the hub connection's
+  signed upgrade names, never one the request does, and on a split box nothing
+  is opened before the host's ticketed hello. The controller names itself in
+  those hosts' credentials (`SWITCH_CONTROLLER_ID`), which is what turns the
+  request on.
+- An isolated agent run detached (desktop, an unsplit box) gets no secrets yet:
+  its session says so.
+
+Agents that share an OS user can read each other's delivered secrets: a grant
+controls delivery, not isolation. Only `--separate-users` keeps one agent's
+secrets from another's.
 
 ### The controller credential
 

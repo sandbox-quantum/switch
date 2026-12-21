@@ -625,6 +625,19 @@ The pre-upgrade migration Job gets neither setting: it runs before the
 release's objects exist, so on the upgrade that turns `signal.enabled` on the
 token Secret is not there yet, and migrating needs no daemon.
 
+## Plug-ins run elsewhere
+
+A plug-in whose services run outside this chart, say another release in the
+namespace, is declared with `plugins.declared`: each entry is its whole
+manifest (slug, name and the parts it has, agents' instructions written in)
+and, for one with items, `secret` naming the existing Secret and key holding
+the secret its store shares with Switch. switch-core installs each in every
+workspace (`SWITCH_PLUGINS`, the secret in `SWITCH_PLUGIN_SECRET_<SLUG>`),
+and nobody can change or remove it from the dashboard. `plugins.ingressFrom`
+lists the NetworkPolicy peers, such as that release's pods, admitted to
+switch-core's API port for its stores' change notices and its web apps'
+`/gateway` calls.
+
 ## Creation quotas
 
 switch-core limits how much one person and one workspace may create. Each

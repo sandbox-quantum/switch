@@ -4,7 +4,7 @@ import type {
   CurrentOrganization,
   OrganizationMemberEntry,
   OrganizationWorkspace,
-} from "../../../data/api";
+} from "@switch-console/switch-client/contracts/workspace";
 import { answerFetch } from "../../../test/answerFetch";
 import OrganizationWorkspacesSettings from "./OrganizationWorkspacesSettings";
 

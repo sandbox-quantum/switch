@@ -13,6 +13,7 @@ from collections.abc import Coroutine, Generator
 from typing import Any
 
 from fastmcp.server.middleware import MiddlewareContext
+from starlette.datastructures import URL
 
 from switch_core.bridges.agent.mcp import server as mcp_server
 from switch_core.bridges.agent.operations.callctx import current_call_context
@@ -39,6 +40,7 @@ def _drive_then_finalise_elsewhere(coro: Coroutine[Any, Any, None]) -> None:
 class _FakeRequest:
     def __init__(self, agent_id: str) -> None:
         self.scope = {"agent_id": agent_id}
+        self.url = URL("http://switch.test/mcp")
 
 
 def test_the_call_context_survives_being_closed_from_another_context(
