@@ -45,6 +45,7 @@ from tests.switch_core.bridges.agent.test_room_skill_tools import _Admin, _Lifec
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 from tests.switch_core.gateway.skills_route_harness import gateway_client
 from tests.switch_core.gateway.test_skills_sharing_routes import _RecordingNotifier
+from tests.switch_core.statement_counts import StatementCounts
 
 _STORE = SkillStore()
 _HEADED = (
@@ -447,7 +448,7 @@ async def test_a_skills_rooms_on_its_page_and_who_may_take_one_off(
         assert (await client.get(world.url())).json() == []
 
 
-async def test_a_kept_copy_cant_go_on_a_room(
+async def test_a_kept_copy_cant_go_on_a_room_nor_be_offered_one(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     world = _World(session_factory)
@@ -470,6 +471,10 @@ async def test_a_kept_copy_cant_go_on_a_room(
         refused = await client.post(world.url(kept_id))
         assert refused.status_code == 409, refused.text
         assert "kept for the agents" in refused.json()["detail"]
+        # The skill page's room list refuses it the same way.
+        candidates = await client.get(f"/gateway/skills/{kept_id}/room-candidates")
+        assert candidates.status_code == 409
+        assert candidates.json()["detail"] == refused.json()["detail"]
 
 
 async def test_a_skill_the_server_cant_load_is_said_to_be_unavailable(
@@ -914,3 +919,74 @@ async def test_an_archived_rooms_skills_dont_change(
             assert "is archived" in answer.json()["detail"]
         listed = (await client.get(world.url())).json()
     assert [entry["id"] for entry in listed] == [on]
+
+
+async def test_a_skills_rooms_show_an_old_device_by_that_device_alone(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """In an archived room, which gives no agent anything, Grace's agent on
+    an old device is still flagged; for Ada's private skill, which never
+    reaches Grace's agent, it isn't."""
+    world = _World(session_factory)
+    await world.build()
+    await _on_an_old_device(session_factory, world.grace_bot.id, world.grace)
+    async with world.client() as client:
+        shared = await world.skill(client, "shared-one")
+        await client.post(f"/gateway/skills/{shared}/share")
+        private = await world.skill(client, "private-one")
+        for skill_id in (shared, private):
+            assert (await client.post(world.url(skill_id))).status_code == 201
+
+        async def flags(skill_id: str) -> list[bool]:
+            rooms = (await client.get(f"/gateway/skills/{skill_id}")).json()["rooms"]
+            return [room["needs_update"] for room in rooms]
+
+        assert await flags(shared) == [True]
+        assert await flags(private) == [False]
+        async with session_factory() as session:
+            room = await session.get(Room, world.room.id)
+            assert room is not None
+            room.archived_at = datetime.now(UTC)
+            await session.commit()
+        assert await flags(shared) == [True]
+        assert await flags(private) == [False]
+
+
+async def test_room_candidates_read_the_callers_rooms_in_a_fixed_number_of_statements(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Rooms Ada owns, rooms where she is a room admin, and rooms she is only
+    in: the same number of statements for one of each as for three."""
+    world = _World(session_factory)
+    await world.build()
+    counts = StatementCounts(session_factory.kw["bind"])
+
+    async def add_rooms() -> tuple[str, str, str]:
+        async with session_factory() as session:
+            owned = await _room(session, world.ada, world.ada_bot.id)
+            admin = await _room(session, world.grace, world.ada_bot.id)
+            member = await _room(session, world.grace, world.ada_bot.id)
+            await session.commit()
+        await _make_admin(session_factory, admin, world.ada, world.grace)
+        return owned.id, admin.id, member.id
+
+    try:
+        async with world.client() as client:
+            skill = await world.skill(client, "probe")
+            url = f"/gateway/skills/{skill}/room-candidates"
+            seen: list[set[str]] = []
+            made: list[tuple[str, str, str]] = []
+            sizes: list[int] = []
+            for _ in range(3):
+                made.append(await add_rooms())
+                with counts.scope("candidates") as scope:
+                    answer = (await client.get(url)).json()
+                sizes.append(scope.count)
+                seen.append({room["id"] for room in answer})
+        everything = {room for rooms in made for room in rooms}
+        owned_or_admin = {room for rooms in made for room in rooms[:2]}
+        assert seen[-1] == owned_or_admin | {world.room.id}
+        assert not (seen[-1] & (everything - owned_or_admin))
+        assert sizes[0] == sizes[1] == sizes[2], sizes
+    finally:
+        counts.close()

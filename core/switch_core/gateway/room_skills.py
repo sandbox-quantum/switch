@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core import room_policy
 from switch_core.authz import Principal, owns
 from switch_core.db.models import (
     Agent,
@@ -51,7 +52,7 @@ from switch_core.gateway.dependencies import (
     get_room_store,
     get_session,
 )
-from switch_core.room_policy import RoomAction
+from switch_core.room_policy import RoomAction, RoomCaller
 from switch_core.room_read_only import RoomReadOnly
 from switch_core.room_skill_notices import tell_room_skill_change
 from switch_core.room_skills import RoomSkillsResolution, RoomSkillStatus
@@ -62,6 +63,7 @@ from switch_core.skills_service import (
     SkillAttachConflictError,
     SkillAttachLimitError,
     SkillNotReadable,
+    agents_needing_device_update,
     attach_skill_to_room,
     detach_skill_from_room,
     load_room_skill_inputs,
@@ -213,6 +215,7 @@ async def _entries(
         .all()
     }
     inputs = await load_room_skill_inputs(session, list(agents))
+    waiting = await agents_needing_device_update(session, list(agents))
     resolved = inputs.resolve()
     names = await _users.names_by_id(
         session,
@@ -240,8 +243,7 @@ async def _entries(
                     if agent.owner_id == user.id
                     else None
                 ),
-                device_needs_update=agent.id in inputs.agents
-                and inputs.agents[agent.id].delivery == "needs_update",
+                device_needs_update=agent.id in waiting,
             )
             for agent in sorted(agents.values(), key=lambda a: (a.name, a.id))
             # An archived room gives its agents nothing.
@@ -549,11 +551,24 @@ async def skill_rooms(
         .all()
     )
     members = await room_store.agent_ids_by_room(session, [room.id for room in rooms])
-    inputs = await load_room_skill_inputs(
-        session,
-        {agent_id for ids in members.values() for agent_id in ids},
-        with_content=False,
-    )
+    in_rooms = {agent_id for ids in members.values() for agent_id in ids}
+    # A skill that reaches only its owner's agents (private, or sharing off)
+    # waits on no one else's device.
+    if skill.read_visibility != "public" or not await _store.sharing_on(session):
+        in_rooms = set(
+            (
+                await session.execute(
+                    select(Agent.id).where(
+                        Agent.tenant_id == require_tenant_id(),
+                        Agent.id.in_(list(in_rooms)),
+                        Agent.owner_id == skill.owner_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    waiting = await agents_needing_device_update(session, in_rooms)
     bridges = await bridge_names(session, rooms)
     shown: list[SkillRoom] = []
     for room in sorted(rooms, key=lambda r: (r.name.lower(), r.id)):
@@ -566,12 +581,8 @@ async def skill_rooms(
                 bridge=bridges.get(room.id),
                 agents_count=len(agents),
                 can_detach=may_detach(skill),
-                # By device alone, whoever's agent it is.
-                needs_update=any(
-                    agent_id in inputs.agents
-                    and inputs.agents[agent_id].delivery == "needs_update"
-                    for agent_id in agents
-                ),
+                # By device alone, of the agents the skill can reach.
+                needs_update=any(agent_id in waiting for agent_id in agents),
             )
         )
     return shown
@@ -609,13 +620,29 @@ async def list_skill_room_candidates(
     skill = await _store.get(session, skill_id)
     if skill is None or not can_read_skill(skill, user.id, sharing_on=sharing_on):
         raise HTTPException(status_code=404, detail="Skill not found")
+    if skill.is_kept_copy:
+        # As the attach refuses it.
+        raise HTTPException(status_code=409, detail=str(KeptCopyNotAttachable()))
     principal = caller_principal(user, is_admin)
-    rooms = [
+    readable = await room_store.list_readable(session, principal)
+    # The room's owner (or the operator) without asking who is in it; the
+    # rest by one read of the rooms the caller is a room admin of.
+    outside = [
         room
-        for room in await room_store.list_readable(session, principal)
-        if (
-            await decide_room_action(session, room_store, room, principal, "skills")
-        ).allowed
+        for room in readable
+        if room_policy.allows(RoomCaller(principal, in_room=False), room, "skills")
+    ]
+    owned = {room.id for room in outside}
+    admin_of = await room_store.admin_room_ids(
+        session, user.id, [room.id for room in readable if room.id not in owned]
+    )
+    rooms = outside + [
+        room
+        for room in readable
+        if room.id in admin_of
+        and room_policy.allows(
+            RoomCaller(principal, in_room=True, room_admin=True), room, "skills"
+        )
     ]
     if not rooms:
         return []

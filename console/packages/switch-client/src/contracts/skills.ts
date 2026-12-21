@@ -88,8 +88,8 @@ export interface SkillRoomCandidate {
 }
 
 /**
- * Whether an agent gets a room's skill, and if not, why. For an agent the
- * viewer doesn't own, never a reason that depends on a skill they can't see.
+ * Whether one of the viewer's own agents gets a room's skill, and if not,
+ * why. Never sent for another person's agent: its `status` is null.
  */
 export type RoomSkillStatus =
   | 'sent'
