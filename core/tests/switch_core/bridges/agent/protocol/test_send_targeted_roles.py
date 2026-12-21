@@ -118,6 +118,10 @@ def _build_service(
         sent_bodies.append(body)
         return SentMessage(event_id="evt-1", trust=None)
 
+    async def _require_room_member(_agent_id: str, _room_id: str) -> Any:
+        return SimpleNamespace(id=_room_id)
+
+    svc.require_room_member = _require_room_member  # type: ignore[assignment]
     svc.list_participants = _list_participants  # type: ignore[assignment]
     svc.send_message = _send_message  # type: ignore[assignment]
     return svc, sent_bodies

@@ -332,10 +332,14 @@ async def test_a_post_is_sent_under_the_hosts_key(
             sent.append(kwargs)
             return SendTargetedResult(event_id="$event", target_statuses={}, trust=None)
 
-    async def _room() -> str:
-        return "room-1"
+    from switch_core.bridges.agent.operations.context import PostingRoom
 
-    monkeypatch.setattr(definitions, "require_connected_room", _room)
+    async def _posting(room_id: str | None = None) -> PostingRoom:
+        return PostingRoom(
+            room_id=room_id or "room-1", origin_room_id=None, cross_room=False
+        )
+
+    monkeypatch.setattr(definitions, "posting_room", _posting)
     monkeypatch.setattr(definitions, "get_protocol", lambda: _Protocol())
     arguments: dict[str, Any] = {"body": "the reply"}
     if operation == "send_targeted_message":

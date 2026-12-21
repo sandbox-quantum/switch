@@ -2423,6 +2423,8 @@ class AgentCore:
         files: list[tuple[bytes, str, str]],
         caption: str | None = None,
         thread_id: str | None = None,
+        *,
+        extra_content: dict[str, object] | None = None,
     ) -> dict[str, object]:
         """Store one or more files in Switch's media store and post them
         to a room as m.image / m.file events. `files` is a list of
@@ -2590,6 +2592,7 @@ class AgentCore:
                         else None
                     ),
                     metered=True,
+                    extra_content=extra_content,
                     # Held to the length limit on the agent's own caption,
                     # without the file notes Switch added under it.
                     authored=caption if index == 0 else None,
@@ -2624,6 +2627,7 @@ class AgentCore:
             )
         result: dict[str, object] = {
             "event_id": posted[0]["event_id"],
+            "room_id": room.id,
             "mxc": posted[0]["mxc"],
             "attachments": posted,
         }
@@ -2706,6 +2710,7 @@ class AgentCore:
         thread_id: str | None = None,
         target_roles: list[str] | None = None,
         *,
+        extra_content: dict[str, object] | None = None,
         client_txn_id: str | None = None,
         ui: UISpec | None = None,
     ) -> SendTargetedResult:
@@ -2753,6 +2758,7 @@ class AgentCore:
                 "without thread_id."
             )
 
+        await self.require_room_member(agent_id, room_id)
         participants = await self.list_participants(room_id)
         if room_wide:
             await self._refuse_room_wide_mention_collisions(room_id, participants)
@@ -2844,7 +2850,9 @@ class AgentCore:
         mention_tokens += [f"@{name}" for name in target_names]
         mention_tokens += [f"@{role}" for role in roles]
         body = f"{' '.join(mention_tokens)} {content}"
-        extra_content = room_wide_mention_content() if room_wide else None
+        extra_content = dict(extra_content) if extra_content else None
+        if room_wide:
+            extra_content = {**(extra_content or {}), **room_wide_mention_content()}
         if room_row is not None and people_are_members(room_row):
             named = {
                 name: participant_by_name[name]

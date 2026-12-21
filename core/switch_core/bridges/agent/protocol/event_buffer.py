@@ -401,7 +401,7 @@ _UNREAD_IN_ROOM_SQL = text(
         AND m.seq <= :through
         AND m.seq > 0
         AND m.event_type = 'm.room.message'
-        AND m.sender_id <> b.me
+        AND (m.sender_id <> b.me OR m.content ? 'com.switch.cross_room_post')
         AND NOT EXISTS (
           SELECT 1 FROM agent_events e
           WHERE e.agent_id = :agent_id

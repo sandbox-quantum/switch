@@ -9,6 +9,7 @@ same function serves both front doors.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from switch_core.bridges.agent.operations.callctx import (
@@ -165,6 +166,37 @@ def sole_connected_room(rooms: set[str]) -> str:
             "— pass the room explicitly or use a single-room connection."
         )
     return next(iter(rooms))
+
+
+@dataclass(frozen=True)
+class PostingRoom:
+    """Where a post is going, and whether the caller is posting from outside it."""
+
+    room_id: str
+    origin_room_id: str | None
+    cross_room: bool
+
+
+async def posting_room(room_id: str | None) -> PostingRoom:
+    """The room a post goes to: `room_id` when the caller named one it is a
+    member of, else the room it is connected to.
+
+    Naming a room lets a session post somewhere else without moving there:
+    connecting to post would take that room from the session attending it,
+    and leave this one away from its own room until it came back.
+    """
+    if room_id is None:
+        return PostingRoom(
+            room_id=await require_connected_room(),
+            origin_room_id=None,
+            cross_room=False,
+        )
+    await get_protocol().require_room_member(get_agent_id(), room_id)
+    connected = await bound_rooms()
+    if room_id in connected:
+        return PostingRoom(room_id=room_id, origin_room_id=None, cross_room=False)
+    origin = next(iter(connected)) if len(connected) == 1 else None
+    return PostingRoom(room_id=room_id, origin_room_id=origin, cross_room=True)
 
 
 async def connected_room() -> str | None:

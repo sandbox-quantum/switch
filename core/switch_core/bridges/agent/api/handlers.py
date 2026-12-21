@@ -113,6 +113,7 @@ from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.metrics import metrics
 from switch_core.quotas import QuotaExceeded, require_agent_room
 from switch_core.request_validation import public_errors
+from switch_core.transport.content import cross_room_post_content
 from switch_core.trust.client import GuardrailBlockedError
 from switch_core.version import switch_core_version
 
@@ -542,7 +543,12 @@ async def send_message(
         len(req.content),
     )
     try:
-        sent = await protocol.send_message(agent.id, req.room_id, req.content)
+        sent = await protocol.send_message(
+            agent.id,
+            req.room_id,
+            req.content,
+            extra_content=cross_room_post_content(None),
+        )
     except (BudgetExceeded, SendRateLimited) as e:
         raise HTTPException(status_code=429, detail=str(e)) from e
     except (GuardrailBlockedError, MessageTooLong, ReachRefused) as e:
@@ -599,6 +605,9 @@ async def upload_media(
     files: list[UploadFile] | None = None,
     caption: Annotated[str | None, Form()] = None,
     thread_id: Annotated[str | None, Form()] = None,
+    connection_id: Annotated[str | None, Header(alias="x-switch-connection-id")] = None,
+    session_id: Annotated[str | None, Header(alias="x-switch-session-id")] = None,
+    caller_room_id: Annotated[str | None, Header(alias="x-switch-room-id")] = None,
 ) -> dict[str, object]:
     """Post one or more attachments to a room as the agent (multipart upload).
 
@@ -648,6 +657,19 @@ async def upload_media(
         )
         for data, upload in zip(contents, uploads, strict=True)
     ]
+    extra_content: dict[str, object] | None = None
+    if caller_room_id is not None:
+        if caller_room_id != room_id:
+            extra_content = cross_room_post_content(caller_room_id)
+    elif session_id is not None:
+        origin = protocol.connections.session_room(agent.id, session_id)
+        if origin != room_id:
+            extra_content = cross_room_post_content(origin)
+    elif connection_id is not None:
+        conn = protocol.connections.get(connection_id)
+        if conn is not None and conn.agent_id == agent.id and room_id not in conn.rooms:
+            origin = next(iter(conn.rooms)) if len(conn.rooms) == 1 else None
+            extra_content = cross_room_post_content(origin)
     try:
         result = await protocol.send_media(
             agent.id,
@@ -655,6 +677,7 @@ async def upload_media(
             payload,
             caption=caption,
             thread_id=thread_id,
+            extra_content=extra_content,
         )
     except (BudgetExceeded, SendRateLimited) as e:
         raise HTTPException(status_code=429, detail=str(e)) from e
