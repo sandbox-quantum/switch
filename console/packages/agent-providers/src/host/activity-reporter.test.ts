@@ -570,9 +570,32 @@ it("carries the turn's background work on its row", async () => {
 });
 
 it('projects and reports target_room_id on cross-room Switch posting tools, and keeps it on completion', async () => {
-  const projector = new ChatProjector({ sessionId: 'sess', provider: 'claude' });
+  const projector = new ChatProjector(
+    {
+      sessionId: 'sess',
+      epoch: 'epoch',
+      agentId: 'agent',
+      hostId: 'host',
+      provider: 'claude',
+      status: 'ready',
+      connectivity: 'online',
+      capabilities: {
+        input: 'queue',
+        approvals: false,
+        questions: false,
+        interrupt: true,
+        reset: false,
+        compact: false,
+        modelChange: false,
+        attachmentMimeTypes: [],
+      },
+      pendingRequestIds: [],
+    },
+    null
+  );
   const lines = await reporter();
   projector.bindTurn('turn', {
+    commandId: 'cmd-1',
     origin: {
       surface: 'console',
       actorId: 'user-1',
@@ -581,13 +604,22 @@ it('projects and reports target_room_id on cross-room Switch posting tools, and 
       messageId: origin.messageId,
     },
   });
+  type ItemEvent = Extract<
+    Parameters<ChatProjector['ingest']>[0],
+    { type: 'item.started' | 'item.completed' }
+  >;
   const project = (
-    providerEvent: Omit<Parameters<ChatProjector['ingest']>[0], 'provider'>,
+    providerEvent: Omit<ItemEvent, 'provider' | 'eventId' | 'createdAt'>,
     seqStart: number
   ) =>
     projector
       .ingest(
-        { provider: 'claude', ...providerEvent } as Parameters<ChatProjector['ingest']>[0],
+        {
+          provider: 'claude',
+          eventId: `ev-${seqStart}`,
+          createdAt: '2026-12-21T00:00:00Z',
+          ...providerEvent,
+        } as ItemEvent,
         1000 + seqStart * 1000
       )
       .flatMap((body, i) =>
