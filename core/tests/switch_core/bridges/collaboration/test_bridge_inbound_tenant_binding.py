@@ -416,3 +416,37 @@ class TestBridgeLevelWorkBindsTheBridgesTenant:
         named_agents = await bridge._resolve_agents_for_channel("C1", "channel_public")
         assert named_agents == ["agent-own"]
         assert seen == [BRIDGE_TENANT]
+
+    async def test_is_registered_agent_binds_bridge_tenant_and_excludes_other_tenants(
+        self,
+    ) -> None:
+        seen: list[str | None] = []
+        bridge = self._bridge_with_store(seen)
+
+        class _TenantAwareAgentStore:
+            async def get_by_name(self, session: Any, name: str) -> Any:
+                tenant = current_tenant_id()
+                if name == "own-bot" and tenant == BRIDGE_TENANT:
+                    return SimpleNamespace(
+                        id="agent-own", name="own-bot", tenant_id=BRIDGE_TENANT
+                    )
+                if name == "foreign-bot":
+                    return SimpleNamespace(
+                        id="agent-foreign",
+                        name="foreign-bot",
+                        tenant_id="tenant-other",
+                    )
+                return None
+
+        bridge._agent_store = _TenantAwareAgentStore()  # type: ignore[assignment]
+
+        assert await bridge._is_registered_agent("own-bot") is True
+        assert seen == [BRIDGE_TENANT]
+
+        seen.clear()
+        assert await bridge._is_registered_agent("foreign-bot") is False
+        assert seen == [BRIDGE_TENANT]
+
+        seen.clear()
+        assert await bridge._is_registered_agent("human-alice") is False
+        assert seen == [BRIDGE_TENANT]

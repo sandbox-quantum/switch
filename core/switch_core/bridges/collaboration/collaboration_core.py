@@ -2346,7 +2346,11 @@ class CollaborationCore:
             self._session_factory, self._bridge_tenant_id
         ) as session:
             agent = await self._agent_store.get_by_name(session, name)
-        return agent is not None
+        return (
+            agent is not None
+            and getattr(agent, "tenant_id", self._bridge_tenant_id)
+            == self._bridge_tenant_id
+        )
 
     async def _remember_lobby_sender(
         self, sender_id: str, sender_name: str
