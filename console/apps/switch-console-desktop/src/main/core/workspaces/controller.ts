@@ -168,6 +168,7 @@ import {
   detachSkillFromAgent,
   dismissSkillRemovalNotice,
   duplicateSkill,
+  fetchAgentRoomSkills,
   fetchAgentSkills,
   fetchSkill,
   fetchSkillLimits,
@@ -233,6 +234,7 @@ import type {
   LibrarySkillChanges,
   LibrarySkillDetail,
   LibrarySkillInput,
+  LibraryAgentRoomSkills,
   LibrarySkillSummary,
   SkillImportOutcome,
   SkillImportSource,
@@ -1528,6 +1530,14 @@ export const workspacesController = createRPCController({
     agentId: string;
   }): Promise<LibrarySkillSummary[]> =>
     withWorkspaceSession(params.workspaceId, (server) => fetchAgentSkills(server, params.agentId)),
+
+  listAgentRoomSkills: (params: {
+    workspaceId: string;
+    agentId: string;
+  }): Promise<LibraryAgentRoomSkills[]> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchAgentRoomSkills(server, params.agentId)
+    ),
 
   attachAgentSkill: (params: {
     workspaceId: string;
