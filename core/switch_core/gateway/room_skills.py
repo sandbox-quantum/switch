@@ -545,9 +545,24 @@ async def skill_rooms(
         .all()
     )
     members = await room_store.agent_ids_by_room(session, [room.id for room in rooms])
-    resolved = await resolve_agents_room_skills(
-        session, {agent_id for ids in members.values() for agent_id in ids}
+    inputs = await load_room_skill_inputs(
+        session,
+        {agent_id for ids in members.values() for agent_id in ids},
+        with_content=False,
     )
+    resolved = inputs.resolve()
+    sharing_on = inputs.sharing_on
+    agent_owners: dict[str, str | None] = {
+        agent_id: owner
+        for agent_id, owner in (
+            await session.execute(
+                select(Agent.id, Agent.owner_id).where(
+                    Agent.tenant_id == require_tenant_id(),
+                    Agent.id.in_(list(inputs.agents)),
+                )
+            )
+        ).all()
+    }
     bridges = await bridge_names(session, rooms)
     shown: list[SkillRoom] = []
     for room in sorted(rooms, key=lambda r: (r.name.lower(), r.id)):
@@ -560,9 +575,19 @@ async def skill_rooms(
                 bridge=bridges.get(room.id),
                 agents_count=len(agents),
                 can_detach=may_detach(skill),
+                # As the viewer is shown each agent (`status_shown_to`).
                 needs_update=any(
-                    agent_id in resolved
-                    and resolved[agent_id].status.get((room.id, skill.id))
+                    status_shown_to(
+                        inputs,
+                        resolved,
+                        agent_id=agent_id,
+                        room_id=room.id,
+                        skill_id=skill.id,
+                        viewer_owns_agent=agent_owners.get(agent_id) == user.id,
+                        viewer_can_read=lambda other: can_read_skill(
+                            other, user.id, sharing_on=sharing_on
+                        ),
+                    )
                     == "device_needs_update"
                     for agent_id in agents
                 ),
