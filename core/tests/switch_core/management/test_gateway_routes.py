@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.agent_icon import generated_icon_url, new_icon_url
@@ -22,10 +22,13 @@ from switch_core.db.models import (
     TENANT_ZERO_ID,
     AgentController,
     AgentDefinition,
+    Skill,
     Tenant,
     TenantMember,
+    agent_user_skills,
 )
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.gateway.auth import get_current_user
 from switch_core.management.gateway_routes import box_router as gateway_box_router
 from switch_core.management.gateway_routes import router as gateway_router
@@ -1694,3 +1697,154 @@ class TestControllerRestart:
                 client, cookies_for(ada), controller.controller_id, params={"x": 1}
             )
         assert with_params.status_code == 422, with_params.text
+
+
+def _running_entry(agent_id: str) -> dict[str, Any]:
+    """A running agent's status entry, as the fixture reports one."""
+    return status_report(1)["agents"][0] | {"agent_id": agent_id, "attached": True}
+
+
+class TestWhatTheAgentsDeviceSaysOfItsSkills:
+    """A managed agent's `skills_note`: what its device says of its skills as a
+    whole, served with its status, so it shows with no Library skill attached."""
+
+    async def _report(
+        self,
+        client: httpx.AsyncClient,
+        controller: EnrolledController,
+        seq: int,
+        features: list[str],
+        agents: list[dict[str, Any]] | None = None,
+    ) -> None:
+        await ensure_connected(client, controller)
+        report = status_report(seq, providers=[provider("claude")], agents=agents)
+        report["controller"]["features"] = features
+        response = await client.put(
+            f"/v1/management/controllers/{controller.controller_id}/status",
+            json=report,
+            headers=controller.headers,
+        )
+        assert response.status_code == 200, response.text
+
+    async def test_each_agent_level_note_with_no_skill_attached(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        pieces = ["skills.isolated", "skills.pieces"]
+        howto = {"name": "switch-howto", "content": "# How to\n"}
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await self._report(client, controller, 1, pieces)
+            created = await create_managed_agent(
+                client,
+                owner,
+                name="buddy",
+                controller_id=controller.controller_id,
+                definition_body=definition(skills=[howto]),
+            )
+            assert created.status_code == 201, created.text
+            agent_id = created.json()["agent_id"]
+
+            async def note(seq: int, features: list[str], **entry: Any) -> Any:
+                await self._report(
+                    client,
+                    controller,
+                    seq,
+                    features,
+                    [_running_entry(agent_id) | entry],
+                )
+                response = await client.get(
+                    f"/gateway/management/agents/{agent_id}", cookies=cookies_for(owner)
+                )
+                return response.json()["skills_note"]
+
+            def built_in(code: str) -> dict[str, Any]:
+                return {"skills_problem": [{"code": code, "names": ["switch-howto"]}]}
+
+            assert await note(2, pieces) is None
+            assert (
+                await note(3, pieces, reason="config_too_large") == "config_too_large"
+            )
+            assert (
+                await note(
+                    4, pieces, skills_problem=[{"code": "write_failed", "names": []}]
+                )
+                == "skills_retrying"
+            )
+            assert (
+                await note(5, pieces, **built_in("fetch_failed"))
+                == "built_in_not_loaded"
+            )
+            assert (
+                await note(6, pieces, **built_in("too_large"))
+                == "built_in_needs_update"
+            )
+            assert (
+                await note(7, pieces, **built_in("host_outdated"))
+                == "built_in_after_restart"
+            )
+            # A controller that takes no Library skills says nothing of them.
+            assert await note(8, [], reason="config_too_large") is None
+
+    async def test_an_older_controller_with_a_large_set_is_told_to_update(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        inline_only = ["skills.isolated"]
+        # Skills carried inline, counted with their files.
+        big = [
+            {
+                "name": f"big-{at}",
+                "content": "# Big\n" + "x" * 60_000,
+                "files": {f"ref/{part}.md": "y" * 62_000 for part in range(3)},
+            }
+            for at in range(2)
+        ]
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await self._report(client, controller, 1, inline_only)
+            views = {}
+            for name, skills in [("small", big[:1]), ("large", big[:2])]:
+                created = await create_managed_agent(
+                    client,
+                    owner,
+                    name=name,
+                    controller_id=controller.controller_id,
+                    definition_body=definition(skills=skills),
+                )
+                assert created.status_code == 201, created.text
+                views[name] = created.json()["agent_id"]
+            # Two of the large one's are Library skills attached to it.
+            async with harness.session_factory() as session:
+                for at in range(2):
+                    skill = Skill(
+                        slug=f"lib-{at}",
+                        title="Lib",
+                        description="d",
+                        owner_id=owner.id,
+                    )
+                    await SkillStore().create_with_files(
+                        session,
+                        skill,
+                        content="# Lib\n" + "x" * 60_000,
+                        files={f"ref/{p}.md": "y" * 62_000 for p in range(3)},
+                    )
+                    await session.execute(
+                        insert(agent_user_skills).values(
+                            tenant_id=TENANT_ZERO_ID,
+                            agent_id=views["large"],
+                            skill_id=skill.id,
+                        )
+                    )
+                await session.commit()
+            await self._report(client, controller, 2, inline_only)
+            notes = {
+                name: (
+                    await client.get(
+                        f"/gateway/management/agents/{agent_id}",
+                        cookies=cookies_for(owner),
+                    )
+                ).json()["skills_note"]
+                for name, agent_id in views.items()
+            }
+        assert notes == {"small": None, "large": "controller_outdated"}

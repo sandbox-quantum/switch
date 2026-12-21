@@ -50,8 +50,6 @@ export interface SkillSummary {
   status?: SkillDeliveryStatus | null;
   /** Why it didn't, as the machine reported. */
   device_code?: SkillDeviceCode | null;
-  /** A note about the agent's skills as a whole, the same on every entry. */
-  device_note?: SkillDeviceNote | null;
   created_at: string;
   updated_at: string;
 }
@@ -72,13 +70,6 @@ export type SkillDeviceCode =
   | 'write_failed'
   | 'launcher_outdated'
   | 'host_outdated'
-  | (string & {});
-
-export type SkillDeviceNote =
-  | 'config_too_large'
-  | 'skills_retrying'
-  | 'built_in_not_loaded'
-  | 'controller_outdated'
   | (string & {});
 
 export interface SkillDetail extends SkillSummary {

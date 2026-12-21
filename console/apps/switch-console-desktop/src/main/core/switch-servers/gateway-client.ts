@@ -6687,6 +6687,7 @@ type ManagedAgentJson = {
   controller_kind?: string | null;
   controller_state?: 'online' | 'offline' | 'unknown' | 'revoked' | null;
   controller_supports_skills?: boolean;
+  skills_note?: string | null;
   desired_state: 'running' | 'stopped';
   description?: string;
   revision?: number;
@@ -7217,6 +7218,7 @@ function toManagedAgent(json: ManagedAgentJson): ManagedAgent {
     ...(json.controller_supports_skills !== undefined
       ? { controllerSupportsSkills: json.controller_supports_skills }
       : {}),
+    ...(typeof json.skills_note === 'string' ? { skillsNote: json.skills_note } : {}),
     ...(json.template !== undefined ? { template: json.template } : {}),
     provider: typeof json.definition?.provider === 'string' ? json.definition.provider : 'unknown',
     model: typeof json.definition?.model === 'string' ? json.definition.model : null,

@@ -16,7 +16,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import type { SkillSummary } from "@switch-console/switch-client/contracts/skills";
-import { skillDeliveryLine, skillsListNote } from "@switch-console/chat-ui/model/skill-delivery";
+import { skillDeliveryLine, skillDeliveryNote } from "@switch-console/chat-ui/model/skill-delivery";
 import { skillsClient } from "../../data/clients";
 import { MONO_SX } from "../../theme/format";
 import { statusEdge, statusTone } from "../../theme/theme";
@@ -51,6 +51,8 @@ interface ManagedAgentSkillsInfo {
   controller_kind?: string | null;
   controller_state?: string | null;
   controller_supports_skills?: boolean;
+  /** What the agent's device says of its skills as a whole; absent from older servers. */
+  skills_note?: string | null;
 }
 
 interface Props {
@@ -193,7 +195,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
     fromAgent: { name: agentName || "the agent", path: location.pathname + location.search },
   };
   const detachQuestion = detachKept ? detachKeptQuestion(detachKept) : null;
-  const deliveryNote = skillsListNote(attachedList, "device");
+  const deliveryNote = skillDeliveryNote(managedAgent?.skills_note, "device");
 
   return (
     <Stack spacing={2} id="skills">

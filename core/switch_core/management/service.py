@@ -2729,12 +2729,23 @@ class ManagementService:
                 controller_ids=[controller.id] if controller is not None else [],
                 owner_ids=[agent.owner_id] if agent.owner_id else [],
             )
+        inline_skills_bytes = 0
+        if supports_isolated_skills(controller) and not supports_skill_pieces(
+            controller
+        ):
+            # Only an older controller takes skills inline, and only its
+            # agents are told when theirs are too many to carry that way.
+            store = SkillStore()
+            inline_skills_bytes = await store.attached_bytes(
+                session, agent.id, sharing_on=await store.sharing_on(session)
+            )
         view = managed_agent_view(
             row,
             agent,
             controller,
             self.state_of(controller, leases) if controller is not None else None,
             templates.get(agent.id),
+            inline_skills_bytes=inline_skills_bytes,
         )
         if not on or signals is None:
             # Without a box cluster, no reason and nothing read for it, as before.

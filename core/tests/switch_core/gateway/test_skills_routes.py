@@ -1648,11 +1648,10 @@ class TestAgentSkillsSayWhatReachedTheDevice:
         agent_id: str,
         slug: str,
         body: str,
-        files: dict[str, str] | None = None,
     ) -> None:
         created = await client.post(
             "/gateway/skills",
-            json={"slug": slug, "content": body, "files": files or {}},
+            json={"slug": slug, "content": body},
         )
         assert created.status_code == 201, created.text
         attached = await client.post(
@@ -1682,47 +1681,11 @@ class TestAgentSkillsSayWhatReachedTheDevice:
                 },
             )
             listed = (await client.get(f"/gateway/agents/{agent.id}/skills")).json()
-            assert {
-                s["slug"]: (s["status"], s["device_code"], s["device_note"])
-                for s in listed
-            } == {
-                "fine": ("sent", None, None),
-                "huge": ("device_problem", "too_large", None),
-                "old-box": ("device_needs_update", "launcher_outdated", None),
+            assert {s["slug"]: (s["status"], s["device_code"]) for s in listed} == {
+                "fine": ("sent", None),
+                "huge": ("device_problem", "too_large"),
+                "old-box": ("device_needs_update", "launcher_outdated"),
             }
-
-            await self._report(
-                session_factory,
-                controller_id,
-                {
-                    "agent_id": agent.id,
-                    "process": "running",
-                    "reason": "config_too_large",
-                },
-            )
-            listed = (await client.get(f"/gateway/agents/{agent.id}/skills")).json()
-            assert {s["device_note"] for s in listed} == {"config_too_large"}
-
-    async def test_an_older_controller_with_a_large_set_is_told_to_update(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        owner, agent, _ = await self._agent(
-            session_factory, "inline-bot", features=["skills.isolated"]
-        )
-        async with _gateway_client(session_factory, user_ref=[owner]) as client:
-            await self._attach(client, agent.id, "small", "# small\n")
-            [small] = (await client.get(f"/gateway/agents/{agent.id}/skills")).json()
-            assert (small["status"], small["device_note"]) == ("sent", None)
-            for at in range(4):
-                await self._attach(
-                    client,
-                    agent.id,
-                    f"large-{at}",
-                    "# large\n" + "x" * 60_000,
-                    {f"ref/{part}.md": "y" * 62_000 for part in range(3)},
-                )
-            listed = (await client.get(f"/gateway/agents/{agent.id}/skills")).json()
-            assert {s["device_note"] for s in listed} == {"controller_outdated"}
 
     async def test_an_agent_no_controller_runs_says_nothing_new(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -1733,8 +1696,4 @@ class TestAgentSkillsSayWhatReachedTheDevice:
         async with _gateway_client(session_factory, user_ref=[owner]) as client:
             await self._attach(client, agent.id, "alone", "# alone\n")
             [alone] = (await client.get(f"/gateway/agents/{agent.id}/skills")).json()
-            assert (alone["status"], alone["device_code"], alone["device_note"]) == (
-                None,
-                None,
-                None,
-            )
+            assert (alone["status"], alone["device_code"]) == (None, None)

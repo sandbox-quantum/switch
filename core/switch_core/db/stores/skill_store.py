@@ -1800,22 +1800,27 @@ class SkillStore:
         )
         return {row[0]: int(row[1]) for row in result.all()}
 
-    async def total_sizes(
-        self, session: AsyncSession, skill_ids: list[str]
-    ) -> dict[str, int]:
-        """Stored bytes per skill, every file counted."""
-        if not skill_ids:
-            return {}
-        tenant_id = require_tenant_id()
-        result = await session.execute(
-            select(SkillFile.skill_id, func.sum(SkillFile.size_bytes))
-            .where(
-                SkillFile.tenant_id == tenant_id,
-                SkillFile.skill_id.in_(skill_ids),
+    async def attached_bytes(
+        self, session: AsyncSession, agent_id: str, *, sharing_on: bool
+    ) -> int:
+        """Stored bytes of every file of the Library skills attached to an
+        agent, as many as it is delivered (`list_agent_skills`)."""
+        ids = [
+            s.id
+            for s in await self.list_agent_skills(
+                session, agent_id, sharing_on=sharing_on
             )
-            .group_by(SkillFile.skill_id)
+        ]
+        if not ids:
+            return 0
+        tenant_id = require_tenant_id()
+        total = await session.scalar(
+            select(func.sum(SkillFile.size_bytes)).where(
+                SkillFile.tenant_id == tenant_id,
+                SkillFile.skill_id.in_(ids),
+            )
         )
-        return {row[0]: int(row[1] or 0) for row in result.all()}
+        return int(total or 0)
 
     async def main_contents(
         self, session: AsyncSession, skill_ids: list[str]

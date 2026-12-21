@@ -37,7 +37,8 @@ export function skillDeliveryLine(
   }
 }
 
-/** The line about the agent's skills as a whole, or null. */
+/** The line about the agent's skills as a whole (the managed agent's
+ * `skills_note`), or null. */
 export function skillDeliveryNote(
   note: string | null | undefined,
   word: MachineWord
@@ -48,18 +49,14 @@ export function skillDeliveryNote(
     case 'skills_retrying':
       return `This ${word} couldn't save the agent's skills. It keeps the ones it had, and Switch will try again.`;
     case 'built_in_not_loaded':
-      return `Some of this agent's built-in skills didn't reach this ${word}. Switch will try again.`;
+      return `Some of this agent's built-in skills didn't reach this ${word} yet. Switch will try again.`;
+    case 'built_in_needs_update':
+      return `Some of this agent's built-in skills need an update to Switch on this ${word} to load.`;
+    case 'built_in_after_restart':
+      return `Some of this agent's built-in skills load on this ${word} when the agent restarts.`;
     case 'controller_outdated':
       return `This ${word} needs an update to load all of this agent's skills.`;
     default:
       return null;
   }
-}
-
-/** The note an agent's skills list carries: the same on every entry. */
-export function skillsListNote(
-  skills: readonly { device_note?: string | null }[],
-  word: MachineWord
-): string | null {
-  return skillDeliveryNote(skills[0]?.device_note ?? null, word);
 }

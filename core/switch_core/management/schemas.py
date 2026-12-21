@@ -49,7 +49,13 @@ from switch_core.management.sealed_logins import PublicKey
 from switch_core.process_lease import ProcessLeases
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
 from switch_core.sealed_envelope import key_id
-from switch_core.skill_delivery import build_skill_index
+from switch_core.skill_delivery import (
+    build_skill_index,
+    definition_skills,
+    definition_skills_bytes,
+    device_skill_problems,
+    skill_list_note,
+)
 from switch_core.skill_delivery import skill_pieces as _skill_pieces
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, get_skill_limits
 from switch_core.skill_validation import (
@@ -1256,10 +1262,26 @@ def managed_agent_view(
     controller: AgentController | None,
     controller_state: str | None,
     template: dict[str, Any] | None,
+    *,
+    inline_skills_bytes: int = 0,
 ) -> dict[str, Any]:
     """`template` is the template that created the agent, as its install
     records it ({id, key, revision}), or None for one no template run the
-    server vouches for created."""
+    server vouches for created. `inline_skills_bytes` is what its skills take
+    inline, for a controller that takes them only that way."""
+    status = agent_status_from(controller, agent.id)
+    built_in = definition_skills(row.definition)
+    skills_note = (
+        skill_list_note(
+            status,
+            device_skill_problems(status),
+            built_in={str(s["name"]) for s in built_in},
+            takes_pieces=supports_skill_pieces(controller),
+            inline_bytes=inline_skills_bytes + definition_skills_bytes(built_in),
+        )
+        if supports_isolated_skills(controller)
+        else None
+    )
     return {
         "agent_id": agent.id,
         "name": agent.name,
@@ -1274,7 +1296,10 @@ def managed_agent_view(
         "desired_state": row.desired_state,
         "revision": row.revision,
         "definition": stored_definition(row.definition),
-        "status": agent_status_from(controller, agent.id),
+        "status": status,
+        # What its device says of its skills as a whole
+        # (`skill_delivery.SkillDeviceNote`), or null.
+        "skills_note": skills_note,
         "template": template,
         "created_at": wire_time(row.created_at),
         "updated_at": wire_time(row.updated_at),

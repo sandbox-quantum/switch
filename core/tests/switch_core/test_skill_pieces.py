@@ -21,6 +21,7 @@ from switch_core.skill_delivery import (
     INLINE_SKILLS_NOTE_BYTES,
     SkillDeviceCode,
     build_skill_index,
+    definition_skills_bytes,
     device_skill_problems,
     is_safe_piece_path,
     piece_digest,
@@ -224,10 +225,9 @@ def test_the_skills_list_says_what_reached_the_device() -> None:
         "plain": ("sent", None),
         "spare": ("over_count", None),
     }
-    listed = {"big", "notes", "old", "plain", "spare"}
 
     def note(entry: dict[str, Any] | None, **kw: Any) -> str | None:
-        args = {"listed": listed, "takes_pieces": True, "inline_bytes": 0} | kw
+        args = {"built_in": {"built-in"}, "takes_pieces": True, "inline_bytes": 0} | kw
         return skill_list_note(entry, device_skill_problems(entry), **args)
 
     assert note(report) is None
@@ -235,11 +235,23 @@ def test_the_skills_list_says_what_reached_the_device() -> None:
     assert note({"skills_problem": [{"code": "write_failed", "names": []}]}) == (
         "skills_retrying"
     )
-    assert note(
-        {"skills_problem": [{"code": "host_outdated", "names": ["built-in"]}]}
-    ) == ("built_in_not_loaded")
+    # A built-in skill's problem, which no Skills list shows, worded by cause.
+    for code, said in [
+        ("fetch_failed", "built_in_not_loaded"),
+        ("too_large", "built_in_needs_update"),
+        ("launcher_outdated", "built_in_needs_update"),
+        ("host_outdated", "built_in_after_restart"),
+    ]:
+        entry = {"skills_problem": [{"code": code, "names": ["built-in"]}]}
+        assert note(entry) == said
     assert note(None, takes_pieces=False, inline_bytes=INLINE_SKILLS_NOTE_BYTES) is None
     assert note(
         None, takes_pieces=False, inline_bytes=INLINE_SKILLS_NOTE_BYTES + 1
     ) == ("controller_outdated")
     assert note(None, inline_bytes=10 * INLINE_SKILLS_NOTE_BYTES) is None
+
+
+def test_a_definitions_skills_count_every_file_inline() -> None:
+    assert definition_skills_bytes(
+        [{"name": "a", "content": "ab", "files": {"x.md": "cdé"}}, {"name": "b"}]
+    ) == len("ab") + len("cdé".encode())

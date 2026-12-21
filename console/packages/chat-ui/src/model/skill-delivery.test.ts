@@ -21,6 +21,8 @@ describe('what an agent’s Skills list says about a skill that didn’t reach i
       'config_too_large',
       'skills_retrying',
       'built_in_not_loaded',
+      'built_in_needs_update',
+      'built_in_after_restart',
       'controller_outdated',
     ])
       expect(skillDeliveryNote(note, 'machine')).toMatch(/this machine/i);

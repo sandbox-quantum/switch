@@ -462,7 +462,6 @@ describe("an agent's Skills section, where skills can be shared", () => {
     const delivery = (status: string, deviceCode: string | null = null) => ({
       status,
       deviceCode,
-      deviceNote: 'controller_outdated',
     });
     rpcMock.listAgentSkills.mockResolvedValue([
       skill({ id: 'sk-a', delivery: delivery('sent') }),
@@ -480,9 +479,24 @@ describe("an agent's Skills section, where skills can be shared", () => {
     expect(lines.map((line) => line.textContent)).toEqual([
       'Not loaded: this skill is larger than this machine can take. Update Switch on this machine.',
     ]);
+  });
+
+  it("says what the machine said of the agent's skills, with none attached", async () => {
+    rpcMock.listAgentSkills.mockResolvedValue([]);
+    await mount(
+      <AgentSkillsTab
+        serverId="srv"
+        workspaceId="ws"
+        agentId="a1"
+        agentName="Scout"
+        skillsNote="controller_outdated"
+        sharing
+      />
+    );
     expect(container.textContent).toContain(
       "This machine needs an update to load all of this agent's skills."
     );
+    expect(container.textContent).toContain('No skills attached yet.');
   });
 
   it('detaches a shared skill at once, and asks before detaching a kept copy', async () => {

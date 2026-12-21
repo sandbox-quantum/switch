@@ -298,13 +298,18 @@ SkillDeviceNote = Literal[
     "config_too_large",
     "skills_retrying",
     "built_in_not_loaded",
+    "built_in_needs_update",
+    "built_in_after_restart",
     "controller_outdated",
 ]
-"""What the Skills list says about an agent's skills as a whole: its config was
-too large for its device (`config_too_large`), its device couldn't save or list
-its skills and is trying again (`skills_retrying`), a skill the list doesn't
-show (one of its template's) didn't load (`built_in_not_loaded`), or its device
-takes skills only inline and has a large set (`controller_outdated`)."""
+"""What an agent's status says about its skills as a whole (`skills_note`):
+its config was too large for its device (`config_too_large`), its device
+couldn't save or list its skills and is trying again (`skills_retrying`), one
+of its built-in skills (its template's, which no Skills list shows) didn't
+load, for a reason Switch retries (`built_in_not_loaded`), one the device
+needs updating for (`built_in_needs_update`) or one a restart of the agent
+fixes (`built_in_after_restart`), or its device takes skills only inline and
+has a large set (`controller_outdated`)."""
 
 # What an older controller (no `skills.pieces`) can carry inline reliably: past
 # this, its config may outgrow the 1 MiB it reads.
@@ -370,17 +375,40 @@ def skill_list_note(
     status_entry: dict[str, Any] | None,
     problems: list[tuple[SkillDeviceCode, list[str]]],
     *,
-    listed: set[str],
+    built_in: set[str],
     takes_pieces: bool,
     inline_bytes: int,
 ) -> SkillDeviceNote | None:
-    """The one line the Skills list shows above the skills, if any."""
+    """The one line about the agent's skills as a whole, if any. `built_in` is
+    the names of its definition's own skills."""
     if (status_entry or {}).get("reason") == "config_too_large":
         return "config_too_large"
     if any(not names for _, names in problems):
         return "skills_retrying"
-    if any(name not in listed for _, names in problems for name in names):
+    codes = {code for code, names in problems if built_in.intersection(names)}
+    if codes & {"too_large", "launcher_outdated"}:
+        return "built_in_needs_update"
+    if codes & {"fetch_failed", "write_failed", "unreadable"}:
         return "built_in_not_loaded"
+    if "host_outdated" in codes:
+        return "built_in_after_restart"
     if not takes_pieces and inline_bytes > INLINE_SKILLS_NOTE_BYTES:
         return "controller_outdated"
     return None
+
+
+def definition_skills(definition: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The skills an agent's definition brings with it (its template's)."""
+    entries = (definition or {}).get("skills")
+    return [e for e in entries or [] if isinstance(e, dict) and e.get("name")]
+
+
+def definition_skills_bytes(skills: list[dict[str, Any]]) -> int:
+    """What a definition's skills take inline: every file's bytes."""
+    total = 0
+    for skill in skills:
+        total += len(str(skill.get("content") or "").encode("utf-8", "replace"))
+        files = skill.get("files")
+        for body in (files or {}).values() if isinstance(files, dict) else []:
+            total += len(str(body).encode("utf-8", "replace"))
+    return total

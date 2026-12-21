@@ -52,6 +52,7 @@ export function AgentSkillsTab({
   agentName,
   machine,
   controllerSupportsSkills,
+  skillsNote,
   sharing = false,
 }: {
   serverId: string;
@@ -60,6 +61,8 @@ export function AgentSkillsTab({
   agentName: string;
   machine?: ManagedMachine | null;
   controllerSupportsSkills?: boolean;
+  /** What the agent's machine says of its skills as a whole (`skills_note`). */
+  skillsNote?: string | null;
   /** Whether the connected server can share skills. Without it this is the private-only section. */
   sharing?: boolean;
 }) {
@@ -158,7 +161,7 @@ export function AgentSkillsTab({
   const own = available.filter((s) => s.canEdit);
   const shared = available.filter((s) => !s.canEdit);
   const now = new Date();
-  const deliveryNote = skillDeliveryNote(attachedList[0]?.delivery?.deviceNote, 'machine');
+  const deliveryNote = skillDeliveryNote(skillsNote, 'machine');
 
   // An agent holds one skill per short name, so a second one can't be chosen.
   const option = (skill: LibrarySkillSummary, label: string) => {
