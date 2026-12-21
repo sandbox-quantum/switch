@@ -1,0 +1,722 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "switch-boxes values",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "release": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "release": {
+          "type": "string",
+          "description": "The release name (release.json).",
+          "pattern": "^([A-Za-z0-9._+-]{1,32})?$"
+        },
+        "core": {
+          "type": "string",
+          "description": "Core's image. By digest only (repo@sha256:<64 hex>).",
+          "pattern": "^([a-z0-9][a-z0-9./_:-]*@sha256:[0-9a-f]{64})?$"
+        },
+        "gateway": {
+          "type": "string",
+          "description": "The gateway's image. By digest only (repo@sha256:<64 hex>).",
+          "pattern": "^([a-z0-9][a-z0-9./_:-]*@sha256:[0-9a-f]{64})?$"
+        },
+        "controller": {
+          "type": "string",
+          "description": "The hosted controller's image (every service here runs from it). By digest only (repo@sha256:<64 hex>).",
+          "pattern": "^([a-z0-9][a-z0-9./_:-]*@sha256:[0-9a-f]{64})?$"
+        },
+        "box": {
+          "type": "string",
+          "description": "The box image new boxes get. By digest only (repo@sha256:<64 hex>).",
+          "pattern": "^([a-z0-9][a-z0-9./_:-]*@sha256:[0-9a-f]{64})?$"
+        },
+        "squid": {
+          "type": "string",
+          "description": "The egress proxy's image. By digest only (repo@sha256:<64 hex>).",
+          "pattern": "^([a-z0-9][a-z0-9./_:-]*@sha256:[0-9a-f]{64})?$"
+        },
+        "min_core_for_operator": {
+          "type": "string",
+          "description": "The oldest Core this operator works with."
+        }
+      },
+      "description": "From release.json: pass the file whole."
+    },
+    "extra_images": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pause": {
+          "type": "string",
+          "description": "The drain worker's placeholder image. By digest only (repo@sha256:<64 hex>).",
+          "pattern": "^([a-z0-9][a-z0-9./_:-]*@sha256:[0-9a-f]{64})?$"
+        },
+        "gate_python": {
+          "type": "string",
+          "description": "The node gate's python check image; empty uses the controller image. By digest only (repo@sha256:<64 hex>).",
+          "pattern": "^([a-z0-9][a-z0-9./_:-]*@sha256:[0-9a-f]{64})?$"
+        },
+        "gate_alpine": {
+          "type": "string",
+          "description": "The node gate's shell check image. By digest only (repo@sha256:<64 hex>).",
+          "pattern": "^([a-z0-9][a-z0-9./_:-]*@sha256:[0-9a-f]{64})?$"
+        },
+        "allowed_box_images": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9./_:-]*@sha256:[0-9a-f]{64}$"
+          },
+          "description": "Earlier box images the operator still accepts, by digest."
+        }
+      },
+      "description": "Images release.json doesn't carry yet."
+    },
+    "region": {
+      "type": "string",
+      "description": "Terraform output region."
+    },
+    "boxes_cluster_name": {
+      "type": "string",
+      "description": "Terraform output boxes_cluster_name."
+    },
+    "server_url": {
+      "type": "string",
+      "description": "Terraform output server_url: Core's https URL as the boxes cluster reaches it.",
+      "pattern": "^(https://[^/?#@]+)?$"
+    },
+    "pod_identity_roles": {
+      "type": "object",
+      "description": "Terraform output pod_identity_roles: service -> IAM role ARN. Recorded on each account for the self-check.",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$"
+      }
+    },
+    "box_node_selector": {
+      "type": "object",
+      "const": {
+        "switch.dev/pool": "agents"
+      },
+      "description": "Terraform output box_node_selector. Fixed in this cut: the operator and the placeholder policy name it."
+    },
+    "box_node_taint": {
+      "type": "object",
+      "const": {
+        "key": "switch.dev/pool",
+        "value": "agents",
+        "effect": "NoSchedule"
+      },
+      "description": "Terraform output box_node_taint. Fixed in this cut."
+    },
+    "image_registry": {
+      "type": "string",
+      "description": "Terraform output image_registry (informational: images come by digest from release)."
+    },
+    "namespaces": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean",
+          "description": "Make the namespaces (once, kept on uninstall)."
+        },
+        "hosted": {
+          "type": "string",
+          "const": "switch-hosted",
+          "description": "The operator's namespace. Fixed to switch-hosted in this cut (the controller's code and the contract name it)."
+        },
+        "egressLists": {
+          "type": "string",
+          "const": "egress-lists",
+          "description": "egress-lists' namespace. Fixed to egress-lists in this cut (the controller's code and the contract name it)."
+        },
+        "egressProxy": {
+          "type": "string",
+          "const": "egress-proxy",
+          "description": "squid's namespace. Fixed to egress-proxy in this cut (the controller's code and the contract name it)."
+        },
+        "drainRoom": {
+          "type": "string",
+          "const": "switch-drain-room",
+          "description": "The drain placeholders' namespace. Fixed to switch-drain-room in this cut (the controller's code and the contract name it)."
+        },
+        "nodeGate": {
+          "type": "string",
+          "const": "switch-node-gate",
+          "description": "The node gate's namespace. Fixed to switch-node-gate in this cut (the controller's code and the contract name it)."
+        }
+      }
+    },
+    "coreSecret": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {
+          "type": "string",
+          "description": "The Secret in the hosted namespace holding Core's bearers and CAs (keys: provisioner_token, box_controller_token, operator_token, reaper_token, remover_token, core-ca.crt, box-ca.crt). Never values.",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+        }
+      },
+      "required": [
+        "existingSecret"
+      ]
+    },
+    "operator": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Run the box operator."
+        },
+        "server_host": {
+          "type": "string",
+          "description": "Core's host name as a box reaches it directly."
+        },
+        "server_cidrs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The private ranges Core's host resolves to."
+        },
+        "storage_class": {
+          "type": "string",
+          "description": "The boxes' disk class.",
+          "pattern": "^[a-z0-9-]{1,63}$"
+        },
+        "zones": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "description": "The zones boxes run in."
+        },
+        "sizes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "base": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "disk": {
+                  "type": "string",
+                  "description": "disk"
+                },
+                "cpu_request": {
+                  "type": "string",
+                  "description": "cpu_request"
+                },
+                "cpu_limit": {
+                  "type": "string",
+                  "description": "cpu_limit"
+                },
+                "memory_request": {
+                  "type": "string",
+                  "description": "memory_request"
+                },
+                "memory_limit": {
+                  "type": "string",
+                  "description": "memory_limit"
+                }
+              },
+              "required": [
+                "disk",
+                "cpu_request",
+                "cpu_limit",
+                "memory_request",
+                "memory_limit"
+              ]
+            },
+            "plus": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "disk": {
+                  "type": "string",
+                  "description": "disk"
+                },
+                "cpu_request": {
+                  "type": "string",
+                  "description": "cpu_request"
+                },
+                "cpu_limit": {
+                  "type": "string",
+                  "description": "cpu_limit"
+                },
+                "memory_request": {
+                  "type": "string",
+                  "description": "memory_request"
+                },
+                "memory_limit": {
+                  "type": "string",
+                  "description": "memory_limit"
+                }
+              },
+              "required": [
+                "disk",
+                "cpu_request",
+                "cpu_limit",
+                "memory_request",
+                "memory_limit"
+              ]
+            },
+            "max": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "disk": {
+                  "type": "string",
+                  "description": "disk"
+                },
+                "cpu_request": {
+                  "type": "string",
+                  "description": "cpu_request"
+                },
+                "cpu_limit": {
+                  "type": "string",
+                  "description": "cpu_limit"
+                },
+                "memory_request": {
+                  "type": "string",
+                  "description": "memory_request"
+                },
+                "memory_limit": {
+                  "type": "string",
+                  "description": "memory_limit"
+                }
+              },
+              "required": [
+                "disk",
+                "cpu_request",
+                "cpu_limit",
+                "memory_request",
+                "memory_limit"
+              ]
+            }
+          },
+          "required": [
+            "base",
+            "plus",
+            "max"
+          ],
+          "description": "The box sizes: exactly the contract's tiers.json."
+        },
+        "default_size": {
+          "type": "string",
+          "enum": [
+            "base",
+            "plus",
+            "max"
+          ],
+          "description": "The size a box gets when none is asked for."
+        },
+        "ceiling": {
+          "type": "integer",
+          "description": "The most boxes the operator makes.",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "managed_settings": {
+          "type": "object",
+          "description": "Claude Code's managed settings each box gets (JSON)."
+        },
+        "resources": {
+          "type": "object",
+          "description": "Kubernetes resources for the container.",
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "workers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Run the workers."
+        },
+        "interval_seconds": {
+          "type": "number",
+          "minimum": 5,
+          "maximum": 300,
+          "description": "Seconds between full rounds."
+        },
+        "scaler": {
+          "type": "boolean",
+          "description": "The box scaler."
+        },
+        "evictions": {
+          "type": "boolean",
+          "description": "The eviction watch."
+        },
+        "cluster_report": {
+          "type": "boolean",
+          "description": "The cluster report to Core."
+        },
+        "restart": {
+          "type": "boolean",
+          "description": "The restart worker (needs operator_token)."
+        },
+        "report_box_facts": {
+          "type": "boolean",
+          "description": "Each box's facts in its observation."
+        },
+        "resources": {
+          "type": "object",
+          "description": "Kubernetes resources for the container.",
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "reaper": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Run the reaper."
+        },
+        "resources": {
+          "type": "object",
+          "description": "Kubernetes resources for the container.",
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "remover": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Run the remover."
+        },
+        "resources": {
+          "type": "object",
+          "description": "Kubernetes resources for the container.",
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "drain": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Run the drain worker."
+        },
+        "pool": {
+          "type": "string",
+          "description": "The box machines' pool name.",
+          "pattern": "^[a-z0-9-]{1,63}$"
+        },
+        "target": {
+          "type": [
+            "string",
+            "integer"
+          ],
+          "description": "Placement target; empty uses the code's default."
+        },
+        "ceiling": {
+          "type": [
+            "string",
+            "integer"
+          ],
+          "description": "Placement ceiling; empty uses the code's default."
+        },
+        "resources": {
+          "type": "object",
+          "description": "Kubernetes resources for the container.",
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "egress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Run egress-lists and squid."
+        },
+        "initial_settings": {
+          "type": "object",
+          "description": "egress-settings' first contents, made once."
+        },
+        "default_parts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional parts every box gets."
+        },
+        "default_split": {
+          "type": "boolean",
+          "description": "Agents in their own container by default."
+        },
+        "open_web": {
+          "type": "boolean",
+          "description": "Boxes may reach any public host."
+        },
+        "feature_flags": {
+          "type": "string",
+          "description": "Core's FEATURE_FLAGS_ENABLED, so the lists match."
+        },
+        "resources": {
+          "type": "object",
+          "description": "Kubernetes resources for the container.",
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "squid": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "description": "squid's copies.",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "port": {
+          "type": "integer",
+          "description": "The proxy port.",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "cluster_ip": {
+          "type": "string",
+          "description": "squid's fixed address in the service range (boxes have no DNS).",
+          "pattern": "^([0-9]{1,3}(\\.[0-9]{1,3}){3})?$"
+        },
+        "denied_ranges": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "description": "Always refused through the proxy."
+        },
+        "resources": {
+          "type": "object",
+          "description": "Kubernetes resources for the container.",
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "nodeGate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Run the node gate."
+        },
+        "max_parallel": {
+          "type": "integer",
+          "description": "Machines checked at once.",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "extra_l3_subnets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^subnet-[0-9a-f]+$"
+          },
+          "description": "Subnets accepted besides those tagged switch:level=l3."
+        },
+        "proxy_entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "verdict": {
+                "enum": [
+                  "ALLOW",
+                  "DENY"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "via_proxy": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "verdict",
+              "label",
+              "url",
+              "via_proxy"
+            ]
+          },
+          "description": "The proxy check's own allow and deny lines."
+        },
+        "proxy_login": {
+          "type": "boolean",
+          "description": "Mount the gate's proxy login."
+        },
+        "resources": {
+          "type": "object",
+          "description": "Kubernetes resources for the container.",
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        },
+        "responder": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "port": {
+              "type": "integer",
+              "description": "The responder's port.",
+              "minimum": 1024,
+              "maximum": 65535
+            }
+          }
+        }
+      }
+    },
+    "runtimeClass": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean",
+          "description": "Make the gVisor RuntimeClass."
+        },
+        "name": {
+          "type": "string",
+          "const": "gvisor",
+          "description": "Fixed: the operator names it."
+        },
+        "handler": {
+          "type": "string",
+          "description": "The node's gVisor handler."
+        }
+      }
+    },
+    "priorityClasses": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean",
+          "description": "Make the two priority classes."
+        }
+      }
+    },
+    "rbac": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean",
+          "description": "Make the RBAC (from the contract)."
+        },
+        "migrationRunners": {
+          "type": "boolean",
+          "description": "Grant the v1 migration runners' group."
+        }
+      }
+    },
+    "admission": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Ship the ValidatingAdmissionPolicies."
+        }
+      }
+    },
+    "networkPolicies": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Ship squid's NetworkPolicies."
+        }
+      }
+    }
+  }
+}

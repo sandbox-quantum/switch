@@ -1,0 +1,30 @@
+# Placeholder values from the contract's fills.json (documentation addresses, example registry, digests of one
+# repeated digit), so the rendered chart can be checked against the contract's samples. Never deploy with these.
+release:
+  release: "2027.01.0"
+  core: registry.example/switch-core@sha256:1111111111111111111111111111111111111111111111111111111111111111
+  gateway: registry.example/switch-gateway@sha256:2222222222222222222222222222222222222222222222222222222222222222
+  controller: registry.example/switch-hosted-controller@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  box: registry.example/hosted-agents-box@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  squid: registry.example/squid@sha256:3333333333333333333333333333333333333333333333333333333333333333
+  min_core_for_operator: "2027.01.0"
+extra_images:
+  pause: registry.example/pause@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+  gate_alpine: registry.example/alpine@sha256:4444444444444444444444444444444444444444444444444444444444444444
+  allowed_box_images:
+    - registry.example/hosted-agents-box@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    - registry.example/hosted-agents-box@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    - registry.example/hosted-agents-box@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+    # The box update sample's target image (not in fills.json).
+    - registry.example/hosted-agents-box@sha256:9999999999999999999999999999999999999999999999999999999999999999
+region: xx-example-1
+boxes_cluster_name: example-boxes
+server_url: https://switch-core.example.net
+pod_identity_roles:
+  node-gate: arn:aws:iam::000000000000:role/example-node-gate
+operator:
+  server_host: switch-core.example.net
+  server_cidrs: ["192.0.2.0/28"]
+  zones: ["xx-example-1a"]
+squid:
+  cluster_ip: 203.0.113.53

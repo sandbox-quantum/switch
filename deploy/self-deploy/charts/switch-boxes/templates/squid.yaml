@@ -1,0 +1,170 @@
+{{- if .Values.egress.enabled }}
+{{- $v := .Values }}
+{{- $s := $v.squid }}
+{{- $core := $v.operator.server_host }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: squid-base
+  namespace: {{ $v.namespaces.egressProxy }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+data:
+  squid.conf: |
+    http_port {{ $s.port }}
+    pid_filename /tmp/squid.pid
+    # Without a cap squid sizes its tables to the container's open-file limit and runs out of memory.
+    max_filedescriptors 4096
+    cache deny all
+    cache_mem 0 MB
+    access_log stdio:/dev/stdout
+    cache_log stdio:/dev/stderr
+    coredump_dir /tmp
+    via off
+    forwarded_for delete
+    auth_param basic program /usr/lib/squid/basic_ncsa_auth /etc/squid/passwd/passwd
+    auth_param basic realm switch-boxes
+    acl SSL_ports port 443
+    acl Safe_ports port 80 443
+    acl CONNECT method CONNECT
+    acl to_private dst {{ join " " $s.denied_ranges }}
+    {{- if $core }}
+    acl switch_core dstdomain {{ $core }}
+    {{- end }}
+    http_access deny !Safe_ports
+    http_access deny CONNECT !SSL_ports
+    {{- if $core }}
+    # Core's box-facing name is open to every box (its ranges are private, so this comes before the deny).
+    http_access allow CONNECT switch_core
+    {{- end }}
+    # Nothing private through the proxy: the metadata service, the machines, the cluster, the VPC.
+    http_access deny to_private
+    include /tmp/box-includes.conf
+    http_access deny all
+  run.sh: |
+    #!/bin/sh
+    # squid refuses an `include` glob that matches nothing, and the boxes' files come and go: so the includes are
+    # listed in a file of their own, remade (and squid reconfigured) whenever what egress-lists wrote changes.
+    set -u
+    includes() {
+      : > /tmp/box-includes.new
+      for f in /etc/squid/boxes/*.conf; do [ -e "$f" ] && echo "include $f" >> /tmp/box-includes.new; done
+      mv /tmp/box-includes.new /tmp/box-includes.conf
+    }
+    seen() { cat /etc/squid/boxes/* /etc/squid/passwd/* 2>/dev/null | md5sum; }
+    includes
+    last=$(seen)
+    squid -N -f /etc/squid-base/squid.conf &
+    pid=$!
+    trap 'kill -TERM "$pid"' TERM INT
+    while kill -0 "$pid" 2>/dev/null; do
+      sleep 3
+      now=$(seen)
+      if [ "$now" != "$last" ]; then
+        includes
+        squid -k reconfigure -f /etc/squid-base/squid.conf && echo "squid: reconfigured"
+        last=$now
+      fi
+    done
+    wait "$pid"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: squid
+  namespace: {{ $v.namespaces.egressProxy }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+    app: squid
+spec:
+  replicas: {{ $s.replicas }}
+  selector:
+    matchLabels:
+      app: squid
+  template:
+    metadata:
+      labels:
+        app: squid
+        app.kubernetes.io/part-of: switch-boxes
+      annotations:
+        checksum/config: {{ toJson (dict "squid" $s "core" $core) | sha256sum | trunc 16 }}
+    spec:
+      serviceAccountName: squid
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      priorityClassName: switch-shared-services
+      securityContext:
+        runAsNonRoot: true
+        # The squid image's own user (proxy). Check against the image release.json names.
+        runAsUser: 13
+        runAsGroup: 13
+        seccompProfile:
+          type: RuntimeDefault
+      {{- include "boxes.spread" "squid" | nindent 6 }}
+      containers:
+        - name: squid
+          image: {{ include "boxes.image" (list "release.squid" $v.release.squid) }}
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "/etc/squid-base/run.sh"]
+          ports:
+            - containerPort: {{ $s.port }}
+              name: proxy
+          readinessProbe:
+            tcpSocket:
+              port: proxy
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: proxy
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            {{- include "boxes.containerSecurity" . | nindent 12 }}
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+          volumeMounts:
+            - {name: base, mountPath: /etc/squid-base, readOnly: true}
+            - {name: boxes, mountPath: /etc/squid/boxes, readOnly: true}
+            - {name: passwd, mountPath: /etc/squid/passwd, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            - {name: spool, mountPath: /var/spool/squid}
+            - {name: run, mountPath: /var/run/squid}
+      volumes:
+        - {name: base, configMap: {name: squid-base}}
+        - {name: boxes, configMap: {name: squid-boxes}}
+        - {name: passwd, secret: {secretName: squid-passwd, defaultMode: 0440}}
+        - {name: tmp, emptyDir: {sizeLimit: 256Mi}}
+        - {name: spool, emptyDir: {sizeLimit: 64Mi}}
+        - {name: run, emptyDir: {sizeLimit: 8Mi}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: squid
+  namespace: {{ $v.namespaces.egressProxy }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: squid
+---
+# A fixed address: boxes have no DNS, so they reach the proxy by it (the operator and egress-lists are given it).
+apiVersion: v1
+kind: Service
+metadata:
+  name: squid
+  namespace: {{ $v.namespaces.egressProxy }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  clusterIP: {{ required "squid.cluster_ip is required" $s.cluster_ip }}
+  selector:
+    app: squid
+  ports:
+    - name: proxy
+      port: {{ $s.port }}
+      targetPort: proxy
+{{- end }}

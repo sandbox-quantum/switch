@@ -1,0 +1,11 @@
+apiVersion: v2
+name: switch-boxes
+description: >-
+  Switch's boxes cluster: the box operator, the scaler and its workers (with the cluster watch), the egress lists and
+  squid, the reaper, the remover, the drain worker and the node gate, with RBAC rendered from the cluster contract and
+  admission policies as ValidatingAdmissionPolicies.
+type: application
+version: 0.1.0
+# The release this chart was cut for; the images come from values (release.json), by digest only.
+appVersion: "0.0.0-dev"
+kubeVersion: ">=1.30.0-0"

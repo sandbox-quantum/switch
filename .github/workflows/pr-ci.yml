@@ -80,6 +80,7 @@ jobs:
       decision: ${{ steps.filter.outputs.decision }}
       loadtest: ${{ steps.filter.outputs.loadtest }}
       hosted_controller: ${{ steps.filter.outputs.hosted_controller }}
+      self_deploy_boxes: ${{ steps.filter.outputs.self_deploy_boxes }}
       e2e: ${{ steps.filter.outputs.e2e }}
       e2e_browser: ${{ steps.filter.outputs.e2e_browser }}
       local_server_bundle: ${{ steps.filter.outputs.local_server_bundle }}
@@ -139,6 +140,14 @@ jobs:
             # placer and gates), tested on their own. Their tests read the
             # manifests and the box image's files beside them, so any change
             # under deploy/hosted runs them.
+            # The self-deploy boxes chart: its RBAC and admission policies are
+            # checked against the cluster contract, so a contract change runs it.
+            self_deploy_boxes:
+              - *shared
+              - 'deploy/self-deploy/charts/switch-boxes/**'
+              - 'deploy/hosted/contract/**'
+              - 'deploy/hosted/controller/src/switch_hosted_controller/box_operator.py'
+              - 'deploy/hosted/controller/src/switch_hosted_controller/node_gate_jobs.py'
             hosted_controller:
               - *shared
               - 'deploy/hosted/**'
@@ -502,6 +511,45 @@ jobs:
       - name: pytest
         working-directory: deploy/hosted/controller
         run: uv run --frozen pytest -q
+
+  self-deploy-boxes:
+    name: Self-deploy boxes chart (RBAC and admission against the contract)
+    needs: changes
+    if: ${{ needs.changes.outputs.self_deploy_boxes == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      CHART: deploy/self-deploy/charts/switch-boxes
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: '3.12'
+          enable-cache: true
+
+      - name: The RBAC template is the contract's, freshly generated
+        run: python3 -I "$CHART/tools/gen_rbac.py" --check
+
+      - name: Lint
+        run: helm lint "$CHART" -f "$CHART/tests/values-contract.yaml"
+
+      - name: Render, then check RBAC, admission samples and configs against the contract
+        run: |
+          helm template t "$CHART" -f "$CHART/tests/values-contract.yaml" --set rbac.migrationRunners=true > "$RUNNER_TEMP/boxes-runners.yaml"
+          helm template t "$CHART" -f "$CHART/tests/values-contract.yaml" > "$RUNNER_TEMP/boxes.yaml"
+          uv sync --frozen --project deploy/hosted/controller
+          uv run --frozen --project deploy/hosted/controller --with 'cel-python==0.5.0' --with 'pyyaml==6.0.5' \
+            python "$CHART/tests/check_chart.py" "$RUNNER_TEMP/boxes-runners.yaml" --migration-runners
+          uv run --frozen --project deploy/hosted/controller --with 'cel-python==0.5.0' --with 'pyyaml==6.0.5' \
+            python "$CHART/tests/check_chart.py" "$RUNNER_TEMP/boxes.yaml"
 
   console:
     name: Switch Console

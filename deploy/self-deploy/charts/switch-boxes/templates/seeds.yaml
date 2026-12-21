@@ -1,0 +1,48 @@
+{{- /*
+The lists the services write, made once and never touched by Helm again: a pre-install/pre-upgrade hook with no
+delete policy, rendered only when the object doesn't exist yet. So an upgrade can't revert an entry a service wrote,
+and an uninstall leaves them (the add-only lists are the record of every box ever made).
+*/ -}}
+{{- $ns := .Values.namespaces }}
+{{- $managed := dict "app.kubernetes.io/managed-by" "switch-hosted" }}
+{{- $seeds := list
+  (list "Secret" $ns.hosted "box-map" true)
+  (list "Secret" $ns.hosted "pool-map" true)
+  (list "Secret" $ns.hosted "box-owners" true)
+  (list "Secret" $ns.hosted "box-removals" true)
+  (list "ConfigMap" $ns.hosted "egress-held" false)
+  (list "ConfigMap" $ns.egressProxy "squid-boxes" false)
+  (list "Secret" $ns.egressProxy "squid-passwd" false) }}
+{{- if .Values.egress.enabled }}
+{{- $seeds = append $seeds (list "SettingsSecret" $ns.egressLists "egress-settings" false) }}
+{{- end }}
+{{- range $s := $seeds }}
+{{- $kind := index $s 0 | replace "Settings" "" }}
+{{- if not (lookup "v1" $kind (index $s 1) (index $s 2)) }}
+---
+apiVersion: v1
+kind: {{ $kind }}
+metadata:
+  name: {{ index $s 2 }}
+  namespace: {{ index $s 1 }}
+  labels:
+    {{- if index $s 3 }}
+    {{- toYaml $managed | nindent 4 }}
+    {{- end }}
+    app.kubernetes.io/part-of: switch-boxes
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/resource-policy: keep
+{{- if eq (index $s 0) "SettingsSecret" }}
+type: Opaque
+data:
+  egress.json: {{ toJson $.Values.egress.initial_settings | b64enc }}
+{{- else if eq $kind "Secret" }}
+type: Opaque
+data: {}
+{{- else }}
+data: {}
+{{- end }}
+{{- end }}
+{{- end }}

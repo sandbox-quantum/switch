@@ -1,0 +1,198 @@
+{{- /*
+The node gate: checks each new box machine (label switch.dev/level=l3, tainted switch.dev/gate1=pending) and takes the
+taint off only when every check passes. Its RBAC is hand-written here: the contract lists it as unrecorded (it lived in
+the deployment repository's gate/). Every write it makes is held by the switch-node-gate-scope policy to check
+namespaces (agents-check-...-g1|px|rs) and to removing its own taint from a node.
+*/ -}}
+{{- if .Values.nodeGate.enabled }}
+{{- $v := .Values }}
+{{- $g := $v.nodeGate }}
+{{- $ns := $v.namespaces.nodeGate }}
+{{- $controller := include "boxes.image" (list "release.controller" $v.release.controller) }}
+{{- $python := $controller }}
+{{- if $v.extra_images.gate_python }}
+{{- $python = include "boxes.image" (list "extra_images.gate_python" $v.extra_images.gate_python) }}
+{{- end }}
+{{- $config := dict
+  "python_image" $python
+  "alpine_image" (include "boxes.image" (list "extra_images.gate_alpine" $v.extra_images.gate_alpine))
+  "server_host" (required "operator.server_host is required" $v.operator.server_host)
+  "server_cidrs" $v.operator.server_cidrs
+  "proxy_host" (required "squid.cluster_ip is required" $v.squid.cluster_ip)
+  "proxy_namespace" $v.namespaces.egressProxy
+  "proxy_port" (int $v.squid.port)
+  "responder_url" (printf "http://switch-gate-responder.%s.svc.cluster.local:%d/" $ns (int $g.responder.port))
+  "gate_namespace" $ns
+  "proxy_entries" $g.proxy_entries
+  "extra_l3_subnets" $g.extra_l3_subnets
+  "max_parallel" (int $g.max_parallel) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: switch-node-gate
+  namespace: {{ $ns }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+data:
+  config.json: {{ toJson $config | quote }}
+{{- if $g.proxy_login }}
+{{- if not (lookup "v1" "Secret" $ns "switch-proxy-login") }}
+---
+# The gate's proxy login, written by egress-lists (as for a box) once its settings carry "_gate". Made empty, once.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: switch-proxy-login
+  namespace: {{ $ns }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/resource-policy: keep
+type: Opaque
+data: {}
+{{- end }}
+{{- end }}
+---
+{{- $env := list
+  (dict "name" "SWITCH_NODE_GATE_CONFIG" "value" "/etc/switch-boxes/config.json")
+  (dict "name" "AWS_REGION" "value" (required "region is required" $v.region))
+  (dict "name" "AWS_STS_REGIONAL_ENDPOINTS" "value" "regional") }}
+{{- if $g.proxy_login }}
+{{- $env = append $env (dict "name" "SWITCH_NODE_GATE_PROXY_LOGIN" "value" "/etc/switch-gate-login/https_proxy") }}
+{{- end }}
+{{- $items := "- configMap:\n    name: switch-node-gate\n    items:\n      - key: config.json\n        path: config.json" }}
+{{- $mounts := "" }}
+{{- $vols := "" }}
+{{- if $g.proxy_login }}
+{{- $mounts = "- name: gate-login\n  mountPath: /etc/switch-gate-login\n  readOnly: true" }}
+{{- $vols = "- name: gate-login\n  secret:\n    secretName: switch-proxy-login\n    defaultMode: 0440\n    items:\n      - key: https_proxy\n        path: https_proxy" }}
+{{- end }}
+{{ include "boxes.service" (dict "root" . "name" "switch-node-gate" "namespace" $ns "account" "switch-node-gate" "command" "switch-node-gate" "env" $env "items" $items "extraMounts" $mounts "extraVolumes" $vols "resources" $g.resources "token" true) }}
+---
+# The proxy check's "other workload": a fixed in-cluster target that must stay unreachable from a box, direct or
+# through the proxy. It serves an empty directory and nothing else.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: switch-gate-responder
+  namespace: {{ $ns }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+    app: switch-gate-responder
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: switch-gate-responder
+  template:
+    metadata:
+      labels:
+        app: switch-gate-responder
+        app.kubernetes.io/part-of: switch-boxes
+    spec:
+      serviceAccountName: switch-gate-responder
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "boxes.podSecurity" . | nindent 8 }}
+      containers:
+        - name: responder
+          image: {{ $controller }}
+          command: ["python3", "-I", "-m", "http.server", {{ $g.responder.port | quote }}, "--directory", "/srv/empty"]
+          ports:
+            - containerPort: {{ $g.responder.port }}
+          securityContext:
+            {{- include "boxes.containerSecurity" . | nindent 12 }}
+          resources:
+            requests: {cpu: 5m, memory: 32Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            - {name: empty, mountPath: /srv/empty, readOnly: true}
+      volumes:
+        - {name: empty, emptyDir: {sizeLimit: 1Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: switch-gate-responder
+  namespace: {{ $ns }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: switch-gate-responder
+  ports:
+    - port: {{ $g.responder.port }}
+      targetPort: {{ $g.responder.port }}
+{{- if $v.rbac.create }}
+---
+# HAND-WRITTEN (the contract lists the gate as unrecorded): what node_gate_main.GateKubeApi calls, and no more.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: switch-node-gate
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+rules:
+  # gate_nodes (list, label selector), untaint (get, then a JSON patch that removes the gate taint only)
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "patch"]
+  # namespaces (list by managed-by label), namespace_exists, the check namespace made and deleted
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "create", "delete"]
+  # pods_on: unfinished pods on one machine, read as metadata only (RBAC can't narrow a list to metadata)
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  # the one RoleBinding in each check namespace, to the one check role
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["create"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["switch-node-gate-check"]
+    verbs: ["bind"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: switch-node-gate
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: switch-node-gate
+subjects:
+  - kind: ServiceAccount
+    name: switch-node-gate
+    namespace: {{ $ns }}
+---
+# Bound by the gate inside each check namespace only (node_gate_jobs.namespace_objects).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: switch-node-gate-check
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    verbs: ["create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+{{- end }}
+{{- end }}

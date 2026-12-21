@@ -1,0 +1,12 @@
+{{- if .Values.egress.enabled }}
+{{- $v := .Values }}
+{{- $e := $v.egress }}
+{{- $env := list
+  (dict "name" "SWITCH_EGRESS_PROXY" "value" (printf "%s:%d" (required "squid.cluster_ip is required" $v.squid.cluster_ip) (int $v.squid.port)))
+  (dict "name" "SWITCH_EGRESS_DEFAULT_PARTS" "value" (join "," $e.default_parts))
+  (dict "name" "SWITCH_EGRESS_DEFAULT_SPLIT" "value" (toString $e.default_split))
+  (dict "name" "SWITCH_EGRESS_OPEN" "value" (toString $e.open_web))
+  (dict "name" "FEATURE_FLAGS_ENABLED" "value" $e.feature_flags) }}
+---
+{{ include "boxes.service" (dict "root" . "name" "egress-lists" "namespace" $v.namespaces.egressLists "account" "egress-lists" "command" "switch-egress-lists" "env" $env "items" "" "resources" $e.resources "token" true) }}
+{{- end }}

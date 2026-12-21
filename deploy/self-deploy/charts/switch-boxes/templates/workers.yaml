@@ -1,0 +1,28 @@
+{{- if .Values.workers.enabled }}
+{{- $v := .Values }}
+{{- $w := $v.workers }}
+{{- $keys := list "core-ca.crt" "box_controller_token" }}
+{{- if $w.restart }}{{ $keys = append $keys "operator_token" }}{{ end }}
+{{- $items := include "boxes.coreItems" (prepend $keys .) }}
+{{- $env := list
+  (dict "name" "SWITCH_HOSTED_WORKERS_CORE_URL" "value" (required "server_url is required" $v.server_url))
+  (dict "name" "SWITCH_HOSTED_WORKERS_CORE_TOKEN_FILE" "value" "/etc/switch-boxes/box_controller_token")
+  (dict "name" "SWITCH_HOSTED_WORKERS_CORE_CA" "value" "/etc/switch-boxes/core-ca.crt")
+  (dict "name" "SWITCH_HOSTED_WORKERS_INTERVAL_SECONDS" "value" (toString $w.interval_seconds))
+  (dict "name" "SWITCH_HOSTED_WORKERS_SCALER" "value" (ternary "1" "0" $w.scaler))
+  (dict "name" "SWITCH_HOSTED_WORKERS_EVICTIONS" "value" (ternary "1" "0" $w.evictions))
+  (dict "name" "SWITCH_HOSTED_WORKERS_CLUSTER_REPORT" "value" (ternary "1" "0" $w.cluster_report))
+  (dict "name" "SWITCH_HOSTED_WORKERS_RESTART" "value" (ternary "1" "0" $w.restart))
+  (dict "name" "SWITCH_SCALER_REPORT_EVICTIONS" "value" (ternary "1" "0" $w.evictions))
+  (dict "name" "SWITCH_SCALER_REPORT_BOX_FACTS" "value" (ternary "1" "0" $w.report_box_facts))
+  (dict "name" "SWITCH_SCALER_NUDGE" "value" (ternary "1" "0" (and $w.scaler $v.admission.enabled)))
+  (dict "name" "SWITCH_CLUSTER_PROXY_NAMESPACE" "value" $v.namespaces.egressProxy)
+  (dict "name" "SWITCH_CLUSTER_OPERATOR_NAMESPACE" "value" $v.namespaces.hosted)
+  (dict "name" "SWITCH_CLUSTER_OPERATOR_DEPLOYMENT" "value" "switch-hosted-controller")
+  (dict "name" "SWITCH_PLACEMENT_POOL" "value" $v.drain.pool) }}
+{{- if $w.restart }}
+{{- $env = append $env (dict "name" "SWITCH_HOSTED_WORKERS_OPERATOR_TOKEN_FILE" "value" "/etc/switch-boxes/operator_token") }}
+{{- end }}
+---
+{{ include "boxes.service" (dict "root" . "name" "switch-hosted-controller" "namespace" $v.namespaces.hosted "account" "switch-hosted-controller" "command" "switch-hosted-workers" "env" $env "items" $items "resources" $w.resources "token" true) }}
+{{- end }}

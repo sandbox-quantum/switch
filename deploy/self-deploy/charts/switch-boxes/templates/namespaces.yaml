@@ -1,0 +1,22 @@
+{{- if .Values.namespaces.create }}
+{{- $ns := .Values.namespaces }}
+{{- range $name := list $ns.hosted $ns.egressLists $ns.egressProxy $ns.drainRoom $ns.nodeGate }}
+{{- if not (lookup "v1" "Namespace" "" $name) }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxes.labels" $ | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+  annotations:
+    # Made first (before the seeded lists, a pre-install hook too) and never by Helm again: the add-only lists live
+    # here, so neither an upgrade nor an uninstall may take a namespace.
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/resource-policy: keep
+{{- end }}
+{{- end }}
+{{- end }}

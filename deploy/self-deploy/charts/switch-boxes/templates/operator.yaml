@@ -1,0 +1,51 @@
+{{- if .Values.operator.enabled }}
+{{- $v := .Values }}
+{{- $o := $v.operator }}
+{{- $box := include "boxes.image" (list "release.box" $v.release.box) }}
+{{- $allowed := list }}
+{{- range $i, $img := $v.extra_images.allowed_box_images }}
+{{- $allowed = append $allowed (include "boxes.image" (list (printf "extra_images.allowed_box_images[%d]" $i) $img)) }}
+{{- end }}
+{{- if not $v.squid.cluster_ip }}{{ fail "squid.cluster_ip is required: boxes reach the proxy by address" }}{{ end }}
+{{- if not $o.zones }}{{ fail "operator.zones is required" }}{{ end }}
+{{- if not $o.server_host }}{{ fail "operator.server_host is required" }}{{ end }}
+{{- if not $o.server_cidrs }}{{ fail "operator.server_cidrs is required" }}{{ end }}
+{{- $config := dict
+  "server_host" $o.server_host
+  "server_cidrs" $o.server_cidrs
+  "server_url" (required "server_url is required" $v.server_url)
+  "image" $box
+  "allowed_images" $allowed
+  "storage_class" $o.storage_class
+  "proxy_host" $v.squid.cluster_ip
+  "proxy_port" (int $v.squid.port)
+  "zones" $o.zones
+  "sizes" $o.sizes
+  "ceiling" (int $o.ceiling)
+  "default_size" $o.default_size }}
+{{- if $v.release.release }}
+{{- $_ := set $config "releases" (dict $box $v.release.release) }}
+{{- end }}
+---
+# The operator's configuration: nothing secret (Core's bearer and CAs come from the core Secret).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: switch-box-operator
+  namespace: {{ $v.namespaces.hosted }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+data:
+  config.json: {{ toJson $config | quote }}
+  managed-settings.json: {{ toJson $o.managed_settings | quote }}
+---
+{{- $items := printf "- configMap:\n    name: switch-box-operator\n    items:\n      - key: config.json\n        path: config.json\n      - key: managed-settings.json\n        path: managed-settings.json\n%s" (include "boxes.coreItems" (list . "box-ca.crt" "core-ca.crt" "provisioner_token")) }}
+{{- $env := list
+  (dict "name" "SWITCH_BOX_OPERATOR_CONFIG" "value" "/etc/switch-boxes/config.json")
+  (dict "name" "SWITCH_BOX_OPERATOR_BOX_CA" "value" "/etc/switch-boxes/box-ca.crt")
+  (dict "name" "SWITCH_BOX_OPERATOR_MANAGED_SETTINGS" "value" "/etc/switch-boxes/managed-settings.json")
+  (dict "name" "SWITCH_BOX_OPERATOR_CORE_URL" "value" $v.server_url)
+  (dict "name" "SWITCH_BOX_OPERATOR_CORE_TOKEN_FILE" "value" "/etc/switch-boxes/provisioner_token")
+  (dict "name" "SWITCH_BOX_OPERATOR_CORE_CA" "value" "/etc/switch-boxes/core-ca.crt") }}
+{{ include "boxes.service" (dict "root" . "name" "switch-box-operator" "namespace" $v.namespaces.hosted "account" "switch-hosted-provisioner" "command" "switch-box-operator" "env" $env "items" $items "resources" $o.resources "token" true) }}
+{{- end }}
