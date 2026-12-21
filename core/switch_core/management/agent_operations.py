@@ -652,6 +652,14 @@ class ManagementAgentOperations:
                     reason_codes.NOT_FOUND,
                     f"{NOTHING_CHANGED}: the agent is not in that room.",
                 )
+            try:
+                await self._service.check_machine_applies_room_settings(
+                    session, tenant_id, row
+                )
+            except ManagementError as exc:
+                raise AgentManagementRefused(
+                    exc.code, f"{NOTHING_CHANGED}: {exc.message}"
+                ) from exc
             current = await self._service.room_settings(
                 session, tenant_id, agent_id, room_id
             )
