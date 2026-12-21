@@ -246,6 +246,9 @@ class _Call:
     # What it is told when nothing else refuses it and what it names is not
     # there for it: a skill the agent does not wear, an agent not its owner's.
     finds_nothing: str | None = None
+    # For `read_skill` on an unattached Library skill: on a non-owner turn it
+    # answers "not attached" rather than leaking whether the skill exists.
+    hidden_if_refused: str | None = None
 
     def __str__(self) -> str:
         arguments = ", ".join(
@@ -271,19 +274,24 @@ def _on_another(operation: str, skill: str, agent: str, shows: Shown | None) -> 
 # call going through does not change what the next one finds.
 _CALLS = (
     _Call("list_skills", {}, "list", _lists_the_library),
-    # `read_skill` is the one skill tool the owner's turn does not gate. It
-    # reads only a skill the agent wears, which the agent is sent anyway, so
-    # reading one is not acting for the owner. A skill of the owner's that the
-    # agent does not wear is not read, whoever asked.
+    # `read_skill` on a skill the agent wears is not gated by the owner's turn
+    # (the agent is sent it anyway). Reading an unattached skill in the owner's
+    # Library (`loose`, `peer-kept`) succeeds only on the owner's turn and
+    # answers "not attached" on any other turn so it neither reads nor leaks it.
     _Call("read_skill", {"name": "kept"}, None, _reads("kept")),
     _Call(
-        "read_skill", {"name": "loose"}, None, finds_nothing=_NOT_WORN.format("loose")
+        "read_skill",
+        {"name": "loose"},
+        "read",
+        _reads("loose"),
+        hidden_if_refused=_NOT_WORN.format("loose"),
     ),
     _Call(
         "read_skill",
         {"name": "peer-kept"},
-        None,
-        finds_nothing=_NOT_WORN.format("peer-kept"),
+        "read",
+        _reads("peer-kept"),
+        hidden_if_refused=_NOT_WORN.format("peer-kept"),
     ),
     _Call(
         "save_skill",
@@ -625,6 +633,8 @@ def _refusal(situation: _Situation, call: _Call) -> tuple[type[Exception], str] 
     it names is there."""
     if call.verb is not None:
         if situation.refused is not None:
+            if call.hidden_if_refused is not None:
+                return ValueError, call.hidden_if_refused
             return PermissionError, situation.refused.format(action=call.verb)
         if call.reaches_another and situation.refused_reach is not None:
             return PermissionError, situation.refused_reach

@@ -46,6 +46,7 @@ from switch_core.db.models import (
     PendingAgentRequest,
     Room,
     Skill,
+    Tenant,
     TenantMember,
     User,
     require_tenant_id,
@@ -71,6 +72,7 @@ from switch_core.skills_service import (
     attach_skill_to_agent_checked,
     set_skills_change_notifier,
 )
+from switch_core.tenant_context import tenant_scope
 from switch_core.transport.types import RoomRef
 from tests.lock_waits import until_blocked_by
 from tests.switch_core.bridges.agent.skill_tools_harness import (
@@ -1884,8 +1886,28 @@ async def test_unshare_save_share_chain_rejoins_other_members_agent_without_mana
             assert edited["other_agents_updated"] == 1
             assert edited["other_members_agents_updated"] == 1
             assert (
-                "1 other agent (1 belonging to other workspace members)"
+                "1 other agent (1 belonging to other workspace members) now runs the new version."
                 in edited["note"]
+            )
+
+        # Attach to a second agent (Alice's peer) to verify plural grammar too.
+        async with session_factory() as session:
+            alice_peer = await add_agent(
+                session, name="alice-chain-peer", owner_id=alice.id
+            )
+            alice_peer.addressing_policy = owner_only_policy([]).model_dump()
+            await _SKILL_STORE.attach_to_agent(session, alice_peer.id, skill_id)
+            await session.commit()
+
+        with call_context(
+            CallContext(agent_id=alice_bot.id, session_key=None, session=None)
+        ):
+            edited_plural = await save_skill(name="team-guide", content="# v2\n")
+            assert edited_plural["other_agents_updated"] == 2
+            assert edited_plural["other_members_agents_updated"] == 1
+            assert (
+                "2 other agents (1 belonging to other workspace members) now run the new version."
+                in edited_plural["note"]
             )
 
             # Unshare freezes Bob's agent onto a kept copy of v2.
@@ -1894,13 +1916,14 @@ async def test_unshare_save_share_chain_rejoins_other_members_agent_without_mana
             assert unshared["kept_copy_count"] == 1
             assert "1 frozen kept copy was made" in unshared["note"]
 
-            # Edit while private -> v3 + script.
+            # Edit while private -> v3 + script (alice_peer is still attached).
             edited_private = await save_skill(
                 name="team-guide",
                 content="# v3\n",
                 files={"scripts/run.sh": "#!/bin/sh\necho v3\n"},
             )
-            assert edited_private["other_agents_updated"] == 0
+            assert edited_private["other_agents_updated"] == 1
+            assert edited_private["other_members_agents_updated"] == 0
 
         # Bob's agent still reads frozen v2 (no script).
         with call_context(
@@ -1929,3 +1952,121 @@ async def test_unshare_save_share_chain_rejoins_other_members_agent_without_mana
             assert bob_v3["files"] == ["scripts/run.sh"]
     finally:
         set_skills_change_notifier(None)
+
+
+async def test_read_skill_reads_owners_unattached_library_skill_only(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """`read_skill` reads the owner's own unattached Library skills (SKILL.md
+    and companion files) on the owner's turn, but refuses another member's
+    unattached shared skill, an unattached kept copy, or an own skill in
+    another workspace; once a shared skill is attached, it is readable."""
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-read-own")
+        bob = await add_user(session, name="bob-read-own")
+        alice_bot = await add_agent(session, name="alice-read-bot", owner_id=alice.id)
+        alice_bot.addressing_policy = owner_only_policy([]).model_dump()
+        alice_peer = await add_agent(session, name="alice-read-peer", owner_id=alice.id)
+        alice_peer.addressing_policy = owner_only_policy([]).model_dump()
+
+        # Alice's own unattached Library skill with a companion file.
+        await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="own-draft",
+                title="Own Draft",
+                description="Draft",
+                owner_id=alice.id,
+            ),
+            content="---\nname: own-draft\ndescription: Draft\n---\n# Own Draft\n",
+            files={"references/notes.md": "companion notes\n"},
+        )
+        # Bob's shared skill (not attached to alice_bot).
+        bobs_shared = (
+            await _SKILL_STORE.create_with_files(
+                session,
+                Skill(
+                    tenant_id=require_tenant_id(),
+                    slug="bobs-public",
+                    title="Bob Public",
+                    description="Public",
+                    owner_id=bob.id,
+                    read_visibility="public",
+                ),
+                content="---\nname: bobs-public\ndescription: Public\n---\n# Bob Public\n",
+                files={},
+            )
+        ).skill
+        # A kept copy owned by Alice (attached to alice_peer, not alice_bot).
+        bobs_for_kept = (
+            await _SKILL_STORE.create_with_files(
+                session,
+                Skill(
+                    tenant_id=require_tenant_id(),
+                    slug="bobs-frozen",
+                    title="Bob Frozen",
+                    description="Frozen",
+                    owner_id=bob.id,
+                    read_visibility="public",
+                ),
+                content="---\nname: bobs-frozen\ndescription: Frozen\n---\n# Frozen\n",
+                files={},
+            )
+        ).skill
+        await _SKILL_STORE.attach_to_agent(session, alice_peer.id, bobs_for_kept.id)
+        await _SKILL_STORE.keep_copies_for_others(session, bobs_for_kept, "unshared")
+        await _SKILL_STORE.set_read_visibility(session, bobs_for_kept, "private")
+
+        other_tenant = Tenant(slug="other-read-ws", name="Other Read WS")
+        session.add(other_tenant)
+        await session.flush()
+        other_tenant_id = other_tenant.id
+        await session.commit()
+
+    # Alice's own skill in a different workspace must not be readable here.
+    with tenant_scope(other_tenant_id):
+        async with session_factory() as session:
+            await _SKILL_STORE.create_with_files(
+                session,
+                Skill(
+                    tenant_id=require_tenant_id(),
+                    slug="other-ws-skill",
+                    title="Other WS",
+                    description="Elsewhere",
+                    owner_id=alice.id,
+                ),
+                content="---\nname: other-ws-skill\ndescription: Elsewhere\n---\n# Elsewhere\n",
+                files={},
+            )
+            await session.commit()
+
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    with call_context(
+        CallContext(agent_id=alice_bot.id, session_key=None, session=None)
+    ):
+        # Own unattached skill: SKILL.md and companion file both readable.
+        own_main = await read_skill(name="own-draft")
+        assert "# Own Draft" in own_main["content"]
+        assert own_main["files"] == ["references/notes.md"]
+        own_ref = await read_skill(name="own-draft", path="references/notes.md")
+        assert own_ref["content"] == "companion notes\n"
+
+        # Someone else's unattached shared skill: refused.
+        with pytest.raises(ValueError, match="is not attached to this agent"):
+            await read_skill(name="bobs-public")
+
+        # Unattached kept copy: refused.
+        with pytest.raises(ValueError, match="is not attached to this agent"):
+            await read_skill(name="bobs-frozen")
+
+        # Own skill in another workspace: refused.
+        with pytest.raises(ValueError, match="is not attached to this agent"):
+            await read_skill(name="other-ws-skill")
+
+        # Once Bob's shared skill is attached to alice_bot, read_skill reads it.
+        attached = await attach_skill(skill_id=bobs_shared.id)
+        assert attached["attached"] is True
+        bob_main = await read_skill(name="bobs-public")
+        assert "# Bob Public" in bob_main["content"]

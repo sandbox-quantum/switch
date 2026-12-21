@@ -165,7 +165,7 @@ export function shareQuestion(skill: Asked): SkillQuestion {
   return {
     title: `Share "${skill.title}"?`,
     description: lines(
-      "Everyone in the workspace will be able to see it and attach it to their agents. Only you can change it.",
+      "Everyone in the workspace will be able to see it and attach it to their agents. Only you and your agents can change it.",
       <>
         <strong>Every change you save reaches their agents</strong>
         {skill.has_scripts ? ", including its scripts." : "."}
