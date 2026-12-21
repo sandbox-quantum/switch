@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -7,6 +8,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -23,6 +25,7 @@ import {
   downloadPackage,
   downloadVerified,
   type InstallRunner,
+  installRelease,
   type NpmSetup,
   PrefixInstaller,
   readControllerRelease,
@@ -30,6 +33,8 @@ import {
   ReleasesDirInstaller,
   RETRY_AFTER_MS,
   SELF_UPDATE_OFF,
+  START_FAILURE_HOLD_MS,
+  type StartGuard,
   SelfUpdater,
   selfUpdateTurnedOff,
   type UpdateAttempt,
@@ -351,6 +356,86 @@ function installed(releases: string, version: string, ageS: number): string {
   return prefix;
 }
 
+describe.skipIf(process.platform === 'win32')('installRelease', () => {
+  const release = { version: '0.31.0', url: 'https://example.invalid/c-0.31.0.tgz', sha256: SHA };
+
+  function install(prefix: string, options: { says?: string; sha256?: string } = {}) {
+    const npm = fakeNpm(options.says ? { says: options.says } : {});
+    const fetched: string[] = [];
+    const done = installRelease({
+      release: { ...release, sha256: options.sha256 ?? SHA },
+      prefix,
+      npm: { run: npm.setup.run, node: npm.setup.node, env: npm.setup.env },
+      download: async (named, into) => {
+        fetched.push(named.sha256);
+        const file = join(into, 'download.tgz');
+        writeFileSync(file, named.version);
+        return file;
+      },
+    });
+    return { done, fetched, npm };
+  }
+
+  it('installs the release into a new owner-only base and says which CLI to run, leaving nothing else beside it', async () => {
+    const parent = join(dir, 'base');
+    const prefix = join(parent, 'package-0.31.0');
+    expect(await install(prefix).done).toBe(join(packageDir(prefix), 'cli.mjs'));
+    expect(JSON.parse(readFileSync(join(packageDir(prefix), 'package.json'), 'utf8')).version).toBe(
+      '0.31.0'
+    );
+    expect(readdirSync(parent)).toEqual(['package-0.31.0']);
+    expect(statSync(parent).mode & 0o777).toBe(0o700);
+
+    // A retried setup: the same release is reused, the same version from another package replaced.
+    const again = install(prefix);
+    await again.done;
+    expect(again.fetched).toEqual([]);
+    const other = install(prefix, { sha256: 'c'.repeat(64) });
+    await other.done;
+    expect(other.fetched).toEqual(['c'.repeat(64)]);
+    expect(readdirSync(parent)).toEqual(['package-0.31.0']);
+  });
+
+  it('leaves nothing behind when the download or the installed package is refused', async () => {
+    const parent = join(dir, 'base');
+    const prefix = join(parent, 'package-0.31.0');
+    const npm = fakeNpm();
+    await expect(
+      installRelease({
+        release,
+        prefix,
+        npm: { run: npm.setup.run, node: npm.setup.node, env: npm.setup.env },
+        download: async () => {
+          throw new Error(
+            'The package has SHA-256 0000, not the one Switch named; it was deleted.'
+          );
+        },
+      })
+    ).rejects.toThrow(/not the one Switch named/);
+    expect(readdirSync(parent)).toEqual([]);
+    expect(npm.calls).toEqual([]);
+
+    // npm has written <prefix>.partial by the time the version check fails.
+    const wrong = install(prefix, { says: '0.29.0' });
+    await expect(wrong.done).rejects.toThrow(/says it is 0.29.0, not 0.31.0/);
+    expect(wrong.npm.calls.map((call) => call[1])).toEqual([
+      'install',
+      join(prefix + '.partial', 'bin', 'switch-agent-controller'),
+    ]);
+    expect(readdirSync(parent)).toEqual([]);
+  });
+
+  it('refuses a prefix that holds something else, or is a file', async () => {
+    const prefix = join(dir, 'base', 'package-0.31.0');
+    mkdirSync(prefix, { recursive: true });
+    writeFileSync(join(prefix, 'something'), '');
+    await expect(install(prefix).done).rejects.toThrow(/is not empty/);
+    rmSync(prefix, { recursive: true });
+    writeFileSync(prefix, '');
+    await expect(install(prefix).done).rejects.toBeInstanceOf(ConfigurationError);
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('ReleasesDirInstaller', () => {
   it('installs beside the others, switches current, and keeps the previous release and one older', async () => {
     const releases = join(dir, 'releases');
@@ -385,6 +470,36 @@ describe.skipIf(process.platform === 'win32')('ReleasesDirInstaller', () => {
       '--version',
     ]);
   });
+
+  // Root removes a folder it may not write anyway.
+  it.skipIf(process.getuid?.() === 0)(
+    'counts the switch as made once current has moved, logging a prune that fails',
+    async () => {
+      const releases = join(dir, 'releases');
+      mkdirSync(releases);
+      const previous = installed(releases, '0.30.0', 10);
+      symlinkSync(previous, join(releases, 'current'));
+      // A leftover the controller may not remove.
+      const stuck = join(releases, '0.29.0.partial', 'locked');
+      mkdirSync(stuck, { recursive: true });
+      writeFileSync(join(stuck, 'file'), '');
+      chmodSync(stuck, 0o500);
+      const warned: string[] = [];
+      const installer = new ReleasesDirInstaller({
+        npm: fakeNpm().setup,
+        releasesDir: releases,
+        log: { ...silentLogger, warn: (message) => void warned.push(message) },
+      });
+      try {
+        await installer.prepare('0.31.0', packageFile('0.31.0'), null);
+        await installer.activate('0.31.0');
+      } finally {
+        chmodSync(stuck, 0o700);
+      }
+      expect(readlinkSync(join(releases, 'current'))).toBe(join(releases, '0.31.0'));
+      expect(warned).toEqual(['Switched to the new release, but could not remove older ones']);
+    }
+  );
 
   it('never prunes a release outside the directory that current named', async () => {
     const releases = join(dir, 'releases');
@@ -487,6 +602,7 @@ function updater(
       return file;
     },
     attempts: { last: () => saved, save: (attempt) => void (saved = attempt) },
+    guard: null,
     supervised: true,
     log: silentLogger,
     now: () => clock.now,
@@ -556,20 +672,30 @@ describe('SelfUpdater', () => {
     });
   });
 
-  it('orders prereleases by semver: a dev build of the next release is newer, one of this is older', async () => {
+  it('follows only releases on its own line, saying why it refuses one on the other', async () => {
     const { installer } = recordingInstaller();
     const released = updater({ installer, version: '0.31.0' });
-    await released.self.offer({ ...named, version: '0.31.0-dev.12.gabc1234' }, host().lent);
-    expect(released.downloads).toEqual([]);
-    expect(released.self.status()).toMatchObject({ state: 'failed' });
     await released.self.offer({ ...named, version: '0.31.1-dev.3.gabc1234' }, host().lent);
-    expect(released.downloads).toEqual(['0.31.1-dev.3.gabc1234']);
+    expect(released.downloads).toEqual([]);
+    expect(released.self.status()).toEqual({
+      target: '0.31.1-dev.3.gabc1234',
+      state: 'failed',
+      problem: expect.stringContaining('follows only stable releases'),
+    });
 
-    const dev = updater({ installer, version: '0.31.0-dev.12.gabc1234' });
-    await dev.self.offer({ ...named, version: '0.31.0-dev.3.gabc1234' }, host().lent);
+    // The exact case: semver ranks 0.33.4 above this dev build, which is newer code.
+    const dev = updater({ installer, version: '0.33.4-dev.997.g84b768d' });
+    await dev.self.offer({ ...named, version: '0.33.4' }, host().lent);
     expect(dev.downloads).toEqual([]);
-    await dev.self.offer({ ...named, version: '0.31.0' }, host().lent);
-    expect(dev.downloads).toEqual(['0.31.0']);
+    expect(dev.attempt()).toBeNull();
+    expect(dev.self.status()).toMatchObject({
+      state: 'failed',
+      problem: expect.stringContaining('follows only development builds'),
+    });
+    await dev.self.offer({ ...named, version: '0.33.4-dev.3.gabc1234' }, host().lent);
+    expect(dev.downloads).toEqual([]);
+    await dev.self.offer({ ...named, version: '0.33.4-dev.998.gd043cf2' }, host().lent);
+    expect(dev.downloads).toEqual(['0.33.4-dev.998.gd043cf2']);
   });
 
   it('follows one canary build to the next', async () => {
@@ -641,6 +767,86 @@ describe('SelfUpdater', () => {
     expect(downloads).toEqual(['0.31.0', '0.31.0']);
     expect(calls).toEqual(['prepare 0.31.0', 'prepare 0.31.0']);
     expect(idle.restarts()).toBe(0);
+  });
+
+  it('tries a corrected package under the same version at once, and holds the same one', async () => {
+    const { installer } = recordingInstaller({ prepare: 'SHA-256 mismatch' });
+    const { self, downloads } = updater({ installer });
+    const idle = host();
+    await self.offer(named, idle.lent);
+    await self.offer(named, idle.lent);
+    expect(downloads).toEqual(['0.31.0']);
+    await self.offer({ ...named, sha256: 'b'.repeat(64) }, idle.lent);
+    expect(downloads).toEqual(['0.31.0', '0.31.0']);
+  });
+
+  it('holds a release that did not start for a day, saying why', async () => {
+    const { installer } = recordingInstaller();
+    const { self, downloads, clock } = updater({
+      installer,
+      attempts: {
+        last: () => ({
+          target: '0.31.0',
+          sha256: SHA,
+          at: 1_000_000,
+          problem:
+            '0.31.0 was installed but did not start (exit code 2). This device went back to 0.30.0.',
+          hold: 'day',
+        }),
+        save: () => {},
+      },
+    });
+    const idle = host();
+    clock.now = 1_000_000 + START_FAILURE_HOLD_MS - 1;
+    await self.offer(named, idle.lent);
+    expect(downloads).toEqual([]);
+    expect(self.status()).toEqual({
+      target: '0.31.0',
+      state: 'failed',
+      problem: expect.stringContaining('did not start (exit code 2)'),
+    });
+    clock.now += 1;
+    await self.offer(named, idle.lent);
+    expect(downloads).toEqual(['0.31.0']);
+  });
+
+  it('arms the start guard after installing and before switching, and switches nothing when it cannot', async () => {
+    // The guard writes into the installer's own call log, so the order is the order they ran in.
+    const guard = (log: string[], arm: () => Promise<boolean>): StartGuard => ({
+      arm: async () => {
+        log.push('arm');
+        return arm();
+      },
+      disarm: async () => void log.push('disarm'),
+    });
+    const ok = recordingInstaller();
+    const armed = updater({ installer: ok.installer, guard: guard(ok.calls, async () => true) });
+    await armed.self.offer(named, host().lent);
+    expect(ok.calls).toEqual(['prepare 0.31.0', 'arm', 'activate 0.31.0']);
+
+    const refused = recordingInstaller();
+    const broken = updater({
+      installer: refused.installer,
+      guard: guard(refused.calls, async () => {
+        throw new Error('systemctl enable failed');
+      }),
+    });
+    const idle = host();
+    await broken.self.offer(named, idle.lent);
+    expect(refused.calls).toEqual(['prepare 0.31.0', 'arm']);
+    expect(idle.restarts()).toBe(0);
+    expect(broken.self.status()).toMatchObject({
+      state: 'failed',
+      problem: expect.stringContaining('Could not arm the start guard'),
+    });
+
+    const failing = recordingInstaller({ activate: 'rename failed' });
+    const undone = updater({
+      installer: failing.installer,
+      guard: guard(failing.calls, async () => true),
+    });
+    await undone.self.offer(named, host().lent);
+    expect(failing.calls).toEqual(['prepare 0.31.0', 'arm', 'activate 0.31.0', 'disarm']);
   });
 
   it('tries a release Switch names next at once, whatever failed before', async () => {

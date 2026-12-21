@@ -1207,7 +1207,9 @@ class TestTakingTheRoomOver:
         )
         changed.clear()
 
-        removed = await service.let_go_of_people(seeded["room_id"], taken.people)
+        removed = await service.let_go_of_people(
+            seeded["room_id"], bridge_id=taken.from_bridge_id
+        )
 
         assert removed == 1
         assert not await _is_member(
@@ -1221,5 +1223,68 @@ class TestTakingTheRoomOver:
 
         # Let go twice, nobody is left to take out.
         changed.clear()
-        assert await service.let_go_of_people(seeded["room_id"], taken.people) == 0
+        assert (
+            await service.let_go_of_people(
+                seeded["room_id"], bridge_id=taken.from_bridge_id
+            )
+            == 0
+        )
         assert changed == []
+
+    async def test_someone_the_old_app_added_during_the_move_leaves_too(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """The old app read the channel as its own before the move and added
+        someone after the people to carry were read: they go as well."""
+        seeded = await self._seed(session_factory, told=True)
+        old_core, new_core = self._cores(session_factory, seeded)
+        service, _ = _service(
+            session_factory,
+            _Lifecycle({old_core.bridge_id: old_core, new_core.bridge_id: new_core}),
+        )
+        await self._members(service, seeded, seeded["alice_handle"])
+        taken = await service.take_over_room(
+            seeded["room_id"], bridge_id=new_core.bridge_id
+        )
+        async with session_factory() as session:
+            late = await _person(
+                session,
+                bridge_id=seeded["old"].id,
+                platform_id="U-NEWAPP",
+                name="agent_switch",
+            )
+            await session.commit()
+            late_client = await session.get(Client, late.client_id)
+        assert late_client is not None
+        await self._members(service, seeded, late_client.transport_user_id)
+        assert [p.external_user_id for p in taken.people] == ["U-ALICE"]
+
+        removed = await service.let_go_of_people(
+            seeded["room_id"], bridge_id=taken.from_bridge_id
+        )
+
+        assert removed == 2
+        for person in (seeded["alice"], late):
+            assert not await _is_member(
+                session_factory, person.client_id, seeded["room_id"]
+            )
+
+    async def test_it_refuses_to_let_go_of_the_rooms_own_connection(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        seeded = await self._seed(session_factory, told=True)
+        old_core, new_core = self._cores(session_factory, seeded)
+        service, _ = _service(
+            session_factory,
+            _Lifecycle({old_core.bridge_id: old_core, new_core.bridge_id: new_core}),
+        )
+        await self._members(service, seeded, seeded["alice_handle"])
+
+        with pytest.raises(ValueError, match="still bound"):
+            await service.let_go_of_people(
+                seeded["room_id"], bridge_id=seeded["old"].id
+            )
+
+        assert await _is_member(
+            session_factory, seeded["alice"].client_id, seeded["room_id"]
+        )

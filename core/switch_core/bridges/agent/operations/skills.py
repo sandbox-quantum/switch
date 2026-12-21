@@ -30,6 +30,7 @@ from switch_core.bridges.agent.operations.turn_asker import (
     turn_asker,
 )
 from switch_core.db.audit import AuditAction, record_audit_event
+from switch_core.db.integrity import is_unique_violation
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -138,14 +139,6 @@ def _skill_url(protocol: Any, tenant_id: str, skill_id: str) -> str | None:
 def _require_skills_enabled(protocol: Any) -> None:
     if not skills_enabled(protocol.config.feature_flags):
         raise ValueError("Skills are not enabled on this Switch server.")
-
-
-def _is_unique_violation(exc: IntegrityError) -> bool:
-    orig = exc.orig
-    if orig is None:
-        return False
-    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
-    return sqlstate == "23505"
 
 
 async def _load_caller_agent(session: AsyncSession, agent_id: str) -> Agent:
@@ -874,7 +867,7 @@ async def save_skill(
                     telemetry=protocol.telemetry,
                 )
             except IntegrityError as exc:
-                if _is_unique_violation(exc):
+                if is_unique_violation(exc):
                     raise ValueError(
                         f"Skill {slug!r} was created concurrently; try again."
                     ) from exc

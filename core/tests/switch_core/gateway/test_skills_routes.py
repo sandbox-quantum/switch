@@ -913,7 +913,8 @@ class TestSkillsPhase2RealApp:
             assert r_noop.status_code == 200
             assert r_noop.json()["updated_at"] == initial_updated_at
 
-            # 8 overlapping PATCHes serialize cleanly (200 or 409, never 500).
+            # 8 overlapping PATCHes serialize cleanly: 200 or 409, or 429 when
+            # the gateway turns away one past the per-caller limit, never 500.
             async def _patch(i: int) -> int:
                 resp = await client.patch(
                     f"/gateway/skills/{skill_id}",
@@ -922,7 +923,7 @@ class TestSkillsPhase2RealApp:
                 return resp.status_code
 
             statuses = await asyncio.gather(*(_patch(i) for i in range(8)))
-            assert all(code in {200, 409} for code in statuses), statuses
+            assert all(code in {200, 409, 429} for code in statuses), statuses
             assert statuses.count(200) >= 1
 
             # Skill remains readable after concurrent writes.

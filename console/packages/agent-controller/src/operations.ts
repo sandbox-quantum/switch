@@ -1,7 +1,9 @@
 import {
   type BrowserSignInProvider,
   isBrowserSignInProvider,
+  type KiroSignIn,
 } from '@switch-console/plugins/browser-sign-in';
+import { z } from 'zod';
 import { ControllerApiError, type ControllerClient, isRevoked } from './api';
 import { errorMessage, type Logger } from './log';
 import {
@@ -38,7 +40,7 @@ export type OperationDeps = {
     provider: Provider,
     sealed: unknown
   ) => Promise<
-    | { verdict: 'ok' | 'rejected' | 'unsubscribed' | 'unreachable' }
+    | { verdict: 'ok' | 'rejected' | 'unsubscribed' | 'no_model' | 'unreachable' }
     | { problem: { code: string; message: string } }
   >;
   /**
@@ -48,7 +50,8 @@ export type OperationDeps = {
    */
   signInWithBrowser: (
     operationId: string,
-    provider: BrowserSignInProvider
+    provider: BrowserSignInProvider,
+    options: { kiro?: KiroSignIn }
   ) => Promise<OperationResult>;
   /**
    * Signs the provider out where this machine keeps its login itself (a box's
@@ -88,7 +91,7 @@ export type OperationDeps = {
       id: string,
       sealed: unknown
     ) => Promise<
-      | { verdict: 'ok' | 'rejected' | 'unsubscribed' | 'unreachable' }
+      | { verdict: 'ok' | 'rejected' | 'unsubscribed' | 'no_model' | 'unreachable' }
       | { problem: { code: string; message: string } }
     >;
   };
@@ -215,7 +218,9 @@ export async function executeOperation(
             'operation_unsupported',
             `This controller does not sign ${provider} in through a browser. Give it a key instead, or update the controller.`
           );
-        return deps.signInWithBrowser(operation.id, provider);
+        const kiro = kiroSignInOf(provider === 'kiro' ? operation.params.kiro : undefined);
+        if ('problem' in kiro) return failed('validation_error', kiro.problem);
+        return deps.signInWithBrowser(operation.id, provider, kiro);
       }
       if (method !== 'sealed')
         return failed(
@@ -247,8 +252,8 @@ export async function executeOperation(
       if (checked.verdict === 'ok') return { outcome: 'succeeded', output: { verdict: 'ok' } };
       if (checked.verdict === 'rejected')
         return failed('login_rejected', `The provider didn't accept this ${provider} login.`);
-      if (checked.verdict === 'unsubscribed')
-        return failed('login_rejected', loginRejected(provider, 'unsubscribed'));
+      if (checked.verdict === 'unsubscribed' || checked.verdict === 'no_model')
+        return failed('login_rejected', loginRejected(provider, checked.verdict));
       return failed(
         'login_not_checked',
         `Couldn't reach the provider to check this ${provider} login.`
@@ -276,6 +281,40 @@ export async function executeOperation(
         `This controller does not run '${operation.kind}' operations.`
       );
   }
+}
+
+/**
+ * Which account a Kiro browser sign-in is with (`params.kiro`, sent only by a
+ * Switch this controller told it can: `provider.login.kiro_choice`), as the
+ * server sends it. The start URL and region are checked again where the
+ * sign-in starts (`kiroLoginArgs`).
+ */
+const kiroSignInParam = z.discriminatedUnion('via', [
+  z.object({ via: z.literal('builder-id') }),
+  z.object({ via: z.literal('google') }),
+  z.object({ via: z.literal('github') }),
+  z.object({
+    via: z.literal('identity-center'),
+    start_url: z.string().min(1).max(512),
+    region: z.string().min(1).max(32),
+  }),
+]);
+
+/** `params.kiro` as a Kiro sign-in choice, or why it can't be one. */
+export function kiroSignInOf(value: unknown): { kiro?: KiroSignIn } | { problem: string } {
+  if (value === undefined) return {};
+  const parsed = kiroSignInParam.safeParse(value);
+  if (!parsed.success)
+    return {
+      problem: `provider.login's params.kiro is not a Kiro sign-in choice: ${JSON.stringify(value)}.`,
+    };
+  const choice = parsed.data;
+  return {
+    kiro:
+      choice.via === 'identity-center'
+        ? { via: 'identity-center', startUrl: choice.start_url, region: choice.region }
+        : { via: choice.via },
+  };
 }
 
 /** A browser sign-in, which waits minutes on a person rather than on this machine. */

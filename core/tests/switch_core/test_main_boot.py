@@ -109,7 +109,9 @@ def _boot_env(tmp_path: Path, db: BootDatabase, port: int) -> dict[str, str]:
     """Only what Core needs, all throwaway: nothing leaks in from the runner's
     own environment."""
     key = tmp_path / "keyed-id.key"
-    key.write_bytes(secrets.token_bytes(32))
+    # Text, not raw bytes: the key file loses a trailing newline, and 32 random
+    # bytes end in one once in 256 runs, leaving a key too short to boot with.
+    key.write_bytes(secrets.token_hex(32).encode())
     key.chmod(0o600)
     return {
         "PATH": os.environ.get("PATH", ""),

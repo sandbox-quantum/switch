@@ -6,6 +6,7 @@ import {
   EVICTION_HEARTBEAT_LAPSED,
   EVICTION_TAKEN_OVER,
   SwitchEventStream,
+  type AgentBridgeEvent,
   type SwitchEventStreamDeps,
 } from '@sandboxaq/switch-agent-runtime';
 import type { SwitchIdentity } from '@sandboxaq/switch-agent-runtime/hosted';
@@ -1993,6 +1994,34 @@ export async function runAgentHost(
      */
     const held = new Map<string, { events: Held[]; since: number }>();
     /**
+     * A message nobody asked the agent, passed to it while it works in a room
+     * whose threads are one conversation: offered to the session attending
+     * the room while that session is busy, and otherwise dropped. It never
+     * starts, wakes or holds a session, and nothing keeps it: the next
+     * message the agent is asked there brings the room's messages with it.
+     */
+    const passContext = async (event: AgentBridgeEvent) => {
+      const placed = placements.sessionIn(event.room_id);
+      if (!placed) return;
+      const sessionRoot = sharedSessionRoot(placed);
+      if (!links.ready(sessionRoot) || links.busy(sessionRoot)?.busy !== true) return;
+      try {
+        await links.request(
+          sessionRoot,
+          {
+            type: 'context',
+            roomId: event.room_id,
+            event: { type: event.type, payload: event.payload },
+          },
+          0
+        );
+      } catch (error) {
+        console.warn(
+          `Could not pass a room message to session ${placed} as context: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    };
+    /**
      * Ask the host of one of this agent's sessions, if it runs here. False
      * when it is not this agent's, or nothing is running it.
      */
@@ -2965,13 +2994,26 @@ export async function runAgentHost(
         const spawning = spawn;
         pending = pending.then(async () => {
           const messageId = roomInputId(event);
-          if (!messageId) return;
+          if (!messageId) {
+            if (
+              event.type === 'message' &&
+              'context' in event.payload &&
+              event.payload.context === true
+            )
+              await passContext(event);
+            return;
+          }
           const assignment: Handoff = {
             sequence: z.number().int().positive().parse(event.sequence),
             roomId: event.room_id,
             messageId,
             // The session builds its prompt from this; nothing else keeps it.
-            event: { type: event.type, payload: event.payload, missed: event.missed ?? null },
+            event: {
+              type: event.type,
+              payload: event.payload,
+              missed: event.missed ?? null,
+              room_context: event.room_context ?? null,
+            },
           };
           // The connection is this agent's reachability; starting a session is
           // a separate permission it may not have. Without it a session that

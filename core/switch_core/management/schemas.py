@@ -31,7 +31,11 @@ from pydantic import (
 )
 
 from switch_core.box_cluster import box_cluster_on
-from switch_core.config import ControllerRelease
+from switch_core.config import (
+    ControllerRelease,
+    compare_release_versions,
+    release_line,
+)
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -82,6 +86,8 @@ CONTROLLER_FEATURE_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 _FEATURE_RE = re.compile(CONTROLLER_FEATURE_PATTERN)
 # It runs a `provider.login` with `method: "browser"`.
 BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
+# A Kiro browser sign-in takes `params.kiro`, the account to sign in with.
+KIRO_CHOICE_FEATURE = "provider.login.kiro_choice"
 ISOLATED_SKILLS_FEATURE = "skills.isolated"
 # It takes box model logins (`providers/box_model_logins.py`).
 MODEL_LOGINS_FEATURE = "provider.model_logins"
@@ -625,6 +631,58 @@ class SignInCodeRequest(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+# An AWS region's name, as Kiro's Identity Center region is given.
+_AWS_REGION_PATTERN = r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$"
+
+
+class KiroSignInChoice(BaseModel):
+    """Which account a Kiro browser sign-in is with, as `kiro-cli login`
+    offers them by device flow: an AWS Builder ID, Google, GitHub, or the
+    organization's IAM Identity Center at its start URL and region."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    via: Literal["builder-id", "google", "github", "identity-center"]
+    start_url: str | None = Field(default=None, max_length=512)
+    region: str | None = Field(default=None, pattern=_AWS_REGION_PATTERN)
+
+    @field_validator("start_url", "region", mode="before")
+    @classmethod
+    def _trimmed(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _identity_center_has_where(self) -> Self:
+        if self.via == "identity-center":
+            if not self.start_url or not self.start_url.startswith("https://"):
+                raise ValueError(
+                    "An Identity Center sign-in needs its start URL, an https:// address."
+                )
+            if not self.region:
+                raise ValueError("An Identity Center sign-in needs its region.")
+        elif self.start_url is not None or self.region is not None:
+            raise ValueError(
+                "Only an Identity Center sign-in takes a start URL and region."
+            )
+        return self
+
+    def as_param(self) -> dict[str, str]:
+        """The operation's `params.kiro`."""
+        if self.via == "identity-center":
+            assert self.start_url is not None and self.region is not None
+            return {"via": self.via, "start_url": self.start_url, "region": self.region}
+        return {"via": self.via}
+
+
+class StartBrowserLoginRequest(BaseModel):
+    """What a browser sign-in is started with: for Kiro, the account chosen;
+    nothing otherwise."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kiro: KiroSignInChoice | None = None
+
+
 class OperationFailure(_ControllerBody):
     code: str = Field(max_length=MAX_OPERATION_CODE_CHARS)
     message: str
@@ -987,8 +1045,37 @@ def release_for(
     controller: AgentController, release: ControllerRelease | None
 ) -> ControllerRelease | None:
     """The release this controller is told to run. None for one Switch Console
-    updates, whatever is set."""
-    return None if updated_by_console(controller) else release
+    updates, whatever is set, and for one whose reported version isn't on the
+    release's line (`release_line`): a dev build is never named a stable
+    release, nor the reverse, and a controller that reported no readable
+    version is named nothing."""
+    if release is None or updated_by_console(controller):
+        return None
+    running = release_line(controller.version)
+    return (
+        release
+        if running is not None and running == release_line(release.version)
+        else None
+    )
+
+
+def release_withheld_view(
+    controller: AgentController, release: ControllerRelease | None
+) -> dict[str, str] | None:
+    """Why the release Switch names is not named to this controller, when the
+    line rule (`release_for`) is why: it runs a version on the other line.
+    Null otherwise, a controller Switch Console updates included."""
+    if release is None or updated_by_console(controller):
+        return None
+    running = release_line(controller.version)
+    named = release_line(release.version)
+    if running is None or named is None or running == named:
+        return None
+    return {
+        "reason": "different_line",
+        "named": release.version,
+        "running": controller.version or "",
+    }
 
 
 def controller_release_view(
@@ -1005,15 +1092,22 @@ def release_view(
     controller: AgentController, release: ControllerRelease | None
 ) -> dict[str, Any] | None:
     """Whether the controller runs the release it is told to run: the version
-    wanted, the one it last reported, and whether they are the same. Null when
-    it is told none."""
+    wanted, the one it last reported, whether they are the same, and whether
+    it runs an older one (`behind`; false for the same release or a newer one,
+    null when the two can't be ranked). Null when it is told none."""
     release = release_for(controller, release)
     if release is None:
         return None
+    order = (
+        None
+        if controller.version is None
+        else compare_release_versions(controller.version, release.version)
+    )
     return {
         "wanted": release.version,
         "running": controller.version,
         "current": controller.version == release.version,
+        "behind": None if order is None else order < 0,
     }
 
 
@@ -1031,6 +1125,7 @@ def controller_view(
         "platform": controller.platform,
         "version": controller.version,
         "release": release_view(controller, release),
+        "release_withheld": release_withheld_view(controller, release),
         "browser_sign_in": can_sign_in_through_a_browser(controller),
         "model_logins": takes_model_logins(controller),
         "antigravity_vertex": runs_antigravity_on_vertex(controller),
@@ -1052,6 +1147,12 @@ def can_sign_in_through_a_browser(controller: AgentController) -> bool:
     status. Which providers it signs in that way is the client's list, as
     before."""
     return BROWSER_SIGN_IN_FEATURE in (controller.features or [])
+
+
+def takes_kiro_choice(controller: AgentController) -> bool:
+    """Whether a Kiro browser sign-in on the controller takes the account to
+    sign in with: one that says so in its status."""
+    return KIRO_CHOICE_FEATURE in (controller.features or [])
 
 
 def takes_model_logins(controller: AgentController) -> bool:

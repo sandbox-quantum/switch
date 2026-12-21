@@ -170,5 +170,6 @@ async def test_an_edit_onto_a_claimed_account_is_refused(
             await _service(session_factory).check_edited_connection_config(
                 bridge_id="the-edited-bridge",
                 bridge_type="matrix",
+                current=_MATRIX,
                 connection_config=dict(_MATRIX),
             )

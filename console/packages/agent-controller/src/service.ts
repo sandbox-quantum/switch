@@ -6,6 +6,7 @@ import { systemdEnvironment, systemdExecCommand } from '@switch-console/agent-pr
 import { ConfigurationError } from './errors';
 import { defaultDataDir } from './paths';
 import { CommandFailure, type CommandRunner } from './secrets';
+import { guardUnitName } from './start-guard';
 
 /**
  * What the installed service runs: `node <cli> run` on one data directory,
@@ -154,7 +155,7 @@ export type ServicePaths = {
   logFile: string | null;
 };
 
-function systemdUserDir(env: NodeJS.ProcessEnv, home: string): string {
+export function systemdUserDir(env: NodeJS.ProcessEnv, home: string): string {
   const config = env.XDG_CONFIG_HOME;
   return join(config && isAbsolute(config) ? config : join(home, '.config'), 'systemd', 'user');
 }
@@ -219,7 +220,13 @@ export async function uninstallService(dataDir: string, run: CommandRunner): Pro
     await run('launchctl', ['bootout', `gui/${userInfo().uid}/${identity.label}`], null).catch(
       () => {}
     );
-  else await run('systemctl', ['--user', 'disable', '--now', identity.unit], null).catch(() => {});
+  else {
+    // The start guard first: inside its window it could start the service again.
+    const guard = `${guardUnitName(identity.unit)}.service`;
+    await run('systemctl', ['--user', 'disable', '--now', guard], null).catch(() => {});
+    await rm(join(dirname(paths.file), guard), { force: true });
+    await run('systemctl', ['--user', 'disable', '--now', identity.unit], null).catch(() => {});
+  }
   await rm(paths.file, { force: true });
   if (process.platform === 'linux')
     await run('systemctl', ['--user', 'daemon-reload'], null).catch(() => {});

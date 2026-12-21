@@ -1665,6 +1665,36 @@
         ]
       }
     },
+    "/collaborations/setup/zulip/account": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/setup/zulip/check": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/setup/zulip/server": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/collaborations/types": {
       "GET": {
         "has_request_body": false,
@@ -2871,6 +2901,15 @@
         ]
       }
     },
+    "/management/controller-release": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
     "/management/controllers": {
       "GET": {
         "has_request_body": false,
@@ -2976,7 +3015,7 @@
     },
     "/management/controllers/{controller_id}/provider-logins/{provider}/browser": {
       "POST": {
-        "has_request_body": false,
+        "has_request_body": true,
         "parameters": [
           {
             "in": "path",

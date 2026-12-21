@@ -70,7 +70,11 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, GROK_BUILD, SKILLS
+from switch_core.feature_flags import (
+    ADDITIONAL_AGENT_PROVIDERS,
+    GROK_BUILD,
+    SKILLS,
+)
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt
 from switch_core.gateway.providers import router as providers_router

@@ -829,6 +829,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/management/controller-release",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/management/controllers",
       "auth": "session",
       "flags": []
@@ -1693,6 +1698,21 @@
     },
     {
       "route": "POST /gateway/collaborations/setup/slack/check",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/collaborations/setup/zulip/account",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/collaborations/setup/zulip/check",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/collaborations/setup/zulip/server",
       "auth": "session",
       "flags": []
     },

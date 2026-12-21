@@ -1017,7 +1017,7 @@ describe('trying a Vertex AI login on a box’s gateway', () => {
       expect(await antigravityAcp.verifySignIn!(check(gateway.env))).toEqual(
         readiness(
           'authenticated',
-          "Signed in to Antigravity through Vertex AI, on Switch's gateway: gemini-3.1-flash-lite answered."
+          "Signed in to Antigravity on Switch's gateway: gemini-3.1-flash-lite answered."
         )
       );
       expect(gateway.seen).toHaveLength(1);
@@ -1062,7 +1062,7 @@ describe('trying a Vertex AI login on a box’s gateway', () => {
         loginWontHelp(
           readiness(
             'unknown',
-            'Vertex AI answered HTTP 404 to a test prompt to gemini-3.1-flash-lite (Publisher model not found.).'
+            'The model provider answered HTTP 404 to a test prompt to gemini-3.1-flash-lite (Publisher model not found.).'
           )
         )
       );

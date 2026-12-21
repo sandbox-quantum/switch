@@ -1,3 +1,4 @@
+import type { ModelChoice } from '@switch-console/shared/session-v1';
 import type { McpServerSpec, ProviderCapabilities, RuntimeMode } from '../adapter';
 import type {
   ApprovalDecision,
@@ -155,6 +156,23 @@ export interface AcpProviderHooks {
    * the agent takes as given. A model chosen for the session comes first.
    */
   launchModel?(env: Record<string, string>): string | undefined;
+  /**
+   * The session's own id for `model`, a model chosen for the agent, where the
+   * agent offers it under another id (Junie offers a Bedrock login's
+   * `eu.anthropic.claude-opus-5-5` as `v1:20:proxy:<proxy>:claude-opus-5-5`).
+   * Undefined keeps `model` as it is.
+   */
+  sessionModelId?(
+    model: string,
+    offered: readonly ModelChoice[],
+    env: Record<string, string>
+  ): string | undefined;
+  /**
+   * Lines of the agent's standard error that say nothing about why it failed
+   * (Junie's banner, naming its pid and log file), left out of the message a
+   * failed session start ends with.
+   */
+  stderrNoise?: RegExp;
   /** The command, arguments and environment to run the agent with. May prepare the host first. */
   launch(input: AcpLaunchInput): Promise<AcpLaunch> | AcpLaunch;
   /**

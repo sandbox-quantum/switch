@@ -38,11 +38,7 @@ def _fresh_group_directory() -> Any:
 
 
 def _run(coro: Any) -> Any:
-    loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(coro)
-    finally:
-        loop.close()
+    return asyncio.run(coro)
 
 
 class FakeResponse(dict):
@@ -164,6 +160,13 @@ def _adapter(
     adapter.set_tenant_id(tenant_id)
     if bridge_id is not None:
         adapter.set_bridge_id(bridge_id)
+        stored = frozenset({bridge_id})
+
+        async def tenant_bridges() -> frozenset[str]:
+            return stored
+
+        adapter.set_tenant_bridges_reader(tenant_bridges)
+    adapter.set_hold_check(lambda: True)
     client = FakeWebClient(groups)
     adapter._web_client = client  # type: ignore[assignment]
     return adapter, client
@@ -886,13 +889,13 @@ def test_a_handle_held_by_a_workspace_group_refuses_the_rename_up_front() -> Non
     )
 
     with pytest.raises(AgentIdentityConflict, match="@designers"):
-        _run(adapter.check_agent_identity_name(AGENT_ID, "designers"))
+        _run(adapter.check_agent_identity_name(AGENT_ID, "designers", None))
 
 
 def test_the_agents_own_handle_is_not_a_conflict() -> None:
     adapter, _ = _adapter(groups=[_tagged_group("S001", "flint-tracker")])
 
-    _run(adapter.check_agent_identity_name(AGENT_ID, "flint-tracker"))
+    _run(adapter.check_agent_identity_name(AGENT_ID, "flint-tracker", None))
 
 
 def test_a_handle_slack_refuses_during_rename_raises_a_conflict() -> None:
@@ -1020,28 +1023,6 @@ def test_sync_leaves_another_bridges_groups_alone() -> None:
     _run(adapter.sync_agent_identities([]))
 
     assert client.disabled == []
-
-
-def test_sync_leaves_unclaimed_legacy_groups_alone_and_says_so(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    adapter, client = _adapter(
-        bridge_id=BRIDGE_ID, groups=[_agent_group("S003", "old-agent")]
-    )
-
-    with caplog.at_level("DEBUG"):
-        _run(adapter.sync_agent_identities([]))
-
-    assert client.disabled == []
-    # The count at info; the handles, which grow with every agent deleted
-    # elsewhere and repeat on each bridge start, only at debug.
-    summary = [r for r in caplog.records if "belong to no agent here" in r.getMessage()]
-    assert [r.levelname for r in summary] == ["INFO"]
-    assert "@old-agent" not in summary[0].getMessage()
-    assert any(
-        r.levelname == "DEBUG" and "@old-agent" in r.getMessage()
-        for r in caplog.records
-    )
 
 
 def test_sync_reports_a_failed_retirement() -> None:

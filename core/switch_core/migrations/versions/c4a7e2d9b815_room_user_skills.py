@@ -8,7 +8,7 @@ Expand only: a new, empty table. A release from before this revision never
 reads it, and the legacy `room_skills` table is left as it is.
 
 Revision ID: c4a7e2d9b815
-Revises: 3b7e1c9a5d24
+Revises: 52f9cd717c8f
 Create Date: 2026-12-21 12:00:00.000000
 
 """
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c4a7e2d9b815"
-down_revision: str | None = "3b7e1c9a5d24"
+down_revision: str | None = "52f9cd717c8f"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

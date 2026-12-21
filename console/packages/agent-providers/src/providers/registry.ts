@@ -37,6 +37,7 @@ import {
   DEEPSEEK_HARNESS_SUPPORT,
   DROID_SUPPORT,
   GOOSE_SUPPORT,
+  HERMES_SUPPORT,
   JUNIE_SUPPORT,
   KIRO_SUPPORT,
   MISTRAL_VIBE_SUPPORT,
@@ -423,7 +424,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   // (its `approvals.mode` may have a reviewer judge those), and runs any other
   // command unasked in every mode. No ACP mode changes that, so auto mode has
   // no review to turn on.
-  acpProviderRuntime(hermesAcp, NO_SUPPORT, NO_AUTO_MODE),
+  acpProviderRuntime(hermesAcp, HERMES_SUPPORT, NO_AUTO_MODE),
   {
     ...MUSE_SUPPORT,
     id: 'muse',
