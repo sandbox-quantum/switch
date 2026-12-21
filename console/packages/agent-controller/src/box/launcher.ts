@@ -432,6 +432,13 @@ export class Launcher {
                 // A code, never the host's own words (C6).
                 failure: observation.failure === null ? null : hostFailureCode(observation.failure),
                 outdated: observation.outdated,
+                // Fixed codes, asked for only by a controller that reads them.
+                ...(order.extras
+                  ? {
+                      configProblem: observation.configProblem ?? null,
+                      skillIndex: observation.skillIndex ?? null,
+                    }
+                  : {}),
               })
             ) as Record<string, unknown>,
           });

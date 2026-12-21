@@ -603,6 +603,49 @@ describe('Launcher: other requests', () => {
     ]);
   });
 
+  it('says what is wrong with the config and the index only when asked', async () => {
+    const l = launcher({
+      runner: () => ({
+        observe: async () => ({
+          alive: true,
+          configured: null,
+          flags: null,
+          health: null,
+          failure: null,
+          takenOver: null,
+          outdated: false,
+          configProblem: 'damaged',
+          skillIndex: 'missing',
+        }),
+        launch: async () => {},
+        stop: async () => {},
+        close: async () => {},
+      }),
+    });
+    l.feed(Buffer.from(encodeLine({ kind: 'observe', id: 1, agentId: X, extras: true })));
+    l.feed(Buffer.from(encodeLine({ kind: 'observe', id: 2, agentId: X })));
+    await answered(1, 2);
+    expect(sent).toContainEqual({
+      kind: 'reply',
+      id: 1,
+      ok: true,
+      observation: {
+        alive: true,
+        health: null,
+        failure: null,
+        outdated: false,
+        configProblem: 'damaged',
+        skillIndex: 'missing',
+      },
+    });
+    expect(sent).toContainEqual({
+      kind: 'reply',
+      id: 2,
+      ok: true,
+      observation: { alive: true, health: null, failure: null, outdated: false },
+    });
+  });
+
   it('runs a probe here with the gateway’s probe environment', async () => {
     const l = launcher();
     l.feed(

@@ -22,10 +22,9 @@ import {
 import type { Provider } from '../schemas';
 import type { GivenLogin } from '../sealed-logins';
 import type { PieceStore } from '../skill-delivery';
-import { compareVersions } from '../update';
 import { keptLoginVariables } from './kept-logins';
 import type { LauncherLink } from './launcher-link';
-import { LAUNCHER_SKILL_PIECES_SINCE } from './launcher-protocol';
+import { launcherTakesPieces } from './launcher-protocol';
 import { credentialsCrossing, type LauncherRunner } from './launcher-runner';
 
 /** Hub-refused tickets (`spent`, `wrong_agent`) that mark an agent failed, and over how long. */
@@ -168,13 +167,7 @@ export class SplitRuntime implements AgentRuntime {
    * template, as before.
    */
   skillStore(agentId: string): PieceStore | null {
-    const version = this.deps.link.launcherVersion;
-    if (version === null) return null;
-    try {
-      if (compareVersions(version, LAUNCHER_SKILL_PIECES_SINCE) < 0) return null;
-    } catch {
-      return null;
-    }
+    if (!launcherTakesPieces(this.deps.link.launcherVersion)) return null;
     return this.deps.runner.pieceStore(agentId);
   }
 

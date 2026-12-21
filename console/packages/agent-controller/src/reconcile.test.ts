@@ -8,6 +8,7 @@ import {
   emptyDevicePolicy,
   pieceOf,
   pieceSize,
+  type SkillIndex,
   type SkillPiece,
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -989,6 +990,28 @@ it('stops an agent asked to stop, whatever its config', async () => {
   expect(runtime.calls.filter((call) => call.kind === 'stop')).toHaveLength(1);
 });
 
+it('stops an agent asked to stop while its files can’t be read, and records it only once stopped', async () => {
+  await reconcile(assignment(agent()), deps());
+  const observe = runtime.observe.bind(runtime);
+  runtime.observe = async (agentId) => {
+    if (agentId === 'agent-1') throw new Error('EACCES');
+    return observe(agentId);
+  };
+  const stop = runtime.stop.bind(runtime);
+  let refuse = true;
+  runtime.stop = async (agentId, options) => {
+    if (refuse) throw new Error('EACCES');
+    return stop(agentId, options);
+  };
+  const stopped = () => assignment(agent({ revision: 2, desired_state: 'stopped' }));
+  await reconcile(stopped(), deps());
+  expect(store.agent('agent-1')?.appliedRevision).toBe(1);
+  refuse = false;
+  await reconcile(stopped(), deps());
+  expect(runtime.calls.filter((call) => call.kind === 'stop').length).toBeGreaterThan(0);
+  expect(store.agent('agent-1')?.appliedRevision).toBe(2);
+});
+
 it('writes a damaged config afresh', async () => {
   runtime.observation('agent-1').configProblem = 'damaged';
   await reconcile(assignment(agent()), deps());
@@ -1042,14 +1065,21 @@ describe('a skill that can’t be got holds back nothing else', () => {
       log: silentLogger,
     });
   /** The index the last launch wrote, as a store reads it back from beside the config. */
-  const lastWritten = () =>
-    runtime.launches('agent-1').at(-1)?.template.execution?.skillIndex ?? null;
+  /** The index the last launch that went through wrote, as a store reads it back from beside the config. */
+  let written: SkillIndex | null;
+  const lastWritten = () => written;
   const skillsOf = (at = -1) =>
     runtime.launches('agent-1').at(at)!.template.execution!.skillIndex!.skills;
 
   beforeEach(() => {
     failing = new Set();
     fetches = [];
+    written = null;
+    const launch = runtime.launch.bind(runtime);
+    runtime.launch = async (agentId, template, options) => {
+      await launch(agentId, template, options);
+      written = structuredClone(template.execution?.skillIndex ?? null);
+    };
     runtime.skillStore = () => ({
       ...localPieceStore(storeDir()),
       written: async () => lastWritten(),
@@ -1252,13 +1282,21 @@ it('starts a stopped host on its last settings when its new ones are too large, 
   expect(launches).toHaveLength(2);
   expect(launches[1]!.template).toEqual(firstConfig);
   expect(store.agent('agent-1')?.failure?.detail).toBe(configTooLargeDetail('instructions', true));
-  // Its host dying again on those settings isn't restarted on every pass.
-  runtime.observation('agent-1').alive = false;
+  // Running on them, the config isn't built again on every pass, only after the wait.
+  runtime.observation('agent-1').alive = true;
+  runtime.observation('agent-1').flags = { enabled: true, spawn: true };
+  const failedAt = store.agent('agent-1')?.changedAt;
+  clock += 60_000;
   await reconcile(assignment(big), deps());
-  expect(runtime.launches('agent-1')).toHaveLength(2);
+  expect(store.agent('agent-1')?.changedAt).toBe(failedAt);
   clock += CONFIG_TOO_LARGE_RETRY_MS;
   await reconcile(assignment(big), deps());
+  expect(store.agent('agent-1')?.changedAt).toBe(new Date(clock).toISOString());
+  // Its host dying on them starts again on the next pass, on its last settings.
+  runtime.observation('agent-1').alive = false;
+  await reconcile(assignment(big), deps());
   expect(runtime.launches('agent-1')).toHaveLength(3);
+  expect(runtime.launches('agent-1')[2]!.template).toEqual(firstConfig);
   // Where what was written can't be read back, it says it isn't running.
   runtime.readsWrittenConfig = false;
   runtime.observation('agent-1').alive = false;

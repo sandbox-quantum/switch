@@ -10,6 +10,7 @@ import {
   type SharedHostConfig,
 } from '@switch-console/agent-providers';
 import type { AgentRemovalDeps, LeftoverWatch } from './box/agent-removal';
+import { NEWER_CONFIG_DETAIL, UNOBSERVABLE_DETAIL } from './config-problems';
 import {
   type DefinitionContext,
   effectiveDefinition,
@@ -89,13 +90,7 @@ export type Action =
 /** How long a config too large to write waits before it is built again. */
 export const CONFIG_TOO_LARGE_RETRY_MS = 5 * 60_000;
 
-/** What an agent's status says while its files on this device can't be read at all. */
-export const UNOBSERVABLE_DETAIL =
-  "This agent's files on this device can't be read right now, so it is left as it is. Switch tries again on its next check.";
-
-/** What an agent's status says while its saved config is a newer Switch's. */
-export const NEWER_CONFIG_DETAIL =
-  "This agent's saved settings on this device were written by a newer version of Switch, so it is left as it is. Updating Switch on this device fixes this.";
+export { NEWER_CONFIG_DETAIL, UNOBSERVABLE_DETAIL } from './config-problems';
 
 /** Box mode: how long a restart for new credentials waits for a session's turn to end before it goes ahead anyway. */
 export const CREDENTIAL_RESTART_WAIT_MS = 10 * 60 * 1000;
@@ -294,6 +289,12 @@ export function planReconcile(input: {
       continue;
     }
     if (entry.desired_state === 'stopped') {
+      // Its files can't be read: nothing says it is off, so it is stopped
+      // for real, and recorded only once that went through.
+      if (observation.configProblem === 'unobservable') {
+        actions.push({ kind: 'stop', agentId, revision: entry.revision, write: true });
+        continue;
+      }
       const off = observation.flags === null || observation.flags.enabled === false;
       if (observation.alive || !off) {
         if (observation.flags?.enabled !== false || applied !== entry.revision)
@@ -342,10 +343,12 @@ export function planReconcile(input: {
       relaunch: applied !== null || observation.configured !== null,
     };
     if (applied === null || applied < entry.revision) {
-      // A config too large to write was tried at this revision moments ago:
-      // trying again builds the same, and restarts a host that keeps dying
-      // on its last settings, so it waits.
+      // A config too large to write was tried at this revision moments ago,
+      // its host running on its last settings: building it again gives the
+      // same, so it waits.
+      // A host that died starts again on the next pass, on its last settings.
       if (
+        observation.alive &&
         row?.failure?.reason === 'config_too_large' &&
         row.failure.revision === entry.revision &&
         input.nowMs - Date.parse(row.changedAt) < CONFIG_TOO_LARGE_RETRY_MS
@@ -861,7 +864,9 @@ async function skillsRetryDue(
       !observations.get(agentId)?.alive ||
       applied.get(agentId) !== entry.revision ||
       !skills.unchecked(agentId) ||
-      due.has(agentId)
+      due.has(agentId) ||
+      // A wait set after a launch that failed is kept, not checked past.
+      skills.waiting(agentId)
     )
       continue;
     const store = deps.runtime.skillStore?.(agentId) ?? null;

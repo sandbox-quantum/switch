@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ControllerApiError } from './api';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { RestState } from './box/rest';
+import { NEWER_CONFIG_DETAIL } from './config-problems';
 import { type LogFields, type Logger, silentLogger } from './log';
 import { withInstallBinDirs } from './login-path';
 import { BOX_PROVIDERS, offeredOnBox, providersFor } from './providers';
@@ -144,6 +145,17 @@ describe('mapAgentProcess', () => {
     });
     expect(map(observed({ alive: true, health: health('taken-over') }))).toMatchObject({
       process: 'stopping',
+    });
+  });
+
+  it('reports an agent left running under a config only a newer Switch reads as running, and why', () => {
+    const left = row({
+      failure: { revision: entry().revision, reason: 'internal', detail: NEWER_CONFIG_DETAIL },
+    });
+    expect(map(observed({ alive: true, health: health('connected') }), left)).toMatchObject({
+      process: 'running',
+      reason: 'internal',
+      detail: NEWER_CONFIG_DETAIL,
     });
   });
 

@@ -174,6 +174,14 @@ export class SkillDelivery {
     );
   }
 
+  /** Whether a retry of the agent's skills is waiting out its backoff. */
+  waiting(agentId: string): boolean {
+    const now = this.deps.now();
+    const retry = this.retries.get(agentId);
+    const store = this.storeWaits.get(agentId);
+    return (retry !== undefined && retry.at > now) || (store !== undefined && store.at > now);
+  }
+
   /** Whether the agent's pieces are still to be checked since this controller started. */
   unchecked(agentId: string): boolean {
     return !this.checked.has(agentId);

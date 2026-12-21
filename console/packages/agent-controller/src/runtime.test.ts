@@ -248,7 +248,14 @@ describe('InProcessRuntime', () => {
       configured: null,
       configProblem: 'damaged',
     });
-    // JSON of a shape this controller doesn't know: a newer one's.
+    // Valid JSON of the wrong shape is damaged too, not a newer one's.
+    for (const text of ['{}', 'null', JSON.stringify({ ...template(), session: undefined })]) {
+      writeFileSync(join(root, 'config.json'), text);
+      expect(
+        (await observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null)).configProblem
+      ).toBe('damaged');
+    }
+    // Only keys it doesn't know mean a newer one's.
     writeFileSync(join(root, 'config.json'), JSON.stringify({ ...template(), fromLater: true }));
     expect(await observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null)).toMatchObject({
       configured: null,

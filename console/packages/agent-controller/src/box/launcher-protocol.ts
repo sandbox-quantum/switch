@@ -1,5 +1,6 @@
 import { SKILL_PIECE_MAX_BYTES } from '@switch-console/agent-providers';
 import { z } from 'zod';
+import { compareVersions } from '../update';
 import { KEPT_LOGIN_PROVIDERS } from './kept-logins';
 
 /**
@@ -37,6 +38,16 @@ export const LAUNCHER_ORDER_LINE_MAX = 2 * 1024 * 1024;
  * `switch-agent-controller` release containing them, confirmed at release.
  */
 export const LAUNCHER_SKILL_PIECES_SINCE = '0.34.0';
+
+/** Whether a launcher whose `hello` named `version` takes skills as pieces; null or unreadable, no. */
+export function launcherTakesPieces(version: string | null | undefined): boolean {
+  if (!version) return false;
+  try {
+    return compareVersions(version, LAUNCHER_SKILL_PIECES_SINCE) >= 0;
+  } catch {
+    return false;
+  }
+}
 
 const agentId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const requestId = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -107,7 +118,21 @@ export const launcherOrderSchema = z.discriminatedUnion('kind', [
       asked: z.boolean(),
     })
     .strict(),
-  z.object({ kind: z.literal('observe'), id: requestId, agentId }).strict(),
+  /**
+   * `extras`: also say what is wrong with the agent's saved config and its
+   * skill index (`configProblem`, `skillIndex`). Asked only of a launcher
+   * that takes skills as pieces (`launcherTakesPieces`), so an older one
+   * never sees the field, and a newer launcher never sends a controller
+   * fields it didn't ask for.
+   */
+  z
+    .object({
+      kind: z.literal('observe'),
+      id: requestId,
+      agentId,
+      extras: z.literal(true).optional(),
+    })
+    .strict(),
   /** A resting agent's leftovers, ended with proof: the launcher signals only processes it proves the agent's. */
   z.object({ kind: z.literal('sweep'), id: requestId, agentId }).strict(),
   /** Start the session a message to `roomId` would start, through the host's control port. */

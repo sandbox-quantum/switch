@@ -672,15 +672,9 @@ export async function readRoot(
     try {
       parsed = parseUntrustedJson(config, sharedConfigSchema, configPath);
     } catch {
-      let json = true;
-      try {
-        JSON.parse(config);
-      } catch {
-        json = false;
-      }
       return {
         configured: null,
-        configProblem: json ? 'newer' : 'damaged',
+        configProblem: configProblemOf(config),
         ...(await readRootRest(root)),
       };
     }
@@ -708,6 +702,25 @@ export async function readWrittenConfig(root: string): Promise<SharedHostConfig 
   } catch {
     return null;
   }
+}
+
+/**
+ * Why a config this controller can't parse can't be used: `newer` when the
+ * only thing wrong is keys it doesn't know (what a newer controller adds),
+ * `damaged` for anything else (not JSON, not an object, a key missing).
+ */
+function configProblemOf(text: string): 'newer' | 'damaged' {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return 'damaged';
+  }
+  const parsed = sharedConfigSchema.safeParse(json);
+  if (parsed.success) return 'damaged';
+  return parsed.error.issues.every((issue) => issue.code === 'unrecognized_keys')
+    ? 'newer'
+    : 'damaged';
 }
 
 /** Everything `readRoot` reads but the configuration. */

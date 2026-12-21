@@ -18,6 +18,7 @@ import {
   type HostFailure,
   LAUNCHER_ORDER_LINE_MAX,
   type ReplyCode,
+  launcherTakesPieces,
 } from './launcher-protocol';
 import type { OwnerMarkers } from './owner-marker';
 
@@ -118,6 +119,8 @@ const observationSchema = z
     // Any string is read, but only a known code is believed; anything else is `other`.
     failure: z.string().max(64).nullable(),
     outdated: z.boolean(),
+    configProblem: z.enum(['too_large', 'newer', 'damaged']).nullable().optional(),
+    skillIndex: z.enum(['present', 'missing', 'damaged']).nullable().optional(),
   })
   .strict();
 /**
@@ -161,7 +164,7 @@ export class LauncherRunner implements AgentRunner {
 
   constructor(
     private readonly deps: {
-      link: Pick<LauncherLink, 'order'>;
+      link: Pick<LauncherLink, 'order'> & Partial<Pick<LauncherLink, 'launcherVersion'>>;
       tickets: HostTickets;
       markers: Pick<OwnerMarkers, 'markerForLaunch'>;
       /** The agent's relay credentials, as the controller issued them. */
@@ -297,7 +300,13 @@ export class LauncherRunner implements AgentRunner {
   }
 
   async observe(agentId: string): Promise<AgentObservation> {
-    const reply = await this.deps.link.order({ kind: 'observe', agentId });
+    // What is wrong with its config and skill index, from a launcher that can say.
+    const extras = launcherTakesPieces(this.deps.link.launcherVersion);
+    const reply = await this.deps.link.order({
+      kind: 'observe',
+      agentId,
+      ...(extras ? { extras: true as const } : {}),
+    });
     const none = (failure: string): AgentObservation => ({
       alive: false,
       configured: null,
@@ -321,6 +330,8 @@ export class LauncherRunner implements AgentRunner {
       failure: seen.data.failure === null ? null : failureLine(seen.data.failure),
       takenOver: null,
       outdated: seen.data.outdated,
+      ...(seen.data.configProblem ? { configProblem: seen.data.configProblem } : {}),
+      ...(seen.data.skillIndex ? { skillIndex: seen.data.skillIndex } : {}),
     };
   }
 

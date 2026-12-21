@@ -4,7 +4,12 @@ import { HostTickets } from '../host-tickets';
 import { isCredentialFailure } from '../status';
 import { buildWatcherTemplate } from '../template';
 import { openCodeGatewayEnv } from './gateway-logins';
-import { type LauncherOrder, type LauncherReport, launcherOrderSchema } from './launcher-protocol';
+import {
+  LAUNCHER_SKILL_PIECES_SINCE,
+  type LauncherOrder,
+  type LauncherReport,
+  launcherOrderSchema,
+} from './launcher-protocol';
 import { credentialsCrossing, failureLine, LauncherRunner } from './launcher-runner';
 import { OwnerMarkers } from './owner-marker';
 
@@ -12,13 +17,15 @@ const AGENT = '0fa651dd-faa3-4dda-80b8-f784b1750c95';
 type Reply = Extract<LauncherReport, { kind: 'reply' }>;
 
 function setup(
-  answer: (order: Omit<LauncherOrder, 'id'>) => Partial<Reply> = () => ({ ok: true })
+  answer: (order: Omit<LauncherOrder, 'id'>) => Partial<Reply> = () => ({ ok: true }),
+  launcherVersion: string | null = null
 ) {
   const orders: Omit<LauncherOrder, 'id'>[] = [];
   const tickets = new HostTickets();
   const markers = new OwnerMarkers(Buffer.alloc(32, 5));
   const runner = new LauncherRunner({
     link: {
+      launcherVersion,
       order: async (order) => {
         orders.push(order);
         return { kind: 'reply', id: orders.length, ok: true, ...answer(order) } as Reply;
@@ -292,5 +299,32 @@ describe('LauncherRunner', () => {
     expect(notAnswered.failure).toBe('The launcher in the agents container is not connected.');
     // A rejected credential keeps the words the status looks for.
     expect(isCredentialFailure(failureLine('credentials_rejected'))).toBe(true);
+  });
+
+  it('asks a launcher that takes pieces what is wrong with the config and the index, and no other', async () => {
+    const observation = {
+      alive: true,
+      health: null,
+      failure: null,
+      outdated: false,
+      configProblem: 'newer',
+      skillIndex: 'damaged',
+    };
+    const current = setup(() => ({ ok: true, observation }), LAUNCHER_SKILL_PIECES_SINCE);
+    expect(await current.runner.observe(AGENT)).toMatchObject({
+      configProblem: 'newer',
+      skillIndex: 'damaged',
+    });
+    expect(current.orders[0]).toEqual({ kind: 'observe', agentId: AGENT, extras: true });
+    // An older launcher is never sent the field it would refuse.
+    const older = setup(
+      () => ({
+        ok: true,
+        observation: { alive: true, health: null, failure: null, outdated: false },
+      }),
+      '0.1.0'
+    );
+    await older.runner.observe(AGENT);
+    expect(older.orders[0]).toEqual({ kind: 'observe', agentId: AGENT });
   });
 });
