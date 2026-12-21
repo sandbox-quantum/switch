@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from switch_core.config import SwitchConfig
 from switch_core.gateway.origin_check import (
     REFUSAL,
     OriginCheckMiddleware,
@@ -25,6 +26,10 @@ COOKIE = {"cookie": "switch_auth=session-token-zz7"}
 MARKER = "zz-origin-marker-91c"
 
 
+async def _no_apps() -> frozenset[str]:
+    return frozenset()
+
+
 def _app(allowed: frozenset[str]) -> tuple[FastAPI, list[str]]:
     calls: list[str] = []
     app = FastAPI()
@@ -34,7 +39,7 @@ def _app(allowed: frozenset[str]) -> tuple[FastAPI, list[str]]:
         calls.append("change")
         return {"ok": True}
 
-    app.add_middleware(OriginCheckMiddleware, allowed=allowed)
+    app.add_middleware(OriginCheckMiddleware, allowed=allowed, installed=_no_apps)
     return app, calls
 
 
@@ -79,6 +84,7 @@ def _config(**overrides: object) -> SimpleNamespace:
         "gateway_sso_enabled": False,
         "gateway_oidc_redirect_url": None,
         "gateway_extra_origins": [],
+        "switch_plugins": [],
     }
     return SimpleNamespace(**{**base, **overrides})
 
@@ -123,6 +129,96 @@ def test_the_config_refuses_a_bad_extra_origin() -> None:
         SwitchConfig.model_validate(
             {"gateway_extra_origins": ["http://dev.example.com"]}, strict=False
         )
+
+
+def test_a_declared_plugins_screens_origin_is_one_of_the_servers_own() -> None:
+    config = _config(
+        gateway_public_url="https://switch.example.com",
+        switch_plugins=[
+            SimpleNamespace(screens=SimpleNamespace(urls=["http://localhost:5174/"])),
+            SimpleNamespace(
+                screens=SimpleNamespace(urls=["https://apps.example.com/playground/"])
+            ),
+            SimpleNamespace(screens=None),
+        ],
+    )
+    assert allowed_origins(config) == {  # type: ignore[arg-type]
+        "https://switch.example.com",
+        "http://localhost:5174",
+        "https://apps.example.com",
+    }
+
+
+def _sign_in_app(allowed: frozenset[str]) -> TestClient:
+    app = FastAPI()
+
+    @app.post("/auth/login")
+    async def login() -> dict[str, bool]:
+        return {"ok": True}
+
+    app.add_middleware(OriginCheckMiddleware, allowed=allowed, installed=_no_apps)
+    return TestClient(app, base_url="https://switch.example.com")
+
+
+def test_a_declared_plugins_screens_may_sign_in_and_make_changes() -> None:
+    """With only its plug-in declared in SWITCH_PLUGINS: no extra origin."""
+    config = SwitchConfig(
+        db_host="h",
+        db_port="5432",
+        db_user="u",
+        db_password="p",
+        db_name="d",
+        id_server_name="m",
+        agent_registration_token="t",
+        secret_keys="test:" + "x" * 40,
+        gateway_admin_email="a@b.c",
+        gateway_admin_password="pw",
+        gateway_public_url=SERVER,
+        feature_flags_enabled="plugins",
+        switch_plugins=[
+            {
+                "slug": "playground",
+                "name": "Playground",
+                "screens": {"urls": ["http://localhost:5174/"]},
+            }
+        ],
+        gateway_extra_origins=[],
+    )
+    client = _sign_in_app(allowed_origins(config))
+    from_app = {"origin": "http://localhost:5174", "sec-fetch-site": "same-site"}
+    assert client.post("/auth/login", headers=from_app).status_code == 200
+    assert client.post("/auth/login", headers={**from_app, **COOKIE}).status_code == 200
+    elsewhere = {"origin": "http://localhost:5175", "sec-fetch-site": "cross-site"}
+    assert _refused(client.post("/auth/login", headers=elsewhere))
+
+
+def test_an_installed_apps_origin_is_asked_only_when_config_refuses_one() -> None:
+    asked: list[str] = []
+
+    async def installed() -> frozenset[str]:
+        asked.append("asked")
+        return frozenset({"https://apps.example.com"})
+
+    app = FastAPI()
+
+    @app.post("/change")
+    async def change() -> dict[str, bool]:
+        return {"ok": True}
+
+    app.add_middleware(
+        OriginCheckMiddleware, allowed=frozenset({SERVER}), installed=installed
+    )
+    client = TestClient(app, base_url=SERVER)
+
+    assert (
+        client.post("/change", headers={**COOKIE, "origin": SERVER}).status_code == 200
+    )
+    assert asked == []
+    from_app = {**COOKIE, "origin": "https://apps.example.com"}
+    assert client.post("/change", headers=from_app).status_code == 200
+    assert asked == ["asked"]
+    elsewhere = {**COOKIE, "origin": "https://evil.example.com"}
+    assert _refused(client.post("/change", headers=elsewhere))
 
 
 def test_start_up_fails_with_no_origins() -> None:
@@ -207,7 +303,7 @@ def _hosted_web_app(allowed: frozenset[str] = frozenset({SERVER})) -> TestClient
     mount_gateway_routes(gateway)
     gateway.include_router(hosted_machines_router)
     gateway.include_router(agents_router, prefix="/agents")
-    gateway.add_middleware(OriginCheckMiddleware, allowed=allowed)
+    gateway.add_middleware(OriginCheckMiddleware, allowed=allowed, installed=_no_apps)
     outer = FastAPI()
     outer.mount("/gateway", gateway)
     return TestClient(outer, base_url=SERVER, raise_server_exceptions=False)

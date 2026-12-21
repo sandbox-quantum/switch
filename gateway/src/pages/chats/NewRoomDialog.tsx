@@ -15,14 +15,10 @@ import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate } from "react-router";
-import {
-  type BridgeDetail,
-  fetchBridges,
-  fetchMyIdentities,
-  fetchRoomAgentCandidates,
-  fetchRoomGroups,
-  loadAgents,
-} from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
+import { agentDirectory } from "../../data/clients";
+import { roomGroupsClient, roomsClient } from "../../data/clients";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { useAuth } from "../../data/AuthContext";
 import { accountName } from "../messaging-apps/chatAccounts";
@@ -30,6 +26,10 @@ import { WEB_PARTICIPANT_MARKS, useWebBridgeIcons } from "./WebChatHost";
 import { callGateway, webChatsClient } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
 import { WebConfirmButton } from "../../components/chatUiHost";
+
+const fetchMyIdentities = (...args: Parameters<typeof messagingClient.myIdentities>) => messagingClient.myIdentities(...args);
+
+const listAgentEntries = () => agentDirectory.listEntries();
 
 /** Someone Switch knows on a messaging app, as `/collaborations/{id}/users` lists them. */
 type BridgeUserJson = {
@@ -118,7 +118,7 @@ function NewRoom({
 
   const bridges = useQuery({
     queryKey: ["new-room", "bridges"],
-    queryFn: async () => ((await fetchBridges()) ?? []).map(bridgeOf),
+    queryFn: async () => ((await messagingClient.bridges()) ?? []).map(bridgeOf),
   });
   const roster = useQuery({
     queryKey: ["workspace-members", tenantId],
@@ -128,12 +128,12 @@ function NewRoom({
   const identities = useQuery({ queryKey: ["new-room", "identities"], queryFn: fetchMyIdentities });
   const groups = useQuery({
     queryKey: ["new-room", "groups"],
-    queryFn: async () => (await fetchRoomGroups()) ?? [],
+    queryFn: () => roomGroupsClient.list(),
     enabled: canAdminTenant,
   });
 
   function useAgents(bridged: boolean, groupId: string | null): CreateRoomAgents {
-    const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents });
+    const agents = useQuery({ queryKey: ["chat-agents"], queryFn: listAgentEntries });
     const allowed = useQuery({
       queryKey: ["new-room", "agent-candidates", groupId],
       queryFn: () => webChatsClient.listAgentCandidates(null, groupId),
@@ -141,7 +141,7 @@ function NewRoom({
     // The agents the server's invite rule lets this person put into a room on a messaging app.
     const invitable = useQuery({
       queryKey: ["new-room", "invitable-agents"],
-      queryFn: () => fetchRoomAgentCandidates(),
+      queryFn: () => roomsClient.agentCandidates(null),
     });
     const listed = (agents.data ?? []).map((agent) => ({
       id: agent.id,
@@ -152,7 +152,7 @@ function NewRoom({
     }));
     let offered: typeof listed = [];
     if (bridged) {
-      const ids = invitable.data?.agent_ids;
+      const ids = invitable.data;
       if (ids === null) offered = listed;
       else if (ids !== undefined) offered = listed.filter((agent) => ids.includes(agent.id));
     } else {

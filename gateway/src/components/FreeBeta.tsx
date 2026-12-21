@@ -2,7 +2,7 @@ import { Check, X } from "lucide-react";
 import { Box, Dialog, IconButton, Stack, Typography } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
 import { type ReactNode, createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
-import { markFreeBetaSeen } from "../data/api";
+import { accountClient } from "../data/clients";
 import { useAuth } from "../data/AuthContext";
 import { SWITCH_CLOUD } from "../data/featureFlags";
 
@@ -225,7 +225,7 @@ export function FreeBetaProvider({ mayOpenByItself, children }: { mayOpenByItsel
     // Recorded too when only this browser remembers it being shown.
     if (!serverRecords || recorded.current) return;
     recorded.current = true;
-    markFreeBetaSeen().catch((caught: unknown) => {
+    accountClient.markFreeBetaSeen().catch((caught: unknown) => {
       recorded.current = false;
       console.warn("Could not record that the Free Beta was shown; it may open by itself again elsewhere:", caught);
     });

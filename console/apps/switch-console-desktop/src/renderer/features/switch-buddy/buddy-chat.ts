@@ -1,4 +1,4 @@
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import type { QueryClient } from '@tanstack/react-query';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents-key';
 import { log } from '@renderer/utils/logger';

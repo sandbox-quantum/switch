@@ -16,7 +16,8 @@ import { ArrowLeft } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
-import { fetchLicenseAcceptance, oidcLoginUrl } from "../../data/api";
+import { oidcLoginUrl } from "../../data/signIn";
+import { accountClient } from "../../data/clients";
 import OrganizationsWithoutWorkspace from "../account/OrganizationsWithoutWorkspace";
 import { storePendingInvite } from "../../data/sessionState";
 import BuddyFrame, { BuddyFrameBackdrop } from "./BuddyFrame";
@@ -135,7 +136,7 @@ function LicenseThenOrganization({
 
   const load = useCallback(() => {
     setError(null);
-    fetchLicenseAcceptance().then(setAcceptance, (err: unknown) =>
+    accountClient.licenseAcceptance().then(setAcceptance, (err: unknown) =>
       setError(err instanceof Error ? err.message : String(err)),
     );
   }, []);

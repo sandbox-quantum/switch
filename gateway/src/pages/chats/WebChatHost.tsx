@@ -12,14 +12,15 @@ import type { ParticipantMarks } from "@switch-console/chat-ui/components/partic
 import { pickAccent } from "@switch-console/chat-ui/model/agent-accent";
 import { attachmentFilename } from "@switch-console/chat-ui/model/attachment-filename";
 import { findBuddy } from "@switch-console/chat-ui/model/buddy";
-import { configureFailures, failureText } from "@switch-console/chat-ui/model/failures";
+import { configureFailures, failureText } from "@switch-console/switch-client/model/failures";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { type ReactNode, createContext, useContext, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import AgentPicture, { agentPictureSrc } from "../../components/AgentPicture";
 import { useAuth } from "../../data/AuthContext";
-import { fetchAvatarSettings, fetchServiceConnections } from "../../data/api";
-import { agentsClient } from "../../data/useManagedAgent";
+import { connectorsClient } from "../../data/clients";
+import { agentDirectory } from "../../data/clients";
+import { managementClient } from "../../data/clients";
 import { platformLabel } from "../../theme/format";
 import { askBuddy, buddyChatPath } from "./askBuddy";
 import { useAppLogos } from "../messaging-apps/appLogos";
@@ -29,6 +30,10 @@ import { type WebChats, createWebChats } from "./webChats";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RenameChatDialog } from "./RenameChatDialog";
 import { WebSecretRequest } from "./WebSecretRequest";
+
+const fetchServiceConnections = (...args: Parameters<typeof connectorsClient.serviceConnections>) => connectorsClient.serviceConnections(...args);
+
+const loadAvatarSettings = () => agentDirectory.avatarSettings();
 
 configureFailures(webFailures);
 
@@ -43,7 +48,7 @@ export function useWebChats(): WebChats | null {
 function useThirdPartyAvatars(): boolean | null {
   const settings = useQuery({
     queryKey: ["avatar-settings"],
-    queryFn: fetchAvatarSettings,
+    queryFn: loadAvatarSettings,
     staleTime: Infinity,
   });
   return settings.data?.third_party_avatars_enabled ?? null;
@@ -231,8 +236,8 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!tenantId) return;
     let current = true;
-    agentsClient
-      .listManagedAgents()
+    managementClient
+      .managedAgents()
       .then((agents) => {
         if (current) setOwnBuddyId(findBuddy(agents)?.agent_id ?? null);
       })

@@ -1372,6 +1372,8 @@ async def test_an_agents_room_from_a_template_leaves_its_owner_out_too(
         room_role_store=RoomRoleStore(),
         session_factory=session_factory,
         room_group_store=RoomGroupStore(),
+        room_items=None,
+        decisions=None,
         telemetry=None,
         console_rooms=None,
     )

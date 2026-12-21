@@ -17,16 +17,14 @@ import PageHeader from "../../../components/PageHeader";
 import RowActionsMenu, { type RowAction } from "../../../components/RowActionsMenu";
 import SuccessSnackbar from "../../../components/SuccessSnackbar";
 import { useAuth } from "../../../data/AuthContext";
-import {
-  type CurrentOrganization,
-  type OrganizationMemberEntry,
-  type OrganizationMemberWorkspace,
-  type OrganizationWorkspace,
-  type OwnedBelongings,
-  fetchOrganizationMembers,
-  fetchOrganizationWorkspaces,
-  removeFromOrganizationWorkspace,
-} from "../../../data/api";
+import type {
+  CurrentOrganization,
+  OrganizationMemberEntry,
+  OrganizationMemberWorkspace,
+  OrganizationWorkspace,
+  OwnedBelongings,
+} from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../../data/clients";
 import CreateInvitationDialog from "../../workspace/CreateInvitationDialog";
 import { removalNotice } from "../../workspace/memberRemoval";
 import { workspaceRoleLabel } from "../../workspace/roles";
@@ -170,12 +168,12 @@ export default function OrganizationUsersSettings({
   // added, moved or removed there one workspace at a time.
   const managesWorkspaces = organization.administers && !organization.members_from_directory;
   const loadMembers = useCallback(
-    () => (lockedOut ? Promise.resolve(null) : fetchOrganizationMembers()),
+    () => (lockedOut ? Promise.resolve(null) : workspaceClient.organizationMembers()),
     [lockedOut],
   );
   const members = useLoad(loadMembers);
   const loadWorkspaces = useCallback(
-    () => (managesWorkspaces ? fetchOrganizationWorkspaces() : Promise.resolve([])),
+    () => (managesWorkspaces ? workspaceClient.organizationWorkspaces() : Promise.resolve([])),
     [managesWorkspaces],
   );
   const workspaces = useLoad(loadWorkspaces);
@@ -617,7 +615,7 @@ export default function OrganizationUsersSettings({
           owned={ownedInWorkspace.owned}
           onConfirm={async () => {
             const { member, workspace } = ownedInWorkspace;
-            const result = await removeFromOrganizationWorkspace(workspace.id, member.user_id, true);
+            const result = await workspaceClient.removeFromOrganizationWorkspace(workspace.id, member.user_id, true);
             await removedFromWorkspace(removalNotice(member, result, selfId, workspace.name), result.warning);
           }}
           onClose={() => setOwnedInWorkspace(null)}

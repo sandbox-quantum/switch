@@ -8,7 +8,7 @@ export default defineConfig({
     root: 'src/main',
     envDir: resolve('.'),
     build: {
-      externalizeDeps: { exclude: ['@switch-console/chat-ui'] },
+      externalizeDeps: { exclude: ['@switch-console/chat-ui', '@switch-console/switch-client'] },
     },
     resolve: {
       alias: {

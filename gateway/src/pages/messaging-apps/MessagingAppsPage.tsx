@@ -23,18 +23,13 @@ import InfoTip from "../../components/InfoTip";
 import DataTable, { type TableColumn, TableEmptyState } from "../../components/DataTable";
 import PageHeader from "../../components/PageHeader";
 import RowActionsMenu, { type RowAction } from "../../components/RowActionsMenu";
-import {
-  type BridgeDetail,
-  type BridgeUpdateInput,
-  type InstalledApp,
-  beginAppInstall,
-  fetchBridges,
-  fetchUnconfirmedLinks,
-  requireLinkConfirmation,
-  restartBridge,
-  type UnconfirmedLink,
-  updateBridge,
-} from "../../data/api";
+import type {
+  BridgeDetail,
+  BridgeUpdateInput,
+  InstalledApp,
+  UnconfirmedLink,
+} from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
 import { openChannelLink } from "../../data/channelLinks";
 import { useAuth } from "../../data/AuthContext";
 import { openInstallTab, whenBack } from "../../data/installTab";
@@ -165,7 +160,7 @@ export default function MessagingAppsPage() {
         while (reads < NEW_APP_READS && app?.status !== "active") {
           if (reads > 0) await new Promise((resolve) => setTimeout(resolve, NEW_APP_READ_GAP_MS));
           if (!alive.current) return;
-          app = ((await fetchBridges()) ?? []).find((b) => b.bridge_id === added.bridgeId);
+          app = ((await messagingClient.bridges()) ?? []).find((b) => b.bridge_id === added.bridgeId);
           reads += 1;
         }
       } catch (e) {
@@ -321,7 +316,7 @@ function ConnectedApps({
     void Promise.all(
       managedKey.split(",").map(async (id) => {
         try {
-          return [id, { links: await fetchUnconfirmedLinks(id) }] as const;
+          return [id, { links: await messagingClient.unconfirmedLinks(id) }] as const;
         } catch (e) {
           return [id, { error: e instanceof Error ? e.message : String(e) }] as const;
         }
@@ -338,7 +333,7 @@ function ConnectedApps({
     async (app: BridgeDetail, update: BridgeUpdateInput) => {
       setSavingId(app.bridge_id);
       try {
-        await updateBridge(app.bridge_id, update);
+        await messagingClient.updateBridge(app.bridge_id, update);
       } catch (e) {
         setNotice({ severity: "error", text: e instanceof Error ? e.message : "Failed to save the change" });
       } finally {
@@ -355,7 +350,7 @@ function ConnectedApps({
     const tab = openInstallTab();
     setApprovingId(app.bridge_id);
     try {
-      tab.open(await beginAppInstall(app.bridge_type));
+      tab.open(await messagingClient.beginAppInstall(app.bridge_type));
       whenBack(onChanged);
     } catch (e) {
       tab.cancel();
@@ -368,7 +363,7 @@ function ConnectedApps({
   const restart = async (app: BridgeDetail) => {
     setRestartingId(app.bridge_id);
     try {
-      await restartBridge(app.bridge_id);
+      await messagingClient.restartBridge(app.bridge_id);
       setNotice({ severity: "success", text: `Restarted ${app.display_name}.` });
     } catch (e) {
       setNotice({
@@ -385,7 +380,7 @@ function ConnectedApps({
   // list shown: links confirmed since the page loaded drop out of it.
   const reviewOlderLinks = async (app: BridgeDetail) => {
     try {
-      const links = await fetchUnconfirmedLinks(app.bridge_id);
+      const links = await messagingClient.unconfirmedLinks(app.bridge_id);
       setOlderLinks((current) => ({ ...current, [app.bridge_id]: { links } }));
       if (links.length > 0) setOlderTarget({ app, links });
       else setNotice({ severity: "success", text: `No older links are left in ${app.display_name}.` });
@@ -743,7 +738,7 @@ function ConnectedApps({
         onConfirm={async () => {
           if (olderTarget === null) return;
           // Exactly the links listed here, not whichever are unconfirmed by now.
-          const moved = await requireLinkConfirmation(olderTarget.app.bridge_id, olderTarget.links);
+          const moved = await messagingClient.requireLinkConfirmation(olderTarget.app.bridge_id, olderTarget.links);
           setNotice({
             severity: "success",
             text:

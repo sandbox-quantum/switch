@@ -7,7 +7,9 @@ import type { BridgeConfigField } from "@switch-console/chat-ui/contracts/switch
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { useState } from "react";
 import { WebConfirmButton } from "../../components/chatUiHost";
-import { ApiError, type BridgeDetail, checkSlackTokens, replaceBridgeTokens } from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { platformLabel } from "../../theme/format";
 import { describeError } from "./describeError";
 
@@ -22,7 +24,7 @@ interface Props {
 /** Switch writes its refusals of a token for the person who typed it, so they are shown as they are. */
 async function replace(bridgeId: string, tokens: Record<string, string>): Promise<TokensReplaced> {
   try {
-    await replaceBridgeTokens(bridgeId, tokens);
+    await messagingClient.replaceBridgeTokens(bridgeId, tokens);
     return { kind: "replaced" };
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
@@ -54,7 +56,7 @@ export default function ReplaceTokenDialog({ target, onClose, onReplaced }: Prop
             host={{
               replace: (tokens) => replace(target.bridge.bridge_id, tokens),
               checkSlackTokens: async (botToken, appToken) => {
-                await checkSlackTokens(botToken, appToken);
+                await messagingClient.checkSlackTokens(botToken, appToken);
               },
               describeError,
               setCloseGuard: setGuarded,

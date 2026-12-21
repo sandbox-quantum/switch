@@ -14,7 +14,7 @@ import { ChatHeaderControls, ChatHeaderTitle } from "@switch-console/chat-ui/com
 import { chatActions, ChatActionItems, type ChatRemovalContext } from "@switch-console/chat-ui/components/chat-actions";
 import { MessagingAppBanner } from "@switch-console/chat-ui/components/messaging-app-banner";
 import { NewRoomRow } from "@switch-console/chat-ui/components/new-room-row";
-import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
+import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import {
   type MachineRest,
   agentRestState,
@@ -39,7 +39,7 @@ import { SearchInput } from "@switch-console/chat-ui/primitives/search-input";
 import { SegmentedControl } from "@switch-console/chat-ui/primitives/segmented-control";
 import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
+import type { ChatsStore } from "@switch-console/switch-client/stores/chats-store";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DoorOpen, KeyRound, Laptop, MessageCircle, Plug, Settings, Sparkles, UserRound } from "lucide-react";
 import { observer } from "mobx-react-lite";
@@ -52,21 +52,17 @@ import {
   useParams,
   useSearchParams,
 } from "react-router";
-import {
-  type AgentListEntry,
-  ApiError,
-  type RoomSummary,
-  fetchAgent,
-  fetchRoom,
-  loadAgents,
-  loadRooms,
-  loadRoomsWithArchived,
-} from "../../data/api";
+import type { AgentListEntry } from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
+import type { RoomSummary } from "@switch-console/switch-client/contracts/rooms";
+import { roomsClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { useAuth } from "../../data/AuthContext";
 import { chatsScope, forgetChatsLocation, rememberChatsLocation } from "../../data/chatsLanding";
 import { linkTargetFor } from "../../data/channelLinks";
 import type { RoomsNotice } from "../rooms/roomsListPath";
-import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
+import { managementClient } from "../../data/clients";
+import { useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import { AgentPlacementDialog } from "./AgentPlacementDialog";
 import { NewRoomDialog } from "./NewRoomDialog";
@@ -91,6 +87,8 @@ import {
 import { AgentSecretsView } from "./AgentSecretsView";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
 import AgentSkillsSection from "../agents/AgentSkillsSection";
+
+const listAgentEntries = () => agentDirectory.listEntries();
 
 const serverId = WEB_SERVER_ID;
 
@@ -242,7 +240,7 @@ function listedRoom(room: RoomSummary): ListedRoom {
 function useArchivedRooms(chats: ChatsStore) {
   const rooms = useQuery({
     queryKey: ["chat-rooms", "archived"],
-    queryFn: loadRoomsWithArchived,
+    queryFn: () => roomsClient.list({ includeArchived: true }),
     ...KEEP_FRESH,
   });
   const archived = (rooms.data ?? [])
@@ -262,7 +260,7 @@ function useArchivedRooms(chats: ChatsStore) {
  * each agent).
  */
 function useListedRooms(chats: ChatsStore): ListedRoom[] | null {
-  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: loadRooms, ...KEEP_FRESH });
+  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: () => roomsClient.list({ includeArchived: false }), ...KEEP_FRESH });
   if (!rooms.data) return null;
   const listed: ListedRoom[] = rooms.data
     .filter(
@@ -473,7 +471,7 @@ function agentLine(agent: AgentListEntry, userId: string | null, rest: MachineRe
  * on an app the person has no chat of their own in is listed by.
  */
 function useYourRooms(): ReadonlyMap<string, ListedRoom> {
-  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: loadRooms, ...KEEP_FRESH });
+  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: () => roomsClient.list({ includeArchived: false }), ...KEEP_FRESH });
   return new Map(
     (rooms.data ?? []).filter((room) => room.viewer_is_member).map((room) => [room.id, listedRoom(room)]),
   );
@@ -484,7 +482,7 @@ function useAgentRooms(agentId: string) {
   return useQuery({
     queryKey: ["chat-agent-rooms", agentId],
     queryFn: async () => {
-      const detail = await fetchAgent(agentId);
+      const detail = await agentDirectory.get(agentId);
       if (detail === null) throw new Error("The agent's rooms could not be read.");
       return detail.rooms.map((room) => ({
         roomId: room.room_id,
@@ -507,7 +505,7 @@ function OtherRoom({ roomId }: { roomId: string }) {
   const tab = (searchParams.get("tab") as RoomTab) || "chat";
   const room = useQuery({
     queryKey: ["chat-room", roomId],
-    queryFn: () => fetchRoom(roomId),
+    queryFn: () => roomsClient.get(roomId),
     retry: (failures, caught) => !(caught instanceof ApiError && caught.status === 404) && failures < 3,
   });
   // Not read yet, or not a room to see: there is nothing to put tabs on.
@@ -578,7 +576,7 @@ function NotYourChat({ roomId, named }: { roomId: string; named: boolean }) {
   const userId = useAuth().user?.id ?? null;
   const room = useQuery({
     queryKey: ["chat-room", roomId],
-    queryFn: () => fetchRoom(roomId),
+    queryFn: () => roomsClient.get(roomId),
     // A room that isn't there, or isn't one to see, stays that way: asking again only delays saying so.
     retry: (failures, caught) => !(caught instanceof ApiError && caught.status === 404) && failures < 3,
   });
@@ -861,7 +859,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   setUpdating(true);
                   setToggleError(null);
                   try {
-                    await agentsClient.updateManagedAgent(agentId, {
+                    await managementClient.updateManagedAgent(agentId, {
                       desired_state:
                         managedAgent.data!.desired_state === "running" ? "stopped" : "running",
                     });
@@ -1039,7 +1037,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
  * agent's page, or said not to be one of the person's chats.
  */
 const ChatByRoom = observer(function ChatByRoom({ roomId }: { roomId: string }) {
-  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents });
+  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: listAgentEntries });
   const { chats } = useChatHost();
   if (roomId === "agents" || roomId === "rooms") return <Navigate replace to="/chats" />;
   const chat = chats.chat(roomId);
@@ -1086,7 +1084,7 @@ const Chats = observer(function Chats() {
   }, [location.state, location.pathname, location.search, navigate]);
   const roomId = inRooms ? null : (linkedRoomId ?? null);
   const shownRoom = inRooms ? (linkedRoomId ?? null) : null;
-  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents, ...KEEP_FRESH });
+  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: listAgentEntries, ...KEEP_FRESH });
   const { chats } = useChatHost();
   const { user, session } = useAuth();
   const userId = user?.id ?? null;

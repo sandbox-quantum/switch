@@ -1,0 +1,387 @@
+properties:
+  - id: skills.accepted-paths-are-safe
+    title: A file path a skill accepts is safe on every computer
+    statement: >
+      A file path a skill accepts stays inside the skill's folder, can be
+      written on Windows, macOS and Linux, and names a text or script file;
+      and no two paths in one skill name the same file, or a file and a
+      folder, on a file system that ignores capitals or how accents are
+      composed.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is `normalize_skill_file_path` and `validate_skill_files` in
+      `switch_core/skill_validation.py`, which every door (the gateway routes,
+      an import, an agent's `save_skill`) calls. `test_skill_paths.py` writes
+      out what safe means apart from the validator and holds the validator to
+      it on generated paths: ordinary names mixed with dots, both separators,
+      Windows device names, trailing dots and spaces, control and invisible
+      characters, letters that fold or compose into others, and segments at
+      the length limits. It also checks that an ordinary path is accepted as
+      written, so a validator that refused everything would fail. A path a
+      skill already had before the rules tightened is held only to staying
+      inside the folder and not colliding. Not claimed: device names past the
+      classic ones (`COM0`, `CONIN$`, `COM¹`, or `nul .txt` with a space
+      before the dot) are accepted today and the checker does not count them
+      as devices; `ı` and `i` are counted as different files, which a Turkish
+      locale may not agree with; and that each door calls the validator is
+      shown by the route and import tests, not here.
+  - id: skills.saved-skill-renders
+    title: A skill that is saved can be delivered, and saving rewrites only its name and description
+    statement: >
+      A SKILL.md that a save accepts is delivered to agents without a
+      warning, under the name and description it was saved with, and the save
+      changes nothing in the file but the header's `name` and `description`
+      lines: every other header line, comments included, and the body are
+      kept as written.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is `render_skill_markdown`, `validate_skill_content` and
+      `get_skill_delivery_warning_cached` in `switch_core/skill_validation.py`;
+      the edit in place is `_set_frontmatter_key_in_place`.
+      `test_skill_frontmatter.py` generates saves (files with and without a
+      header; comments, extra keys, quoted and block values; a name or
+      description that is not text or runs over several lines; nesting up to
+      and past the limit, anchors, a header past the size limit; names and
+      descriptions YAML would read as something other than text) and takes
+      each through the three steps every door takes. What a kept header is,
+      and which lines a save may change, are written out in the test apart
+      from the code that saves. The nesting limit is checked twice, on the
+      header's lines before YAML reads them and again on what YAML read, and
+      either refuses the same saves, so this property cannot tell whether the
+      first check is there. That YAML is never handed a header past the size
+      or nesting limit is held by
+      `test_header_dos_deep_nesting_title_unicode_and_delivery_warning` in
+      `tests/switch_core/gateway/test_skills_routes.py`, which has to stay
+      for that. Not claimed: a header line holding a character YAML reads as
+      a line break (U+0085, U+2028, U+2029, a lone carriage return) and a
+      comment indented under the name or description are not generated, and
+      an edit does not keep them as written. A header with mixed line
+      endings is tried, in one example, for being saved and delivered only,
+      not for being kept as written. One refusal the property allows and
+      does not show: a description holding 17 or more `[` is refused as
+      nested too deep.
+  - id: skills.owner-turn-only
+    title: An agent changes or lists its owner's skills only when its owner asked
+    statement: >
+      An agent's `list_skills`, `save_skill`, `attach_skill` and
+      `detach_skill` act only in a turn every message of which is the owner's
+      own, or, when Switch cannot tell who asked, only for an agent nobody but
+      its owner and their agents can address, none of which takes requests
+      from anyone else. A call that reaches another agent also needs leave to
+      manage agents, and that agent has to be the same owner's. A call that is
+      refused writes nothing.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is `_require_owner_turn`, `_require_management_permission` and
+      `_resolve_target_agent` in
+      `switch_core/bridges/agent/operations/skills.py`, over `turn_asker` in
+      `operations/turn_asker.py`. `test_skill_tools_owner_turn.py` is a table,
+      not a search. Each row is a situation a call is made in: the owner's
+      turn; someone else's; the owner's with someone else's message sent into
+      it, or someone else's turn queued behind it; a turn an agent's message
+      started, the owner's own agent or another's; a turn a message Switch
+      posted started, for the owner, for someone else, for nobody, or for an
+      agent of the owner's; a person's message carrying Switch's mark; a
+      message from an account Switch does not know; someone else's turn in
+      another session of the room under a controller; asker unknown each way
+      it can be (no session, no turn under way, a turn no message started, a
+      turn whose message Switch does not hold, a controller's session naming
+      no room) for an agent only its owner can address, one anyone can, and
+      one that answers an agent of the owner's that anyone can; a turn left
+      unchanged for over half an hour beside the owner's queued one, in one
+      session and in one room under a controller; each of the three parts of
+      leave to manage agents missing; and an agent registered on the shared
+      token, which has no owner. Each column is a call to one skill tool: on
+      the calling agent, on another agent of the owner's, on someone else's
+      agent, and on the owner's agent in another workspace. `list_skills` has
+      a column for its default scope, one for `scope="shared"` and one for
+      `scope="all"`, and `attach_skill` has columns naming the skill by
+      `name` and by `skill_id`, since each takes a path of its own once the
+      turn is checked; `query` only narrows what a scope lists and has no
+      column. A cell asserts that the call went through and did what it
+      says, or the whole sentence the agent is given and that no row of the
+      tables the tools write to changed and no agent was told its skills
+      changed. What a row refuses is written in the row. The tools are those
+      of the skills operation group, read from the registry with the group
+      switched on, plus any declared tool with `skill` in its name; one the
+      table does not list fails the test, and so does a group without the
+      four tools.
+      `read_skill` is in the table as the one skill tool the owner's turn
+      does not gate, because it reads only a skill the agent wears or its
+      template carries, which the agent is delivered anyway, so reading one
+      is not acting for the owner; its columns assert that a skill of the
+      owner's the agent does not wear is not read in any row. Someone else's
+      skills are in the table too, with columns that list what is shared and
+      attach by an id: here they show that those calls wait on the owner's
+      turn like the rest, and what they reach where the row lets them through
+      is `skills.shared-stays-in-workspace`, which the same test checks. One
+      row has
+      an agent of the owner's in another workspace that anyone can address,
+      on a connection row-level security does not bind: it does not stop
+      the tools here, because the lookup of the owner's agents filters on
+      the workspace itself. An agent's message is refused twice over:
+      `turn_asker` refuses a sender that is an agent, and
+      it refuses a sender whose users are not the owner alone, and the
+      addressing code gives an agent no users. So the table cannot tell
+      whether the first of those is there; that an agent has no users is
+      held by `test_agent_sender` in
+      `tests/switch_core/delivery/test_addressing_enforcement.py`. Not
+      claimed: the tools are called as the front doors call them, not through
+      the HTTP or MCP door, so that both doors send the sentence on unchanged
+      is not shown here; how Switch tells whose a message is belongs to the
+      addressing code and its own tests, and the rows here only show the
+      skill tools rest on it; and the half hour is tried at 31 minutes, not
+      at its edge.
+  - id: skills.private-to-owner
+    title: A skill nobody has shared is its owner's alone, in the workspace it was made in
+    statement: >
+      In a workspace where nobody has shared a skill: a skill can be listed,
+      read, changed, deleted, replaced by an import, attached and detached
+      only by its owner, acting in the workspace it was made in; an agent's
+      skills can be listed and changed only by the agent's owner; and an
+      agent's skill tools reach only its own owner's skills and agents in its
+      own workspace. A workspace administrator is nobody's owner but her own.
+      A call that is refused changes nothing, and a name one person has taken
+      in one workspace is free to everyone else and to the same person in
+      another. The caller is taken to be a member of the workspace they act
+      in.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is the routes in `switch_core/gateway/skills.py`
+      (`_require_owned_skill`, `_require_owned_bundle`, `_require_owned_agent`
+      and the attach route's own lookup), `SkillStore` in
+      `switch_core/db/stores/skill_store.py`, and the tools in
+      `switch_core/bridges/agent/operations/skills.py`. `skills_machine.py`
+      is a Hypothesis state machine over two workspaces: Alice in both, with
+      two agents in the first (one allowed to manage agents) and one in the
+      second; Bob and Dana, who administers it, in the first with an agent
+      each; Carol in the second. People call the routes through the
+      assembled gateway app; agents call `save_skill`, `attach_skill`,
+      `detach_skill`, `read_skill` and `list_skills` in a turn their owner
+      started; an agent is deleted now and then. Half the calls draw the
+      caller, the skill and the agent apart from the whole of both
+      workspaces, and half are drawn as the skill's owner's. A model of
+      whose each skill is says what every call answers: the status and the
+      sentence for a route, the whole sentence for a tool. After every step
+      the skill, file, attachment and agent rows of both workspaces are read
+      and compared with the model, and after a step the model says changed
+      nothing, no row of them may have changed. Fixed walks in
+      `test_skills_machine.py` take the sequences the search reaches seldom
+      on a pull request: every call across the two workspaces, the same name
+      in both, a tool naming another agent with and without leave, and the
+      limit. The calls are made on a connection row-level security does not
+      bind, so what holds here holds by the code's own filters. An agent in
+      another workspace is not found, for its owner as for anyone else;
+      `test_an_agent_in_another_workspace_is_not_found` says so apart from
+      the model. One thing a route answers today is modelled as it is, not
+      as the statement has it: the detach route does not look the skill up,
+      so an owner detaching someone else's skill from their own agent is
+      answered 204; nothing is removed, because an agent never wears a skill
+      that is not its owner's. Not claimed: sharing. No call in the machine
+      shares a skill or sets the workspace's sharing switch, so every skill
+      in it is private and none is a copy kept of a shared one, and the
+      statement says nothing of a workspace where a skill has been shared.
+      Who may list, read, duplicate and attach a shared skill, what its
+      owner alone may do, an administrator's removal, kept copies and the
+      switch are held by scenario tests instead:
+      `test_skills_sharing_routes.py`, `test_skills_sharing_setting.py`,
+      `test_skills_admin_remove.py` and `test_skills_sharing_races.py` in
+      `tests/switch_core/gateway/`,
+      `test_skill_sharing_store.py` in `tests/switch_core/db/stores/`,
+      `test_leaving_with_shared_skills.py` in `tests/switch_core/accounts/`,
+      `test_a_transferred_agent_keeps_shared_skills_and_drops_the_rest` in
+      `tests/switch_core/accounts/test_ownership_transfer.py`, for what an
+      agent keeps when it changes hands, and the sharing tests in
+      `tests/switch_core/bridges/agent/test_skill_tools.py`. Also not
+      claimed: that the caller is a member of the workspace is the role
+      matrix's check (`test_role_matrix.py`), and here everyone acts only
+      where they are a member; row-level security is not exercised; and the
+      tools are called as the front doors call them, not through the HTTP or
+      MCP door.
+  - id: skills.delivered-as-attached
+    title: Where nothing is shared, an agent is delivered the skills attached to it, as they are now
+    statement: >
+      In a workspace where nobody has shared a skill: what an agent's
+      controller is handed, what the agent's own `list_skills` (default
+      scope) and `read_skill` show, and what its page in the gateway lists
+      are the skills attached to it and no others, each under its current
+      name with its current text and files. A skill is attached only to an
+      agent of its owner's in its own workspace, and to no agent beyond the
+      limit. A deleted skill is delivered to nobody; a deleted agent's
+      attachments go with it, and its owner's skills and every other agent's
+      attachments stay. Re-attaching a skill an agent already wears changes
+      nothing and reports it as already attached, and reading a skill reports
+      whether each attached agent's controller supports skills.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is `attach_skill_to_agent_checked` in
+      `switch_core/skills_service.py`, `SkillStore.list_bundles_for_agents`,
+      `list_agent_skills`, `delete` and `detach_from_agent`,
+      `AgentStore.delete`, and `ManagementService.assignment` in
+      `switch_core/management/service.py`. It is checked by the same machine
+      as `skills.private-to-owner`. Every body, description and file a call
+      writes carries a token no other has, so a door that shows a token the
+      model does not put there shows someone else's skill or an old copy.
+      In the search, after every step that changed anything in the model,
+      every door is read and compared with it: each person's list in each
+      workspace they are in, each agent's page as its owner sees it, each
+      agent's `list_skills`, and each controller's assignment, read with the
+      real `ManagementService.assignment` on a service holding only the
+      stores that read uses. After a step that changed nothing the doors are
+      not read again; the rows they read are compared instead. A fixed walk
+      compares the rows after every step and reads the doors before it
+      writes over or deletes what a step wrote, and once at its end. The
+      limit is lowered to two skills an agent so that three names reach it.
+      Three rules here are held twice, once by the code and once by the
+      database:
+      a name is unique to its owner in a workspace (the routes look the name
+      up, and the table has a unique key), and an attachment goes when its
+      skill or its agent does (the stores delete it, and both foreign keys
+      cascade). With the database's half alone taken out, the machine still
+      passes, so it does not show the unique key or either cascade is
+      there; the tests that assert those stay for that. With both halves of
+      a rule taken out it fails. Not claimed: sharing, which the machine
+      does not drive. A shared skill is attached to other people's agents,
+      reaches them under a header the server writes, and stays with them as
+      a kept copy when it is unshared or deleted, so this statement does not
+      hold of it as written; what holds there is in
+      `tests/switch_core/management/test_shared_skill_delivery.py` and the
+      sharing tests named under `skills.private-to-owner`, and the header the
+      server writes is `skills.others-get-server-header`. That delivery's
+      render keeps a run of dashes escaped when it fills in a description is
+      `test_delivery_keeps_the_dashes_escaped_when_it_fills_in_a_description`
+      in `tests/switch_core/test_skill_import.py`. That reading a skill
+      attached to an agent with no machine reports `controller_supports_skills`
+      as false is
+      `test_reading_a_skill_attached_to_an_agent_with_no_machine_reports_unsupported`
+      in `tests/switch_core/gateway/test_skills_routes.py`. Also not claimed:
+      that a controller is told to fetch its assignment after a change
+      (the notifier here is a stand-in); skills a template carries, which no
+      agent here has; and a controller without isolated skills, which is
+      delivered none.
+  - id: skills.shared-stays-in-workspace
+    title: An agent's skill tools reach nobody else's skill that is private or in another workspace
+    statement: >
+      Through an agent's skill tools, a skill someone else shares in another
+      workspace, and one someone else keeps to themselves, is not listed by
+      `list_skills` in any scope and is not attached when `attach_skill` names
+      it by its id. Either attach is answered like an id nobody has, and
+      changes nothing.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is `SkillStore.list_readable` and `SkillStore.get` in
+      `switch_core/db/stores/skill_store.py`, each with a workspace condition
+      of its own, and `can_read_skill` in `switch_core/skill_access.py`. It is
+      checked in `test_skill_tools_owner_turn.py`, the table of
+      `skills.owner-turn-only`, by the cells of the rows that let a call
+      through. Someone else has three skills there: one they share in the
+      calling agent's workspace, one they keep to themselves, and one they
+      share in the other workspace. `list_skills` with `scope="shared"` and
+      with `scope="all"` holds the first alone of the three, and the default
+      scope none of them; attaching the first by its id puts it on the calling
+      agent; attaching either of the other two by id is answered with the
+      whole sentence an id nobody has is given, and no row changes. With the
+      workspace condition of either store call taken out, with a private skill
+      counted as shared in the list, or with `can_read_skill` letting someone
+      else's private skill through, the table fails. Attaching the skill
+      shared in the other workspace is stopped three times: by the workspace
+      condition in `SkillStore.get`, by the one where
+      `attach_skill_to_agent_checked` reads the skill again, and by the
+      attachment table's foreign key, which names the workspace. With the
+      first alone taken out the cell fails on a different sentence, and with
+      the first two taken out it fails on the database's refusal, so the table
+      shows the first is there and not the other two. Not claimed: the routes.
+      That a skill the caller may not read looks to a route like one that does
+      not exist is held by
+      `test_a_skill_the_caller_may_not_read_looks_like_one_that_does_not_exist`
+      in `tests/switch_core/gateway/test_skills_sharing_routes.py`, which is
+      not a checker of this entry. Also not claimed: the rest of sharing (what
+      a shared skill's owner alone may do, duplicates, kept copies, an
+      administrator's removal and the workspace's switch), held by the tests
+      named under `skills.private-to-owner`; what `read_skill`, or a call that
+      names a skill by `name`, does with someone else's skill, which the table
+      does not try; row-level security, which the connection here is not bound
+      by; and the HTTP and MCP doors, since the tools are called as the front
+      doors call them.
+  - id: skills.others-get-server-header
+    title: A skill someone else wrote is written out under a header of its name and description alone
+    statement: >
+      `frontmatter_for_others`, which writes a skill out for an agent whose
+      owner did not write it and for a copy in another person's Library, gives
+      a file that opens with a header of two lines, `name` and `description`,
+      that load as the name and description on the skill's row (half a
+      surrogate pair as U+FFFD) and hold no other key, whatever header the
+      file was saved with: one that grants things, one YAML will not load, or
+      none. Where the row has no description, the description a save reads
+      from the file's own header is written, and nothing else of that header.
+      No `---` stands between the header's opening line and its closing one,
+      inside quotes or out. Everything under the header the file had follows
+      as body text, a second `---` block too.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is `frontmatter_for_others` and `_yaml_double_quoted` in
+      `switch_core/skill_validation.py`. A skill's header matters because an
+      agent's CLI acts on more of it than the name: Claude Code's
+      `allowed-tools` approves tools ahead of time and `hooks` runs commands.
+      `test_skill_header_for_others.py` generates the file and the row: no
+      header, an empty one, or one with `name`, a description in one of eight
+      forms (plain, padded, a block, one holding runs of dashes, a list, a
+      number, empty, none) and other lines (none, keys that grant things, a
+      comment, three tags YAML cannot build, a merge key, a `?` key, a list,
+      an anchor); a body that may be empty, open with a second block that
+      grants things, or hold `---` lines; none, one or two byte-order marks;
+      blank lines between; either line ending. Names and descriptions are text
+      YAML takes for a number, a date, a null or a boolean, runs of dashes,
+      and strings over an alphabet of YAML's punctuation, control characters,
+      separators, a byte-order mark, non-characters and halves of surrogate
+      pairs. The result is cut as Claude Code cuts it, the header ending at
+      the first `---` after the opening line wherever that is, and loaded with
+      YAML. What a save reads from each form of header is written in the
+      test's tables, not worked out by the code under test. Where the name is
+      one a skill can be saved under, the result is also put through
+      `render_skill_markdown_cached` as delivery does, and must come out with
+      the same two keys and the same body. The inputs of the unit tests
+      written with the function are tried on every run. Six bugs were planted
+      in turn: a third key let through, the third dash of a run left
+      unescaped, the whole of the file's header written where the row has no
+      description, a header YAML will not load answered with the body alone
+      (so that a second block passes for the header), a surrogate half written
+      as it is, and one byte-order mark stripped where there are two. Each
+      failed the test on those inputs, and with them taken out, on each of
+      five seeds of the generator alone. Not claimed: that delivery and
+      duplication call the function, which is held by the scenario tests in
+      `tests/switch_core/management/test_shared_skill_delivery.py` and
+      `tests/switch_core/gateway/test_skills_sharing_routes.py`; how a CLI
+      other than Claude Code cuts a header; an empty header straight over a
+      body holding a `---` line, which reads as a header whose text is `---`,
+      so the cut goes to the later line and the text between is dropped (the
+      render a save runs refuses that file); and the render with half a
+      surrogate pair on the row, which it refuses as text that is not UTF-8.

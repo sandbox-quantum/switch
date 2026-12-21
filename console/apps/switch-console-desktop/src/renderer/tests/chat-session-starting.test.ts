@@ -11,7 +11,7 @@ import {
   USAGE_LIMIT_STOP_PHRASE,
   turnEndNotice,
   UNPOSTED_REPLY_MESSAGE,
-} from '@switch-console/chat-ui/contracts/chats';
+} from '@switch-console/switch-client/contracts/chats';
 import { describe, expect, it } from 'vitest';
 
 function message(messageId: string, clientId: string, body: string): ChatMessage {

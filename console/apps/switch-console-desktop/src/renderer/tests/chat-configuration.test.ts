@@ -1,5 +1,5 @@
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import { withChatHost } from '@switch-console/chat-ui/testing';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { runInAction } from 'mobx';
 import { createElement } from 'react';

@@ -6,7 +6,9 @@ import {
 import type { ZulipAccount } from "@switch-console/chat-ui/contracts/switch-servers";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { useState } from "react";
-import { ApiError, type BridgeDetail, setZulipAgentBotsOwner } from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { describeError } from "./describeError";
 import { openExternal, WebConfirmButton } from "../../components/chatUiHost";
 
@@ -21,7 +23,7 @@ interface Props {
 /** Switch writes its refusals of the account for the person who gave it, so they are shown as they are. */
 async function setOwner(bridgeId: string, owner: ZulipAccount | null): Promise<AgentBotsSaved> {
   try {
-    await setZulipAgentBotsOwner(bridgeId, owner);
+    await messagingClient.setZulipAgentBotsOwner(bridgeId, owner);
     return { kind: "saved" };
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;

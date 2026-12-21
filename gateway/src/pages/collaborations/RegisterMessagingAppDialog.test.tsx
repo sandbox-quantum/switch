@@ -1,34 +1,23 @@
 import { INSTALL_POLL_INTERVAL_MS } from "@switch-console/chat-ui/components/connect-messaging-app";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../data/gatewayCall";
 import RegisterMessagingAppDialog from "./RegisterMessagingAppDialog";
 
-const api = vi.hoisted(() => {
-  class ApiError extends Error {
-    constructor(
-      readonly status: number,
-      readonly detail: unknown,
-      message: string,
-    ) {
-      super(message);
-    }
-  }
-  return {
-    ApiError,
-    createBridge: vi.fn(),
-    fetchBridgeTypes: vi.fn(),
-    fetchInstallablePlatforms: vi.fn(),
-    beginChatClaim: vi.fn(),
-    beginAppInstall: vi.fn(),
-    fetchBridges: vi.fn(),
-    fetchSlackOwnAppSetup: vi.fn(),
-    checkSlackTokens: vi.fn(),
-    checkZulipServer: vi.fn(),
-    checkZulipAccount: vi.fn(),
-    checkZulipBot: vi.fn(),
-  };
-});
-vi.mock("../../data/api", () => api);
+const messaging = vi.hoisted(() => ({
+  createBridge: vi.fn(),
+  bridgeTypes: vi.fn(),
+  installablePlatforms: vi.fn(),
+  beginChatClaim: vi.fn(),
+  beginAppInstall: vi.fn(),
+  bridges: vi.fn(),
+  slackOwnAppSetup: vi.fn(),
+  checkSlackTokens: vi.fn(),
+  checkZulipServer: vi.fn(),
+  checkZulipAccount: vi.fn(),
+  checkZulipBot: vi.fn(),
+}));
+vi.mock("../../data/clients", () => ({ messagingClient: messaging }));
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({ session: { tenant: { id: "t-1", name: "Acme" } }, canAdminTenant: true }),
 }));
@@ -140,10 +129,10 @@ function type(label: string, value: string) {
 }
 
 beforeEach(() => {
-  api.fetchBridgeTypes.mockResolvedValue(TYPES);
-  api.fetchInstallablePlatforms.mockResolvedValue(offered(["slack"]));
-  api.fetchSlackOwnAppSetup.mockResolvedValue(SETUP);
-  api.fetchBridges.mockResolvedValue([]);
+  messaging.bridgeTypes.mockResolvedValue(TYPES);
+  messaging.installablePlatforms.mockResolvedValue(offered(["slack"]));
+  messaging.slackOwnAppSetup.mockResolvedValue(SETUP);
+  messaging.bridges.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -165,13 +154,13 @@ describe("RegisterMessagingAppDialog", () => {
   it("opens the consent page in a tab opened at the click, and hands over the connection once it appears", async () => {
     const tab = { location: { href: "" }, close: vi.fn() };
     vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
-    api.fetchBridges
+    messaging.bridges
       .mockResolvedValueOnce([{ bridge_id: "old", bridge_type: "slack", display_name: "Old" }])
       .mockResolvedValue([
         { bridge_id: "old", bridge_type: "slack", display_name: "Old" },
         { bridge_id: "new", bridge_type: "slack", display_name: "Slack" },
       ]);
-    api.beginAppInstall.mockResolvedValue("https://slack.example/authorize");
+    messaging.beginAppInstall.mockResolvedValue("https://slack.example/authorize");
     const { onSuccess } = renderDialog("slack");
     fireEvent.click(await screen.findByRole("button", { name: "Connect Slack" }));
     expect(await screen.findByText("Waiting for Slack…")).toBeTruthy();
@@ -196,7 +185,7 @@ describe("RegisterMessagingAppDialog", () => {
     vi.spyOn(window, "open")
       .mockReturnValueOnce(tabs[0] as unknown as Window)
       .mockReturnValueOnce(tabs[1] as unknown as Window);
-    api.beginAppInstall
+    messaging.beginAppInstall
       .mockResolvedValueOnce("https://slack.example/authorize?state=first")
       .mockResolvedValueOnce("https://slack.example/authorize?state=second");
     renderDialog("slack");
@@ -204,15 +193,15 @@ describe("RegisterMessagingAppDialog", () => {
     expect(await screen.findByText("Waiting for Slack…")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Start again" }));
-    await waitFor(() => expect(api.beginAppInstall).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(messaging.beginAppInstall).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(tabs[1].location.href).toBe("https://slack.example/authorize?state=second"));
     expect(await screen.findByText("Waiting for Slack…")).toBeTruthy();
   });
 
   it("walks Slack's own-app setup: the app comes filled in, and the workspace is read from the pasted tokens", async () => {
-    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
-    api.checkSlackTokens.mockResolvedValue({ workspace_id: "T123", workspace_name: "Acme", bot_name: "switch" });
-    api.createBridge.mockResolvedValue({
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
+    messaging.checkSlackTokens.mockResolvedValue({ workspace_id: "T123", workspace_name: "Acme", bot_name: "switch" });
+    messaging.createBridge.mockResolvedValue({
       bridge_id: "b-1",
       display_name: "Slack",
       receives_webhooks: false,
@@ -238,12 +227,12 @@ describe("RegisterMessagingAppDialog", () => {
     type("Bot Token", "xoxb-not-real");
     type("App Token", "xapp-not-real");
     expect(await screen.findByText(/Both tokens work, for the/, {}, { timeout: 3000 })).toBeTruthy();
-    expect(api.checkSlackTokens).toHaveBeenCalledWith("xoxb-not-real", "xapp-not-real");
+    expect(messaging.checkSlackTokens).toHaveBeenCalledWith("xoxb-not-real", "xapp-not-real");
 
     const connect = screen.getByRole("button", { name: "Connect" });
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));
     await act(async () => fireEvent.click(connect));
-    expect(api.createBridge).toHaveBeenCalledWith(
+    expect(messaging.createBridge).toHaveBeenCalledWith(
       "slack",
       "Slack",
       { bot_token: "xoxb-not-real", app_token: "xapp-not-real", workspace_id: "T123" },
@@ -254,10 +243,10 @@ describe("RegisterMessagingAppDialog", () => {
   });
 
   it("walks Zulip's own-bot setup: the address checked, the zuliprc read here, the bot checked before Connect", async () => {
-    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
-    api.checkZulipServer.mockResolvedValue(ZULIP_ORG);
-    api.checkZulipBot.mockResolvedValue(ZULIP_BOT_CHECKED);
-    api.createBridge.mockResolvedValue({
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
+    messaging.checkZulipServer.mockResolvedValue(ZULIP_ORG);
+    messaging.checkZulipBot.mockResolvedValue(ZULIP_BOT_CHECKED);
+    messaging.createBridge.mockResolvedValue({
       bridge_id: "b-3",
       display_name: "Zulip",
       receives_webhooks: false,
@@ -271,12 +260,12 @@ describe("RegisterMessagingAppDialog", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Use your bot instead" }));
     type("Organization address", "zulip.example.com");
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Continue" })));
-    expect(api.checkZulipServer).toHaveBeenCalledWith("https://zulip.example.com");
+    expect(messaging.checkZulipServer).toHaveBeenCalledWith("https://zulip.example.com");
 
     await screen.findByLabelText("The bot's zuliprc");
     type("The bot's zuliprc", BOT_ZULIPRC);
     expect(await screen.findByText(/works, owned by Ada Lovelace/, {}, { timeout: 3000 })).toBeTruthy();
-    expect(api.checkZulipBot).toHaveBeenCalledWith({
+    expect(messaging.checkZulipBot).toHaveBeenCalledWith({
       serverUrl: "https://zulip.example.com",
       botEmail: "switch-bot@zulip.example.com",
       apiKey: "not-a-real-key",
@@ -289,7 +278,7 @@ describe("RegisterMessagingAppDialog", () => {
     const connect = screen.getByRole("button", { name: "Connect" });
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));
     await act(async () => fireEvent.click(connect));
-    expect(api.createBridge).toHaveBeenCalledWith(
+    expect(messaging.createBridge).toHaveBeenCalledWith(
       "zulip",
       "Zulip",
       {
@@ -304,12 +293,12 @@ describe("RegisterMessagingAppDialog", () => {
   });
 
   it("saves the agent bots owner with the connection once Zulip accepts the account", async () => {
-    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
-    api.checkZulipServer.mockResolvedValue(ZULIP_ORG);
-    api.checkZulipBot.mockImplementation((bot: { owner: unknown }) =>
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
+    messaging.checkZulipServer.mockResolvedValue(ZULIP_ORG);
+    messaging.checkZulipBot.mockImplementation((bot: { owner: unknown }) =>
       Promise.resolve(bot.owner === null ? ZULIP_BOT_CHECKED : { ...ZULIP_BOT_CHECKED, agentBotsOwnerName: "Grace Hopper" }),
     );
-    api.createBridge.mockResolvedValue({
+    messaging.createBridge.mockResolvedValue({
       bridge_id: "b-4",
       display_name: "Zulip",
       receives_webhooks: false,
@@ -329,7 +318,7 @@ describe("RegisterMessagingAppDialog", () => {
     expect((await screen.findByText(/Agent bots will be made by/)).textContent).toBe(
       "Agent bots will be made by Grace Hopper.",
     );
-    expect(api.checkZulipBot).toHaveBeenLastCalledWith({
+    expect(messaging.checkZulipBot).toHaveBeenLastCalledWith({
       serverUrl: "https://zulip.example.com",
       botEmail: "switch-bot@zulip.example.com",
       apiKey: "not-a-real-key",
@@ -339,7 +328,7 @@ describe("RegisterMessagingAppDialog", () => {
     const connect = screen.getByRole("button", { name: "Connect" });
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));
     await act(async () => fireEvent.click(connect));
-    expect(api.createBridge).toHaveBeenCalledWith(
+    expect(messaging.createBridge).toHaveBeenCalledWith(
       "zulip",
       "Zulip",
       {
@@ -356,12 +345,12 @@ describe("RegisterMessagingAppDialog", () => {
 
   it("shows why Zulip refused the agent bots owner, and saves nothing of it", async () => {
     const refusal = "The agent bots owner is a bot. Use the zuliprc of a person's account.";
-    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
-    api.checkZulipServer.mockResolvedValue(ZULIP_ORG);
-    api.checkZulipBot.mockImplementation((bot: { owner: unknown }) =>
-      bot.owner === null ? Promise.resolve(ZULIP_BOT_CHECKED) : Promise.reject(new api.ApiError(422, refusal, refusal)),
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
+    messaging.checkZulipServer.mockResolvedValue(ZULIP_ORG);
+    messaging.checkZulipBot.mockImplementation((bot: { owner: unknown }) =>
+      bot.owner === null ? Promise.resolve(ZULIP_BOT_CHECKED) : Promise.reject(new ApiError(422, refusal, refusal)),
     );
-    api.createBridge.mockResolvedValue({
+    messaging.createBridge.mockResolvedValue({
       bridge_id: "b-5",
       display_name: "Zulip",
       receives_webhooks: false,
@@ -381,13 +370,13 @@ describe("RegisterMessagingAppDialog", () => {
     expect(await screen.findByText(refusal)).toBeTruthy();
     const connect = screen.getByRole("button", { name: "Connect" });
     expect(connect).toHaveProperty("disabled", true);
-    expect(api.createBridge).not.toHaveBeenCalled();
+    expect(messaging.createBridge).not.toHaveBeenCalled();
 
     // Removed, the account is gone and Connect saves the bot alone.
     fireEvent.click(screen.getByRole("button", { name: "Remove the account" }));
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));
     await act(async () => fireEvent.click(connect));
-    expect(api.createBridge).toHaveBeenCalledWith(
+    expect(messaging.createBridge).toHaveBeenCalledWith(
       "zulip",
       "Zulip",
       {
@@ -401,10 +390,10 @@ describe("RegisterMessagingAppDialog", () => {
   });
 
   it("keeps Zulip's Connect off until the bot checks out, and shows why it did not", async () => {
-    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
-    api.checkZulipServer.mockResolvedValue(ZULIP_ORG);
-    api.checkZulipBot.mockRejectedValue(
-      new api.ApiError(422, "That bot is a webhook bot. Make a Generic bot instead.", "That bot is a webhook bot. Make a Generic bot instead."),
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
+    messaging.checkZulipServer.mockResolvedValue(ZULIP_ORG);
+    messaging.checkZulipBot.mockRejectedValue(
+      new ApiError(422, "That bot is a webhook bot. Make a Generic bot instead.", "That bot is a webhook bot. Make a Generic bot instead."),
     );
     renderDialog("zulip");
 
@@ -422,10 +411,10 @@ describe("RegisterMessagingAppDialog", () => {
 
   it("lets Switch make Zulip's bot from the person's own zuliprc, and shows Zulip's refusal of the name", async () => {
     const refusal = 'Zulip already has an account named "Switch". Give the bot another name.';
-    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
-    api.checkZulipServer.mockResolvedValue(ZULIP_ORG);
-    api.checkZulipAccount.mockResolvedValue({ ...ZULIP_ORG, fullName: "Grace Hopper", turnMode: "live" });
-    api.createBridge.mockRejectedValueOnce(new api.ApiError(400, refusal, refusal)).mockResolvedValue({
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
+    messaging.checkZulipServer.mockResolvedValue(ZULIP_ORG);
+    messaging.checkZulipAccount.mockResolvedValue({ ...ZULIP_ORG, fullName: "Grace Hopper", turnMode: "live" });
+    messaging.createBridge.mockRejectedValueOnce(new ApiError(400, refusal, refusal)).mockResolvedValue({
       bridge_id: "b-6",
       display_name: "Zulip",
       receives_webhooks: false,
@@ -441,16 +430,16 @@ describe("RegisterMessagingAppDialog", () => {
     expect(connect).toHaveProperty("disabled", true);
     type("Your zuliprc", OWNER_ZULIPRC);
     expect(await screen.findByText("Grace Hopper")).toBeTruthy();
-    expect(api.checkZulipAccount).toHaveBeenCalledWith({
+    expect(messaging.checkZulipAccount).toHaveBeenCalledWith({
       serverUrl: "https://zulip.example.com",
       email: "grace@zulip.example.com",
       apiKey: "not-a-real-owner-key",
     });
-    expect(api.checkZulipBot).not.toHaveBeenCalled();
+    expect(messaging.checkZulipBot).not.toHaveBeenCalled();
 
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));
     await act(async () => fireEvent.click(connect));
-    expect(api.createBridge).toHaveBeenLastCalledWith(
+    expect(messaging.createBridge).toHaveBeenLastCalledWith(
       "zulip",
       "Zulip",
       {
@@ -469,7 +458,7 @@ describe("RegisterMessagingAppDialog", () => {
     expect(screen.queryByText(`Switch rejected these details: ${refusal}`)).toBeNull();
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));
     await act(async () => fireEvent.click(connect));
-    expect(api.createBridge).toHaveBeenLastCalledWith(
+    expect(messaging.createBridge).toHaveBeenLastCalledWith(
       "zulip",
       "Zulip",
       expect.objectContaining({ new_bot_name: "Switch Agents" }),
@@ -480,7 +469,7 @@ describe("RegisterMessagingAppDialog", () => {
   });
 
   it("names Discord's fields in plain words, asks for its bot token, and links its setup guide", async () => {
-    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     renderDialog("discord");
 
@@ -499,7 +488,7 @@ describe("RegisterMessagingAppDialog", () => {
 
   it("says a platform that receives webhooks needs a public address, where Switch is at a private one", async () => {
     // jsdom serves the page from localhost, a private address.
-    api.fetchBridgeTypes.mockResolvedValue([
+    messaging.bridgeTypes.mockResolvedValue([
       ...TYPES,
       {
         key: "whatsapp",
@@ -510,7 +499,7 @@ describe("RegisterMessagingAppDialog", () => {
         receives_webhooks: true,
       },
     ]);
-    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
     renderDialog("whatsapp");
 
     const note = await screen.findByRole("note");
@@ -523,7 +512,7 @@ describe("RegisterMessagingAppDialog", () => {
     [true, null],
     [false, "Set MESSAGING_PUBLIC_URL in Switch’s configuration first"],
   ])("goes by the server when it says whether it has a public address (%s)", async (publicAddress, said) => {
-    api.fetchBridgeTypes.mockResolvedValue([
+    messaging.bridgeTypes.mockResolvedValue([
       ...TYPES,
       {
         key: "whatsapp",
@@ -535,7 +524,7 @@ describe("RegisterMessagingAppDialog", () => {
         public_address: publicAddress,
       },
     ]);
-    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
     renderDialog("whatsapp");
 
     // The dialog's query cache outlives a test, so wait for this test's answer.
@@ -549,8 +538,8 @@ describe("RegisterMessagingAppDialog", () => {
   });
 
   it("hands over the address a webhook platform delivers to, with a copy button", async () => {
-    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
-    api.createBridge.mockResolvedValue({
+    messaging.installablePlatforms.mockResolvedValue(offered([]));
+    messaging.createBridge.mockResolvedValue({
       bridge_id: "b-2",
       display_name: "Discord",
       receives_webhooks: true,

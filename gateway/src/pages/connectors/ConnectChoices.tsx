@@ -1,7 +1,7 @@
 import { KeyRound, ShieldCheck } from "lucide-react";
 import { Box, Button, Card, CardContent, Chip, CircularProgress, Stack, Typography } from "@mui/material";
 import type { ReactNode } from "react";
-import type { ServiceConnection } from "../../data/api";
+import type { ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
 import { CONNECT_CHOICES, type ConnectChoice } from "./connectorProfile";
 
 function Choice({

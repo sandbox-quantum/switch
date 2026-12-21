@@ -16,8 +16,11 @@ const commands = vi.hoisted(() =>
   ])
 );
 import { ChatComposer } from '@switch-console/chat-ui/components/chat-composer';
-import { ChatTimeline, type TimelineApi } from '@switch-console/chat-ui/stores/chat-timeline-store';
 import { withChatHost } from '@switch-console/chat-ui/testing';
+import {
+  ChatTimeline,
+  type TimelineApi,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;

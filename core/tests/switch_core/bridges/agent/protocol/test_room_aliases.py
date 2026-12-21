@@ -172,6 +172,11 @@ def _build_service(
         return []
 
     svc.list_room_roles = _fake_roles  # type: ignore[assignment]
+
+    async def _no_items(agent_id: str, room_id: str) -> dict[str, Any]:
+        return {"items": [], "item_types": []}
+
+    svc.list_room_items = _no_items  # type: ignore[assignment]
     return svc
 
 

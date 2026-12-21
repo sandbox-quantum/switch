@@ -21,11 +21,11 @@ import type {
   DefaultRoutingMode,
   RoomRouting,
   RoomRoutingChange,
-} from '@switch-console/chat-ui/contracts/room-settings';
+} from '@switch-console/switch-client/contracts/room-settings';
 import type {
   RoomAgentSettings,
   RoomSettingField,
-} from '@switch-console/chat-ui/model/room-agent-settings';
+} from '@switch-console/switch-client/contracts/room-settings';
 import { WORKSPACE_PARAM } from './dashboard-pages';
 
 /**

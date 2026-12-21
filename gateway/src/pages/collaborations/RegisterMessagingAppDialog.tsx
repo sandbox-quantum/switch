@@ -19,24 +19,14 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { useState } from "react";
 import { useAuth } from "../../data/AuthContext";
 import { openInstallTab } from "../../data/installTab";
-import {
-  ApiError,
-  beginAppInstall,
-  beginChatClaim,
-  checkSlackTokens,
-  checkZulipAccount,
-  checkZulipBot,
-  checkZulipServer,
-  createBridge,
-  fetchBridges,
-  fetchBridgeTypes,
-  fetchInstallablePlatforms,
-  fetchSlackOwnAppSetup,
-} from "../../data/api";
+import { messagingClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { platformLabel } from "../../theme/format";
 import { useWebBridgeIcons } from "../chats/WebChatHost";
 import { describeError } from "./describeError";
 import { openExternal, WebConfirmButton } from "../../components/chatUiHost";
+
+const beginAppInstall = (...args: Parameters<typeof messagingClient.beginAppInstall>) => messagingClient.beginAppInstall(...args);
 
 const DOCS_URL = "https://docs.switchagents.ai/switch-rooms/deploy/messaging-apps";
 
@@ -78,7 +68,7 @@ function openWhenReady() {
 
 async function createApp(app: NewMessagingApp): Promise<MessagingAppCreated> {
   try {
-    const bridge = await createBridge(
+    const bridge = await messagingClient.createBridge(
       app.bridgeType,
       app.displayName,
       app.connectionConfig,
@@ -108,7 +98,7 @@ async function createApp(app: NewMessagingApp): Promise<MessagingAppCreated> {
 }
 
 async function messagingAppTypes() {
-  return ((await fetchBridgeTypes()) ?? []).map((type) => ({
+  return ((await messagingClient.bridgeTypes()) ?? []).map((type) => ({
     key: type.key,
     fields: bridgeConfigFields(type.config_schema),
     channelCreationSupported: type.channel_creation_supported,
@@ -139,14 +129,14 @@ function OwnAppGuide({
             scope: tenantId,
             thisServer: WORDS.thisServer,
             setup: async () => {
-              const setup = await fetchSlackOwnAppSetup();
+              const setup = await messagingClient.slackOwnAppSetup();
               return {
                 createUrl: setup.create_url,
                 manifestJson: setup.manifest ? JSON.stringify(setup.manifest, null, 2) : null,
               };
             },
             checkTokens: async ({ botToken, appToken }) => {
-              const checked = await checkSlackTokens(botToken, appToken);
+              const checked = await messagingClient.checkSlackTokens(botToken, appToken);
               return {
                 workspaceId: checked.workspace_id,
                 workspaceName: checked.workspace_name,
@@ -156,6 +146,7 @@ function OwnAppGuide({
             docsUrl: docsUrl("slack"),
             openExternal,
             describeError,
+            // The picture opens full size in a tab, where Console expands it in place.
             renderShot: (shot, alt) => (
               <a href={SHOTS[shot]} target="_blank" rel="noopener noreferrer" className="block">
                 <img src={SHOTS[shot]} alt={alt} className="w-full rounded-lg" />
@@ -170,9 +161,9 @@ function OwnAppGuide({
           {...props}
           host={{
             scope: tenantId,
-            checkServer: checkZulipServer,
-            checkAccount: checkZulipAccount,
-            checkBot: checkZulipBot,
+            checkServer: (serverUrl) => messagingClient.checkZulipServer(serverUrl),
+            checkAccount: (account) => messagingClient.checkZulipAccount(account),
+            checkBot: (bot) => messagingClient.checkZulipBot(bot),
             docsUrl: docsUrl("zulip"),
             openExternal,
             describeError,
@@ -248,7 +239,7 @@ function ConnectApp({
   const offers = useQuery({
     queryKey: ["messaging-app-offers", tenantId],
     queryFn: async () => {
-      const found = await fetchInstallablePlatforms();
+      const found = await messagingClient.installablePlatforms();
       return {
         installable: [...found],
         claimable: (found.claimable ?? []).map((each) => ({
@@ -286,7 +277,7 @@ function ConnectApp({
     openWhenReady,
     describeError,
     listBridges: async () =>
-      ((await fetchBridges()) ?? []).map((bridge) => ({
+      ((await messagingClient.bridges()) ?? []).map((bridge) => ({
         id: bridge.bridge_id,
         type: bridge.bridge_type,
         displayName: bridge.display_name,
@@ -295,7 +286,7 @@ function ConnectApp({
     // Install reports are Switch Console's usage data; the dashboard sends none.
     appInstalled: () => {},
     beginChatClaim: async (key) => {
-      const claim = await beginChatClaim(key);
+      const claim = await messagingClient.beginChatClaim(key);
       return { url: claim.url, code: claim.code, botHandle: claim.bot_handle };
     },
     createBridge: createApp,

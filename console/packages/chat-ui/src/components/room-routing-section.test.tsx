@@ -1,8 +1,12 @@
+import type {
+  RoomRouting,
+  RoomRoutingChange,
+} from '@switch-console/switch-client/contracts/room-settings';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RoomRouting, RoomRoutingChange, RoomSettingsHost } from '../contracts/room-settings';
+import type { RoomSettingsHost } from '../contracts/room-settings';
 import { RoomRoutingSection } from './room-routing-section';
 
 const AGENTS = [

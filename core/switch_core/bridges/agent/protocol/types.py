@@ -112,6 +112,8 @@ class RoomDescriptor(BaseModel):
     # Carried so a caller that already resolved the room does not have to read
     # it again to decide whether an outbound signal has anywhere to go.
     bridge_id: str | None = None
+    # The client app the room is for (`chats.ROOM_KIND_KEY`), or None.
+    room_kind: str | None = None
 
 
 # Whether an agent is up at all, outside any one room: `not_tracked` for an
@@ -230,6 +232,9 @@ class RoomDetailDescriptor(BaseModel):
     # An https link that opens the room's channel on its app, or None (no
     # channel, the bridge is down, or the app gives no web link).
     channel_url: str | None
+    # The client app the room is for (`chats.ROOM_KIND_KEY`); None for an
+    # ordinary room.
+    room_kind: str | None
     # The group this room belongs to (navigation layer), or null if standalone.
     # `group_path` is the human-readable ancestry, e.g. "Parent / Child".
     group_id: str | None
@@ -253,6 +258,10 @@ class RoomDetailDescriptor(BaseModel):
     # with presence), and `assumable_by_me`.
     roles: list[dict[str, Any]] = []
     archived: bool = False
+    # The items plugins keep in the room (`plugins/`), and for each plugin and
+    # type among them its instructions and accesses, as `list_room_items`.
+    items: list[dict[str, Any]]
+    item_types: list[dict[str, Any]]
 
 
 EventType = Literal[

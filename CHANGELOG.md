@@ -261,8 +261,27 @@ version of their own to them without also giving them a release of their own.
   images on each merge to `main` that touches the box or its workers, tagged
   `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
   `switch-box-v` releases for pilot and production are unchanged.
+- **A WorkOS user carries their Switch account's id.** A sign-in through
+  AuthKit writes it onto the WorkOS user as `metadata.switch_user_id`, and
+  `switch-link-workos user-ids --apply` writes it for the accounts that have
+  not signed in since. switch-core's logs name a person by that id, so
+  whoever looks someone up in WorkOS can go from there to their log lines.
+  The API key has to be allowed to update users; a write WorkOS refuses is
+  logged and never fails a sign-in.
 
 #### Changed
+- **A turn's Slack status is one flat list of its steps again.** The collapsed
+  line names the newest step still running and how long the whole turn has
+  run, with no count of other tasks. Opened, it lists every step in the order
+  it happened: each tool call, what the agent said between them, and each
+  subagent. A step still running spins; a finished one says how it ended
+  (`OK`, `Failed`, `Stopped`) and, from 5 seconds, how long it took. A step is
+  named by the agent's description where it gave one and otherwise by what it
+  called (the command, file or query); a step is one line and opens to
+  nothing. Token counts, the "N running" and "N completed" cards, the "Waiting"
+  wording and the hiding of quick Switch calls are gone, and the status is
+  redrawn on each change of a step, not at most every ten seconds. A channel
+  now sees the agent's commands and remarks in the status, as it did before.
 - **Salesforce through Salesforce's command-line tool.** Agents reach
   Salesforce by running `sf`, pinned and held to seven commands (query,
   search, get, create and update a record, describe and list objects), in
@@ -396,19 +415,52 @@ version of their own to them without also giving them a release of their own.
 - **A critical box update reaches every box straight away.** The box operator
   now knows the update's urgency (`rollout.urgency`, the same word Core gets in
   `HOSTED_BOX_UPDATE`; `low` when unset). A critical update moves every asleep
-  box on each pass, canaries or not, without waiting for the boxes moved before
-  it. A box that doesn't come ready still stops the rollout. High and low
-  updates drop the 10% step: boxes on a dropped image, then the canaries, then
-  everyone else.
+  box on each pass, without waiting for the boxes moved before it. A box that
+  doesn't come ready still stops the rollout. High and low updates drop the
+  10% step.
+- **Boxes stuck on a box update go back by themselves.** A box that never
+  comes ready on the new version is moved back to the version it ran before,
+  once it's asleep, with no one pressing Retry: its error is cleared, and it's
+  woken only if a message or its owner was waiting. It isn't moved to that
+  version again until a newer one comes out. A box that came ready and then
+  failed is left for a person, and so is one with nothing to go back to. No
+  room in the cluster pauses the update instead, and Core retries those starts
+  on the new version for a day before telling the owner. New alerts: failed
+  rollbacks and boxes held back from a critical update (each one per update,
+  with the boxes listed), the capacity pause, and per-box warnings.
+- **Box updates no longer wait between stages, or for canary boxes.** There are
+  no canary boxes any more: a low or high box update moves each box as soon as
+  it is asleep, from the first pass on the new target, without waiting for the
+  boxes moved before it to wake. The operator tells Core every box behind, so
+  Core puts any box to sleep at its first quiet spell and no box sits asleep
+  on its old image waiting for its turn. An owner's Update button is offered
+  as soon as the target is published (never while the rollout is paused or
+  stopped), with no canary boxes needed. A box that doesn't come ready still
+  stops the rollout, and so does a failed press once the failures reach the
+  threshold; Update is then no longer offered. Critical updates are unchanged. An older
+  configuration's `rollout.canary` is accepted and ignored with one warning,
+  and progress saved by an older operator carries on the same way.
+- **Box updates check real health, and one slow box no longer stops them.**
+  Every wake of a box on the new image is checked, late wakes and boxes Core
+  gave up on included, and counts as good only after it has stayed ready for
+  a soak (`rollout.soak_s`, 5 minutes) with its controllers connected and no
+  restart (asked of Core, which the operator falls back from when Core is
+  older). The rollout stops once 3 wakes or 2% of those checked have failed;
+  `rollout.resume` lifts a stop. The operator pages when its pass keeps
+  failing, and its progress (the counts, the wakes being checked) survives a
+  restart. Core stops nothing while an operator that named its movable boxes
+  goes quiet, counts a high or low deadline from each box's turn, stops at most
+  20 quiet boxes and 50 at a deadline per sweep, and wakes boxes stopped for
+  an update a newer one replaced.
 - **Boxes waiting their turn are left alone.** The operator tells Core which
   boxes it would move now (`rollout_movable` in its claim), and Core only puts
-  those to sleep for an update. A box waiting behind the canaries is no longer
-  stopped, then woken again on its old image, at every quiet spell. An operator
-  that doesn't say keeps today's behaviour.
+  those to sleep for an update. A box waiting its turn is no longer stopped,
+  then woken again on its old image, at every quiet spell. An operator that
+  doesn't say keeps today's behaviour.
 - **Rollout metric stages.** `switch.hosted.rollout_stage` and
-  `switch.hosted.rollout_boxes` now use `dropped`, `canary`, `rest` and
-  `critical`. Core still takes an older operator's `ten_percent` and counts it
-  as `rest`, and a new operator falls back to the older words (and drops
+  `switch.hosted.rollout_boxes` now use `dropped`, `rest` and `critical` (an
+  older operator may still send `canary`). Core still takes an older
+  operator's `ten_percent` and counts it as `rest`, and a new operator falls back to the older words (and drops
   `rollout_movable`) at once when an older Core refuses them, keeping its box
   report. So Core and the operator can be deployed in either order. Dashboards
   or monitors reading `ten_percent` need updating.
@@ -479,11 +531,6 @@ version of their own to them without also giving them a release of their own.
   and the welcome with its Invite buttons. Switch also hears a channel through
   its own bot, so `!invite-agent` and other commands work in a channel with no
   agent in it yet.
-- **The Helm chart can set the creation quotas.** `switchCore.quotas` takes
-  the eight limits on what one person and one workspace may create (agents,
-  subagents, rooms, API keys, machines, enrollment codes), so a server
-  deployed from the chart can raise one without a new release. Empty keeps
-  switch-core's default.
 - **Dev box images on every merge.** A new workflow builds and signs the box
   images on each merge to `main` that touches the box or its workers, tagged
   `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
@@ -512,6 +559,15 @@ version of their own to them without also giving them a release of their own.
   address fails a check asked again**, rather than that and the earlier
   success with the next steps still open, and no longer checks the address
   again when the field is left as it was.
+- **An answered card the platform won't take back is no longer asked for
+  without end.** Where answered request cards are removed (Slack, Teams,
+  Telegram), a card the platform refused to delete and to redraw set two waits
+  each round, so the attempts doubled until the platform rate-limited the
+  whole bridge. A round now waits once, and the wait keeps widening while the
+  removal is refused. A refusal the platform calls final is given up on at
+  once: the outcome is posted as a reply under the card, which stays. Slack's
+  `cant_update_message`, `cant_delete_message` and `edit_window_closed` count
+  as final.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the
@@ -777,6 +833,15 @@ version of their own to them without also giving them a release of their own.
   until they were reinstated. Startup moves an existing key over, so it no
   longer shows on the administrator's own API keys page in Switch Console. To
   revoke it, change `AGENT_REGISTRATION_TOKEN` and restart.
+
+### [0.33.4] - 2026-12-14
+
+#### Added
+- **The Helm chart can set the creation quotas.** `switchCore.quotas` takes
+  the eight limits on what one person and one workspace may create (agents,
+  subagents, rooms, API keys, machines, enrollment codes), so a server
+  deployed from the chart can raise one without a new release. Empty keeps
+  switch-core's default.
 
 ### [0.33.3] - 2026-12-09
 

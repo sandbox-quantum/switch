@@ -99,7 +99,10 @@ async def _run_middleware(
     async def send(message: MutableMapping[str, Any]) -> None:
         sent.append(message)
 
-    middleware = OriginCheckMiddleware(app, allowed)
+    async def no_apps() -> frozenset[str]:
+        return frozenset()
+
+    middleware = OriginCheckMiddleware(app, allowed, no_apps)
     await middleware(scope, receive, send)
     return called, sent
 

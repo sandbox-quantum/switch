@@ -75,8 +75,8 @@ vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
 vi.mock('@renderer/lib/modal/modal-provider', () => ({ useShowModal: () => vi.fn() }));
 
 import { ChatHostProvider } from '@switch-console/chat-ui/host';
-import type { ChatsStore } from '@switch-console/chat-ui/stores/chats-store';
 import { stubChatHost } from '@switch-console/chat-ui/testing';
+import type { ChatsStore } from '@switch-console/switch-client/stores/chats-store';
 import { SidebarMainSection } from '@renderer/features/sidebar/main-section';
 import { BridgeIcon, hasBridgeIcon } from '@renderer/lib/components/bridge-icon';
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';

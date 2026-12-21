@@ -508,10 +508,14 @@ class CloudMachineState:
     revision: int
     owner_stopped: bool
     admin_stopped: bool
-    #: Whether the machine is meant to run now: woken by this message, or already up.
+    #: Whether the machine is meant to run now: woken by this message, already up, or
+    #: its wake held for a critical update's move (it starts once moved).
     starting: bool = False
     #: A box (`backend` "box"), not a v1 machine.
     box: bool = False
+    #: Its wake is held while the box operator moves it back from an update it
+    #: was stuck on (`box_rollback`): it's back in a minute or two.
+    updating: bool = False
 
     @classmethod
     def of(cls, machine: CloudMachine) -> CloudMachineState:
@@ -519,9 +523,12 @@ class CloudMachineState:
             state=machine.state,
             revision=machine.revision,
             owner_stopped=owner_stopped(machine),
-            starting=machine.desired_state == "running",
+            # Its wake held for a critical update's move: it starts once moved.
+            starting=machine.desired_state == "running"
+            or machine.wake_held_at is not None,
             box=machine.backend == "box",
             admin_stopped=admin_stopped(machine),
+            updating=machine.stuck_at is not None and machine.wake_held_at is not None,
         )
 
 
@@ -533,6 +540,15 @@ def _cloud_machine_waking_message(machine: str, *, box: bool) -> str:
     return (
         f"My device, **{machine}**, was asleep and is starting now. I'll pick "
         f"this up as soon as it's back, {soon}."
+    )
+
+
+def _cloud_machine_updating_message(machine: str) -> str:
+    """A managed agent whose box is being moved back from an update it was
+    stuck on: Switch keeps the message until it's back."""
+    return (
+        f"My device, **{machine}**, is being updated and will be back in a minute "
+        "or two. I'll pick this up as soon as it's back."
     )
 
 
@@ -548,6 +564,8 @@ def _waking_notice_once(
     if notice in notices:
         return None
     notices.add(notice)
+    if machine.updating:
+        return _cloud_machine_updating_message(controller_name)
     return _cloud_machine_waking_message(controller_name, box=machine.box)
 
 
@@ -793,14 +811,7 @@ class AgentRecipient:
         # what the message is reported as, once it has committed and the
         # writer's context is gone.
         asked = current_attribution()
-        thread_id = event.thread_root_id
-        if platform_replies_in_channel(event.content):
-            # A threaded kickoff that wants its work in the channel: the agent
-            # sees it as top-level, so its replies and notices go there.
-            thread_id = None
-            reply_thread_root = None
-        else:
-            reply_thread_root = thread_id if thread_id is not None else event.event_id
+        thread_id, reply_thread_root = _reply_threads(event)
 
         named = False
         addressed = False
@@ -860,18 +871,39 @@ class AgentRecipient:
         chose the agent, and its addressing policy and budget let the sender
         through.
 
-        Quieter than a mention on one count. A sender the policy refuses, or
-        an agent over its budget, gets no refusal: the sender did not ask this
-        agent for anything, so telling them so would be noise in someone
-        else's conversation. An agent that cannot take the message now says
-        why, as it does to a mention: the message was given to it, and
-        silence reads as the routing not working. Every outcome is logged,
-        which is how each route can be followed in the server's log.
+        A sender the policy refuses, or an agent over its budget, is told so
+        only in a One agent room: there every message is for this agent, so
+        the sender is in effect talking to it, and gets the refusal a mention
+        would (`_gate_addressed`, posted by `_after_message`). A thread,
+        channel or one-to-one follow-up (the Follow-ups and Auto-route modes)
+        is deliberately quiet: the sender did not ask this agent for
+        anything, so telling them so would be noise in someone else's
+        conversation. An agent that cannot take the message now says why, as
+        it does to a mention: the message was given to it, and silence reads
+        as the routing not working. Every outcome is logged, which is how
+        each route can be followed in the server's log.
         """
         meta = self._meta
         asked = current_attribution()
-        if not await self._follows(session, event, decision):
-            return NOTHING
+        gate = await self._follows(session, event, decision)
+        if not gate.addressed:
+            refusal = gate.refusal
+            if refusal is None:
+                return NOTHING
+            thread_id, reply_thread_root = _reply_threads(event)
+
+            async def refuse(row: InboundEvent) -> None:
+                assert isinstance(row, InboundMessage)
+                await self._after_message(
+                    row,
+                    addressed=False,
+                    refusal=refusal,
+                    thread_id=thread_id,
+                    reply_thread_root=reply_thread_root,
+                    asked=asked,
+                )
+
+            return Delivery(own_event=None, after=refuse, checks_membership=True)
 
         async def after(row: InboundEvent) -> None:
             assert isinstance(row, InboundMessage)
@@ -899,19 +931,30 @@ class AgentRecipient:
         session: AsyncSession,
         event: InboundMessage,
         decision: ConversationDecision,
-    ) -> bool:
+    ) -> _GateOutcome:
         """Whether a message (or a post's first file) that names nobody is
         delivered to the agent by following the conversation: a rule chose
         the agent, and its addressing policy and budget let the sender
-        through. Every outcome is logged."""
+        through. The refusal a mention would get is kept only for the room's
+        one agent (`decide_follow_up`), and dropped for every other rule.
+        Every outcome is logged."""
         meta = self._meta
         outcome = "nobody"
         delivered = False
+        refusal: str | None = None
         if decision.route is not None:
             agent = await self._fresh_agent(session)
             gate = await self._gate_addressed(session, agent, event, meta)
             delivered = gate.addressed
-            outcome = "delivered" if delivered else "dropped_not_permitted"
+            if decision.route is ConversationRoute.MAIN_AGENT:
+                refusal = gate.refusal
+            outcome = (
+                "delivered"
+                if delivered
+                else "refused"
+                if refusal is not None
+                else "dropped_not_permitted"
+            )
         # Every agent in the room is asked about every message that names
         # nobody, so "nobody" is the common answer: kept out of INFO, where it
         # would be a line per agent per message in a busy room.
@@ -925,10 +968,10 @@ class AgentRecipient:
             decision.route or "none",
             outcome,
             decision.reason
-            if outcome != "dropped_not_permitted"
+            if delivered or outcome == "nobody"
             else "the sender may not instruct this agent, or it is over budget",
         )
-        return delivered
+        return _GateOutcome(addressed=delivered, refusal=refusal)
 
     async def admits(self, session: AsyncSession, event: InboundMessage) -> bool:
         """Whether the agent's addressing policy and budget let the sender of
@@ -1163,8 +1206,9 @@ class AgentRecipient:
 
         `follow` is what following the conversation decided for the agent,
         given only when no file of the post named any agent in the room: the
-        post is then delivered as a follow-up would be (`decide_follow_up`),
-        quietly, with no refusal for a sender the policy turns away.
+        post is then delivered as a follow-up would be (`decide_follow_up`):
+        a sender the policy turns away hears the refusal a mention would get
+        from the room's one agent, and nothing from any other rule.
 
         `routed_reason` is given for a post that named nobody and was routed
         to the agent once it had committed (`delivery/decision.py`), as
@@ -1203,9 +1247,12 @@ class AgentRecipient:
                 await self._gate_addressed(session, agent, anchor, meta)
             ).addressed
         elif follow is not None:
-            followed = await self._follows(session, anchor, follow)
+            follow_gate = await self._follows(session, anchor, follow)
+            followed = follow_gate.addressed
             if followed:
                 follow_up = _follow_up(follow)
+            else:
+                gate = follow_gate
         delivered = gate.addressed or followed
 
         sender_name = lead.sender_name
@@ -1292,7 +1339,7 @@ class AgentRecipient:
 
         return Delivery(
             own_event=own_event if delivered else None,
-            after=after if named or followed else None,
+            after=after if named or followed or gate.refusal is not None else None,
             named=named,
         )
 
@@ -2442,6 +2489,16 @@ _FOLLOW_UPS: dict[ConversationRoute, FollowUp] = {
     ConversationRoute.MAIN_AGENT: "main_agent",
     ConversationRoute.ONE_TO_ONE: "one_to_one",
 }
+
+
+def _reply_threads(event: InboundMessage) -> tuple[str | None, str | None]:
+    """The thread the agent sees `event` in, and the one its replies and
+    notices about it go to: a threaded kickoff that wants its work in the
+    channel is seen as top-level, so both go there."""
+    if platform_replies_in_channel(event.content):
+        return None, None
+    thread_id = event.thread_root_id
+    return thread_id, thread_id if thread_id is not None else event.event_id
 
 
 def _follow_up(decision: ConversationDecision) -> FollowUp:

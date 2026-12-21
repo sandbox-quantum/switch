@@ -64,7 +64,6 @@ SHOULD_REACH = (
     "a wake refuses an image patch read before it",
     "a moved box wakes ready on its new image",
     "the operators' saved progress conflicts",
-    "a canary goes first",
 )
 
 
@@ -118,11 +117,15 @@ class RecordingImages(BoxImageKubeApi):
 
 class RecordingOperatorKube(OperatorKube):
     def write_rollout_state(
-        self, state: str, resource_version: str | None, press_held: str | None = None
+        self,
+        state: str,
+        resource_version: str | None,
+        progress: str | None,
+        press_held: str | None = None,
     ) -> str:
         try:
             version: str = super().write_rollout_state(
-                state, resource_version, press_held
+                state, resource_version, progress, press_held
             )
         except BoxMapConflict:
             note("the operators' saved progress conflicts")
@@ -214,9 +217,36 @@ class HostedRollout(RuleBasedStateMachine):
         self.waiting: dict[str, float] = {}
         self.operators = [self._operator(TARGETS[0]) for _ in range(2)]
 
+    # Whether Core answers the operator's health question (healthy once a box is ready); or doesn't, a Core from
+    # before, and readiness and the soak decide.
+    CORE_ANSWERS = False
+
+    def _core(self) -> FakeCore:
+        core = FakeCore()
+        if self.CORE_ANSWERS:
+            cluster = self.cluster
+
+            def health(report: dict) -> dict:
+                ready = []
+                for ns in report["check"]:
+                    sts = cluster.statefulset(ns)
+                    if sts is not None and (sts.get("status") or {}).get(
+                        "readyReplicas"
+                    ):
+                        ready.append(ns)
+                return {
+                    "image": report["image"],
+                    "healthy": ready,
+                    "not_healthy": [ns for ns in report["check"] if ns not in ready],
+                    "generation": report.get("generation"),
+                }
+
+            core.health = health  # type: ignore[attr-defined]
+        return core
+
     def _operator(self, target: str) -> BoxOperator:
         return BoxOperator(
-            FakeCore(),
+            self._core(),
             RecordingOperatorKube(self.cluster, OPERATOR),
             self._config(target),
             clock=lambda: self.now,
@@ -224,12 +254,11 @@ class HostedRollout(RuleBasedStateMachine):
             rollout_kube=RecordingImages(image_kube(self.cluster)._call),
         )
 
-    @staticmethod
-    def _config(target: str) -> Any:
+    def _config(self, target: str) -> Any:
         return cfg(
             image=target,
             allowed_images=[OLD, *(t for t in TARGETS if t != target)],
-            rollout={"canary": [BOXES[0]], "ready_within_s": READY_WITHIN_S},
+            rollout={"ready_within_s": READY_WITHIN_S},
         )
 
     # ── Core and the scaler ───────────────────────────────────────────────
@@ -269,8 +298,6 @@ class HostedRollout(RuleBasedStateMachine):
         moved = self.cluster.template_changes[before:]
         if moved:
             note("a box is moved to a target image")
-            if moved[0].namespace == BOXES[0]:
-                note("a canary goes first")
 
     @rule(which=st.integers(0, 1))
     def an_operator_passes(self, which: int) -> None:
@@ -333,3 +360,9 @@ class HostedRollout(RuleBasedStateMachine):
 
 def machine() -> type[HostedRollout]:
     return HostedRollout
+
+
+class HostedRolloutWithCore(HostedRollout):
+    """With a Core that answers the operator's health question (healthy once the box is ready)."""
+
+    CORE_ANSWERS = True

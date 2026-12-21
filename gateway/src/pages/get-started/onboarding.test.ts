@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CloudMachine, Controller } from "../../data/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
+import type { Controller } from "@switch-console/switch-client/contracts/management";
 import { LONG_REQUEST_TIMEOUT_MS } from "../../data/gatewayFetch";
 import { answerFetch } from "../../test/answerFetch";
 import {
@@ -235,7 +236,7 @@ describe("startOver", () => {
   it("has the server wipe workspaces it can, then deletes switch-buddy and sealed logins client-side", async () => {
     vi.useFakeTimers();
     const calls = answerFetch({
-      "DELETE /agents/a1": [200, { ok: true }],
+      "DELETE /agents/a1": [200, { ok: true, bridge_cleanup_failures: [] }],
       "DELETE /management/controllers/c1/provider-logins/claude": [200, { ok: true }],
       "POST /auth/me/start-over": [
         [200, { finished: false, waiting: "being torn down" }],

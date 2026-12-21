@@ -12,7 +12,7 @@ import {
   TextField,
 } from "@mui/material";
 import { useState } from "react";
-import type { ServiceConnection } from "../../data/api";
+import type { ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
 import { initialChoices } from "./connectorProfile";
 
 /**

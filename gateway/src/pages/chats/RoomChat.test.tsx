@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
-import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
+import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
+import type { ChatsStore } from "@switch-console/switch-client/stores/chats-store";
 import { withChatHost } from "@switch-console/chat-ui/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
@@ -21,16 +21,18 @@ vi.mock("../../data/AuthContext", () => ({
   }),
 }));
 
-const api = vi.hoisted(() => ({
-  fetchRoom: vi.fn(),
-  loadAgents: vi.fn(),
-  addRoomAgents: vi.fn(),
-  fetchRoomAgentCandidates: vi.fn(),
-  fetchAvatarSettings: vi.fn(async () => ({ third_party_avatars_enabled: false })),
-  removeRoomAgent: vi.fn(),
-  loadRooms: vi.fn(async () => []),
+const agents = vi.hoisted(() => ({
+  listEntries: vi.fn(),
+  avatarSettings: vi.fn(async () => ({ third_party_avatars_enabled: false })),
 }));
-vi.mock("../../data/api", () => api);
+const rooms = vi.hoisted(() => ({
+  get: vi.fn(),
+  addAgents: vi.fn(),
+  agentCandidates: vi.fn(),
+  removeAgent: vi.fn(),
+  list: vi.fn(async () => []),
+}));
+vi.mock("../../data/clients", () => ({ agentDirectory: agents, roomsClient: rooms }));
 
 const client = vi.hoisted(() => ({
   listChatMembers: vi.fn(),
@@ -102,10 +104,10 @@ function renderRoom(chat: ChatSummary) {
 }
 
 beforeEach(() => {
-  api.loadAgents.mockResolvedValue([
+  agents.listEntries.mockResolvedValue([
     { id: "a1", name: "triage", display_name: "Triage Assistant", owner_id: "me" },
   ]);
-  api.fetchRoom.mockResolvedValue({
+  rooms.get.mockResolvedValue({
     agent_ids: ["a1"],
     agent_statuses: { a1: "live" },
     roles: [],
@@ -149,7 +151,7 @@ describe("RoomChat", () => {
   });
 
   it("offers adding participants to a group chat made in Switch, and adds the picks together", async () => {
-    api.loadAgents.mockResolvedValue([
+    agents.listEntries.mockResolvedValue([
       { id: "a1", name: "triage", display_name: "Triage Assistant", owner_id: "me" },
       { id: "a2", name: "scribe", display_name: "Scribe", owner_id: "me" },
       { id: "a3", name: "other", display_name: "Not Allowed", owner_id: "x" },
@@ -178,7 +180,7 @@ describe("RoomChat", () => {
   });
 
   it("keeps a refused pick picked and says why", async () => {
-    api.loadAgents.mockResolvedValue([
+    agents.listEntries.mockResolvedValue([
       { id: "a1", name: "triage", display_name: "Triage Assistant", owner_id: "me" },
       { id: "a2", name: "scribe", display_name: "Scribe", owner_id: "me" },
     ]);
@@ -196,13 +198,13 @@ describe("RoomChat", () => {
   });
 
   it("adds to a room on a messaging app only the agents the viewer may invite", async () => {
-    api.loadAgents.mockResolvedValue([
+    agents.listEntries.mockResolvedValue([
       { id: "a1", name: "triage", display_name: "Triage Assistant", owner_id: "me" },
       { id: "a2", name: "scribe", display_name: "Scribe", owner_id: "me" },
       { id: "a3", name: "other", display_name: "Not Allowed", owner_id: "x" },
     ]);
-    api.fetchRoomAgentCandidates.mockResolvedValue({ agent_ids: ["a2"] });
-    api.addRoomAgents.mockResolvedValue(undefined);
+    rooms.agentCandidates.mockResolvedValue(["a2"]);
+    rooms.addAgents.mockResolvedValue(undefined);
     renderRoom(groupChat({ bridgeType: "slack" }));
     fireEvent.click(await screen.findByRole("button", { name: "Add agents" }));
     const dialog = within(await screen.findByRole("dialog"));
@@ -211,8 +213,8 @@ describe("RoomChat", () => {
     expect(screen.queryByRole("option", { name: /Not Allowed/ })).toBeNull();
     expect(dialog.queryByText(/Don.t see someone/)).toBeNull();
     fireEvent.click(dialog.getByRole("button", { name: "Add" }));
-    await waitFor(() => expect(api.addRoomAgents).toHaveBeenCalledWith("r1", ["a2"]));
-    expect(api.fetchRoomAgentCandidates).toHaveBeenCalledWith("r1");
+    await waitFor(() => expect(rooms.addAgents).toHaveBeenCalledWith("r1", ["a2"], []));
+    expect(rooms.agentCandidates).toHaveBeenCalledWith("r1");
     expect(client.listWorkspaceMembers).not.toHaveBeenCalled();
   });
 
@@ -232,7 +234,7 @@ describe("RoomChat", () => {
   });
 
   it("shows an agent's presence as its dot, with no status line", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       agent_ids: ["a1"],
       agent_statuses: { a1: "disconnected" },
       roles: [{ name: "triager", held_by: ["triage"] }],
@@ -246,7 +248,7 @@ describe("RoomChat", () => {
   });
 
   it("lists the people seen in a room on a messaging app", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       agent_ids: ["a1"],
       agent_statuses: {},
       roles: [],

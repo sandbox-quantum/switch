@@ -93,7 +93,7 @@ from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.budgets import BudgetGuard
 from switch_core.channel_links import channel_web_url
-from switch_core.chats import is_console_chat, people_are_members
+from switch_core.chats import is_console_chat, people_are_members, room_kind_of
 from switch_core.chats.service import ChatError
 from switch_core.clients.actor import AgentActor, SystemActor
 from switch_core.clients.admin_messages import (
@@ -130,6 +130,7 @@ from switch_core.db.stores.agent_runtime_state_store import (
 )
 from switch_core.db.stores.budget_store import BudgetStore
 from switch_core.db.stores.message_store import MessageStore
+from switch_core.db.stores.plugin_store import RoomItemStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
@@ -145,6 +146,9 @@ from switch_core.events import (
     ToolCallReport as RoomToolCallReport,
 )
 from switch_core.platform_access import administers_on_record
+from switch_core.plugins.items import agent_item, agent_item_types, issue_pass
+from switch_core.plugins.relay import relay_url
+from switch_core.plugins.service import kind_refusal
 from switch_core.quotas import UNLIMITED, CreationQuotas, require_agent_room
 from switch_core.room_invites import (
     require_agent_may_add_to_new_room,
@@ -231,14 +235,19 @@ if TYPE_CHECKING:
     )
     from switch_core.db.stores.external_user_store import ExternalUserStore
     from switch_core.db.stores.room_store import RoomStore
+    from switch_core.decision.settings import DecisionAvailability
     from switch_core.gateway.invite_mail import InviteMailer
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
     from switch_core.organization_directory import OrganizationDirectory
+    from switch_core.plugins.items import RoomItems
+    from switch_core.plugins.service import Plugins
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
     from switch_core.session_activity.outcomes import ApprovalOutcomes
 
 logger = logging.getLogger(__name__)
+
+_ROOM_ITEMS = RoomItemStore()
 
 LIST_ALL_ROOMS_MAX = 500
 
@@ -407,6 +416,7 @@ def _describe_room(room: Room) -> RoomDescriptor:
         archived=room.archived_at is not None,
         frozen=room.frozen_at is not None,
         bridge_id=room.bridge_id,
+        room_kind=room_kind_of(room),
     )
 
 
@@ -506,6 +516,20 @@ class AgentCore:
     # Raises the ChatError `_member_adder` would refuse that person with:
     # (tenant_id, user_id). Wired with it.
     _member_join_check: Callable[[str, str], Awaitable[None]] | None = None
+    # Posts a person's message in a room they are in: (tenant_id, author,
+    # room_id, body). Wired with them.
+    _member_poster: Callable[[str, User, str, str], Awaitable[None]] | None = None
+    # Places rooms' items (`plugins/items.py`), set by the process wiring;
+    # None where nothing set it, and a template's items are refused.
+    room_items: RoomItems | None = None
+    # How a room's routing is checked and set (`decision/settings.py`), set by
+    # the process wiring; None where nothing set it, and a template's routing
+    # is refused.
+    decisions: DecisionAvailability | None = None
+    # The plug-ins installed in each workspace (`plugins/service.py`), set by
+    # the process wiring; None where nothing set it, and anything about a
+    # plug-in is refused.
+    plugins: Plugins | None = None
 
     def __init__(
         self,
@@ -1096,9 +1120,11 @@ class AgentCore:
         self,
         adder: Callable[[str, User, str, str], Awaitable[Room]],
         join_check: Callable[[str, str], Awaitable[None]],
+        poster: Callable[[str, User, str, str], Awaitable[None]],
     ) -> None:
         self._member_adder = adder
         self._member_join_check = join_check
+        self._member_poster = poster
 
     def set_agent_profile_listener(
         self, listener: Callable[[str, str], Awaitable[None]]
@@ -3562,6 +3588,7 @@ class AgentCore:
         from_room_id: str | None = None,
         *,
         include_owner: bool,
+        room_kind: str | None,
     ) -> RoomCreateResult:
         """Create a room. The caller agent's owner_id is used as the acting
         user for attachment authorization and as the new room's owner.
@@ -3573,6 +3600,10 @@ class AgentCore:
         `from_room_id` is the room the agent is working in: the new room goes
         into that room's run (see `agent_runs`), and is refused if the run is
         paused or stopped or the agent is already creating a room.
+
+        `room_kind` is refused: a room of a kind (`chats.ROOM_KIND_KEY`) is
+        made only by an action of the app that owns the kind, and the refusal
+        names it (`plugins/service.kind_refusal`).
 
         `group_name`, when given, files the room under an existing room group.
         It may be a path, a bare name or an id, and is resolved to a group id
@@ -3595,6 +3626,13 @@ class AgentCore:
                 require_group_filing(owner_is_admin)
             group_id = await self._resolve_group_name(session, group_name)
             owner = await session.get(User, owner_id) if owner_id else None
+            if room_kind is not None:
+                raise kind_refusal(
+                    room_kind,
+                    await self.plugins.owner_of_kind(session, room_kind)
+                    if self.plugins is not None
+                    else None,
+                )
             # The invite rule, as for any agent put into a room: judged as the
             # owner, who owns the new room (`room_invites`).
             await require_agent_may_add_to_new_room(
@@ -3947,8 +3985,11 @@ class AgentCore:
             ConsoleRooms(
                 add_member=self._member_adder,
                 require_can_join=self._member_join_check,
+                post_as=self._member_poster,
             )
-            if self._member_adder is not None and self._member_join_check is not None
+            if self._member_adder is not None
+            and self._member_join_check is not None
+            and self._member_poster is not None
             else None
         )
         return RoomYamlService(
@@ -3962,6 +4003,8 @@ class AgentCore:
             session_factory=self.session_factory,
             room_group_store=self.room_group_store,
             console_rooms=console_rooms,
+            room_items=self.room_items,
+            decisions=self.decisions,
             client_lifecycle=self.client_lifecycle,
             telemetry=self.telemetry,
         )
@@ -4359,6 +4402,71 @@ class AgentCore:
                 entry["instructions"] = role.instructions
             result.append(entry)
         return result
+
+    async def list_room_items(self, agent_id: str, room_id: str) -> dict[str, Any]:
+        """The room's items and, for each plugin and type among them, its
+        instructions and accesses. Raises PermissionError unless the agent
+        is in the room."""
+        await self.require_room_member(agent_id, room_id)
+        async with self._bound_session() as session:
+            pairs = await _ROOM_ITEMS.list_for_room(session, room_id)
+        return {
+            "items": [agent_item(item, plugin) for item, plugin in pairs],
+            "item_types": agent_item_types(pairs),
+        }
+
+    async def add_room_item(
+        self, agent_id: str, room_id: str, plugin: str, type_: str, title: str
+    ) -> dict[str, Any]:
+        """A new item of `plugin`'s `type_` in the room, for an agent in it;
+        made on behalf of the agent's owner."""
+        await self.require_room_member(agent_id, room_id)
+        if self.room_items is None:
+            raise RuntimeError("This server keeps no items: plug-ins are not set up.")
+        async with self._bound_session() as session:
+            room = await self.room_store.get(session, room_id)
+            agent = await self.agent_store.get(session, agent_id)
+        if room is None or agent is None:
+            raise ValueError(f"Room not found: {room_id}")
+        item, found = await self.room_items.create_item(
+            room.tenant_id,
+            room,
+            plugin_slug=plugin,
+            type_=type_,
+            ref=None,
+            title=title,
+            summary={},
+            created_by=agent.owner_id,
+        )
+        return agent_item(item, found)
+
+    async def get_item_pass(
+        self, agent_id: str, item_id: str, access: str, *, switch_url: str
+    ) -> dict[str, Any]:
+        """A pass to the item for the agent, which must be in the item's
+        room, for an access the item's type lists, and the address to use it
+        at: the plug-in's store through Switch's relay, at `switch_url`, the
+        address the agent reached Switch at (`plugins/relay.py`). An agent
+        may be somewhere the store itself cannot be reached from."""
+        async with self._bound_session() as session:
+            found = await _ROOM_ITEMS.get(session, item_id)
+        if found is None:
+            raise ValueError(f"There is no item {item_id!r}.")
+        item, plugin = found
+        await self.require_room_member(agent_id, item.room_id)
+        issued = issue_pass(
+            self.config.keyring,
+            item,
+            plugin,
+            access=access,
+            subject=agent_id,
+            subject_kind="agent",
+        )
+        return {
+            "pass": issued.token,
+            "url": relay_url(switch_url, plugin.id, self.config.https_hosts),
+            "expires_at": issued.expires_at.isoformat(),
+        }
 
     async def list_room_roles(
         self, agent_id: str, room_id: str
@@ -5330,6 +5438,7 @@ class AgentCore:
 
         statuses = await self.get_agent_statuses_by_ids(room_id, agent_ids)
         roles = await self.list_room_roles(agent_id, room_id)
+        items = await self.list_room_items(agent_id, room_id)
         agent_names = [id_to_name[aid] for aid in agent_ids if aid in id_to_name]
         aliases = {
             id_to_name[aid]: alias
@@ -5347,6 +5456,7 @@ class AgentCore:
             name=room.name,
             description=room.description,
             channel_url=await self.channel_web_url(room),
+            room_kind=room_kind_of(room),
             channel_type=room.channel_type,
             admin_mode=room.admin_mode,
             instructions=room.instructions,
@@ -5373,6 +5483,8 @@ class AgentCore:
             },
             roles=roles,
             archived=room.archived_at is not None,
+            items=items["items"],
+            item_types=items["item_types"],
         )
 
     async def _set_room_alias(

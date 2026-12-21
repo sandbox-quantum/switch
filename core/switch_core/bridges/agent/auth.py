@@ -61,6 +61,7 @@ from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.hosted import record_credential_refusal
 from switch_core.observability.metrics import metrics
 from switch_core.open_gate import refuse_busy
+from switch_core.plugins.notices import PUBLIC_PATH_PREFIX as PLUGIN_PATH_PREFIX
 from switch_core.telemetry.attribution import attributed
 from switch_core.tenant_context import tenant_scope
 
@@ -109,6 +110,11 @@ PUBLIC_PATH_PREFIXES: tuple[str, ...] = (
     # Slack event carries no credential of ours — so each route proves its own
     # origin from the platform's signature before it does anything else.
     MESSAGING_INSTALL_PREFIX,
+    # A plugin's change notices: proved by the signature made with the secret
+    # the plugin shares with Switch (`plugins/notices.py`). And agents'
+    # requests to a plug-in's store through the relay, each carrying a pass
+    # Switch signed (`plugins/relay.py`).
+    PLUGIN_PATH_PREFIX,
 )
 
 

@@ -260,10 +260,12 @@ async def test_a_restart_elsewhere_tries_a_bridge_refused_here_again(
 
 async def test_a_restart_elsewhere_rebuilds_the_copy_running_here(
     session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The request may reach a quiet copy, and what an adapter settles as it
     starts is settled in the process holding the bridge: that copy is rebuilt
     too, or the restart changes nothing a person can see."""
+    monkeypatch.setattr(lifecycle_module, "STOP_GRACE_SECONDS", 0.01)
     tenant, bridge_id = await _bridge(session_factory)
     quiet = _service(session_factory)
     holder = _service(session_factory)

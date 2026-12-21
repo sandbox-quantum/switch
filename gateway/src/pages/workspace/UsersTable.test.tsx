@@ -1,10 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Member } from "../../data/api";
+import type { Member } from "@switch-console/switch-client/contracts/workspace";
 import { applyFilters, filterOptions } from "../../components/tableFilters";
 import { initialsOf } from "./UserAvatar";
 import UsersTable, { USER_SEARCH, compareRoles, roleFilter } from "./UsersTable";
+import { agentListEntry } from "../../test/agentFixtures";
 
 vi.mock("../../components/DataTable", () => import("../../test/FakeDataTable"));
 
@@ -323,9 +324,14 @@ describe("UsersTable", () => {
       url.endsWith("/agents")
         ? new Response(
             JSON.stringify([
-              { id: "a1", name: "helper", display_name: "Helper", owner_id: "bob", can_transfer: true, transfer_blocked_reason: null },
-              { id: "a2", name: "laptop", display_name: null, owner_id: "bob", can_transfer: false, transfer_blocked_reason: "This agent is managed on its owner's device, with their sign-ins, and can't be transferred." },
-              { id: "a3", name: "mine", display_name: null, owner_id: "me", can_transfer: true, transfer_blocked_reason: null },
+              agentListEntry({ id: "a1", name: "helper", display_name: "Helper", owner_id: "bob", can_transfer: true }),
+              agentListEntry({
+                id: "a2",
+                name: "laptop",
+                owner_id: "bob",
+                transfer_blocked_reason: "This agent is managed on its owner's device, with their sign-ins, and can't be transferred.",
+              }),
+              agentListEntry({ id: "a3", name: "mine", owner_id: "me", can_transfer: true }),
             ]),
           )
         : new Response("{}"),

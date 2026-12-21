@@ -223,6 +223,7 @@ from switch_core.decision.routing_gauge import (
     ROUTING_SAMPLE_SECONDS,
     RoomRoutingGauge,
 )
+from switch_core.decision.settings import DecisionAvailability
 from switch_core.decision.setup import build_decision_client
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.fan_out import FanOutLimits
@@ -236,7 +237,7 @@ from switch_core.delivery.router import (
 )
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
-from switch_core.feature_flags import CUSTOM_CONNECTORS
+from switch_core.feature_flags import CUSTOM_CONNECTORS, plugins_enabled
 from switch_core.gateway.app import create_gateway_app
 from switch_core.gateway.auth import hash_password
 from switch_core.gateway.cloud_controllers import revoke_machine_controller
@@ -270,6 +271,11 @@ from switch_core.organization_directory import LocalDirectory, OrganizationDirec
 from switch_core.organization_mirror import MirrorDependencies
 from switch_core.outbound import guarded_async_client
 from switch_core.ownership import Ownership
+from switch_core.plugins.items import RoomItems
+from switch_core.plugins.notices import create_plugin_notice_router
+from switch_core.plugins.relay import TIMEOUT_SECONDS as RELAY_TIMEOUT_SECONDS
+from switch_core.plugins.relay import create_plugin_relay_router
+from switch_core.plugins.service import Plugins
 from switch_core.process_identity import new_process_id
 from switch_core.process_lease import ProcessLease
 from switch_core.provisioning import Provisioning
@@ -313,7 +319,11 @@ from switch_core.visibility.box_update_notice import (
     notify_update_now_ended,
 )
 from switch_core.visibility.box_update_now import update_now_pass
-from switch_core.visibility.box_updates import UpdateTarget, box_update_pass
+from switch_core.visibility.box_updates import (
+    StopLimits,
+    UpdateTarget,
+    box_update_pass,
+)
 from switch_core.visibility.operators import OperatorList, warn_if_operators_hold_admin
 from switch_core.workos_directory import WorkOSDirectory
 from switch_core.workos_mirror import WorkOSMirror, own_workos_mirror
@@ -1544,7 +1554,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     room_service.on_room_agents_changed(chat_service.sync_rooms)
     protocol.set_room_agents_listener(room_service.room_agents_changed)
     protocol.set_agent_profile_listener(chat_service.agent_changed)
-    protocol.set_member_adder(chat_service.admit_member, chat_service.require_can_join)
+    protocol.set_member_adder(
+        chat_service.admit_member, chat_service.require_can_join, chat_service.post_as
+    )
     chat_service.on_agent_room_changed(room_changes.rooms_changed)
     room_service.on_room_changed(chat_service.room_changed, chat_service.rooms_changed)
 
@@ -1658,6 +1670,42 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         ),
         tags=["bridge-webhooks"],
     )
+    # Beside the webhooks, for the same reason: a plugin reaches Switch from
+    # outside, with no session, and proves itself with its own secret.
+    room_items = RoomItems(
+        session_factory=session_factory,
+        router=router,
+        keyring=config.keyring,
+    )
+    gateway_app.state.room_items = room_items
+    protocol.room_items = room_items
+    protocol.decisions = DecisionAvailability.from_config(config)
+    plugins = Plugins(
+        session_factory=session_factory,
+        keyring=config.keyring,
+        declared=config.switch_plugins,
+        urls=gateway_app.state.app_urls,
+    )
+    gateway_app.state.plugins = plugins
+    protocol.plugins = plugins
+    # A workspace made from now on has the declared plug-ins from the start;
+    # the ones there are get them below, at boot.
+    client_lifecycle.add_tenant_provisioner(plugins.declare_in)
+    if plugins_enabled(config.feature_flags):
+        agent_bridge_app.include_router(
+            create_plugin_notice_router(room_items), tags=["plugins"]
+        )
+        # Agents reach plug-ins' stores through here, wherever they run.
+        agent_bridge_app.include_router(
+            create_plugin_relay_router(
+                room_items,
+                guarded_async_client(
+                    config.outbound_policy, timeout=RELAY_TIMEOUT_SECONDS
+                ),
+                config.plugin_relay_max_bytes,
+            ),
+            tags=["plugins"],
+        )
 
     management.install(
         agent_bridge_app=agent_bridge_app,
@@ -1689,11 +1737,15 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
 
     agent_bridge_app.mount("/gateway", gateway_app)
 
-    # ── Ensure system clients exist ─────────────────────────────────────────
+    # ── Ensure system clients and declared plug-ins exist ──────────────────
     # Under the boot lock: it checks, then creates, and two processes starting
     # on a fresh install would otherwise both create tenant zero's admin.
     async with boot_lock(config):
         await client_lifecycle.ensure_system_client("admin")
+        await plugins.declare_everywhere()
+    # Read once now, so a database that cannot answer stops the start rather
+    # than the first browser request that needs a plug-in's origin.
+    await gateway_app.state.app_urls.urls()
 
     probes = RuntimeProbes(
         listener_connected=message_listener.connected.is_set,
@@ -1961,6 +2013,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                         else None,
                     ),
                     getattr(gateway_app.state, "keyed_id_key", None),
+                    StopLimits(
+                        quiet=config.hosted_box_update_stops_per_sweep,
+                        deadline=config.hosted_box_update_deadline_stops_per_sweep,
+                        critical=config.hosted_box_update_critical_stops_per_sweep,
+                    ),
                 ),
                 # Owners' updates of their cloud devices under way: waited
                 # on, slept, moved, woken.

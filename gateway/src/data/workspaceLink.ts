@@ -1,4 +1,5 @@
-import { type Session, switchTenant } from "./api";
+import type { Session } from "@switch-console/switch-client/contracts/workspace";
+import { accountClient } from "./clients";
 
 /** A link into the dashboard can name the workspace it is for
  * (`?workspace=<id>`), as Switch Console's links do, so the page it opens is
@@ -73,7 +74,7 @@ export async function followWorkspaceLink(wanted: string, session: Session): Pro
       notice: `The link you followed is for a workspace you aren't in${here}.${operator}`,
     };
   }
-  await switchTenant(wanted);
+  await accountClient.switchTenant(wanted);
   return { switched: true };
 }
 

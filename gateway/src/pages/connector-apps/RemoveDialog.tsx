@@ -12,7 +12,8 @@ import {
   Typography,
 } from "@mui/material";
 import { useState } from "react";
-import { type ConnectorApp, removeConnectorApp } from "../../data/api";
+import type { ConnectorApp } from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import { removeImpact } from "./connectorApps";
 import { useConnectorAppScope } from "./scope";
 
@@ -36,7 +37,7 @@ export default function RemoveDialog({
     setBusy(true);
     setError(null);
     try {
-      await removeConnectorApp(scope, app.slug);
+      await connectorsClient.removeConnectorApp(scope, app.slug);
       onRemoved();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

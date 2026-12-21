@@ -1,4 +1,4 @@
-import { ApiError } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 
 /** The server's sentence where it wrote one for a person, else the fallback with what went wrong. */
 export function describeError(error: unknown, fallback: string): string {

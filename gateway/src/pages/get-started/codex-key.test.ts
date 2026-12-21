@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Controller } from "../../data/management";
+import type { Controller } from "@switch-console/switch-client/contracts/management";
 import { answerFetch, type Answer } from "../../test/answerFetch";
 import { connectOpenAiKey, removeOpenAiKey } from "./codex-key";
 

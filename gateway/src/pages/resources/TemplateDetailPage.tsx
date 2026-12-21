@@ -30,15 +30,9 @@ import { useNavigate, useParams } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { TransferOwnershipDialog } from "../../components/TransferOwnershipSection";
 import { useAuth } from "../../data/AuthContext";
-import {
-  ApiError,
-  type TemplateDetail,
-  type TemplateUseCase,
-  deleteTemplate,
-  fetchTemplate,
-  fetchTemplateContent,
-  updateTemplate,
-} from "../../data/api";
+import type { TemplateDetail, TemplateUseCase } from "@switch-console/switch-client/contracts/templates";
+import { templateLibrary } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { formatDateTime } from "../../theme/format";
 import { duplicateDraft } from "../templates/duplicate";
 import TemplateRunDialog from "../templates/TemplateRunDialog";
@@ -105,7 +99,7 @@ function TemplateDetail() {
     let cancelled = false;
     setTemplate(null);
     setFetchError(null);
-    fetchTemplate(id)
+    templateLibrary.get(id)
       .then((t) => {
         if (!cancelled) setTemplate(t);
       })
@@ -272,7 +266,7 @@ function TemplateDetail() {
         confirmLabel={official ? "Remove" : "Delete"}
         tone="destructive"
         onConfirm={async () => {
-          await deleteTemplate(id);
+          await templateLibrary.delete(id);
           navigate(LIST_URL);
         }}
         onClose={() => setDeleteOpen(false)}
@@ -318,7 +312,7 @@ function DocumentActions({ template }: { template: TemplateDetail }) {
     setError(null);
     setCopied(false);
     try {
-      await use(await fetchTemplateContent(template.id));
+      await use(await templateLibrary.content(template.id));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to fetch document");
     }
@@ -413,7 +407,7 @@ function EditTemplate({
       // Only what changed is sent, so an edit to the name or the access
       // cannot put back a document someone else saved meanwhile.
       onSaved(
-        await updateTemplate(template.id, {
+        await templateLibrary.update(template.id, {
           ...(name !== template.name ? { name } : {}),
           ...(description !== template.description ? { description } : {}),
           ...(kind !== template.kind ? { kind } : {}),

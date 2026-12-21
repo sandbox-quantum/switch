@@ -222,10 +222,6 @@ class _TurnDrawn:
     nudged: bool = False
     # Whether the asking message carries how the turn ended, which is added once.
     ended_marked: bool = False
-    # When the status on an agent's post was last redrawn, and what was at
-    # work then (the adapter's `at_work`).
-    redrawn_at: datetime | None = None
-    at_work: tuple[int, bool] = (0, False)
 
 
 @dataclass
@@ -903,10 +899,42 @@ class AgentSessionActivityPublisher:
                 )
             self._retries.clear(key)
             return
+        removal_owed = False
         if getattr(self._adapter, "removes_answered_cards", False) and decided(
             approval_request(row, decided_by)
         ):
-            if await self._remove_card(key, post):
+            try:
+                await self._remove_card(post)
+            except RemovalFailed as refusal:
+                reason = self._give_up_on(key, refusal)
+                if reason is not None:
+                    logger.warning(
+                        "Card %s for request %s was answered but could not be "
+                        "taken back, and %s: %s. Replying under it in channel %s "
+                        "with the outcome instead, and leaving the card there.",
+                        post.handle,
+                        post.request_id,
+                        reason,
+                        refusal,
+                        post.external_channel_id,
+                    )
+                    await self._post_outcome(
+                        row, post, target, decided_by=decided_by, responder=responder
+                    )
+                    return
+                logger.warning(
+                    "Card %s for request %s was answered but %s would not take it "
+                    "back: %s. It stays in channel %s showing the decision; trying "
+                    "again after a wait.",
+                    post.handle,
+                    post.request_id,
+                    self._adapter.platform_name,
+                    refusal,
+                    post.external_channel_id,
+                )
+                removal_owed = True
+            else:
+                self._retries.clear(key)
                 return
         await self._refresh_card(
             row,
@@ -916,7 +944,12 @@ class AgentSessionActivityPublisher:
             responder=responder,
             unavailable_reason=unavailable,
         )
-        self._retries.clear(key)
+        if removal_owed:
+            # One wait for the round, however many of its calls were refused:
+            # a wait of its own for each doubles the attempts every round.
+            self._retry_later(key)
+        else:
+            self._retries.clear(key)
 
     async def _post_card(
         self,
@@ -1067,36 +1100,18 @@ class AgentSessionActivityPublisher:
             raise
         self._card_edit_failures.pop(post.token, None)
 
-    async def _remove_card(self, key: _Key, post: ApprovalRequestPost) -> bool:
-        """Take an answered card off the platform. True once it is gone.
+    async def _remove_card(self, post: ApprovalRequestPost) -> None:
+        """Take an answered card off the platform, and record that it is gone.
 
         Nothing is written until the platform says the card is gone; a
         deletion whose acknowledgement was lost is settled by asking again,
-        which the platform answers as already gone. A refusal leaves the card
-        settled and readable, and is tried again later.
+        which the platform answers as already gone. A refusal raises
+        `RemovalFailed` and leaves the card settled and readable.
         """
         assert post.external_post_id is not None
-        try:
-            await self._adapter.remove_publication(
-                post.external_channel_id, post.external_post_id
-            )
-        except RichContentThrottled:
-            raise
-        except RemovalFailed as refusal:
-            delay = self._retries.next(key)
-            logger.warning(
-                "Card %s for request %s was answered but %s would not take it "
-                "back: %s. It stays in channel %s showing the decision; trying "
-                "again in %.0fs.",
-                post.handle,
-                post.request_id,
-                self._adapter.platform_name,
-                refusal,
-                post.external_channel_id,
-                delay,
-            )
-            self._enqueue_later(key, delay, _SOON)
-            return False
+        await self._adapter.remove_publication(
+            post.external_channel_id, post.external_post_id
+        )
         async with tenant_session(self._sessions, self._tenant_id) as db, db.begin():
             stored = await self._card_posts.get(
                 db,
@@ -1108,8 +1123,6 @@ class AgentSessionActivityPublisher:
             )
             if stored is not None and stored.removed_at is None:
                 stored.removed_at = datetime.now(UTC)
-        self._retries.clear(key)
-        return True
 
     async def _reserve(
         self, row: ApprovalRequest, target: _Target
@@ -1273,8 +1286,9 @@ class AgentSessionActivityPublisher:
         decided_by: DecidedBy | None,
         responder: str | None,
     ) -> None:
-        """Reply under a settled card with what became of it, once, on a
-        platform that cannot redraw the card.
+        """Reply under a settled card with what became of it, once, where the
+        card cannot be redrawn: on a platform that edits nothing, or a card
+        the platform will not let this bridge take back.
 
         The row is claimed before the reply is sent, so neither a restart nor
         a second process sends it again. A refusal lets the claim go and
@@ -1430,7 +1444,6 @@ class AgentSessionActivityPublisher:
             elapsed,
             interrupt_turn_id=interrupt_turn_id,
             awaiting=awaiting,
-            finished_order=view.finished_order,
             step_seconds=view.step_seconds(now),
         )
         state = status_state(
@@ -1616,7 +1629,6 @@ class AgentSessionActivityPublisher:
             elapsed,
             interrupt_turn_id=interrupt_turn_id,
             awaiting=awaiting,
-            finished_order=view.finished_order,
             step_seconds=view.step_seconds(now),
         )
         shown = status_state(
@@ -1714,35 +1726,17 @@ class AgentSessionActivityPublisher:
                 drawing.drawn_on = None
                 await self._record_removed(post)
         elif drawn.status_state != state or drawing.drawn_on != anchor:
-            at_work = self._adapter.at_work(activity)
-            wait = self._spacing_left(drawn, at_work)
-            if wait and drawing.drawn_on == anchor and not settled:
-                self._enqueue_later(key, wait, _SOON)
-            else:
-                await self._adapter.show_status_on_post(channel, anchor, activity)
-                drawn.status_state = state
-                drawn.redrawn_at = datetime.now(UTC)
-                drawn.at_work = at_work
-                drawing.drawn_on = anchor
-                if settled:
-                    await self._stamp_drawn(post)
+            await self._adapter.show_status_on_post(channel, anchor, activity)
+            drawn.status_state = state
+            drawing.drawn_on = anchor
+            if settled:
+                await self._stamp_drawn(post)
         if settled:
             self._live_turns.pop(key, None)
             self._on_posts.pop(key, None)
         else:
             self._live_turns[key] = agent_id
             drawn.clock_due = self._redraw_due(drawn, elapsed)
-
-    def _spacing_left(self, drawn: _TurnDrawn, at_work: tuple[int, bool]) -> float:
-        """Seconds a redraw of a status on an agent's post must still wait
-        (`status_spacing_seconds`), or 0 when it may go out now: none was
-        drawn yet, enough time has passed, or more is at work than then —
-        more tasks, or as many with one now in the foreground."""
-        spacing = self._adapter.status_spacing_seconds
-        if spacing is None or drawn.redrawn_at is None or at_work > drawn.at_work:
-            return 0.0
-        since = (datetime.now(UTC) - drawn.redrawn_at).total_seconds()
-        return max(spacing - since, 0.0)
 
     def _redraw_due(self, drawn: _TurnDrawn, elapsed: float | None) -> datetime:
         """When a running turn is next due a redraw with no change of its own."""

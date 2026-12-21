@@ -578,7 +578,11 @@ class ChatsMachine(RuleBasedStateMachine):
                 for chat in self.chats:
                     for person in EVERYONE:
                         _, may = await self.service.reads_room(
-                            session, TENANT_ZERO_ID, self.users[person].id, chat.room_id
+                            session,
+                            TENANT_ZERO_ID,
+                            self.users[person].id,
+                            chat.room_id,
+                            None,
                         )
                         reads[(person, chat.room_id)] = may
             return reads

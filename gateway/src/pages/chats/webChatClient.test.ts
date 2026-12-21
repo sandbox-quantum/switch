@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ChatRequestError, callGateway, webFailures } from "./webChatClient";
+import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
+import { callGateway, webFailures } from "./webChatClient";
 
 function answer(status: number, body: unknown): Response {
   return new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
@@ -39,7 +40,7 @@ describe("callGateway", () => {
       ),
     );
     const error = await callGateway("/chats/r1/messages", {}).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(ChatRequestError);
+    expect(error).toBeInstanceOf(GatewayRequestError);
     expect(error).toMatchObject({ kind: "http", status: 403, apiCode: "NOT_A_MEMBER" });
     expect(webFailures.chatFailure(error)).toEqual({
       kind: "not-a-member",

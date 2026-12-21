@@ -1,15 +1,15 @@
-import { act, render } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatActivityItem } from '../contracts/activity';
+import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
 import {
   type ChatMessage,
   DEVICE_UPDATE_REASON,
   DEVICE_UPDATE_STOP_TEXT,
   interruptedLabel,
   turnEndNotice,
-} from '../contracts/chats';
-import { groupTurns, type TurnActivity } from '../model/activity-join';
-import type { AgentActivity } from '../stores/chat-activity-store';
+} from '@switch-console/switch-client/contracts/chats';
+import { groupTurns, type TurnActivity } from '@switch-console/switch-client/model/activity-join';
+import type { AgentActivity } from '@switch-console/switch-client/stores/chat-activity-store';
+import { act, render } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withChatHost } from '../testing';
 import {
   ChatActivityBlock,
