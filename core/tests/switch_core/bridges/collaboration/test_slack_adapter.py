@@ -17,6 +17,7 @@ from switch_core.bridges.collaboration.collaboration_core import _no_agents_noti
 from switch_core.bridges.collaboration.inbound_files import FileTooLarge
 from switch_core.bridges.collaboration.models import (
     BridgeOperationError,
+    InboundAppJoin,
     InboundChannelRemoved,
     InboundCommand,
     InboundMessage,
@@ -1835,9 +1836,14 @@ class _FakeJoinClient(_FakeConversationsInfoClient):
         super().__init__({})
         self._users = users
         self.described: list[str] = []
+        # How many lookups Slack answers `ratelimited` before answering.
+        self.rate_limited = 0
 
     async def users_info(self, *, user: str) -> dict[str, Any]:
         self.described.append(user)
+        if self.rate_limited:
+            self.rate_limited -= 1
+            raise SlackApiError("ratelimited", {"error": "ratelimited"})
         if user not in self._users:
             raise SlackApiError("user_not_found", {"error": "user_not_found"})
         return {"user": self._users[user]}
@@ -1872,6 +1878,26 @@ def test_another_apps_bot_joining_is_not_a_person() -> None:
     # Asked each time: a kept "not a person" can't tell a bot from an account
     # that was deactivated and may be on again.
     assert client.described == ["UDEV", "UDEV"]
+
+
+def test_a_bot_joining_while_slack_rate_limits_is_still_not_a_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _no_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(
+        "switch_core.bridges.collaboration.slack.adapter.asyncio.sleep", _no_sleep
+    )
+    adapter = _adapter()
+    client = _FakeJoinClient(
+        {"UDEV": {"name": "agent_switch", "is_bot": True, "team_id": "T1"}}
+    )
+    client.rate_limited = 2
+    adapter._web_client = client  # type: ignore[assignment]
+
+    assert _joins_of(adapter, "UDEV") == []
+    assert client.described == ["UDEV", "UDEV", "UDEV"]
 
 
 def test_a_person_known_as_one_is_not_asked_about_again() -> None:
@@ -1924,8 +1950,6 @@ def test_someone_slack_will_not_describe_is_taken_in_and_said(
 
 
 def test_bot_join_fires_on_app_joined() -> None:
-    from switch_core.bridges.collaboration.models import InboundAppJoin
-
     adapter = _adapter()
     adapter._bot_user_id = "UBOT"
     adapter._web_client = _FakeConversationsInfoClient({})  # type: ignore[assignment]
@@ -1958,8 +1982,6 @@ def test_bot_join_fires_on_app_joined() -> None:
 
 
 def test_user_join_does_not_fire_on_app_joined() -> None:
-    from switch_core.bridges.collaboration.models import InboundAppJoin
-
     adapter = _adapter()
     adapter._bot_user_id = "UBOT"
     adapter._web_client = _FakeJoinClient({"U1": {"name": "alice"}})  # type: ignore[assignment]

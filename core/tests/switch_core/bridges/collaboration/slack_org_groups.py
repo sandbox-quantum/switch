@@ -43,6 +43,8 @@ class OrgGroups:
         self.refuse: dict[str | None, str] = {}
         # Slack's error for disabling one group, by group id, used up once.
         self.disable_errors: dict[str, str] = {}
+        # Slack's error for every disable in a workspace, by workspace.
+        self.refuse_disable: dict[str | None, str] = {}
         # Slack's error for every change to one group, by group id.
         self.update_errors: dict[str, str] = {}
         # Slack's error for creating a group, by handle.
@@ -76,7 +78,9 @@ class OrgGroups:
         self, *, usergroup: str, team_id: str | None = None
     ) -> Response:
         self._check(team_id)
-        error = self.disable_errors.pop(usergroup, None)
+        error = self.refuse_disable.get(team_id) or self.disable_errors.pop(
+            usergroup, None
+        )
         if error:
             raise SlackApiError("refused", Response({"error": error}))
         group = self._held(team_id, usergroup)

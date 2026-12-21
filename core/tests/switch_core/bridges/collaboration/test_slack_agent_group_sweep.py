@@ -9,6 +9,7 @@ workspace it reaches, and touches nothing it cannot prove is a leftover.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -746,6 +747,107 @@ async def test_a_workspace_that_keeps_refusing_is_warned_about_once(
 
     said = [r.levelname for r in caplog.records if "workspace T2" in r.message]
     assert said == ["WARNING", "DEBUG"]
+
+
+async def test_a_workspace_that_keeps_refusing_to_switch_off_is_warned_about_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Listing works there; only the change is refused. A pass that lists
+    # does not make the next refusal news.
+    slack = OrgGroups(
+        {
+            "T1": [tagged("S1", "ada", agent_id=ADA, bridge_id=DEV)],
+            "T2": [tagged("P1", "ada", agent_id=ADA, bridge_id=GONE)],
+        }
+    )
+    slack.refuse_disable["T2"] = "permission_denied"
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1", "T2"), home="T1"
+    )
+
+    with caplog.at_level("DEBUG"):
+        await adapter.sync_agent_identities([AGENTS[0]])
+        await swept(adapter)
+        adapter._request_group_sweep()
+        await swept(adapter)
+
+    said = [
+        r.levelname
+        for r in caplog.records
+        if r.getMessage().startswith("Could not switch off")
+        and "workspace T2" in r.getMessage()
+    ]
+    assert said == ["WARNING", "DEBUG"]
+    assert slack.disabled == []
+
+
+async def test_a_workspace_out_of_the_tokens_reach_is_skipped_and_said_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    slack = OrgGroups(
+        {
+            "T1": [tagged("S1", "ada", agent_id=ADA, bridge_id=DEV)],
+            "T2": [tagged("P1", "ada", agent_id=ADA, bridge_id=GONE)],
+            "T3": [tagged("P2", "ada", agent_id=ADA, bridge_id=GONE)],
+        }
+    )
+    slack.refuse["T2"] = "team_access_not_granted"
+    adapter = org_adapter(
+        slack,
+        bridge_id=DEV,
+        tenant_bridges={DEV},
+        teams=("T1", "T2", "T3"),
+        home="T1",
+    )
+
+    with caplog.at_level("DEBUG"):
+        await adapter.sync_agent_identities([AGENTS[0]])
+        await swept(adapter)
+        adapter._request_group_sweep()
+        await swept(adapter)
+
+    assert slack.disabled == [("T3", "P2")]
+    said = [
+        r.levelname
+        for r in caplog.records
+        if r.getMessage().startswith("Could not look for")
+        and "workspace T2" in r.getMessage()
+    ]
+    assert said == ["WARNING", "DEBUG"]
+    # Not a failed pass: nothing is tried again sooner than the hour.
+    assert not any("trying again" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_copy_that_does_not_hold_the_bridge_says_so_only_at_debug(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    slack = OrgGroups(
+        {
+            "T1": [tagged("S1", "ada", agent_id=ADA, bridge_id=DEV)],
+            "T2": [tagged("P1", "ada", agent_id=ADA, bridge_id=GONE)],
+        }
+    )
+    adapter = org_adapter(
+        slack,
+        bridge_id=DEV,
+        tenant_bridges={DEV},
+        teams=("T1", "T2"),
+        home="T1",
+        holds=lambda: False,
+    )
+
+    with caplog.at_level("DEBUG"):
+        await adapter.sync_agent_identities([AGENTS[0]])
+        await swept(adapter)
+        adapter._request_group_sweep()
+        await swept(adapter)
+
+    assert slack.disabled == []
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno >= logging.INFO and "hold" in r.getMessage()
+    ] == []
 
 
 async def test_a_group_that_stops_being_left_behind_mid_workspace_stays() -> None:

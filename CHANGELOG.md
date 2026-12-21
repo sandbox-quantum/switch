@@ -450,17 +450,19 @@ version of their own to them without also giving them a release of their own.
   showed up again for every Switch app that had made groups. The Slack
   connection that stays now turns those leftovers off in the background, in
   every workspace it's in, at Slack's pace (about 20 a minute): as soon as
-  another connection is deleted, and every hour. It only turns off a group
-  whose agent keeps its own and whose connection is gone, and its own groups
-  for deleted agents. Groups it can't trace to your agents and connections
-  are counted in the log and left alone.
+  another connection is deleted, and every hour. It only turns off a second
+  group for an agent that already has its own, made by a connection that's
+  gone or by itself, and its own groups for deleted agents. Groups it can't trace to
+  your agents and connections are counted in the log and left alone, and a
+  workspace that refuses is named once in the log and skipped.
 - **A bot joining a Slack channel is no longer added to its room as a
   person.** Switch already left bots out when lining a room up with its
   channel, but not when one joined live, so adding an app to a channel added
   it to the room. When a channel moved to another Switch app of the same
   org, the old app added the new one's bot this way, and a room of one
-  person and one agent stopped counting as one. A move also takes out every
-  account of the old app still in the room when it ends.
+  person and one agent stopped counting as one. When a move finishes, every
+  account of the old app still in the room is taken out, including any added
+  while it ran.
 - **An answered card the platform won't take back is no longer asked for
   without end.** Where answered request cards are removed (Slack, Teams,
   Telegram), a card the platform refused to delete and to redraw set two waits

@@ -159,6 +159,10 @@ _READ_BACK_SECONDS = 10.0
 # User group calls are rate-limited at roughly 20/minute, and the Slack client
 # retries connection errors but not throttling.
 _RATE_LIMIT_MAX_ATTEMPTS = 5
+_PROVISIONING_GAVE_UP = (
+    "Some agents may have no user group and so will not autocomplete; restart "
+    "the bridge to finish provisioning."
+)
 _RATE_LIMIT_DEFAULT_DELAY = 30
 
 # The group sweep (`SlackAdapter._sweep_agent_groups`): the pause between
@@ -167,6 +171,18 @@ _RATE_LIMIT_DEFAULT_DELAY = 30
 _GROUP_SWEEP_PACE_SECONDS = 3.0
 _GROUP_SWEEP_EVERY_SECONDS = 3600.0
 _GROUP_SWEEP_RETRY_SECONDS = 600.0
+
+# Slack's answers, to an org-wide token, that one workspace of the org is out
+# of its reach: the sweep skips that workspace until it is back, rather than
+# failing the pass and retrying every few minutes.
+_WORKSPACE_OUT_OF_REACH_ERRORS = {
+    "team_access_not_granted": (
+        "the org-wide app has not been granted this workspace; add it to the "
+        "workspace in the org's admin settings."
+    ),
+    "target_team_not_on_org": "this workspace is no longer part of the org.",
+    "invalid_team": "Slack does not know this workspace any more.",
+}
 
 # An org-wide install asks Slack which workspaces it was added to
 # (`auth.teams.list`) at start, and again when its answer is this old: an Org
@@ -356,6 +372,15 @@ def _rate_limit(error: SlackApiError) -> bool:
     )
 
 
+def _sweep_refusal(error: SlackApiError) -> str | None:
+    """Why the group sweep cannot work in a workspace, when Slack's refusal
+    says so (`SlackAdapter._sweep_workspace`); None for any other refusal."""
+    code = error.response.get("error", "")
+    return _USERGROUPS_UNAVAILABLE_ERRORS.get(
+        code, _WORKSPACE_OUT_OF_REACH_ERRORS.get(code)
+    )
+
+
 def _retry_after_seconds(error: SlackApiError) -> int:
     """Seconds Slack asked us to wait, falling back to a safe default."""
     headers = getattr(error.response, "headers", None) or {}
@@ -363,6 +388,11 @@ def _retry_after_seconds(error: SlackApiError) -> int:
         return max(1, int(headers.get("Retry-After", _RATE_LIMIT_DEFAULT_DELAY)))
     except (TypeError, ValueError):
         return _RATE_LIMIT_DEFAULT_DELAY
+
+
+class SlackKeptRateLimiting(RuntimeError):
+    """Slack answered `ratelimited` to every attempt `SlackAdapter._rate_limited`
+    made at a call."""
 
 
 class SlackStillRateLimited(SlackApiError, PlatformThrottled):
@@ -1282,17 +1312,19 @@ class SlackAdapter(PlatformAdapter):
         self._bridge_id: str | None = None
         # Set by the lifecycle (`set_tenant_bridges_reader`).
         self._read_tenant_bridges: Callable[[], Awaitable[frozenset[str]]] | None = None
-        # The group sweep loop (`_run_group_sweeps`): `_wanted` asks it for a
-        # pass, and `_idle` is set while it waits for the next.
+        # The group sweep loop (`_run_group_sweeps`): `_group_sweep_wanted`
+        # asks it for a pass, and `_group_sweep_idle` is set while it waits for
+        # the next.
         self._group_sweep: asyncio.Task[None] | None = None
         self._group_sweep_requested = False
         self._group_sweeps_stopped = False
         self._group_sweep_wanted = asyncio.Event()
         self._group_sweep_idle = asyncio.Event()
-        # Per workspace, the last pass's untraced count and Slack's refusal,
-        # so each is logged loudly only when it changes.
+        # Per workspace, the last pass's untraced count, and per workspace and
+        # step ("look for", "switch off") Slack's refusal, so each is logged
+        # loudly only when it changes.
         self._untraced_groups: dict[str | None, int] = {}
-        self._sweep_refusals: dict[str | None, str] = {}
+        self._sweep_refusals: dict[tuple[str | None, str], str] = {}
         # Set to Slack's error code once the workspace has told us it cannot
         # host user groups, so the bridge stops asking and says so only once.
         self._agent_usergroups_off_reason: str | None = None
@@ -4326,6 +4358,7 @@ class SlackAdapter(PlatformAdapter):
         member of a big channel.
         """
         assert self._web_client is not None
+        client = self._web_client
 
         def learn(user: dict[str, Any]) -> None:
             user_id = str(user.get("id", ""))
@@ -4355,8 +4388,12 @@ class SlackAdapter(PlatformAdapter):
                 if index:
                     await asyncio.sleep(self._DESCRIBE_PAUSE)
                 try:
-                    result = await self._web_client.users_info(user=user_id)
-                except SlackApiError as e:
+                    result = await self._rate_limited(
+                        lambda: client.users_info(user=user_id),
+                        what=f"describe Slack user {user_id}",
+                        gave_up="They are not known to be a person or a bot.",
+                    )
+                except (SlackApiError, SlackKeptRateLimiting) as e:
                     logger.warning("Could not describe Slack user %s: %s", user_id, e)
                     ok = False
                     continue
@@ -4638,7 +4675,7 @@ class SlackAdapter(PlatformAdapter):
         return self._web_client
 
     async def _rate_limited(
-        self, call: Callable[[], Awaitable[Any]], *, what: str
+        self, call: Callable[[], Awaitable[Any]], *, what: str, gave_up: str
     ) -> Any:
         """Run a Slack call, waiting out rate limits rather than losing it.
 
@@ -4647,20 +4684,19 @@ class SlackAdapter(PlatformAdapter):
         agents mentionable and some not — and the caller only logs, so nothing
         would say which. Waiting keeps the backfill whole; giving up after a
         bounded number of attempts keeps a persistently throttled workspace
-        from hanging startup, and says so rather than continuing quietly.
+        from hanging startup, and says so rather than continuing quietly:
+        `gave_up` says what giving up leaves undone.
         """
         for attempt in range(_RATE_LIMIT_MAX_ATTEMPTS):
             try:
                 return await call()
             except SlackApiError as e:
-                if e.response.get("error") != "ratelimited":
+                if not _rate_limit(e):
                     raise
                 if attempt == _RATE_LIMIT_MAX_ATTEMPTS - 1:
-                    raise RuntimeError(
+                    raise SlackKeptRateLimiting(
                         f"Slack kept rate-limiting the attempt to {what} after "
-                        f"{_RATE_LIMIT_MAX_ATTEMPTS} tries. Some agents may have "
-                        "no user group and so will not autocomplete; restart the "
-                        "bridge to finish provisioning."
+                        f"{_RATE_LIMIT_MAX_ATTEMPTS} tries. {gave_up}"
                     ) from e
                 delay = _retry_after_seconds(e)
                 logger.warning(
@@ -4774,6 +4810,7 @@ class SlackAdapter(PlatformAdapter):
                     usergroup=group_id, team_id=self._group_team_id
                 ),
                 what=f"re-enable the user group for agent '{agent.name}'",
+                gave_up=_PROVISIONING_GAVE_UP,
             )
             group.disabled = False
             logger.info(
@@ -4805,6 +4842,7 @@ class SlackAdapter(PlatformAdapter):
                         team_id=self._group_team_id,
                     ),
                     what=f"update the user group for agent '{agent.name}'",
+                    gave_up=_PROVISIONING_GAVE_UP,
                 )
                 break
             except SlackApiError as e:
@@ -4848,6 +4886,7 @@ class SlackAdapter(PlatformAdapter):
             result = await self._rate_limited(
                 lambda: self._create_usergroup(agent, name, handle, description),
                 what=f"create a Slack user group for agent '{agent.name}'",
+                gave_up=_PROVISIONING_GAVE_UP,
             )
         except SlackApiError as e:
             error = e.response.get("error", "")
@@ -4959,6 +4998,7 @@ class SlackAdapter(PlatformAdapter):
                         team_id=self._group_team_id,
                     ),
                     what=f"free the user group handle of agent '{agent_name}'",
+                    gave_up=_PROVISIONING_GAVE_UP,
                 )
                 group.name = retired_name
                 group.handle = retired_handle
@@ -4977,6 +5017,7 @@ class SlackAdapter(PlatformAdapter):
                     usergroup=group_id, team_id=self._group_team_id
                 ),
                 what=f"disable the user group of agent '{agent_name}'",
+                gave_up=_PROVISIONING_GAVE_UP,
             )
         except SlackApiError as e:
             # Another copy of the bridge, or a person in Slack, got there first.
@@ -5028,9 +5069,8 @@ class SlackAdapter(PlatformAdapter):
                 await self._sweep_agent_groups()
             except Exception:
                 logger.warning(
-                    "Could not finish switching off the Slack agent user groups "
-                    "deleted Switch connections left behind; trying again in "
-                    "%d minutes",
+                    "Could not finish switching off leftover Slack agent user "
+                    "groups; trying again in %d minutes",
                     _GROUP_SWEEP_RETRY_SECONDS // 60,
                     exc_info=True,
                 )
@@ -5093,7 +5133,12 @@ class SlackAdapter(PlatformAdapter):
         mine = self._bridge_mark()
         if mine is None or not self._agent_usergroups_available():
             return
-        if self._stopped_holding("the start of a pass"):
+        if not self.still_holds():
+            # Every hour on each process that once held the bridge.
+            logger.debug(
+                "Not switching off Slack agent user groups: this process does "
+                "not hold the bridge"
+            )
             return
         failures: list[Exception] = []
         for team in await self._listing_teams():
@@ -5137,14 +5182,15 @@ class SlackAdapter(PlatformAdapter):
             result = await self._rate_limited(
                 lambda: client.usergroups_list(team_id=team),
                 what=f"list the user groups of {where}",
+                gave_up="The sweep tries again later.",
             )
         except SlackApiError as e:
-            error = e.response.get("error", "")
-            if error not in _USERGROUPS_UNAVAILABLE_ERRORS:
+            reason = _sweep_refusal(e)
+            if reason is None:
                 raise
-            self._report_refusal(team, where, error)
+            self._report_refusal(team, where, "look for", reason)
             return
-        self._sweep_refusals.pop(team, None)
+        self._sweep_refusals.pop((team, "look for"), None)
         live_marks = {bridge_id[:8] for bridge_id in await read_tenant_bridges()}
         live_marks.discard(mine)
         leftovers: list[_AgentGroup] = []
@@ -5179,17 +5225,21 @@ class SlackAdapter(PlatformAdapter):
             where,
         )
 
-    def _report_refusal(self, team: str | None, where: str, error: str) -> None:
-        """Log that a workspace refuses group changes: at warning when Slack's
-        answer there is new, at debug while it stays the same."""
-        new = self._sweep_refusals.get(team) != error
-        self._sweep_refusals[team] = error
+    def _report_refusal(
+        self, team: str | None, where: str, step: str, reason: str
+    ) -> None:
+        """Log that a workspace refused a step of the sweep: at warning when
+        Slack's answer to that step there is new, at debug while it stays the
+        same."""
+        new = self._sweep_refusals.get((team, step)) != reason
+        self._sweep_refusals[(team, step)] = reason
         logger.log(
             logging.WARNING if new else logging.DEBUG,
-            "Could not look for Slack agent user groups left behind by deleted "
+            "Could not %s Slack agent user groups left behind by deleted "
             "connections in %s: %s",
+            step,
             where,
-            _USERGROUPS_UNAVAILABLE_ERRORS[error],
+            reason,
         )
 
     def _report_untraced(
@@ -5255,11 +5305,13 @@ class SlackAdapter(PlatformAdapter):
                         usergroup=group.group_id, team_id=team
                     ),
                     what=f"switch off the user group @{group.handle} in {where}",
+                    gave_up="The sweep tries again later.",
                 )
             except SlackApiError as e:
                 error = e.response.get("error", "")
-                if error in _USERGROUPS_UNAVAILABLE_ERRORS:
-                    self._report_refusal(team, where, error)
+                reason = _sweep_refusal(e)
+                if reason is not None:
+                    self._report_refusal(team, where, "switch off", reason)
                     break
                 if error != "already_disabled":
                     e.add_note(f"switching off the user group @{group.handle}")
@@ -5270,6 +5322,7 @@ class SlackAdapter(PlatformAdapter):
                 failures.append(e)
                 continue
             switched_off += 1
+            self._sweep_refusals.pop((team, "switch off"), None)
             known = self._groups.get(group.group_id)
             if known is not None:
                 known.disabled = True
@@ -5347,6 +5400,7 @@ class SlackAdapter(PlatformAdapter):
                     include_disabled=True, team_id=self._group_team_id
                 ),
                 what="list Slack user groups",
+                gave_up=_PROVISIONING_GAVE_UP,
             )
         except SlackApiError as e:
             error = e.response.get("error", "")
