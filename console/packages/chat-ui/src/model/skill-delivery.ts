@@ -1,0 +1,65 @@
+/**
+ * What an agent's Skills list says when a skill didn't reach the agent's
+ * machine, from the `status`, `device_code` and `device_note` the server gives
+ * each skill there. Console says "machine" where the web dashboard says
+ * "device". A value this doesn't know (an older or newer server) says nothing.
+ */
+
+export type MachineWord = 'machine' | 'device';
+
+/** The line under one skill, or null when there's nothing to say. */
+export function skillDeliveryLine(
+  skill: { status?: string | null; device_code?: string | null },
+  word: MachineWord
+): string | null {
+  switch (skill.status) {
+    case 'over_count':
+      return 'Not sent: this agent has more skills than it can take. Detach one to make room.';
+    case 'device_needs_update':
+      return skill.device_code === 'host_outdated'
+        ? `Not loaded yet: this ${word} loads this skill when the agent restarts.`
+        : `Not loaded: this ${word} needs an update to load this skill.`;
+    case 'device_problem':
+      switch (skill.device_code) {
+        case 'fetch_failed':
+          return `Not loaded yet: this ${word} couldn't download this skill. Switch will try again.`;
+        case 'write_failed':
+          return `Not loaded yet: this ${word} couldn't save this skill. Switch will try again.`;
+        case 'unreadable':
+          return `Not loaded yet: this ${word} couldn't read this skill, so Switch will send it again. If this stays, update Switch on this ${word}.`;
+        case 'too_large':
+          return `Not loaded: this skill is larger than this ${word} can take. Update Switch on this ${word}.`;
+        default:
+          return `Not loaded on this ${word}.`;
+      }
+    default:
+      return null;
+  }
+}
+
+/** The line about the agent's skills as a whole, or null. */
+export function skillDeliveryNote(
+  note: string | null | undefined,
+  word: MachineWord
+): string | null {
+  switch (note) {
+    case 'config_too_large':
+      return `This agent's settings are too large for this ${word}, so it keeps running with the ones it had. Shorten its instructions or detach a skill.`;
+    case 'skills_retrying':
+      return `This ${word} couldn't save the agent's skills. It keeps the ones it had, and Switch will try again.`;
+    case 'built_in_not_loaded':
+      return `Some of this agent's built-in skills didn't reach this ${word}. Switch will try again.`;
+    case 'controller_outdated':
+      return `This ${word} needs an update to load all of this agent's skills.`;
+    default:
+      return null;
+  }
+}
+
+/** The note an agent's skills list carries: the same on every entry. */
+export function skillsListNote(
+  skills: readonly { device_note?: string | null }[],
+  word: MachineWord
+): string | null {
+  return skillDeliveryNote(skills[0]?.device_note ?? null, word);
+}

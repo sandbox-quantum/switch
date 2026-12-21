@@ -18,12 +18,16 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from switch_core.skill_delivery import (
+    INLINE_SKILLS_NOTE_BYTES,
     SkillDeviceCode,
     build_skill_index,
+    device_skill_problems,
     is_safe_piece_path,
     piece_digest,
     piece_files,
     resolve_own_skills,
+    skill_list_note,
+    skill_list_statuses,
     skill_pieces,
 )
 from switch_core.skill_limits import (
@@ -185,3 +189,57 @@ def test_the_device_codes_are_the_ones_a_controller_reports() -> None:
     assert block is not None
     reported = set(re.findall(r"'([a-z_]+)'", block.group(1)))
     assert reported == set(get_args(SkillDeviceCode))
+
+
+def test_the_skills_list_says_what_reached_the_device() -> None:
+    """A controller's report, checked as untrusted, turned into each listed
+    skill's status and the one note about the agent's skills."""
+    before = get_skill_limits()
+    set_skill_limits(SkillLimits(max_skills_per_agent=5))
+    try:
+        own = resolve_own_skills(
+            [{"name": "built-in", "content": "# B\n"}],
+            [{"name": n} for n in ["big", "notes", "old", "plain", "spare"]],
+            log=False,
+        )
+    finally:
+        set_skill_limits(before)
+    report = {
+        "skills_problem": [
+            {"code": "too_large", "names": ["big"]},
+            {"code": "launcher_outdated", "names": ["old", 7]},
+            {"code": "fetch_failed", "names": ["notes"]},
+            {"code": "made_up", "names": ["plain"]},
+            "not an object",
+        ]
+    }
+    problems = device_skill_problems(report)
+    statuses = skill_list_statuses(
+        ["big", "notes", "old", "plain", "spare"], own, problems
+    )
+    assert statuses == {
+        "big": ("device_problem", "too_large"),
+        "notes": ("device_problem", "fetch_failed"),
+        "old": ("device_needs_update", "launcher_outdated"),
+        "plain": ("sent", None),
+        "spare": ("over_count", None),
+    }
+    listed = {"big", "notes", "old", "plain", "spare"}
+
+    def note(entry: dict[str, Any] | None, **kw: Any) -> str | None:
+        args = {"listed": listed, "takes_pieces": True, "inline_bytes": 0} | kw
+        return skill_list_note(entry, device_skill_problems(entry), **args)
+
+    assert note(report) is None
+    assert note({**report, "reason": "config_too_large"}) == "config_too_large"
+    assert note({"skills_problem": [{"code": "write_failed", "names": []}]}) == (
+        "skills_retrying"
+    )
+    assert note(
+        {"skills_problem": [{"code": "host_outdated", "names": ["built-in"]}]}
+    ) == ("built_in_not_loaded")
+    assert note(None, takes_pieces=False, inline_bytes=INLINE_SKILLS_NOTE_BYTES) is None
+    assert note(
+        None, takes_pieces=False, inline_bytes=INLINE_SKILLS_NOTE_BYTES + 1
+    ) == ("controller_outdated")
+    assert note(None, inline_bytes=10 * INLINE_SKILLS_NOTE_BYTES) is None

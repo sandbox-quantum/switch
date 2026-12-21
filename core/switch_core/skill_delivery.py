@@ -15,7 +15,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, get_args
 
 from sqlalchemy import event as sa_event
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -212,6 +212,8 @@ def _clean_wire_skill(skill: dict[str, Any]) -> dict[str, Any]:
 def resolve_own_skills(
     base_skills: list[dict[str, Any]],
     attached_skills: list[dict[str, Any]] | None,
+    *,
+    log: bool = True,
 ) -> OwnSkills:
     """An agent's own skills: its definition's (template and system) skills
     first, then its attached Library skills, deduped by name, the attached
@@ -232,11 +234,12 @@ def resolve_own_skills(
         if not name or name in statuses:
             continue
         if len(delivered) >= max_skills:
-            _logger.warning(
-                "Dropping attached skill %r: agent already at max_skills_per_agent (%d)",
-                name,
-                max_skills,
-            )
+            if log:
+                _logger.warning(
+                    "Dropping attached skill %r: agent already at max_skills_per_agent (%d)",
+                    name,
+                    max_skills,
+                )
             statuses[name] = "over_count"
             continue
         statuses[name] = "sent"
@@ -287,3 +290,97 @@ def build_skill_index(pieces: list[SkillPiece]) -> dict[str, Any]:
         ],
         "own": list(range(len(pieces))),
     }
+
+
+# ── What the agent's Skills list says about each skill ────────────────────────
+
+SkillDeviceNote = Literal[
+    "config_too_large",
+    "skills_retrying",
+    "built_in_not_loaded",
+    "controller_outdated",
+]
+"""What the Skills list says about an agent's skills as a whole: its config was
+too large for its device (`config_too_large`), its device couldn't save or list
+its skills and is trying again (`skills_retrying`), a skill the list doesn't
+show (one of its template's) didn't load (`built_in_not_loaded`), or its device
+takes skills only inline and has a large set (`controller_outdated`)."""
+
+# What an older controller (no `skills.pieces`) can carry inline reliably: past
+# this, its config may outgrow the 1 MiB it reads.
+INLINE_SKILLS_NOTE_BYTES = 896 * 1024
+
+_NEEDS_UPDATE_CODES = frozenset({"launcher_outdated", "host_outdated"})
+
+
+def device_skill_problems(
+    status_entry: dict[str, Any] | None,
+) -> list[tuple[SkillDeviceCode, list[str]]]:
+    """The `skills_problem` a controller reported for an agent, as (code,
+    names), keeping only codes Core knows and string names: it comes from the
+    device, unchecked."""
+    known = set(get_args(SkillDeviceCode))
+    raw = (status_entry or {}).get("skills_problem")
+    problems: list[tuple[SkillDeviceCode, list[str]]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or item.get("code") not in known:
+            continue
+        names = item.get("names")
+        problems.append(
+            (
+                item["code"],
+                [n for n in names if isinstance(n, str)]
+                if isinstance(names, list)
+                else [],
+            )
+        )
+    return problems
+
+
+def skill_list_statuses(
+    slugs: list[str],
+    own: OwnSkills | None,
+    problems: list[tuple[SkillDeviceCode, list[str]]],
+) -> dict[str, tuple[SkillDeliveryStatus, SkillDeviceCode | None]]:
+    """Each listed skill's status and device code: left out for the count
+    limit (`over_count`), not loaded on its device (`device_problem`), needing
+    the device updated (`device_needs_update`), or `sent`."""
+    by_name: dict[str, SkillDeviceCode] = {}
+    for code, names in problems:
+        for name in names:
+            by_name.setdefault(name, code)
+    statuses: dict[str, tuple[SkillDeliveryStatus, SkillDeviceCode | None]] = {}
+    for slug in slugs:
+        if own is not None and own.statuses.get(slug) == "over_count":
+            statuses[slug] = ("over_count", None)
+        elif slug in by_name:
+            code = by_name[slug]
+            statuses[slug] = (
+                "device_needs_update"
+                if code in _NEEDS_UPDATE_CODES
+                else "device_problem",
+                code,
+            )
+        else:
+            statuses[slug] = ("sent", None)
+    return statuses
+
+
+def skill_list_note(
+    status_entry: dict[str, Any] | None,
+    problems: list[tuple[SkillDeviceCode, list[str]]],
+    *,
+    listed: set[str],
+    takes_pieces: bool,
+    inline_bytes: int,
+) -> SkillDeviceNote | None:
+    """The one line the Skills list shows above the skills, if any."""
+    if (status_entry or {}).get("reason") == "config_too_large":
+        return "config_too_large"
+    if any(not names for _, names in problems):
+        return "skills_retrying"
+    if any(name not in listed for _, names in problems for name in names):
+        return "built_in_not_loaded"
+    if not takes_pieces and inline_bytes > INLINE_SKILLS_NOTE_BYTES:
+        return "controller_outdated"
+    return None

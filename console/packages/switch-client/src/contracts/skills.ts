@@ -45,9 +45,41 @@ export interface SkillSummary {
   source_kind?: string | null;
   imported_at?: string | null;
   delivery_warning?: string | null;
+  /** On an agent's skills list, for an agent a machine runs: whether the skill
+   * reached the machine. Absent from older servers and other lists. */
+  status?: SkillDeliveryStatus | null;
+  /** Why it didn't, as the machine reported. */
+  device_code?: SkillDeviceCode | null;
+  /** A note about the agent's skills as a whole, the same on every entry. */
+  device_note?: SkillDeviceNote | null;
   created_at: string;
   updated_at: string;
 }
+
+/** Whether a skill reached the agent's machine. A newer server may send
+ * values this list doesn't name: show nothing for those. */
+export type SkillDeliveryStatus =
+  | 'sent'
+  | 'over_count'
+  | 'device_needs_update'
+  | 'device_problem'
+  | (string & {});
+
+export type SkillDeviceCode =
+  | 'too_large'
+  | 'unreadable'
+  | 'fetch_failed'
+  | 'write_failed'
+  | 'launcher_outdated'
+  | 'host_outdated'
+  | (string & {});
+
+export type SkillDeviceNote =
+  | 'config_too_large'
+  | 'skills_retrying'
+  | 'built_in_not_loaded'
+  | 'controller_outdated'
+  | (string & {});
 
 export interface SkillDetail extends SkillSummary {
   content: string;

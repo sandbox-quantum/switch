@@ -16,6 +16,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import type { SkillSummary } from "@switch-console/switch-client/contracts/skills";
+import { skillDeliveryLine, skillsListNote } from "@switch-console/chat-ui/model/skill-delivery";
 import { skillsClient } from "../../data/clients";
 import { MONO_SX } from "../../theme/format";
 import { statusEdge, statusTone } from "../../theme/theme";
@@ -192,6 +193,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
     fromAgent: { name: agentName || "the agent", path: location.pathname + location.search },
   };
   const detachQuestion = detachKept ? detachKeptQuestion(detachKept) : null;
+  const deliveryNote = skillsListNote(attachedList, "device");
 
   return (
     <Stack spacing={2} id="skills">
@@ -241,6 +243,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
           </Alert>
         )
       )}
+      {!loading && deliveryNote && <Alert severity="warning">{deliveryNote}</Alert>}
 
       {loading ? (
         <Box sx={{ py: 2 }}>
@@ -337,6 +340,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
               {attachedList.map((skill) => {
                 const kept = skill.kept ?? null;
                 const own = canEdit(skill);
+                const delivery = skillDeliveryLine(skill, "device");
                 return (
                   <Stack
                     key={skill.id}
@@ -396,6 +400,15 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
                           sx={{ color: kept ? "inherit" : "text.secondary", display: "block" }}
                         >
                           {skill.description}
+                        </Typography>
+                      )}
+                      {delivery && (
+                        <Typography
+                          variant="caption"
+                          data-skill-delivery={skill.status}
+                          sx={{ color: kept ? "inherit" : "text.secondary", display: "block", mt: 0.25 }}
+                        >
+                          {delivery}
                         </Typography>
                       )}
                     </MuiLink>

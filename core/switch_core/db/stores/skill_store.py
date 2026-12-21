@@ -1800,6 +1800,23 @@ class SkillStore:
         )
         return {row[0]: int(row[1]) for row in result.all()}
 
+    async def total_sizes(
+        self, session: AsyncSession, skill_ids: list[str]
+    ) -> dict[str, int]:
+        """Stored bytes per skill, every file counted."""
+        if not skill_ids:
+            return {}
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(SkillFile.skill_id, func.sum(SkillFile.size_bytes))
+            .where(
+                SkillFile.tenant_id == tenant_id,
+                SkillFile.skill_id.in_(skill_ids),
+            )
+            .group_by(SkillFile.skill_id)
+        )
+        return {row[0]: int(row[1] or 0) for row in result.all()}
+
     async def main_contents(
         self, session: AsyncSession, skill_ids: list[str]
     ) -> dict[str, str]:

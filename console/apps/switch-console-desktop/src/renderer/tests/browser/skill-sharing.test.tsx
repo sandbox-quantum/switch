@@ -458,6 +458,33 @@ describe("an agent's Skills section, where skills can be shared", () => {
     ]);
   });
 
+  it("says under a skill that didn't reach the agent's machine why, and what to do", async () => {
+    const delivery = (status: string, deviceCode: string | null = null) => ({
+      status,
+      deviceCode,
+      deviceNote: 'controller_outdated',
+    });
+    rpcMock.listAgentSkills.mockResolvedValue([
+      skill({ id: 'sk-a', delivery: delivery('sent') }),
+      skill({
+        id: 'sk-b',
+        slug: 'big',
+        title: 'Big',
+        delivery: delivery('device_problem', 'too_large'),
+      }),
+      skill({ id: 'sk-c', slug: 'odd', title: 'Odd', delivery: delivery('something_newer') }),
+    ]);
+    await mount(tab);
+
+    const lines = Array.from(container.querySelectorAll('[data-skill-delivery]'));
+    expect(lines.map((line) => line.textContent)).toEqual([
+      'Not loaded: this skill is larger than this machine can take. Update Switch on this machine.',
+    ]);
+    expect(container.textContent).toContain(
+      "This machine needs an update to load all of this agent's skills."
+    );
+  });
+
   it('detaches a shared skill at once, and asks before detaching a kept copy', async () => {
     await mount(tab);
 

@@ -53,7 +53,21 @@ from switch_core.gateway.dependencies import (
     get_agent_store,
     get_session,
 )
+from switch_core.management.schemas import (
+    agent_status_from,
+    supports_isolated_skills,
+    supports_skill_pieces,
+)
 from switch_core.skill_access import can_edit_skill, can_read_skill, can_view_skill
+from switch_core.skill_delivery import (
+    SkillDeliveryStatus,
+    SkillDeviceCode,
+    SkillDeviceNote,
+    device_skill_problems,
+    resolve_own_skills,
+    skill_list_note,
+    skill_list_statuses,
+)
 from switch_core.skill_import import (
     ImportedSkillBundle,
     SkillImportError,
@@ -202,6 +216,13 @@ class SkillSummary(BaseModel):
     source_kind: str | None = None
     imported_at: str | None = None
     delivery_warning: str | None = None
+    # On an agent's skills list, for an agent a controller runs: whether the
+    # skill reached the agent's device (`skill_delivery.SkillDeliveryStatus`),
+    # why not (`SkillDeviceCode`), and a note about the agent's skills as a
+    # whole (`SkillDeviceNote`), the same on every entry. Null elsewhere.
+    status: SkillDeliveryStatus | None = None
+    device_code: SkillDeviceCode | None = None
+    device_note: SkillDeviceNote | None = None
     created_at: str
     updated_at: str
 
@@ -2282,7 +2303,77 @@ async def list_agent_skills(
     skills = await store.list_agent_skills(
         session, agent_id, sharing_on=await store.sharing_on(session)
     )
-    return await _summaries_for(session, store, skills, user)
+    summaries = await _summaries_for(session, store, skills, user)
+    delivery = await _device_delivery(session, store, agent_id, skills)
+    if delivery is None:
+        return summaries
+    statuses, note = delivery
+    return [
+        summary.model_copy(
+            update={
+                "status": statuses[summary.slug][0],
+                "device_code": statuses[summary.slug][1],
+                "device_note": note,
+            }
+        )
+        for summary in summaries
+    ]
+
+
+async def _device_delivery(
+    session: AsyncSession, store: SkillStore, agent_id: str, skills: Sequence[Skill]
+) -> (
+    tuple[
+        dict[str, tuple[SkillDeliveryStatus, SkillDeviceCode | None]],
+        SkillDeviceNote | None,
+    ]
+    | None
+):
+    """Whether each of the agent's listed skills reached its device, and the
+    note about its skills as a whole, from the definition, its controller's
+    features and last status report. None for an agent no controller runs, or
+    one whose controller takes no Library skills (`delivery_warning` covers it)."""
+    tenant_id = require_tenant_id()
+    row = (
+        await session.execute(
+            select(AgentDefinition, AgentController)
+            .outerjoin(
+                AgentController,
+                (AgentController.id == AgentDefinition.controller_id)
+                & (AgentController.tenant_id == AgentDefinition.tenant_id),
+            )
+            .where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.agent_id == agent_id,
+            )
+        )
+    ).first()
+    if row is None:
+        return None
+    definition, controller = row
+    if not supports_isolated_skills(controller):
+        return None
+    base = [
+        entry
+        for entry in (definition.definition or {}).get("skills") or []
+        if isinstance(entry, dict)
+    ]
+    own = resolve_own_skills(base, [{"name": s.slug} for s in skills], log=False)
+    entry = agent_status_from(controller, agent_id)
+    problems = device_skill_problems(entry)
+    slugs = [s.slug for s in skills]
+    sent = [s.id for s in skills if own.statuses.get(s.slug) == "sent"]
+    inline_bytes = sum((await store.total_sizes(session, sent)).values()) + sum(
+        len(str(b.get("content") or "").encode()) for b in base
+    )
+    note = skill_list_note(
+        entry,
+        problems,
+        listed=set(slugs),
+        takes_pieces=supports_skill_pieces(controller),
+        inline_bytes=inline_bytes,
+    )
+    return skill_list_statuses(slugs, own, problems), note
 
 
 @router.post(

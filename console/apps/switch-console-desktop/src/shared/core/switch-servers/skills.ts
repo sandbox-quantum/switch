@@ -86,6 +86,14 @@ export type LibrarySkillSummary = {
   sourceKind: string | null;
   importedAt: string | null;
   deliveryWarning?: string | null;
+  /** On an agent's skills list: whether the skill reached the agent's machine,
+   * why not, and a note about all its skills (the server's `status`,
+   * `device_code` and `device_note`). Null from older servers and other lists. */
+  delivery?: {
+    status: string | null;
+    deviceCode: string | null;
+    deviceNote: string | null;
+  };
   createdAt: string;
   updatedAt: string;
 };
