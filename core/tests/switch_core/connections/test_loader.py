@@ -14,8 +14,10 @@ from switch_core.connections.loader import (
     MAX_SKILL_BYTES,
     CatalogError,
     ChoicesError,
+    Connection,
     ConnectionDefinition,
     LevelAccess,
+    _check_server_names,
     app_name,
     app_owner,
     apps_in_review,
@@ -1868,6 +1870,7 @@ tools: { mode: pass_through }
 
 
 def _write_example(root, text: str = OAUTH_ENTRY) -> None:
+    root.mkdir(parents=True, exist_ok=True)
     directory = root / "example"
     directory.mkdir(exist_ok=True)
     (directory / "connection.yaml").write_text(text)
@@ -1877,6 +1880,13 @@ def _write_example(root, text: str = OAUTH_ENTRY) -> None:
         "---\nname: example\ndescription: Work with Example items.\n---\n\n"
         "Use the tools.\n"
     )
+
+
+def catalog_with_extras(extra_root: Path) -> dict[str, Connection]:
+    """Merge synthetic entries in `extra_root` onto the shipped `CATALOG`."""
+    merged = {**CATALOG, **load_catalog(extra_root)}
+    _check_server_names(merged)
+    return merged
 
 
 def test_loads_an_oauth_entry(catalog_copy):

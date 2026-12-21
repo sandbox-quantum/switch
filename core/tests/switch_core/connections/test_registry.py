@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import sys
 from dataclasses import replace
@@ -24,7 +23,7 @@ from switch_core.connections.adapters.oauth import (
 )
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.flows import ServiceFlows
-from switch_core.connections.loader import CATALOG, CATALOG_ROOT, load_catalog
+from switch_core.connections.loader import CATALOG
 from switch_core.connections.oauth_clients import (
     RegisteredClient,
     check_sign_in_redirects,
@@ -46,6 +45,7 @@ from tests.switch_core.connections.test_loader import (
     API_KEY_ENTRY,
     OAUTH_ENTRY,
     _write_example,
+    catalog_with_extras,
 )
 
 HTTP = httpx.AsyncClient()
@@ -63,9 +63,8 @@ STATIC = OAUTH_ENTRY.replace(
 
 def _catalog(tmp_path: Path, text: str = OAUTH_ENTRY) -> dict:
     root = tmp_path / "catalog"
-    shutil.copytree(CATALOG_ROOT, root)
     _write_example(root, text)
-    return load_catalog(root)
+    return catalog_with_extras(root)
 
 
 def test_github_gets_its_adapter_where_the_app_is_set_up(tmp_path: Path) -> None:

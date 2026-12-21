@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-import shutil
 import time
 from datetime import UTC, datetime, timedelta
 from html import escape
@@ -29,7 +28,7 @@ from switch_core.connections.app_credentials import UNREADABLE
 from switch_core.connections.broker import Principal, ServiceBroker, ServiceError
 from switch_core.connections.custom import SLUG_PREFIX, CustomConnectors
 from switch_core.connections.flows import INTERRUPTED, ServiceFlows
-from switch_core.connections.loader import CATALOG_ROOT, RedirectMode, load_catalog
+from switch_core.connections.loader import CATALOG, RedirectMode, load_catalog
 from switch_core.connections.oauth_clients import (
     LOOPBACK_CALLBACK_PATH,
     RegisteredClient,
@@ -66,6 +65,7 @@ from tests.switch_core.connections.test_loader import (
     INTROSPECTION_IDENTITY,
     OAUTH_ENTRY,
     _write_example,
+    catalog_with_extras,
 )
 from tests.switch_core.gateway.agent_route_harness import add_agent
 from tests.switch_core.management.harness import (
@@ -121,7 +121,6 @@ def _world(
     named: RedirectMode | None = None,
     manual: Literal["auto", "always"] = "auto",
 ) -> World:
-    shutil.copytree(CATALOG_ROOT, root)
     # The vendor matches a loopback redirect's port, as Atlassian does.
     ports = "\n    loopback_ports: [43123, 43124]" if "loopback" in redirect else ""
     _write_example(
@@ -130,7 +129,7 @@ def _world(
             "redirect: [loopback, core]", f"redirect: {redirect}{ports}"
         ).replace("tools: {", f"{markers}tools: {{"),
     )
-    catalog = load_catalog(root)
+    catalog = catalog_with_extras(root)
     oauth = catalog["example"].definition.auth.oauth
     assert oauth is not None
     vendor = FakeOAuthServer()
@@ -2491,7 +2490,6 @@ def _sites_world(
     sends its sign-ins back to Core's callback, so the gateway can start one."""
     named: RedirectMode | None = "core" if web else None
     public_url = PUBLIC if web else None
-    shutil.copytree(CATALOG_ROOT, root)
     _write_example(
         root,
         CHOICES_ENTRY.replace(
@@ -2500,7 +2498,7 @@ def _sites_world(
             "    revocation_discovered: true",
         ),
     )
-    catalog = load_catalog(root)
+    catalog = catalog_with_extras(root)
     oauth = catalog["example"].definition.auth.oauth
     assert oauth is not None
     sites = FakeSites(*SITES)
@@ -3008,7 +3006,7 @@ class TestCustomConnector:
         broker = ServiceBroker(
             session_factory=session_factory,
             keyring=TEST_KEYRING,
-            catalog=load_catalog(CATALOG_ROOT),
+            catalog=CATALOG,
             adapters={},
             organization_apps=None,
             disabled={},
