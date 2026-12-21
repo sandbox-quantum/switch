@@ -53,6 +53,16 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Lark and Feishu as a messaging platform (preview, behind
+  `additional_messaging_platforms`).** One custom app's bot speaks for every
+  agent, with the agent's name at the head of each message. Switch hears Lark
+  over the long connection Lark offers custom apps, so nothing needs to be
+  publicly reachable. Agent replies are Markdown posts; a turn's status and a
+  request are cards, redrawn in place, with a button per option. Reactions
+  mark the message an agent is working on, files go both ways, and a dropped
+  connection reads back what it missed. One connection per app, on Lark
+  (larksuite.com) or Feishu (feishu.cn). See
+  `docs/messaging-platforms/lark.md`.
 - **Gmail connector (beta).** Agents can read and search a person's mail and,
   at Read and write, send, reply and forward as them. No level deletes,
   archives or relabels mail, saves a draft, or changes a filter or forwarding

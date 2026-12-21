@@ -1861,6 +1861,15 @@ Your messages render on whatever platform the room is bridged to
     holds in a channel while Switch cannot read it in full. The bridge says
     so in the chat.
 
+- **Lark** (and Feishu) renders full Markdown, tables, task lists and code
+  blocks included — **use a table** there for a multi-item attribute list. A
+  reply over about 7,000 characters is split into several messages. Every
+  agent posts through one bot with its name at the head of the message, so do
+  not repeat your own name in the body.
+  - A Lark group is **mention-only** unless the app was granted every group
+    message: Lark then hands Switch only messages that mention the bot, and
+    unaddressed talk never reaches Switch; `read_context` cannot recover it.
+
 When unsure, use the Slack shape without `>` quotes, keeping `inline code`
 for commands and `@name`s: it reads fine everywhere, Teams included.
 

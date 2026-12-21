@@ -33,6 +33,10 @@ from switch_core.bridges.collaboration.google_chat.adapter import (
     GoogleChatConnectionConfig,
 )
 from switch_core.bridges.collaboration.install import WebhookRequest
+from switch_core.bridges.collaboration.lark.adapter import (
+    LarkAdapter,
+    LarkConnectionConfig,
+)
 from switch_core.bridges.collaboration.matrix.adapter import (
     MatrixAdapter,
     MatrixConnectionConfig,
@@ -1722,6 +1726,162 @@ async def _webex_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHarn
     )
 
 
+# ── Lark harness ─────────────────────────────────────────────────────────────
+
+
+async def _lark_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHarness:
+    bot_id = "ou_bot"
+    ada_id = "ou_ada"
+    chat_id = "oc_payments"
+    sent_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        sent_paths.append(path)
+        if path == "/open-apis/auth/v3/tenant_access_token/internal":
+            return httpx.Response(
+                200, json={"code": 0, "tenant_access_token": "t-1", "expire": 7200}
+            )
+        if path == "/open-apis/bot/v3/info":
+            return httpx.Response(
+                200, json={"code": 0, "bot": {"open_id": bot_id, "app_name": "Switch"}}
+            )
+        if path == f"/open-apis/contact/v3/users/{ada_id}":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {"user": {"name": "Ada", "email": "ada@example.com"}},
+                },
+            )
+        if path == f"/open-apis/im/v1/chats/{chat_id}":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "name": "Payments",
+                        "chat_mode": "group",
+                        "chat_type": "private",
+                    },
+                },
+            )
+        return httpx.Response(404, json={"code": 404, "msg": f"unexpected {path}"})
+
+    adapter = LarkAdapter(
+        config=LarkConnectionConfig(app_id="cli_test", app_secret="placeholder"),
+        http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    every_sender_an_agent(adapter)
+    adapter.set_listening(False)
+
+    messages: list[InboundMessage] = []
+    commands: list[InboundCommand] = []
+
+    async def on_message(msg: InboundMessage) -> None:
+        messages.append(msg)
+
+    async def on_command(cmd: InboundCommand) -> None:
+        commands.append(cmd)
+
+    async def ignore(_: Any) -> None:
+        return None
+
+    await adapter.start(on_message, on_command, ignore, ignore, ignore)
+
+    def receive(
+        message_id: str,
+        text: str,
+        *,
+        sender: str = ada_id,
+        sender_type: str = "user",
+        root_id: str | None = None,
+        mentions: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        message: dict[str, Any] = {
+            "message_id": message_id,
+            "chat_id": chat_id,
+            "chat_type": "group",
+            "message_type": "text",
+            "content": json.dumps({"text": text}),
+            "mentions": mentions or [],
+        }
+        if root_id:
+            message["root_id"] = root_id
+        return {
+            "header": {"event_type": "im.message.receive_v1"},
+            "event": {
+                "sender": {
+                    "sender_id": {"open_id": sender},
+                    "sender_type": sender_type,
+                },
+                "message": message,
+            },
+        }
+
+    bot_mention = [{"key": "@_user_1", "id": {"open_id": bot_id}, "name": "Switch"}]
+    cmd_index = 0
+
+    async def send_top_level(text: str) -> None:
+        await adapter._on_event(receive("om_top", text))
+
+    async def send_reply(text: str) -> None:
+        await adapter._on_event(receive("om_reply", text, root_id="om_top"))
+
+    async def send_self_mention(body: str) -> None:
+        await adapter._on_event(
+            receive("om_self", f"@_user_1 {body}", mentions=bot_mention)
+        )
+
+    async def send_other_mention(body: str) -> None:
+        await adapter._on_event(
+            receive("om_other", f"@_user_1 @coder {body}", mentions=bot_mention)
+        )
+
+    async def send_command(text: str) -> None:
+        nonlocal cmd_index
+        cmd_index += 1
+        await adapter._on_event(receive(f"om_cmd_{cmd_index}", text))
+
+    async def send_own_bot() -> None:
+        sent_paths.clear()
+        await adapter._on_event(
+            receive("om_own", "hello", sender=bot_id, sender_type="app")
+        )
+        assert not any("/contact/" in p for p in sent_paths)
+
+    async def send_duplicate() -> None:
+        await adapter._on_event(receive("om_dup", "once"))
+        await adapter._on_event(receive("om_dup", "once"))
+
+    return AdapterContractHarness(
+        name="lark",
+        adapter=adapter,
+        messages=messages,
+        commands=commands,
+        channel_id=chat_id,
+        channel_type="channel_private",
+        channel_name="Payments",
+        sender_id=ada_id,
+        sender_name="ada",
+        expected_self_mention_token="Switch",
+        expected_top_level_ref="om_top",
+        expected_reply_ref="om_reply",
+        expected_reply_root_id="om_top",
+        expected_command_channel_id=chat_id,
+        expected_command_ref="om_cmd_1",
+        send_top_level=send_top_level,
+        send_reply=send_reply,
+        send_self_mention=send_self_mention,
+        send_other_mention=send_other_mention,
+        send_command=send_command,
+        send_own_bot=send_own_bot,
+        send_duplicate=send_duplicate,
+        expected_self_mention_content="please help",
+        cleanup=adapter.stop,
+    )
+
+
 # ── WhatsApp harness ─────────────────────────────────────────────────────────
 
 
@@ -1896,6 +2056,7 @@ _ASYNC_FACTORIES: dict[
     "zulip": _zulip_harness,
     "signal": _signal_harness,
     "webex": _webex_harness,
+    "lark": _lark_harness,
     "whatsapp": _whatsapp_harness,
 }
 
@@ -2092,6 +2253,10 @@ def _translation_adapter(name: str) -> PlatformAdapter:
     if name == "webex":
         return WebexAdapter(
             config=WebexConnectionConfig(bot_token="placeholder-webex-token")
+        )
+    if name == "lark":
+        return LarkAdapter(
+            config=LarkConnectionConfig(app_id="cli_test", app_secret="placeholder")
         )
     if name == "whatsapp":
         return WhatsAppAdapter(

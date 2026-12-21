@@ -18,6 +18,10 @@ from switch_core.bridges.collaboration.discord.adapter import (
     DiscordAdapter,
     DiscordConnectionConfig,
 )
+from switch_core.bridges.collaboration.lark.adapter import (
+    LarkAdapter,
+    LarkConnectionConfig,
+)
 from switch_core.bridges.collaboration.mattermost.adapter import (
     MattermostAdapter,
     MattermostConnectionConfig,
@@ -90,6 +94,12 @@ def _webex() -> WebexAdapter:
     return WebexAdapter(config=WebexConnectionConfig(bot_token="token"))
 
 
+def _lark() -> LarkAdapter:
+    return LarkAdapter(
+        config=LarkConnectionConfig(app_id="cli_test", app_secret="placeholder")
+    )
+
+
 ADAPTERS = {
     "slack": _slack,
     "mattermost": _mattermost,
@@ -97,6 +107,7 @@ ADAPTERS = {
     "teams": _teams,
     "telegram": _telegram,
     "webex": _webex,
+    "lark": _lark,
 }
 
 
@@ -117,6 +128,8 @@ ADAPTERS = {
         ("telegram", f"@{ZWSP}everyone deploy at five"),
         # Webex's own `<@all>`, the one mention markup a body may not carry.
         ("webex", "<@all> deploy at five"),
+        # Lark's `<at user_id="all">`, which a body is likewise refused.
+        ("lark", '<at user_id="all"></at> deploy at five'),
     ],
 )
 def test_a_marked_message_opens_with_the_platforms_own_mention(
@@ -135,6 +148,7 @@ def test_a_marked_message_opens_with_the_platforms_own_mention(
         ("teams", False),
         ("telegram", True),
         ("webex", True),
+        ("lark", True),
     ],
 )
 def test_what_each_platform_reports_back(platform: str, notifies: bool) -> None:
