@@ -199,3 +199,69 @@ describe('getting an agent’s skills onto this machine', () => {
     expect(fetched).toEqual(['runbook']);
   });
 });
+
+describe('when the store itself fails', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'skill-store-'));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('treats a store that can’t be listed as a failed attempt, never a reason to drop a skill', async () => {
+    let clock = 0;
+    let serial = 1;
+    const skills = new SkillDelivery({
+      fetch: async () => runbook,
+      classify: () => 'fetch_failed',
+      assignmentSerial: () => serial,
+      refreshAssignment: () => {
+        serial += 1;
+      },
+      now: () => clock,
+      log: silentLogger,
+    });
+    let down = true;
+    const real = localPieceStore(dir);
+    const store = {
+      ...real,
+      present: async (refs: Parameters<typeof real.present>[0]) => {
+        if (down) throw new Error('The launcher did not list the agent’s skills (timed_out).');
+        return real.present(refs);
+      },
+    };
+    expect((await skills.deliver('a', indexOf(runbook), store)).kind).toBe('wait');
+    expect(skills.retryDue()).toEqual(new Set());
+    // However long it lasts, and however fresh the assignment, nothing goes without.
+    clock += 2 * WAY_OUT_MS;
+    expect(skills.retryDue()).toEqual(new Set(['a']));
+    expect((await skills.deliver('a', indexOf(runbook), store)).kind).toBe('wait');
+    clock += 2 * WAY_OUT_MS;
+    down = false;
+    const back = await skills.deliver('a', indexOf(runbook), store);
+    expect(back.kind === 'index' && back.index.skills.map((s) => s.name)).toEqual(['runbook']);
+    expect(skills.retryDue()).toEqual(new Set());
+  });
+
+  it('logs a prune that fails and goes on', async () => {
+    const skills = new SkillDelivery({
+      fetch: async () => runbook,
+      classify: () => 'fetch_failed',
+      assignmentSerial: () => 1,
+      refreshAssignment: () => {},
+      now: () => 0,
+      log: silentLogger,
+    });
+    const store = {
+      ...localPieceStore(dir),
+      prune: async () => {
+        throw new Error('The launcher did not tidy the agent’s skills (timed_out).');
+      },
+    };
+    await skills.deliver('a', indexOf(runbook), store);
+    await skills.committed('a', store);
+    await skills.deliver('a', indexOf(runbook), store);
+    await expect(skills.committed('a', store)).resolves.toBeUndefined();
+  });
+});

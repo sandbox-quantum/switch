@@ -8,6 +8,7 @@ import {
   emptyDevicePolicy,
   pieceOf,
   pieceSize,
+  type SkillPiece,
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { silentLogger } from './log';
@@ -1049,4 +1050,121 @@ it('fits inline skills for a host that can’t read pieces into the config it re
   expect([...kept, ...problem!.names]).toEqual(['one', 'two', 'three', 'four']);
   expect(problem!.code).toBe('launcher_outdated');
   expect(Buffer.byteLength(JSON.stringify(launch!.template))).toBeLessThanOrEqual(1024 * 1024);
+});
+
+it('keeps the running set’s pieces until a launch that replaces it is written', async () => {
+  const pieceA = pieceOf({ name: 'a', content: '# A\n' });
+  const pieceB = pieceOf({ name: 'b', content: '# B\n' });
+  const pieceC = pieceOf({ name: 'c', content: '# C\n' });
+  const byDigest = new Map([pieceA, pieceB, pieceC].map((p) => [p.digest, p]));
+  const withPiece = (revision: number, piece: SkillPiece) =>
+    agent(
+      { revision },
+      {
+        skill_index: {
+          skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+          own: [0],
+        },
+      }
+    );
+  const storeDir = join(dir, 'pieces', 'agent-1');
+  runtime.skillStore = () => localPieceStore(storeDir);
+  const skills = new SkillDelivery({
+    fetch: async (_agentId, ref) => byDigest.get(ref.digest)!,
+    classify: () => 'fetch_failed',
+    assignmentSerial: () => 1,
+    refreshAssignment: () => {},
+    now: () => clock,
+    log: silentLogger,
+  });
+  const withSkills = { ...deps(), skills };
+  const has = (piece: SkillPiece) => existsSync(join(storeDir, piece.digest));
+  // A runs, twice, so the controller knows the set before.
+  await reconcile(assignment(withPiece(1, pieceA)), withSkills);
+  await reconcile(assignment(withPiece(2, pieceA)), withSkills);
+  // C's launch fails, and fails again on its retry: A is still the running config.
+  runtime.failNextLaunch = new Error('launch failed');
+  await reconcile(assignment(withPiece(3, pieceC)), withSkills);
+  runtime.failNextLaunch = new Error('launch failed');
+  clock += LAUNCH_GRACE_MS;
+  await reconcile(assignment(withPiece(3, pieceC)), withSkills);
+  expect(has(pieceA)).toBe(true);
+  // B is written: C (never run) goes; A stays one set more, for a host still copying it.
+  clock += LAUNCH_GRACE_MS;
+  await reconcile(assignment(withPiece(4, pieceB)), withSkills);
+  expect(runtime.launches('agent-1').at(-1)!.template.execution!.skillIndex!.skills[0]!.name).toBe(
+    'b'
+  );
+  expect(has(pieceA)).toBe(true);
+  expect(has(pieceB)).toBe(true);
+  expect(has(pieceC)).toBe(false);
+});
+
+it('retries an agent already current whose store couldn’t be listed, without failing its revision', async () => {
+  const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
+  const indexed = agent(
+    {},
+    {
+      skill_index: {
+        skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+        own: [0],
+      },
+    }
+  );
+  const real = localPieceStore(join(dir, 'pieces', 'agent-1'));
+  let down = false;
+  runtime.skillStore = () => ({
+    ...real,
+    present: async (refs) => {
+      if (down) throw new Error('timed out');
+      return real.present(refs);
+    },
+  });
+  const skills = new SkillDelivery({
+    fetch: async () => piece,
+    classify: () => 'fetch_failed',
+    assignmentSerial: () => 1,
+    refreshAssignment: () => {},
+    now: () => clock,
+    log: silentLogger,
+  });
+  const withSkills = { ...deps(), skills };
+  await reconcile(assignment(indexed), withSkills);
+  // Current, and running: its host restarts (a new login, say) while the store is down.
+  down = true;
+  runtime.observation('agent-1').configProblem = 'too_large';
+  await reconcile(assignment(indexed), withSkills);
+  expect(store.agent('agent-1')?.failure).toBeNull();
+  expect(runtime.launches('agent-1')).toHaveLength(1);
+  // Once due, it is tried again by itself, and goes through.
+  down = false;
+  runtime.observation('agent-1').configProblem = undefined;
+  clock += 30_000;
+  await reconcile(assignment(indexed), withSkills);
+  expect(runtime.launches('agent-1')).toHaveLength(2);
+});
+
+it('names an older host on this machine, not a launcher, when inline skills had to be trimmed for it', async () => {
+  const big = (name: string) => ({ name, content: 'x'.repeat(300 * 1024) });
+  const skills = new SkillDelivery({
+    fetch: async () => {
+      throw new Error('unused');
+    },
+    classify: () => 'fetch_failed',
+    assignmentSerial: () => 1,
+    refreshAssignment: () => {},
+    now: () => clock,
+    log: silentLogger,
+  });
+  runtime.skillStore = (agentId) => localPieceStore(join(dir, 'pieces', agentId));
+  await reconcile(assignment(agent()), deps());
+  // Its host outlived a controller update and runs an older bundle.
+  runtime.observation('agent-1').outdated = true;
+  await reconcile(
+    assignment(
+      agent({ revision: 2 }, { skills: [big('one'), big('two'), big('three'), big('four')] })
+    ),
+    { ...deps(), skills }
+  );
+  expect(skills.problemsOf('agent-1').map((p) => p.code)).toEqual(['host_outdated']);
 });

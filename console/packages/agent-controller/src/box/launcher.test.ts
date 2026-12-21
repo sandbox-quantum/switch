@@ -279,8 +279,10 @@ describe('Launcher', () => {
     const outside = join(dir, 'elsewhere');
     l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 1), directory: inside })));
     l.feed(Buffer.from(encodeLine({ ...launchOrder(Y, MY, 2), directory: inData })));
+    await answered(1, 2);
+    // After the first: a newer launch of the same agent would supersede it.
     l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 3), directory: outside })));
-    await answered(1, 2, 3);
+    await answered(3);
     expect(existsSync(inside)).toBe(true);
     expect(existsSync(inData)).toBe(false);
     expect(existsSync(outside)).toBe(false);
@@ -812,5 +814,69 @@ describe('skills as pieces, through real launcher orders', () => {
     await store.write(two);
     await store.prune(new Set([two.digest]));
     expect(await store.present([one, two])).toEqual(new Set([two.digest]));
+  });
+});
+
+describe('a launch held up and overtaken', () => {
+  const runnerWith = (launch: AgentRunner['launch']) => ({
+    runner: ((_markers, recorder) => ({
+      observe: async () => ({
+        alive: true,
+        configured: null,
+        flags: null,
+        health: null,
+        failure: null,
+        takenOver: null,
+        outdated: false,
+      }),
+      launch: async (agentId: string, template: never, options: LaunchOptions) => {
+        await launch(agentId, template, options);
+        recorder(agentId, 99, Buffer.alloc(32, 1));
+      },
+      stop: async () => {},
+      close: async () => {},
+    })) as LauncherDeps['runner'],
+  });
+
+  it('starts nothing for a launch a newer one overtook before it wrote anything', async () => {
+    const started: string[] = [];
+    const l = launcher(
+      runnerWith(async (_agentId, template) => void started.push(template.start.input.cwd))
+    );
+    const older = { ...launchOrder(X, MX, 1), directory: join(dir, 'workspaces', 'older') };
+    const newer = { ...launchOrder(X, MX, 2), directory: join(dir, 'workspaces', 'newer') };
+    l.feed(Buffer.from(encodeLine(older) + encodeLine(newer)));
+    await answered(1, 2);
+    expect(sent).toContainEqual({ kind: 'reply', id: 1, ok: false, code: 'failed' });
+    expect(sent).toContainEqual({ kind: 'reply', id: 2, ok: true });
+    expect(started).toHaveLength(1);
+    // An order older than the newest is refused outright.
+    l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 3), launchId: 0 })));
+    await answered(3);
+    expect(sent).toContainEqual({ kind: 'reply', id: 3, ok: false, code: 'failed' });
+    expect(started).toHaveLength(1);
+  });
+
+  it('runs one launch of an agent at a time: a newer one waits for the one under way', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const events: string[] = [];
+    let calls = 0;
+    const l = launcher(
+      runnerWith(async () => {
+        const call = ++calls;
+        events.push(`start ${call}`);
+        if (call === 1) await held;
+        events.push(`end ${call}`);
+      })
+    );
+    l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1))));
+    await eventually(() => expect(events).toEqual(['start 1']));
+    l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 2))));
+    await settle();
+    expect(events).toEqual(['start 1']);
+    release();
+    await answered(1, 2);
+    expect(events).toEqual(['start 1', 'end 1', 'start 2', 'end 2']);
   });
 });

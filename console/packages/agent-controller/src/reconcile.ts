@@ -34,7 +34,7 @@ import {
   type ReasonCode,
 } from './schemas';
 import type { GivenLogin } from './sealed-logins';
-import type { SkillDelivery } from './skill-delivery';
+import type { PieceStore, SkillDelivery } from './skill-delivery';
 import { syncDefinitionSkills } from './skills';
 import { isCredentialFailure, LAUNCH_GRACE_MS, noSessionMidTurn } from './status';
 import type { AgentRow, ControllerStore } from './store';
@@ -614,6 +614,8 @@ export async function startAgent(
       (observation.configured !== null &&
         (observation.configured.provider !== provider || observation.configured.cwd !== cwd));
     const restart = action.restart || replaceIdentity;
+    /** The store whose pieces this launch's config names, tidied once it is written. */
+    let piecesIn: PieceStore | null = null;
     if (deps.skills && template.execution) {
       // Pieces in the agent's store, named by digest, where its host reads
       // them: a host on this controller's bundle, or one this launch restarts
@@ -624,8 +626,10 @@ export async function startAgent(
       const delivered = await deps.skills.deliver(agentId, definition, readsPieces ? store : null);
       if (delivered.kind === 'wait') return null;
       delete template.execution.skills;
-      if (delivered.kind === 'index') template.execution.skillIndex = delivered.index;
-      else if (delivered.skills.length > 0) {
+      if (delivered.kind === 'index') {
+        template.execution.skillIndex = delivered.index;
+        piecesIn = store;
+      } else if (delivered.skills.length > 0) {
         // A host that can't read pieces (an older launcher's) takes them in
         // its config, which it reads only up to `MAX_CONFIG_BYTES`: the last
         // ones go until it fits, and the status says which.
@@ -636,7 +640,12 @@ export async function startAgent(
           dropped.unshift(skills.pop()!.name);
         if (skills.length === 0) delete template.execution.skills;
         if (dropped.length > 0)
-          deps.skills.noteDropped(agentId, { code: 'launcher_outdated', names: dropped });
+          deps.skills.noteDropped(agentId, {
+            // A store it can't use is an older host on this machine's runtime
+            // (until it is restarted onto this bundle); none, an older launcher.
+            code: store === null ? 'launcher_outdated' : 'host_outdated',
+            names: dropped,
+          });
       }
     }
     // A config its host couldn't read back is never written: the agent stays
@@ -658,6 +667,7 @@ export async function startAgent(
       ...(action.asked === false ? { asked: false } : {}),
       ...(deps.runtime.skillsAtLaunch ? { skills: [] } : {}),
     });
+    if (piecesIn) await deps.skills?.committed(agentId, piecesIn);
     deps.store.recordApplied(agentId, entry.revision, now);
     // Whatever (re)started its host (a reconcile, a wake, an owner's
     // restart), it now runs on the credentials as written: no restart is owed

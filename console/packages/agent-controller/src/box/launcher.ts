@@ -151,6 +151,10 @@ export class Launcher {
   private operatorSeen = new Set<string>();
   readonly bootId = randomBytes(16).toString('hex');
   private closed = false;
+  /** Per agent, the newest launch it was ordered: only that one writes or starts anything. */
+  private readonly newestLaunch = new Map<string, number>();
+  /** Per agent, the launch running now: the next waits for it. */
+  private readonly launching = new Map<string, Promise<void>>();
   /** The first launch's sweep of earlier sessions' secret files. */
   private swept: Promise<void> | undefined;
 
@@ -330,61 +334,83 @@ export class Launcher {
     this.hostExited(agentId, reason);
   }
 
+  /** One launch, once the agent's earlier ones are done: refused if a newer one was ordered meanwhile. */
+  private async launchOne(order: Extract<LauncherOrder, { kind: 'launch' }>): Promise<void> {
+    const superseded = () => this.newestLaunch.get(order.agentId) !== order.launchId;
+    if (superseded()) return this.reply(order.id, false, 'failed');
+    const template = sharedConfigSchema.safeParse(order.template);
+    if (!template.success) return this.reply(order.id, false, 'bad_template');
+    if (order.directory !== undefined) {
+      const wanted = resolve(order.directory);
+      const inside = (root: string | undefined) =>
+        root !== undefined && (wanted === resolve(root) || wanted.startsWith(resolve(root) + sep));
+      // Only inside the agents' folders: made inside the workspaces folder;
+      // inside the data folder it must already exist.
+      if (!inside(this.deps.workspacesRoot) && !inside(this.deps.dataRoot))
+        return this.reply(order.id, false, 'bad_directory');
+      if (inside(this.deps.workspacesRoot)) await mkdir(wanted, { recursive: true });
+      // Skills now travel in `SharedHostConfig.execution.skills` and are
+      // installed only into Switch's session-isolated provider directories;
+      // prune any legacy `.switch/skills` left by earlier builds.
+      if (order.skills !== undefined) await syncDefinitionSkills(wanted, []);
+    }
+    this.markers.set(order.agentId, order.marker);
+    this.launches.set(order.agentId, order.launchId);
+    const path = this.deps.credentialsPath(order.agentId);
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    // The relay fields and controller only. Logins reach hosts through the credential
+    // gateway, whose token comes in the start environment, never through here.
+    await writeAtomic(
+      path,
+      relayCredentialsBody(order.agentId, {
+        endpoint: order.credentials.endpoint,
+        token: order.credentials.token,
+        hub: order.credentials.hub,
+        providerLogin: null,
+        ...(order.credentials.controllerId ? { controllerId: order.credentials.controllerId } : {}),
+      })
+    );
+    // This launcher started with the container, and every session with it: none is live yet.
+    const controllerId = order.credentials.controllerId;
+    if (controllerId)
+      this.swept ??= sweepSessionSecrets(controllerId, []).catch(() =>
+        this.deps.log('secrets_sweep_failed', {})
+      );
+    await this.swept;
+    // Checked again just before anything is written or started.
+    if (superseded()) return this.reply(order.id, false, 'failed');
+    await this.runner.launch(order.agentId, template.data, {
+      isolation: 'isolated',
+      restart: order.restart,
+      replaceIdentity: order.replaceIdentity,
+      clearTakenOver: order.clearTakenOver,
+    });
+    this.awaitConfirmation(order.agentId);
+    this.handOver(order.agentId, order.ticket);
+    return this.reply(order.id, true);
+  }
+
   private async handle(order: LauncherOrder): Promise<void> {
     try {
       switch (order.kind) {
         case 'launch': {
-          const template = sharedConfigSchema.safeParse(order.template);
-          if (!template.success) return this.reply(order.id, false, 'bad_template');
-          if (order.directory !== undefined) {
-            const wanted = resolve(order.directory);
-            const inside = (root: string | undefined) =>
-              root !== undefined &&
-              (wanted === resolve(root) || wanted.startsWith(resolve(root) + sep));
-            // Only inside the agents' folders: made inside the workspaces folder;
-            // inside the data folder it must already exist.
-            if (!inside(this.deps.workspacesRoot) && !inside(this.deps.dataRoot))
-              return this.reply(order.id, false, 'bad_directory');
-            if (inside(this.deps.workspacesRoot)) await mkdir(wanted, { recursive: true });
-            // Skills now travel in `SharedHostConfig.execution.skills` and are
-            // installed only into Switch's session-isolated provider directories;
-            // prune any legacy `.switch/skills` left by earlier builds.
-            if (order.skills !== undefined) await syncDefinitionSkills(wanted, []);
-          }
-          this.markers.set(order.agentId, order.marker);
-          this.launches.set(order.agentId, order.launchId);
-          const path = this.deps.credentialsPath(order.agentId);
-          await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-          // The relay fields and controller only. Logins reach hosts through the credential
-          // gateway, whose token comes in the start environment, never through here.
-          await writeAtomic(
-            path,
-            relayCredentialsBody(order.agentId, {
-              endpoint: order.credentials.endpoint,
-              token: order.credentials.token,
-              hub: order.credentials.hub,
-              providerLogin: null,
-              ...(order.credentials.controllerId
-                ? { controllerId: order.credentials.controllerId }
-                : {}),
-            })
+          // The newest launch an agent was ordered is the only one that may
+          // write its config or start it: an older one, held up or timed out
+          // at the controller, stops here.
+          const newest = Math.max(order.launchId, this.newestLaunch.get(order.agentId) ?? -1);
+          this.newestLaunch.set(order.agentId, newest);
+          if (order.launchId < newest) return this.reply(order.id, false, 'failed');
+          // One launch per agent at a time.
+          const before = this.launching.get(order.agentId) ?? Promise.resolve();
+          const run = before.then(() => this.launchOne(order));
+          const settled = run.then(
+            () => {},
+            () => {}
           );
-          // This launcher started with the container, and every session with it: none is live yet.
-          const controllerId = order.credentials.controllerId;
-          if (controllerId)
-            this.swept ??= sweepSessionSecrets(controllerId, []).catch(() =>
-              this.deps.log('secrets_sweep_failed', {})
-            );
-          await this.swept;
-          await this.runner.launch(order.agentId, template.data, {
-            isolation: 'isolated',
-            restart: order.restart,
-            replaceIdentity: order.replaceIdentity,
-            clearTakenOver: order.clearTakenOver,
-          });
-          this.awaitConfirmation(order.agentId);
-          this.handOver(order.agentId, order.ticket);
-          return this.reply(order.id, true);
+          this.launching.set(order.agentId, settled);
+          await run;
+          if (this.launching.get(order.agentId) === settled) this.launching.delete(order.agentId);
+          return;
         }
         case 'stop':
           this.running.delete(order.agentId);

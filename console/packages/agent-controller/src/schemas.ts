@@ -412,6 +412,7 @@ export const agentStatusSchema = z
             'fetch_failed',
             'write_failed',
             'launcher_outdated',
+            'host_outdated',
           ]),
           names: z.array(z.string()).max(64),
         })

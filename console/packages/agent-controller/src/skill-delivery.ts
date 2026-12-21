@@ -44,7 +44,8 @@ export type SkillsProblemCode =
   | 'unreadable'
   | 'fetch_failed'
   | 'write_failed'
-  | 'launcher_outdated';
+  | 'launcher_outdated'
+  | 'host_outdated';
 
 /** What the agent's status says about skills that didn't reach it, by name. */
 export type SkillsProblem = { code: SkillsProblemCode; names: string[] };
@@ -112,6 +113,8 @@ export class SkillDelivery {
   private readonly problems = new Map<string, SkillsProblem[]>();
   /** Per agent running without a waived skill, when its next try is due. */
   private readonly waivedRetry = new Map<string, { at: number; step: number }>();
+  /** Per agent, the digests of the set `deliver` gave last, not yet committed. */
+  private readonly attempt = new Map<string, Set<string>>();
   /** Per agent, the digests of the set published before this one, kept for a host still copying them. */
   private readonly previous = new Map<string, Set<string>>();
 
@@ -141,13 +144,16 @@ export class SkillDelivery {
   retryDue(): Set<string> {
     const now = this.deps.now();
     return new Set(
-      [...this.waivedRetry].filter(([, retry]) => now >= retry.at).map(([agentId]) => agentId)
+      [...this.waivedRetry, ...this.backoff]
+        .filter(([, retry]) => now >= retry.at)
+        .map(([agentId]) => agentId)
     );
   }
 
   /** The agent is gone from this machine. */
   forget(agentId: string): void {
     this.waivedRetry.delete(agentId);
+    this.attempt.delete(agentId);
     this.failing.delete(agentId);
     this.backoff.delete(agentId);
     this.problems.delete(agentId);
@@ -170,7 +176,22 @@ export class SkillDelivery {
     for (const digest of failing.keys())
       if (!pool.some((entry) => entry.digest === digest)) failing.delete(digest);
 
-    const present = store ? await store.present(pool) : new Set<string>();
+    let present: Set<string>;
+    try {
+      present = store ? await store.present(pool) : new Set<string>();
+    } catch (error) {
+      // The store couldn't be asked (a launcher's link down or slow): a failed
+      // attempt, retried with backoff. Not a skill's fault, so it never counts
+      // toward going out without one.
+      this.deps.log.warn(
+        'Could not list the agent’s skills on this machine; it keeps the ones it has',
+        {
+          agentId,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      );
+      return this.waitFor(agentId, { code: 'write_failed', names: [] });
+    }
     const got = new Map<string, SkillPiece>();
     const failed = new Map<string, PieceFailure['code']>();
     const needed = pool.filter((entry) => !present.has(entry.digest));
@@ -223,23 +244,12 @@ export class SkillDelivery {
         .map(([d]) => d)
     );
     if ([...failed.keys()].some((digest) => !waived.has(digest))) {
-      const step = Math.min(
-        (this.backoff.get(agentId)?.step ?? -1) + 1,
-        SKILL_RETRY_DELAYS_MS.length - 1
-      );
-      this.backoff.set(agentId, { at: now + SKILL_RETRY_DELAYS_MS[step]!, step });
-      this.deps.refreshAssignment();
       const problem = problemOf([...failing.values()]);
-      this.problems.set(agentId, [problem]);
       this.deps.log.warn(
         'Could not get every skill onto this machine; the agent keeps the ones it has',
-        {
-          agentId,
-          skills: problem.names,
-          retryInMs: SKILL_RETRY_DELAYS_MS[step],
-        }
+        { agentId, skills: problem.names }
       );
-      return { kind: 'wait', problem };
+      return this.waitFor(agentId, problem);
     }
     this.backoff.delete(agentId);
     if (waived.size > 0) {
@@ -265,12 +275,43 @@ export class SkillDelivery {
       return { kind: 'inline', skills };
     }
     const index = reindexed(pool, own, rooms, waived);
-    const digests = new Set(kept.map((entry) => entry.digest));
-    const previous = this.previous.get(agentId);
-    // A controller that restarted doesn't know the set before: nothing goes until it does.
-    if (previous) await store.prune(new Set([...digests, ...previous]));
-    this.previous.set(agentId, digests);
+    this.attempt.set(agentId, new Set(kept.map((entry) => entry.digest)));
     return { kind: 'index', index };
+  }
+
+  /**
+   * The config naming the set `deliver` just gave was written: only now may
+   * pieces go, and only those neither it nor the set it replaced names (a
+   * host may still be copying those). A controller that restarted doesn't
+   * know the set before, so nothing goes until the next commit. A prune that
+   * fails costs nothing but space: it is logged and left for the next one.
+   */
+  async committed(agentId: string, store: PieceStore): Promise<void> {
+    const current = this.attempt.get(agentId);
+    if (!current) return;
+    const previous = this.previous.get(agentId);
+    this.previous.set(agentId, current);
+    if (!previous) return;
+    try {
+      await store.prune(new Set([...current, ...previous]));
+    } catch (error) {
+      this.deps.log.warn('Could not tidy the agent’s skill pieces; leaving them for next time', {
+        agentId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** A failed attempt: keep the agent as it is, back off, and have a fresh assignment pulled. */
+  private waitFor(agentId: string, problem: SkillsProblem): Delivered {
+    const step = Math.min(
+      (this.backoff.get(agentId)?.step ?? -1) + 1,
+      SKILL_RETRY_DELAYS_MS.length - 1
+    );
+    this.backoff.set(agentId, { at: this.deps.now() + SKILL_RETRY_DELAYS_MS[step]!, step });
+    this.deps.refreshAssignment();
+    this.problems.set(agentId, [problem]);
+    return { kind: 'wait', problem };
   }
 }
 

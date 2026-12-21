@@ -10,6 +10,7 @@ import {
   pieceOf,
   prunePieces,
   readPiece,
+  shareTreeWithGroup,
   stageSessionPieces,
   verifiedPieces,
   writePiece,
@@ -91,6 +92,17 @@ describe('pieces on disk', () => {
       const file = statSync(join(folder, 'SKILL.md'));
       expect(file.mode & 0o070).toBe(0o040);
       expect(file.mode & 0o222).toBe(0);
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'never leaves the group able to write a shared file, whatever mode it was made with',
+    async () => {
+      const file = join(store, 'loose.md');
+      writeFileSync(file, 'x', { mode: 0o664 });
+      chmodSync(file, 0o664);
+      await shareTreeWithGroup(store, process.getgid!());
+      expect(statSync(file).mode & 0o070).toBe(0o040);
     }
   );
 

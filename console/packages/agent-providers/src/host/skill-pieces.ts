@@ -209,10 +209,11 @@ async function shareWithGroup(path: string, gid: number): Promise<void> {
   await chown(path, -1, gid);
   const info = await lstat(path);
   if (info.isDirectory()) await chmod(path, (info.mode & 0o700) | 0o050);
-  else await chmod(path, (info.mode & 0o777) | ((info.mode & 0o400) >> 3));
+  // Files: the group gets read, never write, whatever mode they were written with.
+  else await chmod(path, (info.mode & 0o707) | ((info.mode & 0o400) >> 3));
 }
 
-async function shareTreeWithGroup(dir: string, gid: number): Promise<void> {
+export async function shareTreeWithGroup(dir: string, gid: number): Promise<void> {
   await shareWithGroup(dir, gid);
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
