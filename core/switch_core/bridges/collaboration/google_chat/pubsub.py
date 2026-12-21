@@ -14,8 +14,10 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from switch_core.bridges.collaboration.google_chat.client import GoogleChatClient
@@ -27,16 +29,20 @@ logger = logging.getLogger(__name__)
 # so the subscription's own ack deadline (10s by default) never decides it.
 ACK_DEADLINE_EXTENSION_SECONDS = 60
 ACK_EXTENSION_INTERVAL = 20
+# An RFC 3339 time's fraction beyond microseconds, which `datetime` cannot read.
+_BEYOND_MICROSECONDS = re.compile(r"(\.\d{6})\d+")
 
 
 @dataclass(frozen=True)
 class PulledEvent:
     """One Pub/Sub message's event, decoded: the JSON object it carried, the
-    message's attributes, and Pub/Sub's own id for the message."""
+    message's attributes, Pub/Sub's own id for the message, and when Google
+    published it, or None when the message does not say."""
 
     payload: dict[str, Any]
     attributes: dict[str, str]
     message_id: str
+    published_at: datetime | None = None
 
 
 def decode_pubsub_message(message: dict[str, Any]) -> PulledEvent | None:
@@ -58,7 +64,21 @@ def decode_pubsub_message(message: dict[str, Any]) -> PulledEvent | None:
         payload=payload,
         attributes=attributes if isinstance(attributes, dict) else {},
         message_id=message_id,
+        published_at=_publish_time(message.get("publishTime")),
     )
+
+
+def _publish_time(raw: object) -> datetime | None:
+    """Pub/Sub's RFC 3339 `publishTime`, which can carry nanoseconds that
+    `datetime` cannot read, or None when it is absent or unreadable."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        return datetime.fromisoformat(
+            _BEYOND_MICROSECONDS.sub(r"\1", raw).replace("Z", "+00:00")
+        )
+    except ValueError:
+        return None
 
 
 class PubSubPuller:

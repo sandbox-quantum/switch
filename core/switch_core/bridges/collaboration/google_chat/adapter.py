@@ -6,10 +6,12 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 import httpx
-from pydantic import Field, field_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -142,22 +144,76 @@ DIRECTORY_MAX_PEOPLE = 5000
 SPACE_WRITE_SPACING_SECONDS = 1.0
 
 
+# The shared Google Chat app's one Pub/Sub pull, as owned work
+# (`ownership.py`): the kind, and its one key. A bridge on the shared app is
+# held beside it (`GoogleChatAdapter.held_with`).
+GOOGLE_CHAT_APP = "google-chat-app"
+GOOGLE_CHAT_APP_KEY = "app"
+
+
+@dataclass(frozen=True)
+class GoogleChatSharedConnection:
+    """What the shared Google Chat app hands each bridge it serves.
+
+    The shared app is the one Chat app Switch registered with Google and
+    published, which every organisation that installed it shares. Its service
+    account signs in for all of them, so the sign-in is held once, by the
+    deployment, and a bridge on it holds no credential of its own.
+    """
+
+    #: The shared app's service account sign-in. One object for every bridge,
+    #: so the deployment asks Google for one token and not one per bridge.
+    auth_manager: GoogleAuthManager
+    #: The shared app's Pub/Sub topic, as `projects/P/topics/T`, which the
+    #: Workspace Events subscriptions of every organisation deliver to. None
+    #: when the deployment names no topic.
+    topic_path: str | None
+
+
 class GoogleChatConnectionConfig(BridgeConnectionConfig):
     """Connection configuration for Google Chat collaboration bridge."""
 
-    service_account_json: str = Field(
-        ...,
+    # The three are required on the registration form, which only ever creates
+    # a bridge on a Chat app its workspace registered. The model allows them
+    # absent because a bridge on the shared app holds none; the validator
+    # below decides.
+    model_config = ConfigDict(
+        json_schema_extra={
+            "required": ["service_account_json", "project_id", "subscription_id"]
+        }
+    )
+
+    service_account_json: str | None = Field(
+        default=None,
         description="GCP Service Account JSON key string with pubsub.subscriber and chat.bot permissions.",
         json_schema_extra={"format": "password"},
     )
-    project_id: str = Field(
-        ...,
+    project_id: str | None = Field(
+        default=None,
         description="Google Cloud Project ID.",
     )
-    subscription_id: str = Field(
-        ...,
+    subscription_id: str | None = Field(
+        default=None,
         description="Cloud Pub/Sub pull subscription receiving Chat App interaction events and Workspace Events.",
     )
+    #: How this bridge's events reach it, which is decided by which Chat app
+    #: the connection came from and not by an operator's preference.
+    #:
+    #: `own_subscription` is a Chat app the workspace registered for itself:
+    #: the bridge signs in with the service account above and pulls that
+    #: app's Pub/Sub subscription. `shared` is the Chat app Switch published:
+    #: the bridge holds no credential and pulls nothing, and the deployment's
+    #: shared app hands it the events of its organisation.
+    #:
+    #: Hidden from the registration form: reaching the form means the
+    #: workspace's own app, and `shared` is written by the install flow.
+    event_delivery: SkipJsonSchema[Literal["own_subscription", "shared"]] = (
+        "own_subscription"
+    )
+    #: The Google Workspace organisation a bridge on the shared app serves, as
+    #: Google's customer id (`C03g7vnki`). Written by the install flow, and
+    #: what decides which organisation's events this bridge is handed.
+    customer_id: SkipJsonSchema[str | None] = None
     topic_id: str | None = Field(
         default=None,
         description="Optional Cloud Pub/Sub topic for Google Workspace Events subscriptions: its name, or its full `projects/…/topics/…` path.",
@@ -217,7 +273,9 @@ class GoogleChatConnectionConfig(BridgeConnectionConfig):
 
     @field_validator("service_account_json")
     @classmethod
-    def validate_service_account_json(cls, v: str) -> str:
+    def validate_service_account_json(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
         try:
             data = json.loads(v)
         except Exception as exc:
@@ -240,6 +298,60 @@ class GoogleChatConnectionConfig(BridgeConnectionConfig):
                 ) from exc
         return v
 
+    @model_validator(mode="after")
+    def _credentials_match_delivery(self) -> GoogleChatConnectionConfig:
+        """Refuse the half-states that look configured and cannot work.
+
+        A bridge with its own subscription and no service account, project or
+        subscription signs in to nothing and pulls nothing, so it would
+        receive no event. A bridge on the shared app that carries any of the
+        workspace's own settings is the opposite mistake: a credential for an
+        app this bridge is not on, read as evidence that it is. And one that
+        names no organisation would be handed no organisation's events.
+        """
+        own = {
+            "service_account_json": self.service_account_json,
+            "project_id": self.project_id,
+            "subscription_id": self.subscription_id,
+        }
+        if self.event_delivery == "own_subscription":
+            missing = [name for name, value in own.items() if not value]
+            if missing:
+                raise ValueError(
+                    f"{', '.join(missing)} required: without them Switch cannot "
+                    "sign in to the Chat app or pull its events."
+                )
+            return self
+        held = [name for name, value in own.items() if value]
+        held += [
+            name
+            for name in (
+                "topic_id",
+                "user_client_id",
+                "user_client_secret",
+                "user_refresh_token",
+            )
+            if getattr(self, name)
+        ]
+        if held:
+            raise ValueError(
+                f"{', '.join(held)} must be empty for a bridge on the shared "
+                "Google Chat app: its credentials are the deployment's, not "
+                "this connection's."
+            )
+        if not self.customer_id:
+            raise ValueError(
+                "customer_id is required for a bridge on the shared Google "
+                "Chat app: it names the organisation whose events this bridge "
+                "is handed."
+            )
+        return self
+
+    @property
+    def shared(self) -> bool:
+        """Whether this bridge is on the shared Google Chat app."""
+        return self.event_delivery == "shared"
+
     @property
     def topic_path(self) -> str | None:
         """The topic as Workspace Events wants it named,
@@ -250,6 +362,10 @@ class GoogleChatConnectionConfig(BridgeConnectionConfig):
 
     @property
     def service_account_dict(self) -> dict[str, Any]:
+        """The bridge's own service account key. Empty for a bridge on the
+        shared app, which holds none."""
+        if self.service_account_json is None:
+            return {}
         return cast(dict[str, Any], json.loads(self.service_account_json))
 
 
@@ -319,6 +435,10 @@ class GoogleChatAdapter(PlatformAdapter):
             channel_types=self._channel_types,
             threads=self._threads,
         )
+        # Whether a bridge on the shared app has been handed the app's sign-in
+        # (`attach_shared_app`). Until then its own sign-in above is empty and
+        # every call to Google would be refused, so `start` refuses first.
+        self._shared_attached = False
         self._session_factory: async_sessionmaker[AsyncSession] | None = None
         self._tenant_id: str | None = None
         self._bridge_id: str | None = None
@@ -334,8 +454,32 @@ class GoogleChatAdapter(PlatformAdapter):
 
     def set_outbound_policy(self, policy: OutboundPolicy) -> None:
         super().set_outbound_policy(policy)
-        self.auth_manager.set_outbound_policy(policy)
+        # The shared app's sign-in is the deployment's, which gave it the
+        # policy when it was built.
+        if not self._shared_attached:
+            self.auth_manager.set_outbound_policy(policy)
         self.client.set_outbound_policy(policy)
+
+    @property
+    def serves_shared_app(self) -> bool:
+        """Whether this bridge is on the shared Google Chat app."""
+        return self.config.shared
+
+    def attach_shared_app(self, connection: GoogleChatSharedConnection) -> None:
+        """Hand a bridge on the shared Google Chat app the app's sign-in and
+        topic, which it holds none of.
+
+        Called by the shared app as the bridge starts, before anything in it
+        runs, and again when the shared app hands it an event, as a backstop.
+        Only the first call does anything. A bridge on a Chat app its own
+        workspace registered already has its own and is left alone.
+        """
+        if not self.serves_shared_app or self._shared_attached:
+            return
+        self._shared_attached = True
+        self.auth_manager = connection.auth_manager
+        self.client.auth_manager = connection.auth_manager
+        self.workspace_events_mgr.set_topic(connection.topic_path)
 
     def set_session_factory(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -370,6 +514,13 @@ class GoogleChatAdapter(PlatformAdapter):
     ) -> None:
         """Verify Service Account parsing, token minting, Pub/Sub subscription access, and Chat API reachability."""
         config = GoogleChatConnectionConfig.model_validate(connection_config)
+        if config.shared:
+            # A bridge on the shared app holds no credential of its own. The
+            # deployment's is checked when the shared app starts pulling.
+            return
+        # Guaranteed by the config's validator for a bridge with its own app.
+        assert config.project_id is not None
+        assert config.subscription_id is not None
         auth = GoogleAuthManager(
             config.service_account_dict,
             user_client_id=config.user_client_id,
@@ -407,7 +558,13 @@ class GoogleChatAdapter(PlatformAdapter):
     @classmethod
     def exclusive_resource(cls, connection_config: dict[str, object]) -> str | None:
         """One bridge per Pub/Sub subscription: two pulling the same one would
-        each get some of its events and neither all of them."""
+        each get some of its events and neither all of them. And one bridge
+        per organisation on the shared app, whose events go to one bridge."""
+        if connection_config.get("event_delivery") == "shared":
+            customer = str(connection_config.get("customer_id") or "")
+            if not customer:
+                return None
+            return f"Google Workspace organisation {customer} on the shared Google Chat app"
         project = str(connection_config.get("project_id") or "")
         subscription = str(connection_config.get("subscription_id") or "")
         if not subscription:
@@ -415,6 +572,15 @@ class GoogleChatAdapter(PlatformAdapter):
         if "/" not in subscription:
             subscription = f"projects/{project}/subscriptions/{subscription}"
         return f"Google Cloud Pub/Sub subscription {subscription}"
+
+    @classmethod
+    def held_with(cls, connection_config: dict[str, object]) -> tuple[str, str] | None:
+        """A bridge on the shared app is handed its events in-process by the
+        shared app's one Pub/Sub pull, so it is held in the process that
+        pulls."""
+        if connection_config.get("event_delivery") == "shared":
+            return (GOOGLE_CHAT_APP, GOOGLE_CHAT_APP_KEY)
+        return None
 
     @classmethod
     def classify_refusal(cls, exc: BaseException) -> RefusalKind:
@@ -481,12 +647,22 @@ class GoogleChatAdapter(PlatformAdapter):
             on_tell=self.tell_actor,
         )
 
+        if self.serves_shared_app and not self._shared_attached:
+            raise BridgeOperationError(
+                "This Google Chat connection is on the shared Google Chat app, "
+                "which this deployment has not configured, so it has nothing "
+                "to sign in with."
+            )
+
         # Multi-pod lease safety: Only pull and renew when holding lease!
         if self._listening:
             logger.info(
                 "Lease-holding pod starting Google Chat Pub/Sub consumer and Workspace Events renewal."
             )
-            self.consumer.start()
+            # A bridge on the shared app pulls nothing: the shared app pulls
+            # for every organisation and hands this bridge its own events.
+            if not self.serves_shared_app:
+                self.consumer.start()
             self.workspace_events_mgr.start()
         else:
             logger.info(

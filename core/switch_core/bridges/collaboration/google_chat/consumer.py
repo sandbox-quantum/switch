@@ -705,9 +705,7 @@ class InboundConsumer:
                 return await self._handle_cloud_event(
                     ce_type, ce_id or event.message_id, data
                 )
-            return await self._handle_interaction_event(
-                event.payload, event.message_id
-            )
+            return await self._handle_interaction_event(event.payload, event.message_id)
         except Exception as exc:
             logger.error("Error dispatching Pub/Sub event: %s", exc, exc_info=True)
             return False
