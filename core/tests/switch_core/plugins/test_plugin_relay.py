@@ -17,7 +17,7 @@ from switch_core.outbound import OutboundURLRefused
 from switch_core.plugins.items import KnownPlugin
 from switch_core.plugins.manifest import ItemType
 from switch_core.plugins.passes import PassClaims, sign_pass
-from switch_core.plugins.relay import create_plugin_relay_router, relay_url
+from switch_core.plugins.relay import create_plugin_relay_router, let_through, relay_url
 
 SECRET = "s" * 43
 PLUGIN = KnownPlugin(
@@ -246,14 +246,36 @@ async def test_a_signed_in_browser_is_refused(seen: list[httpx.Request]) -> None
 async def test_an_unknown_plugin_and_dot_segments_are_refused(
     seen: list[httpx.Request],
 ) -> None:
+    token = a_pass()
     async with relay_client(recording(seen, lambda: httpx.Response(200))) as client:
         unknown = await client.get("/plugins/v1/stores/p9/publish.py")
         dotted = await client.get(
-            f"{PREFIX}/v/%2E%2E/admin", headers={"Authorization": f"Bearer {a_pass()}"}
+            f"{PREFIX}/v/%2E%2E/admin", headers={"Authorization": f"Bearer {token}"}
         )
+        double_encoded = await client.get(f"{PREFIX}/v/%252e%252e/admin")
+        pass_traversal = await client.post(
+            f"{PREFIX}/{token}/%252e%252e/internal/endpoint"
+        )
+        encoded_slash = await client.get(f"{PREFIX}/v/foo%252f..%252fadmin")
+        encoded_backslash = await client.get(f"{PREFIX}/v/%255cadmin")
+        encoded_hash = await client.get(f"{PREFIX}/admin%23/{token}")
+        encoded_query = await client.get(f"{PREFIX}/admin%3f/{token}")
     assert unknown.status_code == 404
-    assert dotted.status_code == 400
+    for refused in (
+        dotted,
+        double_encoded,
+        pass_traversal,
+        encoded_slash,
+        encoded_backslash,
+        encoded_hash,
+        encoded_query,
+    ):
+        assert refused.status_code == 400
     assert seen == []
+    assert (
+        let_through(PLUGIN, "GET", "/v/%2e%2e/admin", None, int(time.time()))
+        is not None
+    )
 
 
 async def test_an_answer_over_the_limit_is_not_passed_on() -> None:

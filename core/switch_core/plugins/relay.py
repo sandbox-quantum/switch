@@ -40,7 +40,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import APIRouter, Request
@@ -112,6 +112,28 @@ def _bearer(request: Request) -> str | None:
     return token.strip() if scheme.lower() == "bearer" and token.strip() else None
 
 
+def _unquote_all(value: str) -> str:
+    while (decoded := unquote(value)) != value:
+        value = decoded
+    return value
+
+
+def _is_store_path(path: str) -> bool:
+    """Whether `path` names a path inside a store, with no `.` or `..`
+    segment, backslash, query, fragment or control character, encoded or not."""
+    decoded = _unquote_all(path)
+    return (
+        path.startswith("/")
+        and not any(bad in path or bad in decoded for bad in ("//", "\\", "?", "#"))
+        and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in decoded)
+        and not any(
+            segment in ("..", ".") or "/" in _unquote_all(segment)
+            for segment in path.split("/")
+        )
+        and not any(segment in ("..", ".") for segment in decoded.split("/"))
+    )
+
+
 def _passes_in(path: str) -> list[str]:
     """The segments of `path` that look like a pass, for a view page's
     address."""
@@ -123,6 +145,8 @@ def let_through(
 ) -> str | None:
     """None when the request may go to the store, else why not. `path` is
     the store's path, starting with `/`."""
+    if not _is_store_path(path):
+        return "The address names no path inside the store."
     if method in ("GET", "HEAD"):
         if path in plugin.open_paths:
             return None
@@ -180,7 +204,7 @@ def create_plugin_relay_router(
         if plugin is None:
             return _refusal(404, f"There is no plug-in {plugin_id!r} with a store.")
         store_path = "/" + path
-        if any(segment in ("..", ".") for segment in path.split("/")) or "\\" in path:
+        if not _is_store_path(store_path):
             return _refusal(400, "The address names no path inside the store.")
         refusal = let_through(
             plugin, request.method, store_path, _bearer(request), int(time.time())
