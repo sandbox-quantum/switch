@@ -3,18 +3,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import socket
 from typing import Any
 
 import pytest
 
 from switch_core.bridges.collaboration.models import BridgeCredentialError
 from switch_core.bridges.collaboration.zulip.adapter import (
+    MADE_BOT_ON_EDIT,
     NEW_BOT_ON_EDIT,
     ZulipAdapter,
     ZulipConnectionConfig,
 )
 from switch_core.bridges.collaboration.zulip.agent_bots import is_agent_bot_email
 from switch_core.bridges.collaboration.zulip.config import (
+    MADE_BOT_ID,
     NEW_BOT_NAME,
     ZulipAccountCheck,
     ZulipServerInfo,
@@ -25,6 +29,7 @@ from switch_core.bridges.collaboration.zulip.setup import (
     ACCOUNT_WRONG_KEY,
     ADDRESS_TRIES,
     BOT_AND_NEW_BOT,
+    MADE_BOT_SET,
     NEW_BOT_NEEDS_ACCOUNT,
     bot_short_name,
 )
@@ -430,3 +435,67 @@ def test_the_short_name_reads_as_the_name_and_never_as_an_agents_bot(
 
     assert made == short
     assert not is_agent_bot_email(f"{made}-bot@zulip.example.com")
+
+
+@pytest.mark.parametrize("new_bot", [False, True])
+async def test_settings_that_say_which_bot_switch_made_are_refused(
+    zulip: FakeZulip, new_bot: bool
+) -> None:
+    """Removing the connection deactivates the bot Switch made, so only
+    Switch says which one that is."""
+    config = (
+        NEW_BOT
+        if new_bot
+        else {"server_url": SERVER, "bot_email": BOT_EMAIL, "api_key": API_KEY}
+    )
+
+    with pytest.raises(BridgeCredentialError, match=MADE_BOT_SET):
+        await provision({**config, MADE_BOT_ID: 42})
+    assert zulip.requests == []
+
+
+def test_an_edit_that_changes_which_bot_switch_made_is_refused() -> None:
+    current = {
+        "server_url": SERVER,
+        "bot_email": BOT_EMAIL,
+        "api_key": API_KEY,
+        MADE_BOT_ID: 7,
+    }
+
+    assert (
+        ZulipAdapter.edit_needs_credentials(current, {MADE_BOT_ID: 42})
+        == MADE_BOT_ON_EDIT
+    )
+    assert (
+        ZulipAdapter.edit_needs_credentials(
+            {k: v for k, v in current.items() if k != MADE_BOT_ID}, {MADE_BOT_ID: 7}
+        )
+        == MADE_BOT_ON_EDIT
+    )
+    assert ZulipAdapter.edit_needs_credentials(current, dict(current)) is None
+
+
+@pytest.mark.parametrize("private", [True, False])
+async def test_a_server_switch_may_not_reach_is_refused_without_its_address(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, private: bool
+) -> None:
+    """The address a name resolves to is the operator's to read: told to
+    the person, it would map the network Switch runs in."""
+    loop = asyncio.get_running_loop()
+
+    async def getaddrinfo(host: str, port: int, **_: object) -> list[Any]:
+        if not private:
+            raise socket.gaierror(socket.EAI_NONAME, "nodename nor servname known")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.1.2.3", port))]
+
+    monkeypatch.setattr(loop, "getaddrinfo", getaddrinfo)
+
+    with pytest.raises(BridgeCredentialError) as refused:
+        await ZulipAdapter.server_info(
+            "https://zulip.internal.example", outbound_policy=POLICY
+        )
+
+    said = str(refused.value)
+    assert "zulip.internal.example" in said
+    assert "10.1.2.3" not in said and "nodename" not in said
+    assert ("10.1.2.3" if private else "nodename") in caplog.text

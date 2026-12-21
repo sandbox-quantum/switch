@@ -8,6 +8,7 @@ import asyncio
 import logging
 import time
 from dataclasses import replace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -263,6 +264,39 @@ async def test_a_removed_agents_bot_is_deactivated(
     await adapter.stop()
     assert zulip.users[zulip.agent_bot("Notes Helper")["user_id"]]["is_active"] is False
     assert ref is not None and zulip.messages[int(ref)]["sender_id"] == BOT_ID
+
+
+@pytest.mark.parametrize("syncing", ["retry", "sync"])
+async def test_an_agent_removed_while_its_bots_are_synced_stays_removed(
+    zulip: FakeZulip, icons: list[str], monkeypatch: pytest.MonkeyPatch, syncing: str
+) -> None:
+    """A sync, or the watch's retry, that read the agents before one was
+    removed would otherwise bring its bot back."""
+    adapter, _ = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    keeping = asyncio.Event()
+    go_on = asyncio.Event()
+    keep = adapter._keep_agent_bot
+
+    async def held(agent: AgentIdentity, roster: Any) -> None:
+        keeping.set()
+        await go_on.wait()
+        await keep(agent, roster)
+
+    monkeypatch.setattr(adapter, "_keep_agent_bot", held)
+    adapter._agent_bots_retry_at = time.monotonic() - 1
+    retry = asyncio.create_task(
+        adapter._retry_agent_bots()
+        if syncing == "retry"
+        else adapter.sync_agent_identities([NOTES])
+    )
+    await asyncio.wait_for(keeping.wait(), 5)
+    removing = asyncio.create_task(adapter.remove_agent_identity(NOTES))
+    await asyncio.sleep(0.01)
+    go_on.set()
+    await asyncio.wait_for(asyncio.gather(retry, removing), 5)
+    await adapter.stop()
+    assert zulip.agent_bot("Notes Helper")["is_active"] is False
 
 
 async def test_a_deactivated_bot_is_brought_back_for_its_agent(
@@ -531,6 +565,24 @@ async def test_adding_agents_to_a_channel_adds_their_bots(
     assert heard.user_joins == []
     members = await _members(zulip, ops)
     assert added.isdisjoint(members)
+
+
+async def test_agents_bots_join_a_channel_renamed_since_it_was_read(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """Zulip subscribes by name, and makes a new channel of a name no
+    channel has: so the bots join by the name Zulip has now."""
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    await adapter._stream(ops)
+    zulip.streams[ops]["name"] = "operations"
+    await adapter.add_agents_to_channel(str(ops), [NOTES.name])
+    await adapter.stop()
+    assert (
+        zulip.agent_bot("Notes Helper")["user_id"] in zulip.streams[ops]["subscribers"]
+    )
+    assert [s["name"] for s in zulip.streams.values()] == ["operations"]
 
 
 async def _members(zulip: FakeZulip, stream_id: int) -> set[int]:
@@ -1055,6 +1107,31 @@ async def test_a_dm_to_an_agents_bot_is_answered_with_where_it_listens(
     assert "Mention me in a channel" in pointers[0]["content"]
     assert {r["id"] for r in pointers[0]["display_recipient"]} == {bot_id, PERSON}
     assert heard.messages == []
+
+
+async def test_new_groups_with_an_agents_bot_are_pointed_once_for_their_sender(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """Every pointer is a post of the agent's bot to everyone in the group,
+    which a person opening new groups with it must not be able to spend."""
+    for user_id in (13, 14, 15):
+        zulip.add_user(user_id, f"Person {user_id}")
+    adapter, _ = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    for other in (13, 14, 15):
+        zulip.dm_to(PERSON, (bot_id, other), "look at this")
+    adapter.agent_dm_seconds = 0.01
+    adapter.set_listening(False)
+    adapter.set_listening(True)
+    await until(lambda: not zulip.dm_unread.get(bot_id))
+    await adapter.stop()
+    pointers = [
+        m
+        for m in zulip.messages.values()
+        if m["sender_id"] == bot_id and m["type"] == "private"
+    ]
+    assert len(pointers) == 1
 
 
 async def test_a_process_that_lost_the_bridge_leaves_dms_to_agents_bots_alone(

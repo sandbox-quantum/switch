@@ -247,6 +247,26 @@ async def test_without_the_account_that_made_it_the_switch_bot_is_said_to_stay(
     assert zulip.users[BOT_ID]["is_active"]
 
 
+async def test_without_the_account_that_made_them_the_agents_bots_are_said_to_stay(
+    zulip: FakeZulip,
+) -> None:
+    adapter, heard = await _holding(zulip, config=OWNER_CONFIG)
+    await adapter.sync_agent_identities([NOTES])
+    await adapter.stop()
+    config = {
+        key: value
+        for key, value in OWNER_CONFIG.items()
+        if key not in ("owner_email", "owner_api_key")
+    }
+    copy, _ = await _holding(zulip, heard.saved[-1], config=config)
+
+    with pytest.raises(BridgeOperationError, match="agents' bots, as the connection"):
+        await copy.withdraw([])
+    await copy.stop()
+
+    assert _active(zulip)["Notes Helper"]
+
+
 async def test_nothing_asks_zulip_as_the_bot_once_it_is_going(
     zulip: FakeZulip, caplog: pytest.LogCaptureFixture
 ) -> None:

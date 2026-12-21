@@ -39,6 +39,11 @@ ENDS_LIKE_A_MENTION_ID = re.compile(r"\|\d+$")
 #: (`ZulipAdapter.provision`). Never stored: the bot's email and key are.
 NEW_BOT_NAME = "new_bot_name"
 
+#: The setting recording the Switch bot Switch made (`ZulipConnectionConfig.
+#: made_bot_id`): written by Switch alone, as removing the connection
+#: deactivates the bot it names.
+MADE_BOT_ID = "made_bot_id"
+
 
 def printable(character: str) -> bool:
     """Whether Zulip takes `character` in a name: anything but a control

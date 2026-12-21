@@ -342,6 +342,21 @@ async def test_a_linked_members_mention_in_a_public_channel_brings_the_bot_in(
     assert heard.app_joins[0].added_by_external_user_id == str(PERSON)
 
 
+async def test_a_mention_brings_the_bot_into_a_channel_renamed_since_it_was_read(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops", bot_in=False, members=(PERSON,))
+    adapter, heard = await _listening(zulip)
+    heard.linked.add(str(PERSON))
+    await adapter._stream(ops)
+    zulip.streams[ops]["name"] = "operations"
+    zulip.post(PERSON, ops, "deploys", "@**Switch** come help")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    assert BOT_ID in zulip.streams[ops]["subscribers"]
+    assert [s["name"] for s in zulip.streams.values()] == ["operations"]
+
+
 async def test_a_mention_that_brought_the_bot_in_joins_again_if_switch_was_out(
     zulip: FakeZulip,
 ) -> None:

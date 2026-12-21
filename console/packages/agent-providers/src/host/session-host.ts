@@ -37,6 +37,7 @@ import { Journal } from './journal';
 import { fitModelCatalog } from './model-catalog';
 import { ReasoningBuffer, type HostReasoningList } from './reasoning-buffer';
 import type { Redactions } from './redaction';
+import { MESSAGE_COMMAND_BYTES } from './room-prompt';
 import { ToolDetailBuffer } from './tool-detail-buffer';
 import { TURN_ERROR_KINDS, type TurnErrorKind, turnErrorKind } from './turn-error-kind';
 import {
@@ -1228,7 +1229,7 @@ export class HostedSession {
         throw new Error(
           'UNSUPPORTED_CAPABILITY: the selected provider cannot steer a running turn.'
         );
-      if (eventBytes(command) > 60 * 1024)
+      if (eventBytes(command) > MESSAGE_COMMAND_BYTES)
         throw new Error('PAYLOAD_TOO_LARGE: message exceeds the local host limit.');
       if (body.attachments.length && !this.config.stageAttachments)
         throw new Error('UNSUPPORTED_CAPABILITY: attachment staging is not configured.');

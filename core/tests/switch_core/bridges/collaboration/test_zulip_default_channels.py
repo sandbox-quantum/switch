@@ -145,3 +145,30 @@ async def test_a_refused_join_is_said_and_the_bridge_listens_all_the_same(
 
     assert _joined(zulip) == {"ops"}
     assert heard.app_joins == []
+
+
+async def test_a_first_position_that_fails_to_save_still_joins_them(
+    zulip: FakeZulip,
+) -> None:
+    """Once a position is saved the bot has connected before, so a first
+    connect whose save failed would otherwise never join them."""
+    general = zulip.add_stream("general", members=(PERSON,), bot_in=False)
+    zulip.default_streams = [general]
+    adapter, heard = make_adapter(None, listening=True)
+    left = [1]
+
+    async def persist(saved: dict[str, object]) -> None:
+        if left[0] > 0:
+            left[0] -= 1
+            raise RuntimeError("the database is out of reach")
+        heard.saved.append(saved)
+
+    adapter.set_adapter_state_persister(persist)
+    await start(adapter, heard)
+    await until(lambda: len(heard.app_joins) == 1)
+    await _settled(zulip, heard, general)
+    await until(lambda: bool(heard.saved))
+    await adapter.stop()
+
+    assert left == [0]
+    assert _joined(zulip) == {"general"}

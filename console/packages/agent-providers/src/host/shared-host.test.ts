@@ -731,7 +731,9 @@ it('passes a room message into the running turn as context, once, and leaves it 
     });
     await until(() => expect(host.turns).toHaveLength(2));
     const text = host.turns[1]!.text;
-    expect(text).toContain('(message_id $after, thread_id none):\nand CI is green');
+    expect(text).toMatch(
+      /\(message_id \$after, thread_id none\):\nBEGIN ([0-9a-f]{16})\nand CI is green\nEND \1/
+    );
     expect(text).not.toContain('(message_id $said,');
     expect(text).not.toContain('unaddressed room messages arrived');
   } finally {

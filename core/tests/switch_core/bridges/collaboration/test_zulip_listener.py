@@ -31,6 +31,7 @@ from .zulip_fakes import (
     html,
     listened_before,
     make_adapter,
+    ok,
     rate_limited,
     start,
     until,
@@ -1328,19 +1329,11 @@ def _upload_calls(zulip: FakeZulip) -> list[httpx.Request]:
     return [r for r in zulip.requests if "user_uploads" in r.url.path]
 
 
-async def test_a_linked_upload_is_relayed_and_a_quoted_one_is_not(
-    zulip: FakeZulip,
-) -> None:
+async def test_a_linked_upload_is_relayed(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops")
     zulip.uploads["2/ab/cd/log.txt"] = (b"log body", "text/plain")
-    zulip.uploads["2/ab/cd/old.txt"] = (b"old body", "text/plain")
     adapter, heard = await _listening(zulip, listened_before())
-    zulip.post(
-        PERSON,
-        ops,
-        "deploys",
-        "see [log.txt](/user_uploads/2/ab/cd/log.txt)\n```quote\n[old.txt](/user_uploads/2/ab/cd/old.txt)\n```\n`[x](/user_uploads/2/ab/cd/old.txt)`",
-    )
+    zulip.post(PERSON, ops, "deploys", "see [log.txt](/user_uploads/2/ab/cd/log.txt)")
     await until(lambda: len(heard.messages) == 1)
     pending = heard.messages[0].pending_files
     try:
@@ -1355,10 +1348,37 @@ async def test_a_linked_upload_is_relayed_and_a_quoted_one_is_not(
         "text/plain",
         b"log body",
     )
-    assert heard.messages[0].content == (
+    assert heard.messages[0].content == "see log.txt"
+
+
+async def test_a_quoted_upload_is_not_relayed_nor_one_linked_beside_it(
+    zulip: FakeZulip,
+) -> None:
+    """A quoted upload is the quoted message's, so it is never fetched; and
+    Zulip attaches it to the quoting message too, so the link beside it
+    can't be vouched for."""
+    ops = zulip.add_stream("ops")
+    zulip.uploads["2/ab/cd/log.txt"] = (b"log body", "text/plain")
+    zulip.uploads["2/ab/cd/old.txt"] = (b"old body", "text/plain")
+    adapter, heard = await _listening(zulip, listened_before())
+    zulip.post(
+        PERSON,
+        ops,
+        "deploys",
+        "see [log.txt](/user_uploads/2/ab/cd/log.txt)\n```quote\n[old.txt](/user_uploads/2/ab/cd/old.txt)\n```\n`[x](/user_uploads/2/ab/cd/old.txt)`",
+    )
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    message = heard.messages[0]
+    assert message.pending_files == []
+    assert [(f.filename, f.reason) for f in message.attachment_failures] == [
+        ("log.txt", zulip_adapter._SEVERAL_UPLOADS)
+    ]
+    assert message.content == (
         "see log.txt\n```quote\n[old.txt](/user_uploads/2/ab/cd/old.txt)\n```\n"
         "`[x](/user_uploads/2/ab/cd/old.txt)`"
     )
+    assert _upload_calls(zulip) == []
 
 
 async def test_a_message_names_its_upload_once_and_fetches_none_itself(
@@ -1426,6 +1446,70 @@ async def test_links_to_uploads_zulip_attached_none_of_are_not_fetched(
 
 def _asks_if_attached(request: httpx.Request) -> bool:
     return '"attachment"' in request.url.params.get("narrow", "")
+
+
+@pytest.mark.parametrize(
+    "beside",
+    [
+        "\n```quote\n[mine.txt](/user_uploads/2/ab/cd/mine.txt)\n```",
+        "\n> [mine.txt](/user_uploads/2/ab/cd/mine.txt)",
+        " https://zulip.example.com/user_uploads/2/ab/cd/mine.txt?x",
+        " [m](/user_uploads/2/ab/cd/mine.txt?x)",
+        " `user_uploads/2/ab/cd/mine.txt`",
+    ],
+    ids=["a quote", "a quoted line", "a whole address", "a query", "code"],
+)
+async def test_an_upload_named_beside_another_the_sender_can_open_is_not_fetched(
+    zulip: FakeZulip, beside: str
+) -> None:
+    """Zulip attaches whatever upload the sender can open, wherever the
+    message names it, so one the bridge would not take as a file still
+    stands beside the link it would."""
+    ops = zulip.add_stream("ops")
+    zulip.uploads["2/ab/cd/mine.txt"] = (b"mine", "text/plain")
+    zulip.uploads["2/ab/cd/secret.txt"] = (b"secret", "text/plain")
+    adapter, heard = await _listening(zulip, listened_before())
+    posted = zulip.post(
+        PERSON,
+        ops,
+        "deploys",
+        "see [secret.txt](/user_uploads/2/ab/cd/secret.txt)" + beside,
+    )
+    zulip.attached.add(posted)
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    message = heard.messages[0]
+    assert message.pending_files == []
+    assert [(f.filename, f.reason) for f in message.attachment_failures][-1] == (
+        "secret.txt",
+        zulip_adapter._SEVERAL_UPLOADS,
+    )
+    assert _upload_calls(zulip) == []
+
+
+async def test_an_upload_edited_out_before_zulip_is_asked_is_not_fetched(
+    zulip: FakeZulip,
+) -> None:
+    """Zulip judges the message as it reads when it is asked, so what it
+    says vouches only for what the message names then."""
+    zulip.uploads["2/ab/cd/secret.txt"] = (b"secret", "text/plain")
+    adapter, heard = await _listening(zulip, listened_before())
+    message_id = zulip.dm(PERSON, "[secret.txt](/user_uploads/2/ab/cd/secret.txt)")
+    edited = {
+        **zulip.messages[message_id],
+        "content": "[m](/user_uploads/2/ab/cd/mine.txt)",
+    }
+    zulip.fail(
+        "GET", "/api/v1/messages", lambda: ok(messages=[edited]), when=_asks_if_attached
+    )
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    message = heard.messages[0]
+    assert message.pending_files == []
+    assert [(f.filename, f.reason) for f in message.attachment_failures] == [
+        ("secret.txt", "the message was edited and no longer links it")
+    ]
+    assert _upload_calls(zulip) == []
 
 
 @pytest.mark.parametrize(

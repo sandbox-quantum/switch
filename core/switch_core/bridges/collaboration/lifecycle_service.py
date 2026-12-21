@@ -1213,24 +1213,6 @@ class CollaborationBridgeLifecycleService:
         channel_creation_enabled: bool,
         preconfigured: bool,
     ) -> CollaborationBridge:
-        async with self._register_lock:
-            return await self._register_locked(
-                bridge_type=bridge_type,
-                display_name=display_name,
-                connection_config=connection_config,
-                channel_creation_enabled=channel_creation_enabled,
-                preconfigured=preconfigured,
-            )
-
-    async def _register_locked(
-        self,
-        *,
-        bridge_type: str,
-        display_name: str,
-        connection_config: dict[str, object],
-        channel_creation_enabled: bool,
-        preconfigured: bool,
-    ) -> CollaborationBridge:
         adapter_cls = self._adapter_registry.get(bridge_type)
         config_cls = self._config_registry.get(bridge_type)
         if adapter_cls is None or config_cls is None:
@@ -1247,19 +1229,27 @@ class CollaborationBridgeLifecycleService:
         # the validated form — not the raw request — so a value minted here is
         # stored once and never re-derived.
         connection_config = await adapter_cls.prepare_config(connection_config)
+        # Asked of the platform before registration is serialised: a platform
+        # may be a server the tenant chose, and a slow one would otherwise
+        # hold up every registration in this process.
         provisioned = await adapter_cls.provision(
             connection_config, outbound_policy=self._config.outbound_policy
         )
         try:
-            return await self._register_provisioned(
+            checked = await self._checked_config(
                 adapter_cls=adapter_cls,
                 config_cls=config_cls,
                 bridge_type=bridge_type,
-                display_name=display_name,
                 connection_config=provisioned.config,
-                channel_creation_enabled=channel_creation_enabled,
-                preconfigured=preconfigured,
             )
+            async with self._register_lock:
+                return await self._register_checked(
+                    bridge_type=bridge_type,
+                    display_name=display_name,
+                    connection_config=checked,
+                    channel_creation_enabled=channel_creation_enabled,
+                    preconfigured=preconfigured,
+                )
         except BaseException:
             if provisioned.undo is not None:
                 try:
@@ -1273,22 +1263,23 @@ class CollaborationBridgeLifecycleService:
                     )
             raise
 
-    async def _register_provisioned(
+    async def _checked_config(
         self,
         *,
         adapter_cls: type[PlatformAdapter],
         config_cls: type[BridgeConnectionConfig],
         bridge_type: str,
-        display_name: str,
         connection_config: dict[str, object],
-        channel_creation_enabled: bool,
-        preconfigured: bool,
-    ) -> CollaborationBridge:
+    ) -> dict[str, object]:
+        """The settings validated, claiming nothing another bridge holds,
+        their addresses allowed by the outbound policy, and their credentials
+        accepted by the platform. The claim is asked again once registration
+        is serialised (`_register_checked`); asked here too, credentials for a
+        bridge that would be refused are never sent."""
         validated = config_cls.model_validate(connection_config)
-        connection_config = validated.model_dump(mode="json")
-
-        await self.reject_claim_conflict(bridge_type, connection_config)
-        await self.check_outbound_urls(bridge_type, connection_config)
+        checked = validated.model_dump(mode="json")
+        await self.reject_claim_conflict(bridge_type, checked)
+        await self.check_outbound_urls(bridge_type, checked)
 
         # Before anything is written. The adapter runs in a background task
         # whose failures are logged and swallowed, so credentials that are wrong
@@ -1296,8 +1287,20 @@ class CollaborationBridgeLifecycleService:
         # as an unrelated-looking error. Failing here also avoids leaving an
         # orphan client identity behind for a bridge that was never viable.
         await adapter_cls.verify_credentials(
-            connection_config, outbound_policy=self._config.outbound_policy
+            checked, outbound_policy=self._config.outbound_policy
         )
+        return checked
+
+    async def _register_checked(
+        self,
+        *,
+        bridge_type: str,
+        display_name: str,
+        connection_config: dict[str, object],
+        channel_creation_enabled: bool,
+        preconfigured: bool,
+    ) -> CollaborationBridge:
+        await self.reject_claim_conflict(bridge_type, connection_config)
 
         workspace_consumer_record = await self._client_lifecycle.create_client(
             client_type="bridge",
@@ -2735,11 +2738,13 @@ class CollaborationBridgeLifecycleService:
         running = self._bridges.get(bridge_id)
         if running is not None:
             try:
+                # The tenant's own others alone: what a bridge holds on its
+                # platform is never another tenant's to keep.
                 await running.adapter.withdraw(
                     [
                         other.adapter
                         for other_id, other in self._bridges.items()
-                        if other_id != bridge_id
+                        if other_id != bridge_id and other.tenant_id == tenant_id
                     ]
                 )
             except Exception:

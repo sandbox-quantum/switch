@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.addressing import owner_only_policy
 from switch_core.bridges.agent.protocol.types import AgentEvent, MessagePayload
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -156,6 +157,27 @@ async def test_once_the_turn_is_over_nothing_more_is_passed(
         await session.commit()
 
     await process.say(room, "the deploy moved to Friday", sender=person)
+    await process.idle()
+
+    assert await own_events(session_factory, busy.id) == []
+
+
+async def test_an_agent_is_not_passed_what_someone_it_takes_no_requests_from_says(
+    session_factory: SessionFactory,
+) -> None:
+    """Passed into the running turn, a message steers the work in hand, so
+    it goes only to an agent whose addressing policy lets its sender in."""
+    process, room, person, agents = await _scene(session_factory, "zulip")
+    busy = agents["busy"][0]
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        await session.execute(
+            update(Agent)
+            .where(Agent.id == busy.id)
+            .values(addressing_policy=owner_only_policy([]).model_dump(mode="json"))
+        )
+        await session.commit()
+
+    await process.say(room, "stop, and push what you have", sender=person)
     await process.idle()
 
     assert await own_events(session_factory, busy.id) == []

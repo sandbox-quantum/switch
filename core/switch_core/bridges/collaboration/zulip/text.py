@@ -267,6 +267,23 @@ def upload_links(content: str) -> list[UploadLink]:
     ]
 
 
+# Anything that may name a Zulip upload, written any way Zulip would claim it
+# for the message: in a quote or code, as a whole address, with a query, or
+# with the underscore percent-encoded.
+_ANY_UPLOAD = re.compile(r"user(_|%5f)uploads/([^\s)\]>\"'?#]*)", re.IGNORECASE)
+
+
+def uploads_named(content: str) -> set[str]:
+    """Every upload `content` names anywhere, as the path after
+    `/user_uploads/`; one written with the underscore encoded is named as
+    written, so it never passes for a path."""
+    return {
+        path if sep == "_" else match.group(0)
+        for match in _ANY_UPLOAD.finditer(content)
+        for sep, path in [(match.group(1), match.group(2))]
+    }
+
+
 def quoted_message(content: str, stream_id: int) -> int | None:
     """The message a quote-and-reply in channel `stream_id` quotes, or None.
 

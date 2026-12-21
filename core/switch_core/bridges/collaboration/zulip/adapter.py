@@ -149,6 +149,7 @@ from switch_core.bridges.collaboration.zulip.client import (
     zulip_error_in,
 )
 from switch_core.bridges.collaboration.zulip.config import (
+    MADE_BOT_ID,
     NEW_BOT_NAME,
     ZulipAccountCheck,
     ZulipConnectionConfig,
@@ -287,6 +288,10 @@ KEY_NEEDED = (
 OWNER_KEY_NEEDED = (
     "Changing the agent bots owner needs that account's API key too. Paste "
     "its zuliprc again."
+)
+
+MADE_BOT_ON_EDIT = (
+    "Switch records which bot it made for a connection; it can't be changed."
 )
 
 NEW_BOT_ON_EDIT = (
@@ -631,6 +636,9 @@ class ZulipAdapter(PlatformAdapter):
         # events: once it is lost, what it held about channels is lined up
         # again.
         self._had_queue = False
+        # One change to the agents' bots at a time: a sync that read the
+        # agents before one was removed would otherwise bring its bot back.
+        self._identities_lock = asyncio.Lock()
         # The queue and position in the stored state, and what it says of
         # messages whose relay failed (`_relay_state`).
         self._stored_position: tuple[str, int] | None = None
@@ -825,9 +833,13 @@ class ZulipAdapter(PlatformAdapter):
         since the stored key is never sent for another bot, and another agent
         bots owner its own key, for the same reason. A bot to make
         (`NEW_BOT_NAME`) is refused, as Switch makes one only when a
-        connection is registered, rather than stored and ignored."""
+        connection is registered, rather than stored and ignored. Which bot
+        Switch made (`MADE_BOT_ID`) is Switch's to record: removing the
+        connection deactivates it."""
         if NEW_BOT_NAME in changes:
             return NEW_BOT_ON_EDIT
+        if MADE_BOT_ID in changes and changes[MADE_BOT_ID] != current.get(MADE_BOT_ID):
+            return MADE_BOT_ON_EDIT
         if "server_url" in changes and _another_server(
             current.get("server_url"), changes["server_url"]
         ):
@@ -1132,6 +1144,16 @@ class ZulipAdapter(PlatformAdapter):
                             exc,
                         )
                         left.append(f"the bot of agent {agent_id}")
+        elif self._kept_agent_bots:
+            logger.warning(
+                "The Zulip connection kept bots for %d agents, but no longer has "
+                "the account that made them, so they are left active",
+                len(self._kept_agent_bots),
+            )
+            left.append(
+                "the agents' bots, as the connection no longer has the account "
+                "that made them"
+            )
         switch_bot = await self._withdraw_switch_bot()
         if switch_bot is not None:
             left.append(switch_bot)
@@ -1589,9 +1611,11 @@ class ZulipAdapter(PlatformAdapter):
         self._last_event_id = last_event_id
         # Nothing in a new queue is acknowledged until its position is saved.
         self._acked_event_id = -1
-        await self._save_position(force=True)
+        # Before the save: once a position is stored the bot has connected
+        # before, so a first save that failed would otherwise skip them.
         if stored is None:
             await self._join_default_channels(registered)
+        await self._save_position(force=True)
 
     async def _join_default_channels(self, registered: dict[str, Any]) -> None:
         """Join the organization's default channels, the ones Zulip puts every
@@ -2279,7 +2303,11 @@ class ZulipAdapter(PlatformAdapter):
             await self._call(
                 "POST",
                 "/api/v1/users/me/subscriptions",
-                data={"subscriptions": json.dumps([{"name": stream.name}])},
+                data={
+                    "subscriptions": json.dumps(
+                        [{"name": await self._name_now(stream_id)}]
+                    )
+                },
             )
             self._self_subscribed.add(stream_id)
             if self._subscribed is not None:
@@ -2325,7 +2353,7 @@ class ZulipAdapter(PlatformAdapter):
         it, for the bridge to download once it admits the message
         (`download_inbound_file`). A link that is not a Zulip upload, one
         Zulip didn't attach or would not say whether it attached, or one of
-        several uploads (`_attached_any`), is reported rather than dropped,
+        several uploads (`_attached_content`), is reported rather than dropped,
         so the room says what it is missing."""
         pending: list[PendingFile] = []
         failures: list[AttachmentFailure] = []
@@ -2359,7 +2387,7 @@ class ZulipAdapter(PlatformAdapter):
             )
             return [], failures
         try:
-            attached = await self._attached_any(message_id)
+            current = await self._attached_content(message_id)
         except ZulipError as exc:
             if transient(exc) or dead_bot(exc):
                 raise
@@ -2371,23 +2399,31 @@ class ZulipAdapter(PlatformAdapter):
             )
             reason = "Switch couldn't ask Zulip whether the sender can open it"
         else:
-            if attached:
+            named = None if current is None else ztext.uploads_named(current)
+            if named == {pending[0].source}:
                 return pending, failures
-            reason = (
-                "Zulip didn't attach it to the message, which it does only for "
-                "a file the sender can open"
-            )
+            if named is None:
+                reason = (
+                    "Zulip didn't attach it to the message, which it does only "
+                    "for a file the sender can open"
+                )
+            elif pending[0].source not in named:
+                reason = "the message was edited and no longer links it"
+            else:
+                reason = _SEVERAL_UPLOADS
         failures.extend(
             AttachmentFailure(filename=file.filename, reason=reason) for file in pending
         )
         return [], failures
 
-    async def _attached_any(self, message_id: int) -> bool:
-        """Whether Zulip attached any upload to a message. Zulip attaches only
-        the uploads its sender can open, but says only whether it attached
-        any, so this vouches for a message's one upload and never for one of
-        several: beside one the sender can open, it would vouch for another
-        they can't, which the bot may."""
+    async def _attached_content(self, message_id: int) -> str | None:
+        """The message as it reads now, where Zulip attached any upload to it;
+        None where it attached none. Zulip attaches only the uploads its
+        sender can open, wherever the message names them (in a quote too),
+        but says only whether it attached any: so it vouches for an upload
+        only where the message, as Zulip judged it, names that one alone.
+        Beside another, it would vouch for one the sender can't open, which
+        the bot may."""
         answer = await self._call(
             "GET",
             "/api/v1/messages",
@@ -2404,7 +2440,8 @@ class ZulipAdapter(PlatformAdapter):
                 ),
             },
         )
-        return bool(answer.get("messages"))
+        messages = answer.get("messages") or []
+        return str(messages[0]["content"]) if messages else None
 
     async def download_inbound_file(self, file: PendingFile) -> Attachment:
         """An upload a message linked (`_uploads`), through the temporary
@@ -3622,7 +3659,9 @@ class ZulipAdapter(PlatformAdapter):
     async def _answer_agent_dm(self, bot: AgentBot, message: dict[str, Any]) -> None:
         """Tell the person who wrote to the agent's bot where the agent
         answers, unless it is the bot's own, a bot's, or in a conversation
-        the Switch bot is in, which Switch hears."""
+        the Switch bot is in, which Switch hears. Once in a while for each
+        conversation and for each sender whatever the conversation, as for
+        the Switch bot's groups (`_point_group`)."""
         sender_id = int(message["sender_id"])
         if sender_id == bot.user_id or (await self._person(sender_id)).is_bot:
             return
@@ -3637,7 +3676,10 @@ class ZulipAdapter(PlatformAdapter):
             return
         await self._post_paced_as(
             bot,
-            (f"agent-dm:{bot.user_id}:" + ",".join(map(str, others)),),
+            (
+                f"agent-dm-sender:{bot.user_id}:{sender_id}",
+                f"agent-dm:{bot.user_id}:" + ",".join(map(str, others)),
+            ),
             {
                 "type": "direct",
                 "to": json.dumps(others),
@@ -5275,6 +5317,12 @@ class ZulipAdapter(PlatformAdapter):
         self._streams[stream_id] = (stream, time.monotonic())
         return stream
 
+    async def _name_now(self, stream_id: int) -> str:
+        """A channel's name as Zulip has it now, to subscribe by: Zulip
+        subscribes by name alone, and makes a new channel of a name no channel
+        has, such as one renamed since it was read."""
+        return (await self._fetch_stream(stream_id)).name
+
     async def _stream(self, stream_id: int) -> _Stream:
         """A channel's settings, trusted for a few minutes."""
         cached = self._streams.get(stream_id)
@@ -5333,12 +5381,13 @@ class ZulipAdapter(PlatformAdapter):
     async def _add_bots(self, stream_id: int, user_ids: list[int]) -> None:
         """Subscribe agents' bots to a channel, as the Switch bot: a member of
         the channel may add others to it unless an admin said otherwise."""
-        stream = await self._stream(stream_id)
         await self._call(
             "POST",
             "/api/v1/users/me/subscriptions",
             data={
-                "subscriptions": json.dumps([{"name": stream.name}]),
+                "subscriptions": json.dumps(
+                    [{"name": await self._name_now(stream_id)}]
+                ),
                 "principals": json.dumps(user_ids),
             },
         )
@@ -5515,28 +5564,30 @@ class ZulipAdapter(PlatformAdapter):
         only stops posting as it."""
         if self._agent_bots is None:
             return
-        if self._known_agents is not None:
-            self._known_agents = [
-                a for a in self._known_agents if a.agent_id != agent.agent_id
-            ]
-        if not self._listening:
-            await self._agent_bots.forget(agent.agent_id)
+        async with self._identities_lock:
+            if self._known_agents is not None:
+                self._known_agents = [
+                    a for a in self._known_agents if a.agent_id != agent.agent_id
+                ]
+            if not self._listening:
+                await self._agent_bots.forget(agent.agent_id)
+                self._learn_agent_mentions()
+                return
+            await self._agent_bots.retire(agent.agent_id)
             self._learn_agent_mentions()
-            return
-        await self._agent_bots.retire(agent.agent_id)
-        self._learn_agent_mentions()
-        self._agent_pictures.pop(agent.agent_id, None)
-        self._kept_agent_bots.discard(agent.agent_id)
-        await self._save_agent_bots()
+            self._agent_pictures.pop(agent.agent_id, None)
+            self._kept_agent_bots.discard(agent.agent_id)
+            await self._save_agent_bots()
 
     async def learn_agent_identities(self, agents: Sequence[AgentIdentity]) -> None:
         """Know the agents' bots, to post as them from a process that does not
         hold the bridge, making and changing none."""
         if self._agent_bots is not None:
-            self._known_agents = list(agents)
-            await self._learn_agent_bots(agents)
-            self._agent_bots_problem = None
-            self._agent_bots_reported = None
+            async with self._identities_lock:
+                self._known_agents = list(agents)
+                await self._learn_agent_bots(agents)
+                self._agent_bots_problem = None
+                self._agent_bots_reported = None
 
     async def sync_agent_identities(
         self, agents: Sequence[AgentIdentity]
@@ -5550,6 +5601,13 @@ class ZulipAdapter(PlatformAdapter):
         the owner account may post as it."""
         if self._agent_bots is None:
             return []
+        async with self._identities_lock:
+            return await self._sync_agent_identities(agents)
+
+    async def _sync_agent_identities(
+        self, agents: Sequence[AgentIdentity]
+    ) -> list[tuple[str, BaseException]]:
+        assert self._agent_bots is not None
         self._known_agents = list(agents)
         kept = set(self._kept_agent_bots)
         wait = self.agent_bots_retry_seconds
@@ -5661,13 +5719,17 @@ class ZulipAdapter(PlatformAdapter):
         """Bring the agents' bots in line again once it is time to
         (`_agent_bots_retry_at`): every `agent_bots_retry_seconds` while an
         agent is without its bot, or later where Zulip asked to wait."""
-        if (
-            self._known_agents is None
-            or self._agent_bots_retry_at is None
-            or time.monotonic() < self._agent_bots_retry_at
-        ):
+        if self._agent_bots is None:
             return
-        await self.sync_agent_identities(self._known_agents)
+        async with self._identities_lock:
+            # The agents as they are once nothing else is changing them.
+            if (
+                self._known_agents is None
+                or self._agent_bots_retry_at is None
+                or time.monotonic() < self._agent_bots_retry_at
+            ):
+                return
+            await self._sync_agent_identities(self._known_agents)
 
     async def _retire_gone_bots(self, gone: set[str]) -> bool:
         """Deactivate the bots this connection kept for the agents `gone`,

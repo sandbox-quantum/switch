@@ -5,6 +5,7 @@ with the person's own account, is the case; the database is real."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -202,3 +203,53 @@ async def test_an_undo_that_fails_does_not_hide_why_the_connection_failed(
 
     assert await stored(session_factory) == []
     assert "could not take that back" in caplog.text
+
+
+async def test_a_slow_platform_holds_up_no_other_registration(
+    service: CollaborationBridgeLifecycleService,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tenant's Zulip is a server it chose: one that never answers keeps
+    its own registration waiting, and no one else's."""
+    asked = asyncio.Event()
+    never = asyncio.Event()
+
+    async def provision(
+        connection_config: dict[str, object], **_: object
+    ) -> ProvisionedConfig:
+        return ProvisionedConfig(config=connection_config, undo=None)
+
+    async def verify(connection_config: dict[str, object], **_: object) -> None:
+        if connection_config["bot_email"] == "slow-bot@zulip.example.com":
+            asked.set()
+            await never.wait()
+
+    async def started(bridge_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(ZulipAdapter, "provision", provision)
+    monkeypatch.setattr(ZulipAdapter, "verify_credentials", verify)
+    monkeypatch.setattr(service, "start", started)
+
+    def registering(bot_email: str) -> Any:
+        return service.register(
+            bridge_type="zulip",
+            display_name=bot_email,
+            connection_config={
+                "server_url": SERVER,
+                "bot_email": bot_email,
+                "api_key": "placeholder-api-key",
+            },
+            channel_creation_enabled=False,
+            preconfigured=False,
+        )
+
+    slow = asyncio.create_task(registering("slow-bot@zulip.example.com"))
+    await asyncio.wait_for(asked.wait(), 5)
+    try:
+        bridge = await asyncio.wait_for(registering("quick-bot@zulip.example.com"), 5)
+    finally:
+        slow.cancel()
+    [row] = await stored(session_factory)
+    assert row.id == bridge.id

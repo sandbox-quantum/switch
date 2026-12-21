@@ -1389,8 +1389,12 @@ class MessageRouter:
                 reads,
                 [
                     *plan.deliveries,
-                    *self._context_deliveries(
-                        reads, plan, row, sender_client_id=message.sender_client_id
+                    *await self._context_deliveries(
+                        session,
+                        reads,
+                        plan,
+                        row,
+                        sender_client_id=message.sender_client_id,
                     ),
                 ],
                 row,
@@ -2864,8 +2868,9 @@ class MessageRouter:
 
     # ── Writing the decisions ─────────────────────────────────────────────────
 
-    def _context_deliveries(
+    async def _context_deliveries(
         self,
+        session: AsyncSession,
         reads: RoomReads,
         plan: _Plan,
         row: InboundEvent,
@@ -2879,11 +2884,12 @@ class MessageRouter:
         since the next message the agent is asked brings the room's messages
         with it (`room_context.py`).
 
-        None goes to the agent that wrote it, to an agent whose owner set
-        messages to wait for the turn to end, for a message the decision
-        service has yet to decide (it may still give it to an agent), or for
-        what Switch says itself (its notices and the replies it posts for an
-        agent)."""
+        None goes to the agent that wrote it, to an agent whose addressing
+        policy refuses its sender (passed into the turn, it would steer work
+        that sender may not ask for), to an agent whose owner set messages to
+        wait for the turn to end, for a message the decision service has yet
+        to decide (it may still give it to an agent), or for what Switch says
+        itself (its notices and the replies it posts for an agent)."""
         if not reads.meta.threads_share_context or not reads.working:
             return []
         if (
@@ -2900,17 +2906,30 @@ class MessageRouter:
             if delivery.own_event is not None
         }
         build = context_own_event(reads.meta)
-        return [
-            (
-                self._recipient(reads, member),
-                Delivery(own_event=build, after=None),
+        deliveries: list[tuple[AgentRecipient, Delivery]] = []
+        for member in reads.members:
+            if (
+                member.agent.id not in reads.working
+                or member.agent.id in given
+                or member.client_id == sender_client_id
+                or member.agent.mid_turn_delivery == "queue"
+            ):
+                continue
+            decision = await reads.addressing.permitted(
+                session,
+                agent=member.agent,
+                room_id=reads.room_id,
+                sender=row.sender,
+                content=row.content,
             )
-            for member in reads.members
-            if member.agent.id in reads.working
-            and member.agent.id not in given
-            and member.client_id != sender_client_id
-            and member.agent.mid_turn_delivery != "queue"
-        ]
+            if decision.allowed:
+                deliveries.append(
+                    (
+                        self._recipient(reads, member),
+                        Delivery(own_event=build, after=None),
+                    )
+                )
+        return deliveries
 
     async def _store_own_events(
         self,

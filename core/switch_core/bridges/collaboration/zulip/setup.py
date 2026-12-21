@@ -24,6 +24,7 @@ from switch_core.bridges.collaboration.zulip.agent_bots import is_agent_bot_emai
 from switch_core.bridges.collaboration.zulip.client import ZulipError, call
 from switch_core.bridges.collaboration.zulip.config import (
     GENERIC_BOT,
+    MADE_BOT_ID,
     MIN_FEATURE_LEVEL,
     MIN_VERSION,
     NAME_LIMIT,
@@ -363,13 +364,19 @@ async def _asked(server_url: str, request: Any, *, bot: bool) -> dict[str, Any]:
     try:
         answer: dict[str, Any] = await request
     except OutboundHostUnresolved as exc:
+        logger.warning("Zulip at %s did not resolve: %s", server_url, exc)
         raise BridgeCredentialError(
-            f"Could not reach Zulip at {server_url}: {exc}. Check the address: "
-            "it's the one you open Zulip at."
+            f"Could not reach Zulip at {server_url}: its name doesn't resolve. "
+            "Check the address: it's the one you open Zulip at."
         ) from exc
     except OutboundURLRefused as exc:
+        # The refusal names the address the host resolved to, which is the
+        # operator's to read, not the person's: it maps the network Switch runs in.
+        logger.warning("Switch may not connect to Zulip at %s: %s", server_url, exc)
         raise BridgeCredentialError(
-            f"Switch may not connect to Zulip at {server_url}: {exc}"
+            f"Switch may not connect to Zulip at {server_url}: it isn't a public "
+            "address, or not one Switch connects to. An operator can allow a "
+            "private one with OUTBOUND_ALLOWED_PRIVATE_HOSTS."
         ) from exc
     except httpx.HTTPError as exc:
         raise BridgeCredentialError(
@@ -435,6 +442,7 @@ NEW_BOT_NEEDS_ACCOUNT = (
     "Switch makes the bot with your own Zulip account: give your account's "
     "email and API key, from your zuliprc, with the bot's name."
 )
+MADE_BOT_SET = "Switch records which bot it made for a connection; it can't be set."
 
 #: What Zulip answers a bot whose address is taken, by any account,
 #: deactivated ones too (`EmailAlreadyInUseError`).
@@ -706,7 +714,10 @@ async def provisioned(
     """The connection's settings with the Switch bot made, where they name
     one to make (`NEW_BOT_NAME`) instead of a bot made in Zulip: the person's
     account makes it, and stays the agent bots owner, so each agent gets a
-    bot of its own too. Settings that name none are returned as they are."""
+    bot of its own too. Settings that name none are returned as they are.
+    Settings that say which bot Switch made (`MADE_BOT_ID`) are refused."""
+    if MADE_BOT_ID in connection_config:
+        raise BridgeCredentialError(MADE_BOT_SET)
     if NEW_BOT_NAME not in connection_config:
         return ProvisionedConfig(config=connection_config, undo=None)
     if any(connection_config.get(key) for key in ("bot_email", "api_key")):
