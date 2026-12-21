@@ -175,7 +175,11 @@ class _FakeProvisioning:
         raise NotImplementedError
 
     async def invite_to_room(
-        self, transport_room_id: str, transport_user_id: str
+        self,
+        transport_room_id: str,
+        transport_user_id: str,
+        *,
+        quiet: bool = False,
     ) -> None:
         if transport_room_id in self._fail_for:
             raise RuntimeError(f"platform refused the invite to {transport_room_id}")
@@ -228,6 +232,7 @@ class _StubClient:
 
     def __init__(self, record: Client) -> None:
         self.client_id = record.id
+        self.tenant_id = record.tenant_id
         self.transport_user_id = record.transport_user_id
         self.display_name = record.display_name
         self._stopped = asyncio.Event()
@@ -1060,7 +1065,9 @@ class TestLoadRoomCrossTenantIsolation:
         store = _InMemoryTenantRoomStore(rooms)
         clients = SimpleNamespace(
             get=lambda cid: SimpleNamespace(
-                client_id=cid, transport_user_id="@u:switch.local"
+                client_id=cid,
+                tenant_id=TENANT_B,
+                transport_user_id="@u:switch.local",
             )
         )
         svc = _service(
@@ -1585,3 +1592,75 @@ class TestRoomGroupFilingCrossTenantIsolation:
                     "group-zero",
                     acting_is_admin=True,
                 )
+
+
+class TestEnsureClientInRoomCrossTenantIsolation:
+    """`ensure_client_in_room` must verify `client.tenant_id == room.tenant_id`
+    before inviting the client on the transport layer or recording membership."""
+
+    def _make_service(
+        self,
+    ) -> tuple[
+        RoomService,
+        _InMemoryTenantRoomStore,
+        _FakeProvisioning,
+        list[str | None],
+    ]:
+        seen_tenants: list[str | None] = []
+        rooms = {
+            "room-zero": SimpleNamespace(
+                id="room-zero",
+                tenant_id=TENANT_ZERO_ID,
+                name="Room 0",
+                transport_room_id="!0:switch.local",
+                archived_at=None,
+            )
+        }
+        running = {
+            "client-zero": SimpleNamespace(
+                client_id="client-zero",
+                tenant_id=TENANT_ZERO_ID,
+                transport_user_id="@u0:switch.local",
+            ),
+            "client-b": SimpleNamespace(
+                client_id="client-b",
+                tenant_id=TENANT_B,
+                transport_user_id="@ub:switch.local",
+            ),
+            "client-tenantless": SimpleNamespace(
+                client_id="client-tenantless",
+                transport_user_id="@ux:switch.local",
+            ),
+        }
+        store = _InMemoryTenantRoomStore(rooms)
+        provisioning = _FakeProvisioning()
+        clients = SimpleNamespace(get=lambda cid: running.get(cid))
+        svc = _service(
+            lambda: _ScopedFakeSession(seen_tenants),  # type: ignore[arg-type]
+            store=store,  # type: ignore[arg-type]
+            clients=clients,
+            matrix=provisioning,
+        )
+        return svc, store, provisioning, seen_tenants
+
+    async def test_cross_tenant_or_tenantless_client_is_refused_before_invite(
+        self,
+    ) -> None:
+        svc, store, provisioning, seen_tenants = self._make_service()
+        with tenant_scope(TENANT_ZERO_ID):
+            for cid in ("client-b", "client-tenantless", "client-missing"):
+                with pytest.raises(ValueError, match=f"^No running client: {cid}$"):
+                    await svc.ensure_client_in_room("room-zero", cid)
+                with pytest.raises(ValueError, match=f"^No running client: {cid}$"):
+                    await svc.ensure_client_in_room("room-zero", cid, quiet=True)
+        assert provisioning.invited == []
+        assert store.mutations == []
+        assert all(t == TENANT_ZERO_ID for t in seen_tenants)
+
+    async def test_same_tenant_client_is_invited_and_recorded(self) -> None:
+        svc, store, provisioning, seen_tenants = self._make_service()
+        with tenant_scope(TENANT_ZERO_ID):
+            await svc.ensure_client_in_room("room-zero", "client-zero")
+        assert provisioning.invited == [("!0:switch.local", "@u0:switch.local")]
+        assert store.mutations == [("add_client", "room-zero", TENANT_ZERO_ID)]
+        assert seen_tenants == [TENANT_ZERO_ID, TENANT_ZERO_ID, TENANT_ZERO_ID]
