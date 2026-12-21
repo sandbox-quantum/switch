@@ -341,24 +341,67 @@ describe('placeTurns', () => {
   });
 
   it('treats "I finished without replying." as ending the previous turn so later turns stay under their own prompts', () => {
-    const messages = [
-      said('q1', null),
-      { ...said('n1', 'helper'), body: 'I finished without replying.' },
-      said('q2', null),
-      { ...said('n2', 'helper'), body: 'I finished without replying.' },
-      said('q3', null),
-      said('r3', 'helper'),
-    ];
-    const bound = new Map([
-      ['q1', turn('t1')],
-      ['q2', turn('t2')],
-      ['q3', turn('t3')],
-    ]);
-    expect(ids(placeTurns(messages, 'helper', bound))).toEqual({
-      q1: ['t1'],
-      q2: ['t2'],
-      q3: ['t3'],
-    });
+    const q1 = said('q1', null);
+    const n1 = { ...said('n1', 'helper'), body: 'I finished without replying.' };
+    const q2 = said('q2', null);
+    const n2 = { ...said('n2', 'helper'), body: 'I finished without replying.' };
+    const q3 = said('q3', null);
+    const r3 = {
+      ...said('r3', 'helper'),
+      body: "I couldn't post my reply here: 400: Targets not in room: ghost",
+    };
+    const q4 = said('q4', null);
+    const r4 = { ...said('r4', 'helper'), body: '9 🙂' };
+
+    const t1 = turn('t1');
+    const t2 = turn('t2');
+    const t3 = turn('t3');
+    const t4 = turn('t4');
+
+    // Before the 400 turn: both silent cross-room turns sit under their own prompts.
+    expect(
+      ids(
+        placeTurns(
+          [q1, n1, q2, n2],
+          'helper',
+          new Map([
+            ['q1', t1],
+            ['q2', t2],
+          ])
+        )
+      )
+    ).toEqual({ q1: ['t1'], q2: ['t2'] });
+
+    // After the 400 turn: neither earlier silent turn jumps under the 400 reply.
+    expect(
+      ids(
+        placeTurns(
+          [q1, n1, q2, n2, q3, r3],
+          'helper',
+          new Map([
+            ['q1', t1],
+            ['q2', t2],
+            ['q3', t3],
+          ])
+        )
+      )
+    ).toEqual({ q1: ['t1'], q2: ['t2'], q3: ['t3'] });
+
+    // After a subsequent plain turn ("what is 2 + 7?" -> "9 🙂"): every turn stays in place.
+    expect(
+      ids(
+        placeTurns(
+          [q1, n1, q2, n2, q3, r3, q4, r4],
+          'helper',
+          new Map([
+            ['q1', t1],
+            ['q2', t2],
+            ['q3', t3],
+            ['q4', t4],
+          ])
+        )
+      )
+    ).toEqual({ q1: ['t1'], q2: ['t2'], q3: ['t3'], q4: ['t4'] });
   });
 });
 
