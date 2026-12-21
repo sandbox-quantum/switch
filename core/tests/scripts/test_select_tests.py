@@ -391,6 +391,15 @@ def test_targeted_non_core_and_data_paths_select_owning_tests(tmp_path: Path) ->
         / "role_matrix"
         / "test_role_matrix.py"
     ).write_text("def test_ok(): pass\n", encoding="utf-8")
+    (
+        repo
+        / "core"
+        / "tests"
+        / "switch_core"
+        / "gateway"
+        / "role_matrix"
+        / "test_flags_match_routes.py"
+    ).write_text("def test_ok(): pass\n", encoding="utf-8")
     (repo / "core" / "tests" / "switch_core" / "test_properties_gate.py").write_text(
         "def test_ok(): pass\n", encoding="utf-8"
     )
@@ -428,6 +437,7 @@ def test_targeted_non_core_and_data_paths_select_owning_tests(tmp_path: Path) ->
     )
     assert res.mode == "selected"
     assert res.selected == [
+        "tests/switch_core/gateway/role_matrix/test_flags_match_routes.py",
         "tests/switch_core/gateway/role_matrix/test_role_matrix.py",
         "tests/switch_core/properties/test_contracts.py",
         "tests/switch_core/properties/test_phase4_harness.py",
@@ -435,18 +445,29 @@ def test_targeted_non_core_and_data_paths_select_owning_tests(tmp_path: Path) ->
         "tests/test_e2e_surface.py",
     ]
 
-    # Migrations remain a full-suite trigger.
-    mig_res = select_tests_mod.select_tests(
-        repo_root=repo,
-        changed_files=["core/switch_core/migrations/versions/abc123_add_col.py"],
-        changed_lines={},
-        coverage_map=fresh,
-        max_age_days=14.0,
-        include_properties=False,
-        now=now,
-    )
-    assert mig_res.mode == "full_suite"
-    assert "core trigger" in (mig_res.fallback_reason or "")
+    # Migrations, catalog YAML, and official template data stay on full suite.
+    for path, expected in [
+        ("core/switch_core/migrations/versions/abc123_add_col.py", "core trigger"),
+        (
+            "core/switch_core/connections/catalog/github/connection.yaml",
+            "unmapped core file",
+        ),
+        (
+            "core/switch_core/official_templates/switch-buddy/PLAYBOOK.md",
+            "unmapped core file",
+        ),
+    ]:
+        fb = select_tests_mod.select_tests(
+            repo_root=repo,
+            changed_files=[path],
+            changed_lines={},
+            coverage_map=fresh,
+            max_age_days=14.0,
+            include_properties=False,
+            now=now,
+        )
+        assert fb.mode == "full_suite", path
+        assert expected in (fb.fallback_reason or ""), path
 
     # Unlisted properties/ files (e.g. divergences.yaml) still trigger full suite,
     # even in mixed PRs that also edit core/ files.
@@ -478,151 +499,6 @@ def test_targeted_non_core_and_data_paths_select_owning_tests(tmp_path: Path) ->
     )
     assert stale_res.mode == "full_suite"
     assert "stale targeted test spec" in (stale_res.fallback_reason or "")
-
-
-def test_added_switch_core_module_selects_package_tests_not_full_suite(
-    tmp_path: Path,
-) -> None:
-    repo = _seed_repo(tmp_path)
-    now = dt.datetime(2026, 12, 19, 12, 0, 0, tzinfo=dt.UTC)
-    fresh = select_tests_mod.CoverageMap(
-        version=2,
-        generated_at="2026-12-19T10:00:00Z",
-        commit="deadbeef",
-        files={},
-    )
-
-    res = select_tests_mod.select_tests(
-        repo_root=repo,
-        changed_files=["core/switch_core/alpha/brand_new.py"],
-        changed_lines={},
-        coverage_map=fresh,
-        max_age_days=14.0,
-        include_properties=False,
-        now=now,
-        added_files={"core/switch_core/alpha/brand_new.py"},
-    )
-    assert res.mode == "selected"
-    assert res.selected == [
-        "tests/switch_core/alpha/test_first.py",
-        "tests/switch_core/alpha/test_second.py",
-    ]
-
-    # A new module in a package with no tests directory falls back to full suite.
-    no_pkg = select_tests_mod.select_tests(
-        repo_root=repo,
-        changed_files=["core/switch_core/gamma/brand_new.py"],
-        changed_lines={},
-        coverage_map=fresh,
-        max_age_days=14.0,
-        include_properties=False,
-        now=now,
-        added_files={"core/switch_core/gamma/brand_new.py"},
-    )
-    assert no_pkg.mode == "full_suite"
-    assert "no tests dir" in (no_pkg.fallback_reason or "")
-
-
-def test_targeted_python_module_unions_static_and_coverage_hits(
-    tmp_path: Path,
-) -> None:
-    repo = _seed_repo(tmp_path)
-    for rel in (
-        "tests/switch_core/test_official_templates.py",
-        "tests/switch_core/test_official_room_templates.py",
-        "tests/switch_core/test_template_installs.py",
-        "tests/switch_core/test_template_yaml.py",
-        "tests/switch_core/test_rooms_yaml.py",
-        "tests/switch_core/gateway/test_template_routes.py",
-        "tests/switch_core/management/test_template_updates.py",
-        "tests/switch_core/management/test_agent_operations.py",
-        "tests/switch_core/bridges/agent/operations/test_template_managed_agents.py",
-    ):
-        p = repo / "core" / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text("def test_ok(): pass\n", encoding="utf-8")
-
-    rev_py = repo / "core" / "switch_core" / "official_templates" / "revisions.py"
-    rev_py.parent.mkdir(parents=True, exist_ok=True)
-    rev_py.write_text("def current_rev():\n    return 1\n", encoding="utf-8")
-
-    now = dt.datetime(2026, 12, 19, 12, 0, 0, tzinfo=dt.UTC)
-    cov_map = select_tests_mod.CoverageMap(
-        version=2,
-        generated_at="2026-12-19T10:00:00Z",
-        commit="deadbeef",
-        files={
-            "core/switch_core/official_templates/revisions.py": {
-                "tests/switch_core/beta/test_other.py": 1 << 2,
-            }
-        },
-    )
-
-    res = select_tests_mod.select_tests(
-        repo_root=repo,
-        changed_files=["core/switch_core/official_templates/revisions.py"],
-        changed_lines={"core/switch_core/official_templates/revisions.py": {2}},
-        coverage_map=cov_map,
-        max_age_days=14.0,
-        include_properties=False,
-        now=now,
-    )
-    assert res.mode == "selected"
-    assert "tests/switch_core/test_official_templates.py" in res.selected
-    assert "tests/switch_core/beta/test_other.py" in res.selected
-
-
-def test_referenced_non_python_fixture_selects_referencing_test(
-    tmp_path: Path,
-) -> None:
-    repo = _seed_repo(tmp_path)
-    (repo / "core" / "tests" / "switch_core" / "alpha" / "sample.json").write_text(
-        "{}\n", encoding="utf-8"
-    )
-    (repo / "core" / "tests" / "switch_core" / "alpha" / "test_first.py").write_text(
-        "FIXTURE = 'sample.json'\ndef test_ok(): pass\n", encoding="utf-8"
-    )
-    now = dt.datetime(2026, 12, 19, 12, 0, 0, tzinfo=dt.UTC)
-    fresh = select_tests_mod.CoverageMap(
-        version=2,
-        generated_at="2026-12-19T10:00:00Z",
-        commit="deadbeef",
-        files={},
-    )
-
-    res = select_tests_mod.select_tests(
-        repo_root=repo,
-        changed_files=["core/tests/switch_core/alpha/sample.json"],
-        changed_lines={},
-        coverage_map=fresh,
-        max_age_days=14.0,
-        include_properties=False,
-        now=now,
-    )
-    assert res.mode == "selected"
-    assert res.selected == ["tests/switch_core/alpha/test_first.py"]
-
-    # Fixture loaded via conftest.py expands to every test under that directory.
-    (repo / "core" / "tests" / "switch_core" / "alpha" / "conftest.py").write_text(
-        "CFG = 'shared.json'\n", encoding="utf-8"
-    )
-    (repo / "core" / "tests" / "switch_core" / "alpha" / "shared.json").write_text(
-        "{}\n", encoding="utf-8"
-    )
-    conf_res = select_tests_mod.select_tests(
-        repo_root=repo,
-        changed_files=["core/tests/switch_core/alpha/shared.json"],
-        changed_lines={},
-        coverage_map=fresh,
-        max_age_days=14.0,
-        include_properties=False,
-        now=now,
-    )
-    assert conf_res.mode == "selected"
-    assert conf_res.selected == [
-        "tests/switch_core/alpha/test_first.py",
-        "tests/switch_core/alpha/test_second.py",
-    ]
 
 
 def test_always_surface_tests_included_with_properties(tmp_path: Path) -> None:

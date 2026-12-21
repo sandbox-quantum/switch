@@ -305,6 +305,31 @@ class TestListing:
 
 
 class TestChangingRoles:
+    async def test_an_org_admin_grants_org_admin_and_it_is_audited(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id = await _workspace(
+            session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
+        )
+
+        async with _client(_app(session_factory), ada, tenant_id) as client:
+            response = await client.patch(
+                f"/organizations/current/members/{bob}", json={"role": "org_admin"}
+            )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["role"] == "org_admin"
+        [event] = await _organization_events(
+            session_factory, tenant_id, OrganizationAuditAction.ROLE_CHANGED
+        )
+        assert event.actor_user_id == ada and event.target_id == bob
+        assert event.details == {
+            "from": "member",
+            "to": "org_admin",
+            "workspace_id": tenant_id,
+        }
+
     async def test_the_service_account_cannot_be_made_org_admin(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -344,6 +369,19 @@ class TestChangingRoles:
                 select(OrganizationMember).where(OrganizationMember.user_id == robot)
             )
             assert member is not None and member.role == "member"
+
+    async def test_an_unknown_role_is_refused(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada = _name("ada")
+        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
+
+        async with _client(_app(session_factory), ada, tenant_id) as client:
+            response = await client.patch(
+                f"/organizations/current/members/{ada}", json={"role": "owner"}
+            )
+
+        assert response.status_code == 422
 
 
 async def _operator(session_factory: async_sessionmaker[AsyncSession]) -> str:
@@ -846,6 +884,82 @@ class TestCreatingAnOrganization:
 
 
 class TestCreatingAWorkspace:
+    async def test_an_org_admin_adds_one_to_the_organization(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada = _name("ada")
+        tenant_id = await _workspace(session_factory, {ada: ("member", "org_admin")})
+
+        async with _client(
+            _app(session_factory, one_organization_one_workspace=False), ada, tenant_id
+        ) as client:
+            response = await client.post(
+                "/organizations/current/workspaces", json={"name": "Second"}
+            )
+
+        assert response.status_code == 201, response.text
+        workspace = response.json()
+        organization_id = await _organization_id(session_factory, tenant_id)
+        assert workspace["organization_id"] == organization_id
+        assert await _organization_id(session_factory, workspace["id"]) == (
+            organization_id
+        )
+        assert workspace["role"] == "admin"
+        # The session stays in the workspace it was in.
+        assert response.cookies.get("switch_auth") is None
+        assert await _workspaces_created(session_factory, ada) == 1
+        [event] = await _events(
+            session_factory, workspace["id"], AuditAction.TENANT_CREATED
+        )
+        assert event.actor_user_id == ada
+        [added] = await _organization_events(
+            session_factory, tenant_id, OrganizationAuditAction.WORKSPACE_CREATED
+        )
+        assert (added.actor_user_id, added.target_id) == (ada, workspace["id"])
+        assert (
+            await _organization_events(
+                session_factory, tenant_id, OrganizationAuditAction.ORGANIZATION_CREATED
+            )
+            == []
+        )
+        async with tenant_session(session_factory, workspace["id"]) as session:
+            membership = await session.get(TenantMember, (workspace["id"], ada))
+        assert membership is not None and membership.role == "admin"
+
+    async def test_a_workspace_admin_who_is_no_org_admin_is_refused(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id = await _workspace(
+            session_factory, {ada: ("admin", "org_admin"), bob: ("admin", "member")}
+        )
+
+        async with _client(_app(session_factory), bob, tenant_id) as client:
+            response = await client.post(
+                "/organizations/current/workspaces", json={"name": "Second"}
+            )
+
+        assert response.status_code == 403
+        assert await _workspaces_created(session_factory, bob) == 0
+
+    async def test_invite_only_sign_up_does_not_stop_an_org_admin(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada = _name("ada")
+        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
+
+        app = _app(
+            session_factory,
+            signup_mode="invite_only",
+            one_organization_one_workspace=False,
+        )
+        async with _client(app, ada, tenant_id) as client:
+            response = await client.post(
+                "/organizations/current/workspaces", json={"name": "Second"}
+            )
+
+        assert response.status_code == 201, response.text
+
     async def test_it_counts_against_the_creator_allowance(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -2036,6 +2150,74 @@ class TestWhatTheCallerMayDo:
             response.json()["administers"],
             response.json()["can_manage_members"],
         ) == (administers, can_manage_members)
+
+    async def test_each_member_says_what_an_org_admin_may_do_with_them(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada, bob, cy = _name("ada"), _name("bob"), _name("cy")
+        tenant_id = await _workspace(
+            session_factory,
+            {
+                ada: ("admin", "org_admin"),
+                bob: ("member", "member"),
+                cy: ("member", "org_admin"),
+            },
+        )
+
+        async with _client(_app(session_factory), ada, tenant_id) as client:
+            response = await client.get("/organizations/current/members")
+
+        assert response.status_code == 200, response.text
+        assert {
+            row["user_id"]: (
+                row["can_change_role"],
+                row["can_grant_org_admin"],
+                row["can_remove"],
+            )
+            for row in response.json()
+        } == {
+            # Their own row too: they step down or leave while another remains.
+            ada: (True, True, True),
+            bob: (True, True, True),
+            cy: (True, True, True),
+        }
+
+    async def test_the_only_org_admins_row_says_why_it_cannot_change(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """As the workspace roster does for its last admin: the flags answer
+        what the routes would, and the reason says what to do first."""
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id = await _workspace(
+            session_factory,
+            {ada: ("admin", "org_admin"), bob: ("member", "member")},
+        )
+
+        async with _client(_app(session_factory), ada, tenant_id) as client:
+            listed = await client.get("/organizations/current/members")
+            demoted = await client.patch(
+                f"/organizations/current/members/{ada}", json={"role": "member"}
+            )
+
+        assert listed.status_code == 200, listed.text
+        rows = {row["user_id"]: row for row in listed.json()}
+        assert (
+            rows[ada]["can_change_role"],
+            rows[ada]["change_role_blocked_reason"],
+            rows[ada]["can_remove"],
+            rows[ada]["remove_blocked_reason"],
+        ) == (
+            False,
+            LAST_ORGANIZATION_ADMIN_REFUSAL,
+            False,
+            LAST_ORGANIZATION_ADMIN_REFUSAL,
+        )
+        assert (
+            rows[bob]["can_change_role"],
+            rows[bob]["change_role_blocked_reason"],
+            rows[bob]["can_remove"],
+        ) == (True, None, True)
+        assert demoted.status_code == 409, demoted.text
 
     async def test_the_operator_restoring_an_admin_may_change_roles_and_nothing_more(
         self, session_factory: async_sessionmaker[AsyncSession]

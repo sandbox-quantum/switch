@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -25,6 +25,7 @@ from switch_core.bridges.collaboration.adapter import (
 )
 from switch_core.db.models import (
     Agent,
+    AgentSessionActivityItem,
     ApprovalRequest,
     ApprovalRequestPost,
     BridgeMessageMap,
@@ -342,6 +343,30 @@ async def test_a_card_says_whether_its_turn_was_asked_at_the_channel_root(
     assert card.content.asked_at_root is at_root
 
 
+async def test_a_root_asked_card_goes_to_the_channel_when_a_thread_is_not_shown(
+    service, publisher, platform, bridged, session_factory
+):
+    """Where the platform cannot mirror a thread reply into its channel, a
+    card in that thread is a question nobody opening the channel sees, and
+    only that thread could answer it. It is asked at the root instead."""
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="turn",
+        kind="turn",
+        status="running",
+        revision=1,
+        message_id=ASKED,
+    )
+    await _open(service, bridged.room_id, thread_id=ASKED)
+    await platform.wait_until(
+        lambda: any(isinstance(d.content, RequestCard) for d in platform.drawn)
+    )
+    [card] = [d for d in platform.drawn if isinstance(d.content, RequestCard)]
+    assert card.thread_ref is None
+    assert (await _card_post(session_factory)).thread_ref is None
+
+
 async def test_a_card_asked_inside_a_thread_stays_there_without_broadcast(
     service, publisher, platform, bridged, session_factory
 ):
@@ -419,6 +444,23 @@ def _bare_publisher() -> AgentSessionActivityPublisher:
         agent_online=Online(),
         channel_gone=_never_gone,
     )
+
+
+async def test_a_card_at_the_channel_root_names_whoever_asked_as_before(monkeypatch):
+    publisher = _bare_publisher()
+    asked = AsyncMock(return_value="UASKER")
+    answerer = AsyncMock()
+    monkeypatch.setattr(publisher_module, "notification_recipient", asked)
+    monkeypatch.setattr(publisher_module, "request_card_recipient", answerer)
+    agent = SimpleNamespace(name="agent", owner_id="owner")
+
+    assert (
+        await publisher._card_recipient(AsyncMock(), "room", agent, None, None)  # type: ignore[arg-type]
+        == "UASKER"
+    )
+    assert asked.call_args.kwargs["thread_id"] is None
+    assert asked.call_args.kwargs["surface"] == "slack"
+    answerer.assert_not_called()
 
 
 async def test_a_card_in_a_thread_asks_the_addressing_policy_who_may_answer(
@@ -519,6 +561,19 @@ async def test_a_card_failing_transiently_is_tried_past_the_refusal_cap(
     platform.post_error = None
     [posted] = await platform.wait_for(1)
     assert posted.call == "post_rich"
+
+
+async def test_open_requests_are_posted_on_start(
+    service, session_factory, bridged, listener, platform, online
+):
+    await _open(service, bridged.room_id)
+    publisher = _publisher(session_factory, bridged, listener, platform, online)
+    publisher.start()
+    try:
+        [posted] = await platform.wait_for(1)
+        assert posted.call == "post_rich"
+    finally:
+        await publisher.stop()
 
 
 async def test_an_answered_card_is_taken_off_a_platform_that_removes_them(
@@ -653,6 +708,16 @@ async def test_an_unconfirmed_card_is_disclosed_once_where_it_cannot_be_found(
         await publisher.stop()
 
 
+async def test_a_card_says_the_host_is_offline(
+    service, publisher, platform, bridged, online
+):
+    online.value = False
+    await _open(service, bridged.room_id)
+    [posted] = await platform.wait_for(1)
+    assert isinstance(posted.content, RequestCard)
+    assert "offline" in (posted.content.unavailable_reason or "")
+
+
 # ── Turns ────────────────────────────────────────────────────────────────────
 
 
@@ -776,6 +841,29 @@ async def test_a_steered_message_refused_its_mark_is_asked_once(
     await platform.wait_until(lambda: len(_turns(platform)) > drawn)
 
     assert asked == [STEERED_POST]
+
+
+async def test_a_steered_message_not_yet_on_the_platform_is_marked_once_it_is(
+    service, publisher, platform, bridged, session_factory
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await _steer(service, session_factory, bridged, mapped=False)
+    await platform.wait_until(lambda: len(platform.marks) == 1)
+    await asyncio.sleep(0.15)
+    assert all(ref != STEERED_POST for ref, _, _ in platform.marks)
+
+    async with session_factory() as db, db.begin():
+        db.add(
+            BridgeMessageMap(
+                bridge_id=bridged.bridge_id,
+                external_channel_id=bridged.channel_id,
+                transport_event_id=STEERED,
+                external_post_id=STEERED_POST,
+            )
+        )
+    # The turn's next change tries again.
+    await _turn(service, bridged.room_id, "running", 2)
+    await platform.wait_until(lambda: (STEERED_POST, "working", True) in platform.marks)
 
 
 async def test_a_steered_marker_is_taken_off_again_after_a_failed_try(
@@ -1055,6 +1143,26 @@ async def test_a_subagent_that_outlives_its_turn_redraws_the_turn_when_it_ends(
         assert (await _turn_post(session_factory)).external_post_id == last.ref
     finally:
         await publisher.stop()
+
+
+async def test_a_queued_turns_stop_control_follows_the_running_turn(
+    service, publisher, platform, bridged
+):
+    await _turn(service, bridged.room_id, "running", 1, turn_id="turn-1")
+    await _turn(service, bridged.room_id, "queued", 1, turn_id="turn-2")
+    await platform.wait_until(lambda: len(_turns(platform)) >= 2)
+
+    def queued_names():
+        return [
+            d.content.interrupt_turn_id
+            for d in _turns(platform)
+            if d.content.turn.turn_id == "turn-2"
+        ]
+
+    assert queued_names()[-1] == "turn-1"
+    await _turn(service, bridged.room_id, "completed", 2, turn_id="turn-1")
+    await _turn(service, bridged.room_id, "running", 2, turn_id="turn-2")
+    await platform.wait_until(lambda: queued_names()[-1] == "turn-2")
 
 
 # ── Under a rate limit ───────────────────────────────────────────────────────
@@ -1395,6 +1503,23 @@ async def test_the_clock_asks_for_a_redraw_when_its_minute_turns_and_edits_are_t
     assert publisher._pending == {_key("due"): publisher_module._CLOCK}
 
 
+async def test_new_work_goes_ahead_of_retries_and_retries_ahead_of_the_clock():
+    """A new turn's card and 👀 must not wait behind every running card's clock,
+    nor behind every card a rate limit sent back at the same moment."""
+    publisher = _bare_publisher()
+    for turn_id in ("old-1", "old-2", "old-3"):
+        publisher._enqueue(_key(turn_id), publisher_module._CLOCK)
+    publisher._enqueue(_key("retry"), publisher_module._SOON)
+    publisher._enqueue(_key("new"), publisher_module._NOW)
+    # Something happened on a turn that was only waiting for its clock.
+    publisher._enqueue(_key("old-3"), publisher_module._NOW)
+
+    order = [(await publisher._next())[0][3] for _ in range(5)]
+
+    assert order == ["new", "old-3", "retry", "old-1", "old-2"]
+    assert publisher._pending == {}
+
+
 async def test_a_clock_redraw_the_platform_refuses_is_dropped_but_a_change_is_retried(
     monkeypatch,
 ):
@@ -1417,6 +1542,23 @@ async def test_a_clock_redraw_the_platform_refuses_is_dropped_but_a_change_is_re
 
     assert handled.count(_key("clock")) == 1
     assert handled.count(_key("change")) > 1
+
+
+async def test_a_turn_whose_rows_were_pruned_is_no_longer_watched(
+    service, publisher, platform, bridged, session_factory
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: len(_turns(platform)) == 1)
+    assert _key("turn-1") in publisher._live_turns
+
+    async with session_factory() as db, db.begin():
+        await db.execute(
+            delete(AgentSessionActivityItem).where(
+                AgentSessionActivityItem.turn_id == "turn-1"
+            )
+        )
+    publisher._enqueue(_key("turn-1"), publisher_module._NOW)
+    await platform.wait_until(lambda: _key("turn-1") not in publisher._live_turns)
 
 
 # ── A platform that cannot edit a sent message ───────────────────────────────

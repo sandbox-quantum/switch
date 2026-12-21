@@ -73,14 +73,14 @@ TARGETED_PATH_TESTS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "console/tooling-e2e/surface/",
         (
             "tests/test_e2e_surface.py",
-            "tests/switch_core/gateway/role_matrix/test_role_matrix.py",
+            "tests/switch_core/gateway/role_matrix/",
         ),
     ),
     (
         "scripts/e2e_surface.py",
         (
             "tests/test_e2e_surface.py",
-            "tests/switch_core/gateway/role_matrix/test_role_matrix.py",
+            "tests/switch_core/gateway/role_matrix/",
         ),
     ),
     (
@@ -126,32 +126,6 @@ TARGETED_PATH_TESTS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "tests/switch_core/properties/test_hosted_cluster_machine.py",
             "tests/switch_core/properties/test_hosted_rollout_machine.py",
             "tests/switch_core/providers/test_provider_support.py",
-        ),
-    ),
-    (
-        "core/switch_core/connections/catalog/",
-        (
-            "tests/switch_core/connections/",
-            "tests/switch_core/gateway/test_connection_catalog.py",
-            "tests/switch_core/gateway/test_service_flows.py",
-            "tests/switch_core/gateway/test_service_keys.py",
-            "tests/switch_core/gateway/test_service_paste.py",
-            "tests/switch_core/gateway/role_matrix/test_role_matrix.py",
-            "tests/switch_core/gateway/role_matrix/test_flags_match_routes.py",
-        ),
-    ),
-    (
-        "core/switch_core/official_templates/",
-        (
-            "tests/switch_core/test_official_templates.py",
-            "tests/switch_core/test_official_room_templates.py",
-            "tests/switch_core/test_template_installs.py",
-            "tests/switch_core/test_template_yaml.py",
-            "tests/switch_core/test_rooms_yaml.py",
-            "tests/switch_core/gateway/test_template_routes.py",
-            "tests/switch_core/management/test_template_updates.py",
-            "tests/switch_core/management/test_agent_operations.py",
-            "tests/switch_core/bridges/agent/operations/test_template_managed_agents.py",
         ),
     ),
 )
@@ -526,46 +500,6 @@ def _targeted_tests_for(
     return sorted(hits), missing
 
 
-def _find_fixture_references(
-    fixture_rel: str,
-    repo_root: Path,
-    rev_imports: dict[str, set[str]],
-    all_tests: list[str],
-    all_tests_set: set[str],
-) -> set[str]:
-    """Find test files referencing a non-Python fixture under `core/tests/`.
-
-    Matches by relative path segments from the fixture's parent or basename, and
-    expands `conftest.py` references to every test under that `conftest.py`'s
-    directory so directory-scoped fixtures are never missed.
-    """
-    fixture_path = Path(fixture_rel)
-    needle = fixture_path.name
-    if not needle:
-        return set()
-    parent_needle = (
-        f"{fixture_path.parent.name}/{needle}" if fixture_path.parent.name else needle
-    )
-    tests_root = repo_root / "core" / "tests"
-    found: set[str] = set()
-    for p in tests_root.rglob("*.py"):
-        if not p.is_file():
-            continue
-        text = p.read_text(encoding="utf-8", errors="ignore")
-        if needle not in text and parent_needle not in text:
-            continue
-        rel = str(p.relative_to(repo_root))
-        sub = rel.removeprefix("core/")
-        if sub in all_tests_set:
-            found.add(sub)
-        else:
-            found.update(_transitive_test_importers(rel, rev_imports, all_tests_set))
-            if rel.endswith("/conftest.py"):
-                prefix = str(Path(sub).parent) + "/"
-                found.update(tf for tf in all_tests if tf.startswith(prefix))
-    return found
-
-
 def select_tests(
     *,
     repo_root: Path,
@@ -577,7 +511,6 @@ def select_tests(
     now: dt.datetime,
     drifted_files: set[str] | None = None,
     base_sources: dict[str, str] | None = None,
-    added_files: set[str] | None = None,
 ) -> SelectionResult:
     """Compute the PR test selection (or full-suite fallback) from a diff."""
     all_tests = discover_test_files(repo_root)
@@ -672,7 +605,6 @@ def select_tests(
 
     drifted = drifted_files or set()
     sources = base_sources or {}
-    added = added_files or set()
     rev_test_imports: dict[str, set[str]] | None = None
     reasons: dict[str, set[str]] = defaultdict(set)
 
@@ -740,15 +672,6 @@ def select_tests(
                 for tf in importers:
                     add(tf, f"test_helper:{sub}")
                 continue
-            if rev_test_imports is None:
-                rev_test_imports = build_test_reverse_imports(repo_root)
-            fixture_refs = _find_fixture_references(
-                rel, repo_root, rev_test_imports, all_tests, all_tests_set
-            )
-            if fixture_refs:
-                for tf in fixture_refs:
-                    add(tf, f"test_fixture:{sub}")
-                continue
             return SelectionResult(
                 mode="full_suite",
                 fallback_reason=f"non-python test fixture changed: {rel}",
@@ -760,21 +683,6 @@ def select_tests(
         if rel.startswith("core/switch_core/") and rel.endswith(".py"):
             tf_bits = coverage_map.files.get(rel)
             if not tf_bits:
-                if rel in added:
-                    pkg = str(Path(rel.removeprefix("core/")).parent)
-                    pkg_prefix = f"tests/{pkg}/"
-                    pkg_hits = [tf for tf in all_tests if tf.startswith(pkg_prefix)]
-                    if not pkg_hits:
-                        return SelectionResult(
-                            mode="full_suite",
-                            fallback_reason=f"new switch_core module in package with no tests dir: {rel}",
-                            changed_files=all_changed,
-                            all_test_count=len(all_tests),
-                            selected=all_tests,
-                        )
-                    for tf in pkg_hits:
-                        add(tf, f"new_module_pkg:{pkg}")
-                    continue
                 return SelectionResult(
                     mode="full_suite",
                     fallback_reason=f"unmapped switch_core module changed: {rel}",
@@ -1056,13 +964,6 @@ def audit_git_history(
             continue
         backend_prs += 1
 
-        added_files = {
-            line.strip()
-            for line in _git_output(
-                repo_root, ["diff", "--diff-filter=A", "--name-only", diff_range]
-            ).splitlines()
-            if line.strip()
-        }
         diff_text = _git_output(
             repo_root, ["diff", "--unified=0", diff_range, "--", "core/"]
         )
@@ -1085,7 +986,6 @@ def audit_git_history(
             now=now,
             drifted_files=set(),
             base_sources=base_sources,
-            added_files=added_files,
         )
         if res.mode == "selected":
             selected_prs += 1
@@ -1126,7 +1026,6 @@ def audit_git_history(
                 now=now,
                 drifted_files=set(),
                 base_sources=base_sources,
-                added_files=added_files,
             )
             sel_set = set(res_prod.selected)
             for tf in mapped_mod_tests:
@@ -1231,13 +1130,6 @@ def _cmd_select(args: argparse.Namespace) -> int:
         ).splitlines()
         if line.strip()
     ]
-    added_files = {
-        line.strip()
-        for line in _git_output(
-            repo_root, ["diff", "--diff-filter=A", "--name-only", diff_range]
-        ).splitlines()
-        if line.strip()
-    }
     diff_text = _git_output(
         repo_root, ["diff", "--unified=0", diff_range, "--", "core/"]
     )
@@ -1266,7 +1158,6 @@ def _cmd_select(args: argparse.Namespace) -> int:
         now=dt.datetime.now(dt.UTC),
         drifted_files=drifted_files,
         base_sources=base_sources,
-        added_files=added_files,
     )
 
     summary = format_markdown_summary(result, coverage_map)
