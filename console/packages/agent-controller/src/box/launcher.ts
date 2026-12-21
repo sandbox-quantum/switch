@@ -1,7 +1,15 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, statfs } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
-import { sharedConfigSchema, sweepSessionSecrets } from '@switch-console/agent-providers';
+import {
+  pieceDigest,
+  prunePieces,
+  SKILL_PIECE_MAX_BYTES,
+  sharedConfigSchema,
+  sweepSessionSecrets,
+  verifiedPieces,
+  writePiece,
+} from '@switch-console/agent-providers';
 import type { KeptLoginProvider } from '@switch-console/plugins/browser-sign-in';
 import { relayCredentialsBody, writeAtomic } from '../runtime';
 import type { AgentObservation, AgentRunner } from '../runtime';
@@ -75,6 +83,8 @@ export type LauncherDeps = {
   runner: (markers: Pick<MarkerTable, 'environmentFor'>, spawned: SpawnRecorder) => AgentRunner;
   /** Where each agent's credentials file goes (`dataLayout(...).agentCredentials`). */
   credentialsPath: (agentId: string) => string;
+  /** Where each agent's skill pieces go, beside its config on the agents' volume. */
+  skillStore: (agentId: string) => string;
   proc?: ProcOptions;
   /** Lists processes, as `listProcesses` (tests substitute a fake `/proc`). */
   list?: typeof listProcesses;
@@ -418,6 +428,31 @@ export class Launcher {
           return this.reply(order.id, true);
         case 'forget-login':
           await this.deps.forgetLogin(order.provider);
+          return this.reply(order.id, true);
+        case 'skills-present': {
+          const present = await verifiedPieces(this.deps.skillStore(order.agentId), order.refs);
+          return this.report({ kind: 'reply', id: order.id, ok: true, present: [...present] });
+        }
+        case 'skill-piece': {
+          const files = new Map<string, Buffer>();
+          let size = 0;
+          for (const file of order.files) {
+            const data = Buffer.from(file.bytes, 'base64');
+            size += data.length;
+            files.set(file.path, data);
+          }
+          // Only the piece its digest names, and no larger than one piece.
+          if (size > SKILL_PIECE_MAX_BYTES || pieceDigest(order.name, files) !== order.digest)
+            return this.reply(order.id, false, 'failed');
+          await writePiece(this.deps.skillStore(order.agentId), {
+            name: order.name,
+            digest: order.digest,
+            files,
+          });
+          return this.reply(order.id, true);
+        }
+        case 'skills-prune':
+          await prunePieces(this.deps.skillStore(order.agentId), new Set(order.keep));
           return this.reply(order.id, true);
         case 'disk': {
           // The agents' volume, where their workspaces live: the figure Switch

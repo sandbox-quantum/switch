@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { pieceOf, pieceSize, type SkillPiece } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { silentLogger } from './log';
-import { SkillDelivery, WAY_OUT_MS } from './skill-delivery';
+import { localPieceStore, SkillDelivery, WAY_OUT_MS } from './skill-delivery';
 
 const runbook = pieceOf({ name: 'runbook', content: '# Runbook\n', files: { 'notes.md': 'x' } });
 const checklist = pieceOf({ name: 'checklist', content: '# Checklist\n' });
@@ -59,7 +59,7 @@ describe('getting an agent’s skills onto this machine', () => {
 
   it('downloads only what the store lacks, and names the set by digest', async () => {
     const skills = delivery();
-    const first = await skills.deliver('a', indexOf(runbook, checklist), store);
+    const first = await skills.deliver('a', indexOf(runbook, checklist), localPieceStore(store));
     expect(first).toEqual({
       kind: 'index',
       index: {
@@ -73,7 +73,7 @@ describe('getting an agent’s skills onto this machine', () => {
     fetched = [];
     const edited = pieceOf({ name: 'checklist', content: '# Checklist, edited\n' });
     pieces.set(edited.digest, edited);
-    await skills.deliver('a', indexOf(runbook, edited), store);
+    await skills.deliver('a', indexOf(runbook, edited), localPieceStore(store));
     expect(fetched).toEqual(['checklist']);
   });
 
@@ -81,7 +81,7 @@ describe('getting an agent’s skills onto this machine', () => {
     const delivered = await delivery().deliver(
       'a',
       { skills: [{ name: 'runbook', content: '# Runbook\n', files: { 'notes.md': 'x' } }] },
-      store
+      localPieceStore(store)
     );
     expect(delivered).toEqual({
       kind: 'index',
@@ -101,10 +101,10 @@ describe('getting an agent’s skills onto this machine', () => {
 
   it('keeps the agent as it is while a piece fails, then publishes the whole new set', async () => {
     const skills = delivery();
-    await skills.deliver('a', indexOf(runbook), store);
+    await skills.deliver('a', indexOf(runbook), localPieceStore(store));
     // A rolling deploy: the new set's piece is a 404, then something else, then right.
     script.set(checklist.digest, ['fail', 'fail']);
-    const waited = await skills.deliver('a', indexOf(runbook, checklist), store);
+    const waited = await skills.deliver('a', indexOf(runbook, checklist), localPieceStore(store));
     expect(waited).toEqual({
       kind: 'wait',
       problem: { code: 'fetch_failed', names: ['checklist'] },
@@ -115,10 +115,16 @@ describe('getting an agent’s skills onto this machine', () => {
 
     clock += 30_000;
     expect(skills.due('a')).toBe(true);
-    expect((await skills.deliver('a', indexOf(runbook, checklist), store)).kind).toBe('wait');
+    expect(
+      (await skills.deliver('a', indexOf(runbook, checklist), localPieceStore(store))).kind
+    ).toBe('wait');
 
     clock += 60_000;
-    const published = await skills.deliver('a', indexOf(runbook, checklist), store);
+    const published = await skills.deliver(
+      'a',
+      indexOf(runbook, checklist),
+      localPieceStore(store)
+    );
     expect(published.kind === 'index' && published.index.skills.map((s) => s.name)).toEqual([
       'runbook',
       'checklist',
@@ -129,14 +135,18 @@ describe('getting an agent’s skills onto this machine', () => {
   it('goes ahead without one skill only after 15 minutes and a fresh assignment', async () => {
     const skills = delivery();
     script.set(checklist.digest, Array(100).fill('fail'));
-    expect((await skills.deliver('a', indexOf(runbook, checklist), store)).kind).toBe('wait');
+    expect(
+      (await skills.deliver('a', indexOf(runbook, checklist), localPieceStore(store))).kind
+    ).toBe('wait');
 
     // Fourteen minutes on, a fresh assignment pulled since: still waiting.
     clock += WAY_OUT_MS - 60_000;
-    expect((await skills.deliver('a', indexOf(runbook, checklist), store)).kind).toBe('wait');
+    expect(
+      (await skills.deliver('a', indexOf(runbook, checklist), localPieceStore(store))).kind
+    ).toBe('wait');
 
     clock += 60_000;
-    const without = await skills.deliver('a', indexOf(runbook, checklist), store);
+    const without = await skills.deliver('a', indexOf(runbook, checklist), localPieceStore(store));
     expect(without).toEqual({
       kind: 'index',
       index: { skills: [{ name: 'runbook', digest: runbook.digest }], own: [0] },
@@ -145,7 +155,7 @@ describe('getting an agent’s skills onto this machine', () => {
 
     // Once it comes through, it's back.
     script.set(checklist.digest, []);
-    const whole = await skills.deliver('a', indexOf(runbook, checklist), store);
+    const whole = await skills.deliver('a', indexOf(runbook, checklist), localPieceStore(store));
     expect(whole.kind === 'index' && whole.index.skills.length).toBe(2);
     expect(skills.problemsOf('a')).toEqual([]);
   });
@@ -161,29 +171,31 @@ describe('getting an agent’s skills onto this machine', () => {
       now: () => clock,
       log: silentLogger,
     });
-    expect((await skills.deliver('a', indexOf(runbook), store)).kind).toBe('wait');
+    expect((await skills.deliver('a', indexOf(runbook), localPieceStore(store))).kind).toBe('wait');
     clock += 10 * WAY_OUT_MS;
-    expect((await skills.deliver('a', indexOf(runbook), store)).kind).toBe('wait');
+    expect((await skills.deliver('a', indexOf(runbook), localPieceStore(store))).kind).toBe('wait');
   });
 
   it('drops a failure the fresh assignment no longer names', async () => {
     const skills = delivery();
     script.set(checklist.digest, Array(100).fill('fail'));
-    expect((await skills.deliver('a', indexOf(runbook, checklist), store)).kind).toBe('wait');
+    expect(
+      (await skills.deliver('a', indexOf(runbook, checklist), localPieceStore(store))).kind
+    ).toBe('wait');
     clock += 30_000;
-    const detached = await skills.deliver('a', indexOf(runbook), store);
+    const detached = await skills.deliver('a', indexOf(runbook), localPieceStore(store));
     expect(detached.kind).toBe('index');
     expect(skills.problemsOf('a')).toEqual([]);
   });
 
   it('downloads again a piece damaged in the store', async () => {
     const skills = delivery();
-    await skills.deliver('a', indexOf(runbook), store);
+    await skills.deliver('a', indexOf(runbook), localPieceStore(store));
     const note = join(store, runbook.digest, 'notes.md');
     chmodSync(note, 0o644);
     writeFileSync(note, 'changed');
     fetched = [];
-    await skills.deliver('a', indexOf(runbook), store);
+    await skills.deliver('a', indexOf(runbook), localPieceStore(store));
     expect(fetched).toEqual(['runbook']);
   });
 });

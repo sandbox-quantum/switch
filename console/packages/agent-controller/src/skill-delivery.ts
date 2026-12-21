@@ -59,6 +59,32 @@ export type Delivered =
 
 type IndexEntry = SkillRef & { bytes: number };
 
+/**
+ * Where an agent's pieces are kept, as this controller reaches it: a folder it
+ * writes itself (`localPieceStore`), or one a split box's launcher writes for
+ * it (`LauncherRunner.pieceStore`).
+ */
+export interface PieceStore {
+  /** Of `refs`, the digests held intact; any damaged one is deleted. */
+  present(refs: readonly SkillRef[]): Promise<Set<string>>;
+  /** Writes one piece, checked against its digest; resolves once it is there. */
+  write(piece: SkillPiece): Promise<void>;
+  /** Deletes every piece `keep` doesn't name. */
+  prune(keep: ReadonlySet<string>): Promise<void>;
+}
+
+/**
+ * A store in a folder this controller writes: `gid`, where the agent host runs
+ * as a user of its own, is the group that reads the pieces and never writes them.
+ */
+export function localPieceStore(path: string, gid?: number): PieceStore {
+  return {
+    present: (refs) => verifiedPieces(path, refs),
+    write: (piece) => writePiece(path, piece, gid === undefined ? {} : { gid }),
+    prune: (keep) => prunePieces(path, keep),
+  };
+}
+
 /** Why a piece couldn't be got, as the status says it. */
 export type PieceFailure = { code: 'too_large' | 'fetch_failed' | 'write_failed' };
 
@@ -96,6 +122,15 @@ export class SkillDelivery {
     return this.problems.get(agentId) ?? [];
   }
 
+  /**
+   * Skills left out of an agent's config after its delivery (an older host
+   * that takes them only inline, and only so much): said in its status with
+   * whatever the delivery said.
+   */
+  noteDropped(agentId: string, problem: SkillsProblem): void {
+    this.problems.set(agentId, [...(this.problems.get(agentId) ?? []), problem]);
+  }
+
   /** False while an agent's last attempt failed and its retry isn't due yet. */
   due(agentId: string): boolean {
     const wait = this.backoff.get(agentId);
@@ -127,7 +162,7 @@ export class SkillDelivery {
   async deliver(
     agentId: string,
     definition: Pick<AgentDefinition, 'skills' | 'skill_index'>,
-    store: string | null
+    store: PieceStore | null
   ): Promise<Delivered> {
     const { pool, own, rooms, known } = poolOf(definition);
     const failing = this.failing.get(agentId) ?? new Map<string, Failing>();
@@ -135,7 +170,7 @@ export class SkillDelivery {
     for (const digest of failing.keys())
       if (!pool.some((entry) => entry.digest === digest)) failing.delete(digest);
 
-    const present = store ? await verifiedPieces(store, pool) : new Set<string>();
+    const present = store ? await store.present(pool) : new Set<string>();
     const got = new Map<string, SkillPiece>();
     const failed = new Map<string, PieceFailure['code']>();
     const needed = pool.filter((entry) => !present.has(entry.digest));
@@ -153,7 +188,7 @@ export class SkillDelivery {
           }
           if (store) {
             try {
-              await writePiece(store, piece);
+              await store.write(piece);
             } catch (error) {
               this.deps.log.warn('Could not write a skill piece', {
                 agentId,
@@ -233,7 +268,7 @@ export class SkillDelivery {
     const digests = new Set(kept.map((entry) => entry.digest));
     const previous = this.previous.get(agentId);
     // A controller that restarted doesn't know the set before: nothing goes until it does.
-    if (previous) await prunePieces(store, new Set([...digests, ...previous]));
+    if (previous) await store.prune(new Set([...digests, ...previous]));
     this.previous.set(agentId, digests);
     return { kind: 'index', index };
   }

@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pieceOf } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from './log';
 import type { SeparateUsersConfig } from './separate-users';
@@ -223,6 +224,15 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     expect(after.session.hostId).toBe(legacy.session.hostId);
     expect(after.execution.skills).toBeUndefined();
     expect(statSync(path).size).toBeLessThan(1024 * 1024);
+  });
+
+  it("keeps an agent's skill pieces in its own directory, shared read-only with its group", async () => {
+    await start('agent-1');
+    const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
+    await runtime.skillStore('agent-1').write(piece);
+    const folder = join(config.agentsDir, '01', 'watcher', 'skills', piece.digest);
+    expect(statSync(folder).gid).toBe(config.gid);
+    expect(statSync(join(folder, 'SKILL.md')).mode & 0o040).toBe(0o040);
   });
 
   it('hands a running agent host its new configuration without restarting it', async () => {

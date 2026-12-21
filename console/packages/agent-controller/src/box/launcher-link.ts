@@ -82,6 +82,8 @@ export class LauncherLink {
   >();
   private lastMeasureAt: number | null = null;
   private lastBootId: string | null = null;
+  /** The connected launcher's version, as its `hello` said, or null before one. */
+  launcherVersion: string | null = null;
   /** Launchers greeted since this controller started, so a box whose launcher keeps reconnecting shows. */
   private greetings = 0;
   private state: LinkState = 'waiting';
@@ -236,6 +238,7 @@ export class LauncherLink {
   private hello(report: Extract<LauncherReport, { kind: 'hello' }>): void {
     const restarted = this.lastBootId !== null && this.lastBootId !== report.bootId;
     this.lastBootId = report.bootId;
+    this.launcherVersion = report.version;
     this.greetings += 1;
     // The first at INFO; any later one is a reconnect, logged at WARN with the count.
     this.deps.log(this.greetings === 1 ? 'launcher_connected' : 'launcher_reconnected', {

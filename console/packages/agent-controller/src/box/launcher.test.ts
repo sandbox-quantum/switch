@@ -1,17 +1,27 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSessionSecretsDir, SDK_SESSIONS_DIR_ENV } from '@switch-console/agent-providers';
+import {
+  createSessionSecretsDir,
+  pieceOf,
+  readPiece,
+  SDK_SESSIONS_DIR_ENV,
+  type SkillPiece,
+} from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HostTickets } from '../host-tickets';
 import type { AgentRunner, LaunchOptions } from '../runtime';
 import { buildWatcherTemplate } from '../template';
 import { Launcher, type LauncherDeps, type PushOutcome, type SpawnRecorder } from './launcher';
 import {
   encodeLine,
+  LAUNCHER_ORDER_LINE_MAX,
   LAUNCH_SKILL_BYTES,
   LAUNCH_SKILLS_MAX,
   type LauncherReport,
 } from './launcher-protocol';
+import { LauncherRunner } from './launcher-runner';
+import { OwnerMarkers } from './owner-marker';
 import type { ProcessEntry } from './owner-marker';
 
 const X = '0fa651dd-faa3-4dda-80b8-f784b1750c95';
@@ -63,6 +73,7 @@ function launcher(over: Partial<LauncherDeps> = {}): Launcher {
       return runner;
     },
     credentialsPath: (agentId) => join(dir, 'agents', agentId, 'credentials.json'),
+    skillStore: (agentId) => join(dir, 'agents', agentId, 'skills'),
     // This launcher is pid 2, under tini (pid 1), as on a box.
     proc: { procRoot: proc, self: 2 },
     list: async (markers, agentIds) => {
@@ -721,5 +732,85 @@ describe('Launcher.checkHosts', () => {
     await l.checkHosts();
     expect(sent).toEqual([{ kind: 'exited', agentId: X, launchId: 1, reason: 'gone' }]);
     expect(launched).toHaveLength(2);
+  });
+});
+
+describe('skills as pieces, through real launcher orders', () => {
+  /** A runner whose orders go over a real line to a real launcher, and come back as it replies. */
+  const throughLine = (l: Launcher) => {
+    let next = 100;
+    return new LauncherRunner({
+      link: {
+        order: async (order) => {
+          const id = next++;
+          const line = encodeLine({ ...order, id } as never);
+          expect(Buffer.byteLength(line)).toBeLessThanOrEqual(LAUNCHER_ORDER_LINE_MAX);
+          l.feed(Buffer.from(line));
+          await answered(id);
+          return sent.find((report) => report.kind === 'reply' && report.id === id) as never;
+        },
+      },
+      tickets: new HostTickets(),
+      markers: new OwnerMarkers(Buffer.alloc(32, 7)),
+      credentials: () => null,
+      now: () => 1,
+    });
+  };
+  /** Text a JSON line would escape at every turn: quotes, backslashes, controls, newlines. */
+  const hostile = (size: number, seed: number) => {
+    const alphabet = ['"', '\\', '\n', '\u0001', '\u001f', 'é', '😀', '\u2028', 'a'];
+    const parts: string[] = [];
+    let bytes = 0;
+    for (let at = 0; bytes < size - 8; at++) {
+      const char = alphabet[(at * 7 + seed) % alphabet.length]!;
+      parts.push(char);
+      bytes += Buffer.byteLength(char);
+    }
+    return parts.join('');
+  };
+
+  it('writes 16 skills at the per-skill limit and one at the ceiling, each byte for byte', async () => {
+    const l = launcher();
+    const store = throughLine(l).pieceStore(X);
+    const pieces: SkillPiece[] = [];
+    for (let at = 0; at < 16; at++)
+      pieces.push(
+        pieceOf(
+          at % 2 === 0
+            ? { name: `plain-${at}`, content: 'p'.repeat(256 * 1024 - 64) }
+            : {
+                name: `hostile-${at}`,
+                content: hostile(128 * 1024, at),
+                files: { 'notes/ünï.md': hostile(128 * 1024 - 64, at + 1) },
+              }
+        )
+      );
+    pieces.push(pieceOf({ name: 'ceiling', content: hostile(1024 * 1024 - 64, 99) }));
+    for (const piece of pieces) await store.write(piece);
+    for (const piece of pieces)
+      expect((await readPiece(join(dir, 'agents', X, 'skills', piece.digest), piece))?.digest).toBe(
+        piece.digest
+      );
+    expect(await store.present(pieces)).toEqual(new Set(pieces.map((piece) => piece.digest)));
+  });
+
+  it('refuses a piece that is not the one its digest names, and writes nothing', async () => {
+    const l = launcher();
+    const store = throughLine(l).pieceStore(X);
+    const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
+    const forged = { ...piece, files: new Map([['SKILL.md', Buffer.from('# Something else\n')]]) };
+    await expect(store.write(forged)).rejects.toThrow('did not write the skill runbook');
+    expect(await store.present([piece])).toEqual(new Set());
+  });
+
+  it('keeps only the pieces it is told to', async () => {
+    const l = launcher();
+    const store = throughLine(l).pieceStore(X);
+    const one = pieceOf({ name: 'one', content: '# One\n' });
+    const two = pieceOf({ name: 'two', content: '# Two\n' });
+    await store.write(one);
+    await store.write(two);
+    await store.prune(new Set([two.digest]));
+    expect(await store.present([one, two])).toEqual(new Set([two.digest]));
   });
 });

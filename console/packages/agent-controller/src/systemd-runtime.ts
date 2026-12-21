@@ -12,6 +12,7 @@ import {
   parseUntrustedJson,
   PROVIDER_ENV_VARS,
   readUntrusted,
+  SKILL_PIECES_DIR,
   type ProviderReadiness,
   safeId,
   type SharedHostConfig,
@@ -59,6 +60,7 @@ import {
   unitCredentialsPath,
   unitFilesDir,
 } from './separate-users';
+import { localPieceStore, type PieceStore } from './skill-delivery';
 import type { ControllerStore } from './store';
 
 /** `systemctl` with `args`, answering its standard output; a non-zero exit throws. */
@@ -354,6 +356,17 @@ export class SystemdRuntime implements AgentRuntime {
 
   agentStateRoot(_agentId: string): string {
     return join(unitAgentRoot(this.deps.config), 'watcher');
+  }
+
+  /**
+   * Beside its config, in its directory: written by this controller, read by
+   * its unit through the agent users' group, which never writes them.
+   */
+  skillStore(agentId: string): PieceStore {
+    return localPieceStore(
+      join(agentRoot(this.deps.config, this.claim(agentId)), 'watcher', SKILL_PIECES_DIR),
+      this.deps.config.gid
+    );
   }
 
   async observe(agentId: string): Promise<AgentObservation> {

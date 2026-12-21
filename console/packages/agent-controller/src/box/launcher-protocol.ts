@@ -1,3 +1,4 @@
+import { SKILL_PIECE_MAX_BYTES } from '@switch-console/agent-providers';
 import { z } from 'zod';
 import { KEPT_LOGIN_PROVIDERS } from './kept-logins';
 
@@ -28,6 +29,14 @@ export const LAUNCH_SKILL_BYTES = 64 * 1024;
  * the trusted side; the launcher's reports keep the smaller cap.
  */
 export const LAUNCHER_ORDER_LINE_MAX = 2 * 1024 * 1024;
+/**
+ * The first launcher that takes skills as pieces (`skills-present`,
+ * `skill-piece`, `skills-prune`), and whose agent host reads
+ * `execution.skillIndex`. An older one, or one whose version can't be read,
+ * gets skills inline in the launch's template as before. Set to the first
+ * `switch-agent-controller` release containing them, confirmed at release.
+ */
+export const LAUNCHER_SKILL_PIECES_SINCE = '0.34.0';
 
 const agentId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const requestId = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -37,6 +46,8 @@ const ticket = z.string().regex(/^[0-9a-f]{32}$/);
 /** One launch's owner marker: an HMAC, as hex (the key never crosses). */
 const marker = z.string().regex(/^[0-9a-f]{64}$/);
 const bytes = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const skillName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
+const pieceDigest = z.string().regex(/^[0-9a-f]{64}$/);
 const count = z.number().int().nonnegative().max(1_000_000);
 
 // -- The controller's orders -------------------------------------------------
@@ -147,6 +158,51 @@ export const launcherOrderSchema = z.discriminatedUnion('kind', [
     })
     .strict(),
   /**
+   * Which of an agent's skill pieces the agents' volume holds intact, of
+   * `refs` (`verifiedPieces`): a damaged one is deleted. Answered in `present`.
+   */
+  z
+    .object({
+      kind: z.literal('skills-present'),
+      id: requestId,
+      agentId,
+      refs: z.array(z.object({ name: skillName, digest: pieceDigest }).strict()).max(4096),
+    })
+    .strict(),
+  /**
+   * One skill piece, written into the agent's folder on the agents' volume
+   * (`writePiece`) once its bytes match its digest. Base64, so nothing in it
+   * is escaped again on this line; at most one piece's worth.
+   */
+  z
+    .object({
+      kind: z.literal('skill-piece'),
+      id: requestId,
+      agentId,
+      name: skillName,
+      digest: pieceDigest,
+      files: z
+        .array(
+          z
+            .object({
+              path: z.string().min(1).max(512),
+              bytes: z.string().max(Math.ceil(SKILL_PIECE_MAX_BYTES / 3) * 4 + 4),
+            })
+            .strict()
+        )
+        .max(129),
+    })
+    .strict(),
+  /** Deletes the agent's pieces `keep` doesn't name. */
+  z
+    .object({
+      kind: z.literal('skills-prune'),
+      id: requestId,
+      agentId,
+      keep: z.array(pieceDigest).max(4096),
+    })
+    .strict(),
+  /**
    * Signs Cursor or Antigravity out on the box: their login files, as
    * `keep-login` put them, are removed from the agents' home.
    */
@@ -232,6 +288,8 @@ export const launcherReportSchema = z.discriminatedUnion('kind', [
       readiness: z.record(z.string(), z.unknown()).optional(),
       /** `disk`: the agents' volume, in bytes. */
       disk: z.object({ free: bytes, total: bytes }).strict().optional(),
+      /** `skills-present`: the digests held intact. */
+      present: z.array(pieceDigest).max(4096).optional(),
     })
     .strict(),
   z

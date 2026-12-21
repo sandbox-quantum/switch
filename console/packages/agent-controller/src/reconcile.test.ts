@@ -16,7 +16,7 @@ import { definitionProblem, planReconcile, reconcile, type ReconcileDeps } from 
 import { emptyObservation } from './runtime';
 import { type AgentAssignment, type Assignment, PROVIDERS } from './schemas';
 import type { GivenLogin } from './sealed-logins';
-import { SkillDelivery, WAY_OUT_MS } from './skill-delivery';
+import { localPieceStore, SkillDelivery, WAY_OUT_MS } from './skill-delivery';
 import { LAUNCH_GRACE_MS, mapAgentProcess } from './status';
 import { ControllerStore } from './store';
 import { FakeRuntime, type RuntimeCall } from './testing/fake-runtime';
@@ -879,7 +879,7 @@ describe("an agent's skills as pieces", () => {
 
   beforeEach(() => {
     fails = false;
-    runtime.skillStore = (agentId) => join(dir, 'pieces', agentId);
+    runtime.skillStore = (agentId) => localPieceStore(join(dir, 'pieces', agentId));
   });
 
   it('names them by digest in the config where the host reads pieces', async () => {
@@ -939,7 +939,7 @@ it('tries again a skill an agent went out without, once its retry is due, withou
       },
     }
   );
-  runtime.skillStore = (agentId) => join(dir, 'pieces', agentId);
+  runtime.skillStore = (agentId) => localPieceStore(join(dir, 'pieces', agentId));
   let fails = true;
   let serial = 1;
   const skills = new SkillDelivery({
@@ -985,7 +985,7 @@ it('forgets the retry of an agent removed from this machine', async () => {
       },
     }
   );
-  runtime.skillStore = (agentId) => join(dir, 'pieces', agentId);
+  runtime.skillStore = (agentId) => localPieceStore(join(dir, 'pieces', agentId));
   let serial = 1;
   const skills = new SkillDelivery({
     fetch: async () => {
@@ -1007,4 +1007,46 @@ it('forgets the retry of an agent removed from this machine', async () => {
   expect(skills.retryDue()).toEqual(new Set(['agent-1']));
   await reconcile(assignment(), withSkills);
   expect(skills.retryDue()).toEqual(new Set());
+});
+
+it('never writes a config its host could not read back, and says so, leaving the agent as it was', async () => {
+  await reconcile(assignment(agent()), deps());
+  const rooms = Object.fromEntries(
+    Array.from({ length: 40 }, (_, at) => [`room-${at}`, { instructions: 'x'.repeat(30 * 1024) }])
+  );
+  await reconcile(assignment(agent({ revision: 2 }, { room_settings: rooms })), deps());
+  expect(runtime.launches('agent-1')).toHaveLength(1);
+  expect(store.agent('agent-1')?.appliedRevision).toBe(1);
+  expect(store.agent('agent-1')?.failure).toMatchObject({
+    reason: 'config_too_large',
+    revision: 2,
+  });
+});
+
+it('fits inline skills for a host that can’t read pieces into the config it reads, saying which it left out', async () => {
+  const big = (name: string) => ({ name, content: 'x'.repeat(300 * 1024) });
+  const skills = new SkillDelivery({
+    fetch: async () => {
+      throw new Error('unused');
+    },
+    classify: () => 'fetch_failed',
+    assignmentSerial: () => 1,
+    refreshAssignment: () => {},
+    now: () => clock,
+    log: silentLogger,
+  });
+  // No store for its pieces: an older launcher's host.
+  runtime.skillStore = () => null;
+  await reconcile(
+    assignment(agent({}, { skills: [big('one'), big('two'), big('three'), big('four')] })),
+    { ...deps(), skills }
+  );
+  const [launch] = runtime.launches('agent-1');
+  const kept = launch!.template.execution!.skills!.map((s) => s.name);
+  const [problem] = skills.problemsOf('agent-1');
+  // The first ones, in order, as many as fit; the rest named as left out.
+  expect(kept.length).toBeGreaterThan(0);
+  expect([...kept, ...problem!.names]).toEqual(['one', 'two', 'three', 'four']);
+  expect(problem!.code).toBe('launcher_outdated');
+  expect(Buffer.byteLength(JSON.stringify(launch!.template))).toBeLessThanOrEqual(1024 * 1024);
 });

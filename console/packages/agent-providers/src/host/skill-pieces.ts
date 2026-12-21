@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, readdir, rename } from 'node:fs/promises';
+import { chmod, chown, lstat, mkdir, readdir, rename } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { z } from 'zod';
 import { dirMode } from './host-permissions';
@@ -169,16 +169,22 @@ export async function verifiedPieces(
  * checked against its digest, then renamed into place. A folder already there
  * for the digest is left alone (`verifiedPieces` vouches for it).
  */
-export async function writePiece(store: string, piece: SkillPiece): Promise<void> {
+export async function writePiece(
+  store: string,
+  piece: SkillPiece,
+  options: { gid?: number } = {}
+): Promise<void> {
   if (!isPieceDigest(piece.digest)) throw new Error('A skill piece has no valid digest.');
   const skill = skillOfPiece(piece);
   if (!skill) throw new Error(`The skill ${piece.name} is not UTF-8 text, so it was not written.`);
   await mkdir(store, { recursive: true, mode: dirMode(0o700) });
+  if (options.gid !== undefined) await shareWithGroup(store, options.gid);
   const target = join(store, piece.digest);
   if (await lstat(target).catch(() => null)) return;
   const temporary = join(store, `.${piece.digest}.${randomUUID()}`);
   try {
     await writeSkillBundle(temporary, skill);
+    if (options.gid !== undefined) await shareTreeWithGroup(temporary, options.gid);
     if (!(await readPiece(temporary, piece)))
       throw new Error(`The skill ${piece.name} did not match its digest once written.`);
     try {
@@ -190,6 +196,28 @@ export async function writePiece(store: string, piece: SkillPiece): Promise<void
     }
   } finally {
     await removeTree(temporary);
+  }
+}
+
+/**
+ * `path` readable, never writable, by `gid`: for an agent host that runs as a
+ * user of its own whose group the controller writing its pieces shares
+ * (`SWITCH_HOST_SHARED_GROUP`). Files stay read-only to everyone.
+ */
+async function shareWithGroup(path: string, gid: number): Promise<void> {
+  if (process.platform === 'win32') return;
+  await chown(path, -1, gid);
+  const info = await lstat(path);
+  if (info.isDirectory()) await chmod(path, (info.mode & 0o700) | 0o050);
+  else await chmod(path, (info.mode & 0o777) | ((info.mode & 0o400) >> 3));
+}
+
+async function shareTreeWithGroup(dir: string, gid: number): Promise<void> {
+  await shareWithGroup(dir, gid);
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) await shareTreeWithGroup(path, gid);
+    else if (entry.isFile()) await shareWithGroup(path, gid);
   }
 }
 

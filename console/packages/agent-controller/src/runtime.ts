@@ -50,6 +50,7 @@ import { errorMessage, type Logger } from './log';
 import { agentWorkspace, type DataLayout, expandHome, insideDataDir } from './paths';
 import type { Isolation, Provider } from './schemas';
 import type { GivenLogin } from './sealed-logins';
+import { localPieceStore, type PieceStore } from './skill-delivery';
 
 const execute = promisify(execFile);
 
@@ -205,12 +206,12 @@ export interface AgentRuntime extends AgentRunner, WarmsRooms {
    */
   readonly hubSecrets?: true;
   /**
-   * Where the agent's skill pieces go, beside its `config.json`, when this
-   * controller writes them and its agent host reads them (`skill-pieces.ts`).
-   * Absent where it can't (the split box, agents as users of their own): their
-   * skills go in the config instead.
+   * Where the agent's skill pieces go, beside its `config.json`, when its agent
+   * host reads them (`skill-pieces.ts`): null where it can't (a split box whose
+   * launcher is too old), and absent from a runtime that never can. Its skills
+   * then go in the config instead.
    */
-  skillStore?(agentId: string): string;
+  skillStore?(agentId: string): PieceStore | null;
   /** Where the agent host of an agent of `provider` reads its credentials file. */
   credentialsPath(agentId: string, provider: Provider): string;
   /** The credentials file as written, or null when there is none or it cannot be read. */
@@ -675,7 +676,8 @@ async function readRootRest(
   };
 }
 
-const MAX_CONFIG_BYTES = 1024 * 1024;
+/** The largest `config.json` a controller reads back, and so writes. */
+export const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_RECORD_BYTES = 64 * 1024;
 const failureRecordSchema = z.object({ message: z.string() });
 
@@ -1104,8 +1106,8 @@ export class InProcessRuntime implements AgentRuntime {
     return this.deps.layout.watcherRoot(agentId);
   }
 
-  skillStore(agentId: string): string {
-    return join(this.deps.layout.watcherRoot(agentId), SKILL_PIECES_DIR);
+  skillStore(agentId: string): PieceStore {
+    return localPieceStore(join(this.deps.layout.watcherRoot(agentId), SKILL_PIECES_DIR));
   }
 
   /** False when the agent host does not run in this process. */

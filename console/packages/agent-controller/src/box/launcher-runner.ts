@@ -7,10 +7,16 @@ import {
 import { z } from 'zod';
 import type { HostTickets } from '../host-tickets';
 import type { AgentObservation, AgentRunner, LaunchOptions, RelayCredentials } from '../runtime';
+import type { PieceStore } from '../skill-delivery';
 import { isOpenCodeGatewayAuth } from './gateway-logins';
 import { keptLoginVariables } from './kept-logins';
 import type { LauncherLink } from './launcher-link';
-import type { HostFailure, ReplyCode } from './launcher-protocol';
+import {
+  encodeLine,
+  type HostFailure,
+  LAUNCHER_ORDER_LINE_MAX,
+  type ReplyCode,
+} from './launcher-protocol';
 import type { OwnerMarkers } from './owner-marker';
 
 /**
@@ -162,6 +168,48 @@ export class LauncherRunner implements AgentRunner {
     }
   ) {
     this.nextLaunch = (deps.now ?? Date.now)();
+  }
+
+  /**
+   * The agent's skill pieces on the agents' volume, written by the launcher:
+   * each order awaited, so a piece is there before the launch that names it.
+   * An order not done (refused, or not answered in time) throws.
+   */
+  pieceStore(agentId: string): PieceStore {
+    const done = (what: string, reply: { ok: boolean; code?: string }) => {
+      if (!reply.ok) throw new Error(`The launcher did not ${what} (${reply.code ?? 'failed'}).`);
+    };
+    return {
+      present: async (refs) => {
+        const reply = await this.deps.link.order({
+          kind: 'skills-present',
+          agentId,
+          refs: refs.map(({ name, digest }) => ({ name, digest })),
+        });
+        done('list the agent’s skills', reply);
+        return new Set(reply.present ?? []);
+      },
+      write: async (piece) => {
+        const order = {
+          kind: 'skill-piece' as const,
+          agentId,
+          name: piece.name,
+          digest: piece.digest,
+          files: [...piece.files].map(([path, data]) => ({ path, bytes: data.toString('base64') })),
+        };
+        // Measured as it goes on the line: one piece always fits, and one that
+        // doesn't is never sent.
+        if (Buffer.byteLength(encodeLine({ ...order, id: 0 })) > LAUNCHER_ORDER_LINE_MAX)
+          throw new Error(`The skill ${piece.name} is too large for a launcher order.`);
+        done(`write the skill ${piece.name}`, await this.deps.link.order(order));
+      },
+      prune: async (keep) => {
+        done(
+          'tidy the agent’s skills',
+          await this.deps.link.order({ kind: 'skills-prune', agentId, keep: [...keep] })
+        );
+      },
+    };
   }
 
   /** The launch the agent's current host was started as, or null. */

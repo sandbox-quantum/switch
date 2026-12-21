@@ -106,6 +106,8 @@ export const REASON_CODES = [
   'operation_unsupported',
   'not_found',
   'validation_error',
+  // The config an agent's host would read is over what it reads (1 MiB): not written.
+  'config_too_large',
 ] as const;
 export type ReasonCode = (typeof REASON_CODES)[number];
 

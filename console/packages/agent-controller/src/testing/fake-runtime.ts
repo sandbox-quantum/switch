@@ -15,6 +15,7 @@ import {
 } from '../runtime';
 import type { Provider } from '../schemas';
 import type { GivenLogin } from '../sealed-logins';
+import type { PieceStore } from '../skill-delivery';
 import type { LocatedProvider, ProviderLocator } from '../status';
 
 export type RuntimeCall =
@@ -30,7 +31,7 @@ export class FakeRuntime implements AgentRuntime {
   /** As a split box's runtime: the launcher writes the agents' skills. */
   skillsAtLaunch = false;
   /** Set to give agents a skill store (`AgentRuntime.skillStore`); absent, skills go inline. */
-  skillStore?: (agentId: string) => string;
+  skillStore?: (agentId: string) => PieceStore | null;
   /** As a split box's or separate users' runtime: secrets are opened over the hub. */
   hubSecrets: true | undefined = undefined;
   readonly agents = new Map<string, AgentObservation>();

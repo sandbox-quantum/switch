@@ -19,7 +19,12 @@ import { ReasonedError } from './errors';
 import { errorCode, errorMessage, type Logger } from './log';
 import { MODEL_LOGIN_FIELD } from './model-logins';
 import { expandHome, insideDataDir } from './paths';
-import { type AgentObservation, type AgentRuntime, emptyObservation } from './runtime';
+import {
+  type AgentObservation,
+  type AgentRuntime,
+  emptyObservation,
+  MAX_CONFIG_BYTES,
+} from './runtime';
 import {
   type AgentAssignment,
   type AgentDefinition,
@@ -620,8 +625,27 @@ export async function startAgent(
       if (delivered.kind === 'wait') return null;
       delete template.execution.skills;
       if (delivered.kind === 'index') template.execution.skillIndex = delivered.index;
-      else if (delivered.skills.length > 0) template.execution.skills = delivered.skills;
+      else if (delivered.skills.length > 0) {
+        // A host that can't read pieces (an older launcher's) takes them in
+        // its config, which it reads only up to `MAX_CONFIG_BYTES`: the last
+        // ones go until it fits, and the status says which.
+        const skills = [...delivered.skills];
+        template.execution.skills = skills;
+        const dropped: string[] = [];
+        while (skills.length > 0 && Buffer.byteLength(JSON.stringify(template)) > MAX_CONFIG_BYTES)
+          dropped.unshift(skills.pop()!.name);
+        if (skills.length === 0) delete template.execution.skills;
+        if (dropped.length > 0)
+          deps.skills.noteDropped(agentId, { code: 'launcher_outdated', names: dropped });
+      }
     }
+    // A config its host couldn't read back is never written: the agent stays
+    // as it is, and says why, rather than getting stuck.
+    if (Buffer.byteLength(JSON.stringify(template)) > MAX_CONFIG_BYTES)
+      throw new ReasonedError(
+        'config_too_large',
+        "This agent's settings are too large for this device to load, so it keeps running as it was."
+      );
     // Box mode: the host it starts writes the login it is given now, so a copy
     // of one withdrawn or replaced since must not outlive the host that used it.
     if (deps.box && (restart || !observation.alive))

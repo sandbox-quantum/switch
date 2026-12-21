@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -76,6 +76,23 @@ describe('pieces on disk', () => {
     await writePiece(store, runbook);
     expect(await readPiece(join(store, runbook.digest), { ...runbook, name: 'other' })).toBeNull();
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'shares a piece read-only with the group an agent of its own user reads through',
+    async () => {
+      const gid = process.getgid!();
+      await writePiece(store, runbook, { gid });
+      const folder = join(store, runbook.digest);
+      for (const path of [store, folder, join(folder, 'scripts')]) {
+        const info = statSync(path);
+        expect(info.gid).toBe(gid);
+        expect(info.mode & 0o070).toBe(0o050);
+      }
+      const file = statSync(join(folder, 'SKILL.md'));
+      expect(file.mode & 0o070).toBe(0o040);
+      expect(file.mode & 0o222).toBe(0);
+    }
+  );
 
   it('keeps what it is told to and deletes the rest', async () => {
     const other = pieceOf({ name: 'other', content: '# Other\n' });
