@@ -4515,6 +4515,8 @@ class WakeDelivery(TenantScoped, Base):
             "created_at",
             postgresql_where=text("state IN ('pending', 'delivered', 'notifying')"),
         ),
+        Index("ix_wake_deliveries_room", "tenant_id", "room_id"),
+        Index("ix_wake_deliveries_sender_user", "sender_user_id"),
         ForeignKeyConstraint(
             ["tenant_id", "agent_id"],
             ["agents.tenant_id", "agents.id"],

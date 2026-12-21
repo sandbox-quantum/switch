@@ -170,6 +170,8 @@ from switch_core.db.schema_version import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_connection_store import AgentConnectionStore
+from switch_core.db.stores.agent_controller_store import AgentControllerStore
+from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_session_store import AgentSessionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
@@ -251,6 +253,7 @@ from switch_core.gateway.invite_mail import SmtpInviteMailer
 from switch_core.gateway.ui import GatewayUi
 from switch_core.keys import Keyring
 from switch_core.logging_config import configure_logging
+from switch_core.management.bindings import reconcile_controller_bindings
 from switch_core.management.service import sweep_login_checks
 from switch_core.management.signals import REVOKED_SIGNAL
 from switch_core.management.template_updates import TemplateUpdates
@@ -2063,6 +2066,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                         keyed_id_key=lambda: getattr(
                             gateway_app.state, "keyed_id_key", None
                         ),
+                        rebind=partial(
+                            _rebind_controller,
+                            session_factory,
+                            protocol.connections.controllers,
+                        ),
                         interval_seconds=WAKE_SWEEP_INTERVAL_SECONDS,
                     ).run_forever(),
                     name="wake-deliveries",
@@ -3238,6 +3246,24 @@ def _start_hosted_alerts(
     )
     metrics().register_observer(evaluator.readings)
     return asyncio.create_task(evaluator.run_forever(), name="hosted-alerts")
+
+
+async def _rebind_controller(
+    session_factory: async_sessionmaker,
+    presence: ControllerPresence,
+    tenant_id: str,
+    controller_id: str,
+) -> None:
+    """Read one controller's bindings again, as a signal for it would: the
+    held-message sweep's heal for an agent placed but found unbound."""
+    await reconcile_controller_bindings(
+        session_factory=session_factory,
+        definitions=AgentDefinitionStore(),
+        controllers=AgentControllerStore(),
+        presence=presence,
+        tenant_id=tenant_id,
+        controller_id=controller_id,
+    )
 
 
 # How often the bulk-action alert (A11) is checked for operators gone quiet.

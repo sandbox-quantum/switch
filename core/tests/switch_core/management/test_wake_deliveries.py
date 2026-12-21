@@ -11,6 +11,7 @@ and event buffer, as `test_wake_replay.py` reads them.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -35,6 +36,7 @@ from switch_core.db.models import (
     WakeDelivery,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.agent_controller_store import AgentControllerStore
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.delivery import wake_deliveries
@@ -49,11 +51,12 @@ from switch_core.delivery.wake_deliveries import (
     notice_key,
     record_held,
 )
-from switch_core.management.bindings import load_bindings
+from switch_core.management.bindings import load_bindings, reconcile_controller_bindings
 from switch_core.room_read_only import RoomReadOnly
-from switch_core.visibility.alerts import Condition, open_alerts
+from switch_core.visibility.alerts import Condition, Verdict, apply_alert, open_alerts
 from switch_core.visibility.box_identity import box_keyed_id
 from switch_core.visibility.keyed_id import KeyedIdKey
+from tests.conftest import RLSHarness
 from tests.db_buffer import say
 from tests.switch_core.management.harness import (
     EnrolledController,
@@ -300,18 +303,17 @@ async def test_two_processes_attaching_the_agent_at_once_deliver_it_once(
     held = await _hold(here, controller, agent_id, room_id, "once please")
     head = await _head(here, agent_id)
 
-    await asyncio.gather(
-        WakeDeliveries(session_factory, here.protocol.event_buffer).deliver_on_attach(
-            TENANT_ZERO_ID, agent_id, head
-        ),
+    here_held = WakeDeliveries(session_factory, here.protocol.event_buffer)
+    owed = await asyncio.gather(
+        here_held.deliver_on_attach(TENANT_ZERO_ID, agent_id, head),
         WakeDeliveries(session_factory, there.protocol.event_buffer).deliver_on_attach(
             TENANT_ZERO_ID, agent_id, head
         ),
     )
+    for delivery_id in [d for each in owed for d in each.values()]:
+        await here_held.mark_sent(TENANT_ZERO_ID, delivery_id)
     # And once more, as a third attach would.
-    await WakeDeliveries(session_factory, here.protocol.event_buffer).deliver_on_attach(
-        TENANT_ZERO_ID, agent_id, head + 1
-    )
+    await here_held.deliver_on_attach(TENANT_ZERO_ID, agent_id, head + 1)
 
     [row] = await _rows(here, agent_id)
     assert row.state == "delivered"
@@ -496,10 +498,41 @@ class Posts:
         return "$posted" if self.member else None
 
 
-def _sweeper(harness: Harness, posts: Posts) -> WakeDeliverySweeper:
+async def _attach(harness: Harness, agent_id: str, cursor: int) -> dict[int, str]:
+    """What a stream attaching the agent at `cursor` does with its held
+    messages, and then sending each (`mark_sent`)."""
+    held = WakeDeliveries(harness.session_factory, harness.protocol.event_buffer)
+    owed = await held.deliver_on_attach(TENANT_ZERO_ID, agent_id, cursor)
+    for delivery_id in owed.values():
+        await held.mark_sent(TENANT_ZERO_ID, delivery_id)
+    return owed
+
+
+def _rebind(harness: Harness) -> Callable[[str, str], Awaitable[None]]:
+    async def rebind(tenant_id: str, controller_id: str) -> None:
+        await reconcile_controller_bindings(
+            session_factory=harness.session_factory,
+            definitions=AgentDefinitionStore(),
+            controllers=AgentControllerStore(),
+            presence=harness.protocol.connections.controllers,
+            tenant_id=tenant_id,
+            controller_id=controller_id,
+        )
+
+    return rebind
+
+
+async def _cannot_heal(_tenant_id: str, _controller_id: str) -> None:
+    """A re-read that doesn't help: the binding stays missing."""
+
+
+def _sweeper(
+    harness: Harness, posts: Posts, *, heals: bool = True
+) -> WakeDeliverySweeper:
     return WakeDeliverySweeper(
         session_factory=harness.session_factory,
         presence=harness.protocol.connections.controllers,
+        rebind=_rebind(harness) if heals else _cannot_heal,
         post_as_agent=posts,
         keyed_id_key=lambda: KEY,
         interval_seconds=1.0,
@@ -599,9 +632,7 @@ async def test_an_agent_sent_it_that_never_started_a_turn_says_so(
 ) -> None:
     controller, agent_id, room_id = await _setup(harness)
     await _hold(harness, controller, agent_id, room_id, "hello?")
-    await WakeDeliveries(
-        harness.session_factory, harness.protocol.event_buffer
-    ).deliver_on_attach(TENANT_ZERO_ID, agent_id, 0)
+    await _attach(harness, agent_id, 0)
     posts = Posts()
 
     await _sweeper(harness, posts).sweep_once(_overdue())
@@ -622,9 +653,7 @@ async def test_a_reply_just_before_the_timeout_means_no_notice_and_clears_the_al
 
     await _hold(harness, controller, agent_id, room_id, "second", machine_id=machine_id)
     # Sent to the agent as its controller attached it.
-    await WakeDeliveries(
-        harness.session_factory, harness.protocol.event_buffer
-    ).deliver_on_attach(TENANT_ZERO_ID, agent_id, 0)
+    await _attach(harness, agent_id, 0)
     agent_client = await _agent_client(harness, agent_id)
     # Switch's own lines in the agent's name don't count as a reply.
     await _say_as(
@@ -850,7 +879,8 @@ async def test_an_attach_waits_for_a_sweep_holding_the_row_then_delivers(
         await asyncio.sleep(0.5)
         assert not attaching.done()
         await sweep.commit()
-    await asyncio.wait_for(attaching, 10)
+    for delivery_id in (await asyncio.wait_for(attaching, 10)).values():
+        await attach.mark_sent(TENANT_ZERO_ID, delivery_id)
 
     [row] = await _rows(harness, agent_id)
     assert row.state == "delivered" and row.delivered_seq is not None
@@ -957,9 +987,7 @@ async def test_a_later_unrelated_reply_never_counts_for_a_message_not_yet_sent(
     await _say_as(harness, room_id, agent_client, "an answer to something else")
     past_it = await _head(harness, agent_id)
 
-    await WakeDeliveries(
-        harness.session_factory, harness.protocol.event_buffer
-    ).deliver_on_attach(TENANT_ZERO_ID, agent_id, past_it)
+    await _attach(harness, agent_id, past_it)
 
     [row] = await _rows(harness, agent_id)
     assert row.state == "delivered" and row.delivered_seq is not None
@@ -1005,12 +1033,13 @@ async def test_an_agent_placed_on_a_connected_box_but_not_bound_raises_a22(
     presence = harness.protocol.connections.controllers
     binding = presence.binding(agent_id)
     assert binding is not None
-    sweeper = _sweeper(harness, Posts())
+    sweeper = _sweeper(harness, Posts(), heals=False)
     assert await sweeper.check_unbound(datetime.now(UTC)) == []
 
     presence.unbind(agent_id, "unassigned")
-    assert await sweeper.check_unbound(datetime.now(UTC)) == []
     monkeypatch.setattr(wake_deliveries, "UNBOUND_ALERT_AFTER", timedelta(0))
+    # Seen once, and read again: paged only if still unbound at the next check.
+    assert await sweeper.check_unbound(datetime.now(UTC)) == []
     overdue = await sweeper.check_unbound(datetime.now(UTC))
 
     assert overdue == [(agent_id, controller.controller_id)]
@@ -1054,12 +1083,10 @@ async def test_nothing_is_delivered_into_a_frozen_or_archived_room(
     await _freeze(harness, room_id)
     past_it = await _head(harness, agent_id)
 
-    await WakeDeliveries(
-        harness.session_factory, harness.protocol.event_buffer
-    ).deliver_on_attach(TENANT_ZERO_ID, agent_id, past_it)
+    await _attach(harness, agent_id, past_it)
 
     assert await _rows(harness, agent_id) == []
-    assert await _own_events(harness, agent_id, held.key) == [held.seq]
+    assert await _own_events(harness, agent_id, held.key) == []
 
 
 async def test_a_room_that_refuses_the_line_for_good_is_settled_once(
@@ -1130,10 +1157,8 @@ async def test_a_suspended_owner_gets_the_pause_line_and_nothing_delivered(
         )
         await session.commit()
     past_it = await _head(harness, agent_id)
-    await WakeDeliveries(
-        harness.session_factory, harness.protocol.event_buffer
-    ).deliver_on_attach(TENANT_ZERO_ID, agent_id, past_it)
-    assert await _own_events(harness, agent_id, held.key) == [held.seq]
+    await _attach(harness, agent_id, past_it)
+    assert await _own_events(harness, agent_id, held.key) == []
     posts = Posts()
 
     # Said at once, not at the timeout: it won't be answered.
@@ -1159,7 +1184,7 @@ async def test_the_unbound_paging_line_is_logged_once_a_spell(
     assert binding is not None
     presence.unbind(agent_id, "unassigned")
     monkeypatch.setattr(wake_deliveries, "UNBOUND_ALERT_AFTER", timedelta(0))
-    sweeper = _sweeper(harness, Posts())
+    sweeper = _sweeper(harness, Posts(), heals=False)
 
     with caplog.at_level("WARNING", logger=wake_deliveries.__name__):
         for _ in range(3):
@@ -1174,3 +1199,361 @@ async def test_the_unbound_paging_line_is_logged_once_a_spell(
     ]
     assert len(paged) == 1
     assert any("bound to controller" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_lost_bind_signal_is_healed_within_one_check_without_a_page(
+    harness: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """What #2858 suspected: the signal that binds an agent to its box's
+    controller lost. The check reads the controller's bindings again first,
+    so the agent is bound at once and nobody is paged."""
+    controller, agent_id, _room_id = await _setup(harness)
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    presence = harness.protocol.connections.controllers
+    presence.unbind(agent_id, "unassigned")
+    monkeypatch.setattr(wake_deliveries, "UNBOUND_ALERT_AFTER", timedelta(0))
+    sweeper = _sweeper(harness, Posts())
+
+    with caplog.at_level("WARNING", logger=wake_deliveries.__name__):
+        assert await sweeper.check_unbound(datetime.now(UTC)) == []
+        binding = presence.binding(agent_id)
+        assert binding is not None
+        assert binding.controller_id == controller.controller_id
+        assert await sweeper.check_unbound(datetime.now(UTC)) == []
+
+    assert not [
+        r
+        for r in caplog.records
+        if wake_deliveries.UNBOUND_ALERT_WORDS in r.getMessage()
+    ]
+    assert await _a22_open(harness) == []
+
+
+# ── Second review ─────────────────────────────────────────────────────────────
+
+
+async def _suspend_owner(harness: Harness, controller: EnrolledController) -> None:
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(User)
+            .where(User.id == controller.owner.id)
+            .values(suspended_at=datetime.now(UTC), suspended_by_role="operator")
+        )
+        await session.commit()
+
+
+@pytest.mark.parametrize("why", ["sender_left", "room_frozen", "owner_suspended"])
+async def test_a_stopped_message_never_reaches_a_stream_attaching_below_it(
+    harness: Harness, why: str
+) -> None:
+    """Stopped for an access reason, the message's own event goes with the
+    row: a controller resuming from below it is sent nothing."""
+    controller, agent_id, room_id = await _setup(harness)
+    person = await _member_client(harness, room_id, SENDER)
+    before = await _head(harness, agent_id)
+    held = await _hold(harness, controller, agent_id, room_id, "not for you now")
+    if why == "sender_left":
+        await _leave(harness, person, room_id)
+    elif why == "room_frozen":
+        await _freeze(harness, room_id)
+    else:
+        await _suspend_owner(harness, controller)
+
+    attached, events = await _connect_and_take(
+        harness, controller, {agent_id: before}, 2
+    )
+
+    assert attached["from_seq"] == before
+    assert events == []
+    assert await _own_events(harness, agent_id, held.key) == []
+
+
+@pytest.mark.parametrize("why", ["sender_left", "room_frozen"])
+async def test_the_sweep_drops_a_stopped_messages_own_event_too(
+    harness: Harness, why: str
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    person = await _member_client(harness, room_id, SENDER)
+    held = await _hold(harness, controller, agent_id, room_id, "not for you now")
+    if why == "sender_left":
+        await _leave(harness, person, room_id)
+    else:
+        await _freeze(harness, room_id)
+
+    await _sweeper(harness, Posts()).sweep_once(datetime.now(UTC))
+
+    assert await _rows(harness, agent_id) == []
+    assert await _own_events(harness, agent_id, held.key) == []
+
+
+async def test_one_poisoned_row_does_not_stop_the_workspaces_sweep(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    poisoned = await _hold(harness, controller, agent_id, room_id, "poisoned")
+    await _hold(harness, controller, agent_id, room_id, "fine")
+    real_taken = wake_deliveries._taken
+
+    async def taken(session: Any, row: WakeDelivery, *, sent: bool) -> bool:
+        if row.message_key == poisoned.key:
+            raise RuntimeError("a row that can't be read")
+        return await real_taken(session, row, sent=sent)
+
+    monkeypatch.setattr(wake_deliveries, "_taken", taken)
+    posts = Posts()
+
+    await _sweeper(harness, posts).sweep_once(_overdue())
+
+    assert len(posts.calls) == 1
+    [left] = await _rows(harness, agent_id)
+    assert left.message_key == poisoned.key and left.state == "pending"
+
+
+async def test_a_message_sent_late_gets_its_own_grace_and_one_answer(
+    harness: Harness,
+) -> None:
+    """Held at 0 s, handed to the agent at 110 s, started at 125 s: past the
+    first two minutes, but within its grace from the handover, so no notice
+    and nothing taken from it."""
+    controller, agent_id, room_id = await _setup(harness)
+    held = await _hold(
+        harness,
+        controller,
+        agent_id,
+        room_id,
+        "slow one",
+        at=datetime.now(UTC) - timedelta(seconds=110),
+    )
+    await _attach(harness, agent_id, 0)
+    posts = Posts()
+
+    await _sweeper(harness, posts).sweep_once(datetime.now(UTC) + timedelta(seconds=11))
+    assert posts.calls == []
+    assert await _own_events(harness, agent_id, held.key) == [held.seq]
+
+    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
+        session.add(
+            AgentSessionActivityItem(
+                tenant_id=TENANT_ZERO_ID,
+                agent_id=agent_id,
+                session_id="s1",
+                turn_id="t1",
+                item_id="turn",
+                kind="turn",
+                revision=1,
+                status="running",
+                title="Working",
+                text="",
+                room_id=room_id,
+                message_id=held.key,
+                occurred_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
+    await _sweeper(harness, posts).sweep_once(datetime.now(UTC) + timedelta(seconds=15))
+
+    assert posts.calls == []
+    assert await _rows(harness, agent_id) == []
+    assert await _own_events(harness, agent_id, held.key) == [held.seq]
+
+
+async def test_a_held_message_is_delivered_only_once_sent(harness: Harness) -> None:
+    """Attached but lost with its socket before it was sent: still pending,
+    so the next attach looks at it again."""
+    controller, agent_id, room_id = await _setup(harness)
+    await _hold(harness, controller, agent_id, room_id, "hello?")
+    held = WakeDeliveries(harness.session_factory, harness.protocol.event_buffer)
+
+    owed = await held.deliver_on_attach(TENANT_ZERO_ID, agent_id, 0)
+    [row] = await _rows(harness, agent_id)
+    assert (row.state, row.delivered_at) == ("pending", None)
+
+    again = await held.deliver_on_attach(TENANT_ZERO_ID, agent_id, 0)
+    assert again == owed
+    await held.mark_sent(TENANT_ZERO_ID, next(iter(again.values())))
+    [row] = await _rows(harness, agent_id)
+    assert row.state == "delivered" and row.delivered_at is not None
+
+
+async def test_the_cap_is_per_room_race_safe_and_drops_the_message(
+    harness: Harness,
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    other_room = await add_room(harness.session_factory, agent_id, name="other")
+    rows = [
+        await say(harness.session_factory, room_id, f"m{n}", sender=SENDER)
+        for n in range(25)
+    ]
+    for row in rows:
+        await harness.protocol.event_buffer.enqueue(
+            TENANT_ZERO_ID,
+            agent_id,
+            room_id,
+            _message(room_id, row.body or "", message_id=row.transport_event_id),
+            room_seq=row.seq,
+            message_key=row.transport_event_id,
+        )
+
+    async def hold(row: Any) -> str:
+        return await record_held(
+            harness.session_factory,
+            tenant_id=TENANT_ZERO_ID,
+            agent_id=agent_id,
+            room_id=room_id,
+            message_key=row.transport_event_id,
+            room_seq=row.seq,
+            reply_thread_root=None,
+            sender=SENDER,
+            controller_id=controller.controller_id,
+            machine_id=None,
+            cause="waking",
+            now=datetime.now(UTC),
+        )
+
+    results = await asyncio.gather(*(hold(row) for row in rows))
+
+    assert results.count("held") == 20 and results.count("over_cap") == 5
+    refused = [row for row, result in zip(rows, results) if result == "over_cap"]
+    for row in refused:
+        assert await _own_events(harness, agent_id, row.transport_event_id) == []
+    # Another room's are counted on their own.
+    assert (await _hold(harness, controller, agent_id, other_room, "elsewhere")).seq > 0
+    assert len(await _rows(harness, agent_id)) == 21
+
+
+async def test_a_built_in_permission_error_is_tried_again(harness: Harness) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    await _hold(harness, controller, agent_id, room_id, "hello?")
+
+    class FileRefusal(Posts):
+        async def __call__(self, *args: Any, **kwargs: Any) -> str | None:
+            self.tried += 1
+            raise PermissionError("a file the process couldn't open")
+
+    posts = FileRefusal()
+    await _sweeper(harness, posts).sweep_once(_overdue())
+    await _sweeper(harness, posts).sweep_once(_overdue())
+
+    assert posts.tried == 2
+    assert [row.state for row in await _rows(harness, agent_id)] == ["notifying"]
+
+
+async def test_a22_ignores_agents_turned_off_or_suspended(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, agent_id, _room_id = await _setup(harness)
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    presence = harness.protocol.connections.controllers
+    presence.unbind(agent_id, "unassigned")
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(Agent)
+            .where(Agent.id == agent_id)
+            .values(suspended_at=datetime.now(UTC), suspended_by_role="admin")
+        )
+        await session.commit()
+    monkeypatch.setattr(wake_deliveries, "UNBOUND_ALERT_AFTER", timedelta(0))
+    sweeper = _sweeper(harness, Posts(), heals=False)
+
+    await sweeper.check_unbound(datetime.now(UTC))
+
+    assert await sweeper.check_unbound(datetime.now(UTC)) == []
+
+
+async def test_a22_and_a21_are_cleared_by_any_process_holding_the_box(
+    harness: Harness,
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    machine_id = await _machine_of(harness, controller)
+    box = await _box_of(harness, machine_id)
+    raised_at = datetime.now(UTC) - timedelta(minutes=1)
+    for condition in (Condition.AGENT_NOT_BOUND, Condition.WAKE_DELIVERY_TIMEOUT):
+        await apply_alert(
+            harness.session_factory, Verdict(condition, box, True, 1), raised_at
+        )
+    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
+        session.add(
+            AgentSessionActivityItem(
+                tenant_id=TENANT_ZERO_ID,
+                agent_id=agent_id,
+                session_id="s1",
+                turn_id="t-any",
+                item_id="turn",
+                kind="turn",
+                revision=1,
+                status="running",
+                title="Working",
+                text="",
+                room_id=room_id,
+                message_id="some other message",
+                occurred_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
+
+    # A process that never raised either, with every agent bound.
+    await _sweeper(harness, Posts()).check_unbound(datetime.now(UTC))
+
+    assert await _a22_open(harness) == []
+    assert await _a21_open(harness) == []
+
+
+async def test_every_step_runs_as_the_row_level_security_role(
+    harness: Harness, rls_harness: RLSHarness
+) -> None:
+    """Holding, delivering, settling, telling the room and the unbound check,
+    each on a session as the role the policies apply to, not as the owner."""
+    restricted = rls_harness.restricted
+    controller, agent_id, room_id = await _setup(harness)
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    machine_id = await _machine_of(harness, controller)
+    for body in ("first", "second"):
+        row = await say(harness.session_factory, room_id, body, sender=SENDER)
+        await harness.protocol.event_buffer.enqueue(
+            TENANT_ZERO_ID,
+            agent_id,
+            room_id,
+            _message(room_id, body, message_id=row.transport_event_id),
+            room_seq=row.seq,
+            message_key=row.transport_event_id,
+        )
+        assert (
+            await record_held(
+                restricted,
+                tenant_id=TENANT_ZERO_ID,
+                agent_id=agent_id,
+                room_id=room_id,
+                message_key=row.transport_event_id,
+                room_seq=row.seq,
+                reply_thread_root=row.transport_event_id,
+                sender=SENDER,
+                controller_id=controller.controller_id,
+                machine_id=machine_id,
+                cause="waking",
+                now=datetime.now(UTC),
+            )
+            == "held"
+        )
+    past_them = await _head(harness, agent_id)
+    held = WakeDeliveries(restricted, harness.protocol.event_buffer)
+    owed = await held.deliver_on_attach(TENANT_ZERO_ID, agent_id, past_them)
+    assert len(owed) == 2
+    await held.mark_sent(TENANT_ZERO_ID, next(iter(owed.values())))
+    posts = Posts()
+    sweeper = WakeDeliverySweeper(
+        session_factory=restricted,
+        presence=harness.protocol.connections.controllers,
+        post_as_agent=posts,
+        keyed_id_key=lambda: KEY,
+        rebind=_rebind(harness),
+        interval_seconds=1.0,
+    )
+
+    await sweeper.sweep_once(_overdue() + timedelta(minutes=3))
+    await sweeper.check_unbound(datetime.now(UTC))
+
+    assert len(posts.calls) == 2
+    assert await _rows(harness, agent_id) == []

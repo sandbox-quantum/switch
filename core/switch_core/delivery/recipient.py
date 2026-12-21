@@ -108,7 +108,11 @@ from switch_core.delivery.device_lines import (
     _hosted_block_message,
     _owner_ref,
 )
-from switch_core.delivery.wake_deliveries import record_held
+from switch_core.delivery.wake_deliveries import (
+    NOTICE_OVER_CAP,
+    HoldResult,
+    record_held,
+)
 from switch_core.events import (
     CommandEvent,
 )
@@ -1082,8 +1086,12 @@ class AgentRecipient:
                 unavailable = await self._reply_when_unavailable_here(
                     session, agent, meta, self._sender_handle(event)
                 )
-            if self._held_for_wake is not None:
-                await self._record_held(event, self._held_for_wake)
+            if (
+                self._held_for_wake is not None
+                and await self._record_held(event, self._held_for_wake) == "over_cap"
+            ):
+                # Not kept: said at once, rather than promised and dropped.
+                unavailable = NOTICE_OVER_CAP
             return False, unavailable, True
         if box_cluster_on() and self._connections.controllers.is_bound(self.agent.id):
             # Connected is not the same as able to answer: the controller may
@@ -1096,7 +1104,9 @@ class AgentRecipient:
             return unavailable is None, unavailable, False
         return True, None, False
 
-    async def _record_held(self, event: InboundMessage, held: HeldForWake) -> None:
+    async def _record_held(
+        self, event: InboundMessage, held: HeldForWake
+    ) -> HoldResult | None:
         """Record the message as owed to the agent until its box is back
         (`wake_deliveries.record_held`), so it is delivered once the agent
         attaches, whichever Core process holds it then, and the room is told
@@ -1108,7 +1118,7 @@ class AgentRecipient:
         )
         in_channel = platform_replies_in_channel(event.content)
         try:
-            await record_held(
+            return await record_held(
                 self.session_factory,
                 tenant_id=self.tenant_id,
                 agent_id=self.agent.id,
@@ -1135,6 +1145,7 @@ class AgentRecipient:
                 self.agent.id,
                 exc_info=True,
             )
+            return None
 
     async def _post_unavailable(
         self,

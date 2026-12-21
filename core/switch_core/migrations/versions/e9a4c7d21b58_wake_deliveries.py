@@ -114,6 +114,14 @@ def upgrade() -> None:
         ["tenant_id", "agent_id", "created_at"],
         postgresql_where=sa.text("state IN ('pending', 'delivered', 'notifying')"),
     )
+    # What a room's or a person's deletion cascades by: the agent's is the
+    # unique constraint's leading columns.
+    op.create_index(
+        "ix_wake_deliveries_room", "wake_deliveries", ["tenant_id", "room_id"]
+    )
+    op.create_index(
+        "ix_wake_deliveries_sender_user", "wake_deliveries", ["sender_user_id"]
+    )
     op.execute("ALTER TABLE wake_deliveries ENABLE ROW LEVEL SECURITY")
     op.execute(_POLICY.format(table="wake_deliveries"))
     op.execute(CREATE_TENANTS_WITH_WAKE_DELIVERIES_OPEN)
@@ -121,5 +129,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute(DROP_TENANTS_WITH_WAKE_DELIVERIES_OPEN)
+    op.drop_index("ix_wake_deliveries_sender_user", table_name="wake_deliveries")
+    op.drop_index("ix_wake_deliveries_room", table_name="wake_deliveries")
     op.drop_index("ix_wake_deliveries_open", table_name="wake_deliveries")
     op.drop_table("wake_deliveries")

@@ -150,6 +150,10 @@ class _Posts:
         return "$told"
 
 
+async def _no_rebind(_tenant_id: str, _controller_id: str) -> None:
+    """The unbound check isn't what this property exercises."""
+
+
 async def _run(url: str, steps: list[Step]) -> None:
     engine = create_async_engine(url, poolclass=NullPool)
     try:
@@ -181,6 +185,7 @@ async def _scenario(factory: async_sessionmaker[Any], steps: list[Step]) -> None
             presence=harness.protocol.connections.controllers,
             post_as_agent=posts,
             keyed_id_key=lambda: None,
+            rebind=_no_rebind,
             interval_seconds=1.0,
         )
 
@@ -192,17 +197,17 @@ async def _scenario(factory: async_sessionmaker[Any], steps: list[Step]) -> None
             cursor = relay.head
         else:
             cursor = head
-        await WakeDeliveries(factory, buffer).deliver_on_attach(
-            TENANT_ZERO_ID, agent_id, cursor
-        )
+        held = WakeDeliveries(factory, buffer)
+        owed = await held.deliver_on_attach(TENANT_ZERO_ID, agent_id, cursor)
         async with tenant_session(factory, TENANT_ZERO_ID) as session:
             for held_row in (await session.scalars(select(WakeDelivery))).all():
-                if held_row.delivered_seq is not None:
-                    COVERAGE["moved"] += 1
-                elif held_row.delivered_at is not None:
-                    COVERAGE["sent_as_is"] += 1
+                if held_row.id in owed.values():
+                    COVERAGE["moved" if held_row.delivered_seq else "sent_as_is"] += 1
         relay.attach(cursor)
         for event in await buffer.read_from(TENANT_ZERO_ID, agent_id, cursor):
+            # Sent: as the stream does once a frame has gone out.
+            if event.seq in owed:
+                await held.mark_sent(TENANT_ZERO_ID, owed[event.seq])
             before = len(relay.received)
             relay.ingest(event.seq, event.event.payload.message_id)  # type: ignore[union-attr]
             if len(relay.received) > before:

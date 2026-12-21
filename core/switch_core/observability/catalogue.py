@@ -1358,8 +1358,9 @@ WAKE_DELIVERIES = _spec(
     "had already seen, which it had skipped), `done` (the agent started on it "
     "or replied), `expired` (not taken in time, so the room was told to send "
     "it again) or `cancelled` (the agent left the room, the message was "
-    "deleted, or the person lost access); `over_cap` for one not held because "
-    "the agent already had the most held. `cause` is why it was held: "
+    "deleted, or the person lost access); `over_cap` for one not kept because "
+    "the agent already had the most held in the room (the room is told). "
+    "`cause` is why it was held: "
     "`waking` or `reconnecting`. A rising `expired` is people told their "
     "message wasn't answered.",
     "outcome",
