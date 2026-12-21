@@ -316,10 +316,77 @@ describe('starting a session', () => {
     });
   });
 
+  it('starts on the model of an OpenAI-compatible endpoint a login names', async () => {
+    const { pi } = await start({
+      env: {
+        HOME: home,
+        SWITCH_PI_OPENAI_BASE_URL: 'https://llm.example.test/v1',
+        SWITCH_PI_OPENAI_COMPATIBLE_MODEL: 'qwen3-coder',
+        SWITCH_PI_LOGIN_MODEL: 'openai/qwen3-coder',
+        SWITCH_PI_LOGIN_PROVIDER: 'openai',
+      },
+    });
+    // The extension reads these from Pi's environment and registers the model.
+    expect(pi.env).toMatchObject({
+      SWITCH_PI_OPENAI_BASE_URL: 'https://llm.example.test/v1',
+      SWITCH_PI_OPENAI_COMPATIBLE_MODEL: 'qwen3-coder',
+    });
+    expect(pi.commands('set_model')).toEqual([
+      expect.objectContaining({ provider: 'openai', modelId: 'qwen3-coder' }),
+    ]);
+  });
+
   it('still refuses a model without its provider where no login names one', async () => {
     await expect(start({ model: { id: 'eu.anthropic.claude-opus-5' } })).rejects.toThrow(
       'Pi names models provider/model; eu.anthropic.claude-opus-5 is not one.'
     );
+  });
+
+  it('on a given login, runs Pi on an agent directory without the person’s auth.json, keeping the rest', async () => {
+    const own = join(home, '.pi', 'agent');
+    await mkdir(join(own, 'extensions'), { recursive: true });
+    await writeFile(join(own, 'auth.json'), JSON.stringify({ anthropic: { type: 'oauth' } }));
+    await writeFile(join(own, 'settings.json'), '{"theme":"dark"}');
+    await writeFile(join(own, 'models.json'), '{"providers":{}}');
+    const { adapter, pi } = await start({
+      env: { HOME: home, SWITCH_PI_LOGIN_MODEL: '', SWITCH_PI_LOGIN_PROVIDER: 'openai' },
+    });
+    const agentDir = pi.env.PI_CODING_AGENT_DIR!;
+    expect(agentDir).toBe(join(sessionDir(pi), 'agent'));
+    expect((await readdir(agentDir)).sort()).toEqual([
+      'extensions',
+      'models.json',
+      'sessions',
+      'settings.json',
+    ]);
+    expect(await readFile(join(agentDir, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}');
+    // Conversations are saved in the person's own sessions folder, so a session resumes.
+    expect(await realpath(join(agentDir, 'sessions'))).toBe(await realpath(join(own, 'sessions')));
+    await adapter.stopSession('s');
+    expect((await readdir(own)).sort()).toEqual([
+      'auth.json',
+      'extensions',
+      'models.json',
+      'sessions',
+      'settings.json',
+    ]);
+  });
+
+  it('takes the person’s agent directory from PI_CODING_AGENT_DIR, and leaves it alone without a login', async () => {
+    const own = join(home, 'pi-profile');
+    await mkdir(own, { recursive: true });
+    await writeFile(join(own, 'auth.json'), '{}');
+    await writeFile(join(own, 'settings.json'), '{}');
+    const given = await start({
+      env: { HOME: home, PI_CODING_AGENT_DIR: '~/pi-profile', SWITCH_PI_LOGIN_PROVIDER: 'openai' },
+    });
+    expect((await readdir(given.pi.env.PI_CODING_AGENT_DIR!)).sort()).toEqual([
+      'sessions',
+      'settings.json',
+    ]);
+    await given.adapter.stopSession('s');
+    const own2 = await start({ env: { HOME: home, PI_CODING_AGENT_DIR: '~/pi-profile' } });
+    expect(own2.pi.env.PI_CODING_AGENT_DIR).toBe('~/pi-profile');
   });
 
   it("refuses an MCP server that the user's Pi configuration would take for the session's", async () => {

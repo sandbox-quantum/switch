@@ -342,12 +342,17 @@ contracts:
     # `params`), behind the `plugins` feature flag. A new route: a server
     # without it answers 404, and `accepts` is unchanged.
     #
+    # Revision 22 adds the account Kiro's browser sign-in signs in with
+    # (`StartBrowserLoginRequest`, with its `KiroSignInChoice`). A client
+    # sends a body only for Kiro, with an account chosen; every other browser
+    # sign-in starts with none, as before.
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 21, accepts: 2 }
-      switch-console: { speaks: 21, accepts: 1 }
+      switch-core: { speaks: 22, accepts: 2 }
+      switch-console: { speaks: 22, accepts: 1 }
 
   stack-compose:
     description: >-

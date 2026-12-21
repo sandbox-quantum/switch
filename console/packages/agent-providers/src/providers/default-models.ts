@@ -1,11 +1,22 @@
 import type { ModelProvider } from '../model-key-login';
 
-/** The geography of a region's Bedrock inference profiles (`eu.anthropic.…`). */
-function bedrockGeography(region: string | undefined): string {
+/** The Asia-Pacific regions with a geography of their own for current Claude models: Tokyo, then Sydney and Melbourne. */
+const BEDROCK_AP_GEOGRAPHIES: Readonly<Record<string, string>> = {
+  'ap-northeast-1': 'jp',
+  'ap-southeast-2': 'au',
+  'ap-southeast-4': 'au',
+};
+
+/**
+ * The geography of a region's Bedrock inference profiles (`eu.anthropic.…`)
+ * for current Claude models, as Pi's and Cline's catalogues name them: no
+ * `apac.` profile there, so Tokyo is `jp.`, Sydney and Melbourne `au.`, and
+ * every other region outside the US and the EU takes the `global.` profile.
+ */
+export function bedrockGeography(region: string | undefined): string {
   if (region?.startsWith('us-')) return 'us';
   if (region?.startsWith('eu-')) return 'eu';
-  if (region?.startsWith('ap-')) return 'apac';
-  return 'global';
+  return (region && BEDROCK_AP_GEOGRAPHIES[region]) ?? 'global';
 }
 
 /**

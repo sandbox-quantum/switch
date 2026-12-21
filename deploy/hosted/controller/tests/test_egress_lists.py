@@ -10,6 +10,8 @@ import pytest
 from switch_hosted_controller.egress_lists import (
     AI_PROVIDERS_LIST,
     AI_REFUSED_LIST,
+    CONTROLLER_PROVIDER_PARTS,
+    GHE_COPILOT_HOST_RE,
     PARTS,
     PROVIDER_PARTS,
     BoxEgress,
@@ -193,15 +195,21 @@ def test_with_the_flagged_providers_on_every_box_lets_its_agents_reach_each_kept
     assert PROVIDER_PARTS == tuple(sorted(PROVIDER_PARTS, key=list(PARTS).index))
     assert {
         name for name in PARTS if name.startswith("provider-") and name != "provider-clis"
-    } == set(PROVIDER_PARTS)
+    } == set(PROVIDER_PARTS) | set(CONTROLLER_PROVIDER_PARTS)
     for split in (False, True):
         box = BoxEgress("agents-user-ada", (), split=split, flagged_providers=True)
         files = box_files(box)
         for host in (
             "api.githubcopilot.com",
             "api.factory.ai",
+            # Droid's run hosts, which its own connectivity check fails without.
+            "prem.factory.ai",
+            "prem.eu.factory.ai",
             "api.cline.bot",
             "junie.jetbrains.com",
+            # Qwen Code on the subscription sign-in the box keeps.
+            "api.qwen.ai",
+            "auth.qwen.ai",
         ):
             assert host in files["ada.list"].split()
             if split:
@@ -210,15 +218,32 @@ def test_with_the_flagged_providers_on_every_box_lets_its_agents_reach_each_kept
     assert (
         "github.com" not in BoxEgress("agents-user-ada", (), flagged_providers=True).agent_hosts()
     )
-    for part in PROVIDER_PARTS:
+    for part in (*PROVIDER_PARTS, *CONTROLLER_PROVIDER_PARTS):
         with pytest.raises(EgressConfigError):
             parse_egress(json.dumps({"agents-user-ada": {"parts": [part]}}), BOXES, ())
 
 
+def test_copilots_device_sign_in_reaches_github_from_a_split_boxs_controller_only():
+    """The controller runs Copilot's device sign-in, which asks github.com for a device code and the token. Squid
+    can't bind it to those paths, so github.com goes on the controller's login alone, and only where the flagged
+    providers are on: never the agents', which keep the operator's `github` part for that."""
+    split = BoxEgress("agents-user-ada", (), split=True, flagged_providers=True)
+    files = box_files(split)
+    assert "github.com" in files["ada.ctl.list"].split()
+    assert "github.com" not in files["ada.list"].split()
+    assert "github.com" not in split.agent_hosts()
+    # Off, the controller's login is as before.
+    assert "github.com" not in BoxEgress("agents-user-ada", (), split=True).ctl_hosts()
+    # An unsplit box's one login is its agents' too, so it doesn't get it.
+    unsplit = BoxEgress("agents-user-ada", (), split=False, flagged_providers=True)
+    assert "github.com" not in box_files(unsplit)["ada.list"].split()
+
+
 def test_with_the_flagged_providers_off_no_box_reaches_their_hosts():
     """Off (prod today), every box's lists are as before the flagged providers: none of their hosts, split or not."""
-    flagged = {host for part in PROVIDER_PARTS for host in PARTS[part]} - set().union(
-        *(PARTS[n] for n in PARTS if n not in PROVIDER_PARTS)
+    flagged_parts = (*PROVIDER_PARTS, *CONTROLLER_PROVIDER_PARTS)
+    flagged = {host for part in flagged_parts for host in PARTS[part]} - set().union(
+        *(PARTS[n] for n in PARTS if n not in flagged_parts)
     )
     assert flagged
     for split in (False, True):
@@ -259,6 +284,92 @@ def test_an_open_web_split_box_still_lets_its_agents_reach_their_kept_key_provid
     for part in PROVIDER_PARTS:
         for host in PARTS[part]:
             assert host not in denied.split()
+
+
+GHE_ACL = f"acl l_ada_ghe dstdom_regex -n -i {GHE_COPILOT_HOST_RE}"
+
+
+def test_a_ghe_tenants_copilot_hosts_are_one_acl_on_both_logins_where_the_flagged_providers_are_on():
+    """Copilot with a GHE.com tenant's token: every box's agents and controller may reach the tenant's API and
+    Copilot API through one regex acl, on or off the open web, split or not. Off, and on the gate, there is none."""
+    for split in (False, True):
+        for open_web in (False, True):
+            box = BoxEgress(
+                "agents-user-ada", (), split=split, open_web=open_web, flagged_providers=True
+            )
+            lines = box_files(box)["ada.conf"].splitlines()
+            assert [line for line in lines if "ghe" in line and line.startswith("acl ")] == [
+                GHE_ACL
+            ]
+            allows = [line for line in lines if line.endswith(" l_ada_ghe")]
+            expected = [] if open_web else ["http_access allow CONNECT b_ada l_ada_ghe"]
+            if split:
+                expected.append("http_access allow CONNECT c_ada l_ada_ghe")
+            assert allows == expected
+            # It comes before the rules that use it.
+            assert lines.index(GHE_ACL) < min((lines.index(a) for a in allows), default=len(lines))
+            # The tenant's hosts are never on a list: nothing under ghe.com is.
+            listed = box.agent_hosts() + (box.ctl_hosts() if split else [])
+            assert not [h for h in listed if h.endswith("ghe.com")]
+    for split in (False, True):
+        assert "ghe" not in box_files(BoxEgress("agents-user-ada", (), split=split))["ada.conf"]
+    gate = parse_egress(
+        json.dumps({"_gate": {"hosts": ["example.com"]}}), BOXES, (), flagged_providers=True
+    )
+    for box in gate:
+        if box.fixed_hosts is not None:
+            assert not any("ghe" in text for text in box_files(box).values())
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "api.octocorp.ghe.com",
+        "copilot-api.octocorp.ghe.com",
+        "api.octo-corp-2.ghe.com",
+        "copilot-api.a.ghe.com",
+        f"api.{'a' * 63}.ghe.com",
+        "API.OctoCorp.GHE.com",  # host names are case-insensitive, as squid's -i
+    ],
+)
+def test_the_ghe_acl_takes_a_tenants_api_and_copilot_api(host):
+    assert re.search(GHE_COPILOT_HOST_RE, host, re.IGNORECASE)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        # Other hosts of a tenant, and ghe.com itself.
+        "octocorp.ghe.com",
+        "www.octocorp.ghe.com",
+        "uploads.octocorp.ghe.com",
+        "copilot-telemetry-service.octocorp.ghe.com",
+        "api.ghe.com",
+        "ghe.com",
+        # More than one label for the tenant, or none that is a valid label.
+        "api.a.b.ghe.com",
+        "api..ghe.com",
+        "api.-octocorp.ghe.com",
+        "api.octocorp-.ghe.com",
+        "api.octo_corp.ghe.com",
+        f"api.{'a' * 64}.ghe.com",
+        # Look-alikes: another domain, a suffix, a prefix, a missing dot.
+        "api.octocorp.ghe.com.evil.example",
+        "api.octocorp.ghe.co",
+        "api.octocorp.ghe.community",
+        "api.octocorp.evilghe.com",
+        "api.octocorp-ghe.com",
+        "api.octocorpghe.com",
+        "api-octocorp.ghe.com",
+        "xapi.octocorp.ghe.com",
+        "copilot-apix.octocorp.ghe.com",
+        "evil.example/api.octocorp.ghe.com",
+        "api.octocorp.ghe.com.",
+        "api.github.com",
+    ],
+)
+def test_the_ghe_acl_refuses_every_other_host(host):
+    assert not re.search(GHE_COPILOT_HOST_RE, host, re.IGNORECASE)
 
 
 def test_github_downloads_are_off_unless_asked_for_on_their_own():
@@ -1640,12 +1751,17 @@ def test_the_ai_providers_part_holds_every_region_the_gateway_may_call_and_no_ot
     bedrock = {f"bedrock-runtime.{r}.amazonaws.com" for r in _ts_regions("BEDROCK_REGIONS")}
     mantle = {f"bedrock-mantle.{r}.api.aws" for r in _ts_regions("MANTLE_REGIONS")}
     vertex = {f"{r}-aiplatform.googleapis.com" for r in _ts_regions("VERTEX_REGIONS")}
+    vertex_multi = {
+        f"aiplatform.{r}.rep.googleapis.com" for r in _ts_regions("VERTEX_MULTI_REGIONS")
+    }
     part = set(PARTS["ai-providers"])
     assert len(PARTS["ai-providers"]) == len(part)
     assert {h for h in part if h.startswith("bedrock-runtime.")} == bedrock
     assert {h for h in part if h.startswith("bedrock-mantle.")} == mantle
     assert set(_ts_regions("MANTLE_REGIONS")) <= set(_ts_regions("BEDROCK_REGIONS"))
     assert {h for h in part if h.endswith("-aiplatform.googleapis.com")} == vertex
+    assert {h for h in part if h.endswith(".rep.googleapis.com")} == vertex_multi
+    assert vertex_multi == {"aiplatform.us.rep.googleapis.com", "aiplatform.eu.rep.googleapis.com"}
     assert set(_GATEWAY_HOSTS) <= part
     assert all(not h.startswith("*") and not h.startswith(".") for h in part)  # never a wildcard
 
@@ -1666,6 +1782,7 @@ def test_only_the_controllers_login_reaches_the_new_model_hosts():
             if box.open_web:
                 assert host in reached(files, "ai_ada")
     assert "europe-west1-aiplatform.googleapis.com" in new
+    assert "aiplatform.eu.rep.googleapis.com" in new
     assert "bedrock-runtime.eu-central-1.amazonaws.com" in new
     assert "bedrock-mantle.eu-west-1.api.aws" in new
 

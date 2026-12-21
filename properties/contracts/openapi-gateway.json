@@ -2960,7 +2960,7 @@
     },
     "/management/controllers/{controller_id}/provider-logins/{provider}/browser": {
       "POST": {
-        "has_request_body": false,
+        "has_request_body": true,
         "parameters": [
           {
             "in": "path",

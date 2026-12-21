@@ -230,8 +230,8 @@ describe('giving a machine a provider login', () => {
       give('controller-1', 'pi', { provider: 'openai', baseUrl: 'https://llm.example.test/v1' })
     ).rejects.toThrow('cannot be pointed at another OpenAI endpoint');
     // A machine of one's own takes only what the CLI takes there.
-    await expect(give('controller-2', 'pi', { provider: 'xai' })).rejects.toThrow(
-      'cannot use a xAI key'
+    await expect(give('controller-2', 'junie', { provider: 'groq' })).rejects.toThrow(
+      'cannot use a Groq key'
     );
     expect(mocks.giveMachineLogin).toHaveBeenCalledTimes(3);
   });
@@ -565,10 +565,27 @@ describe('signing a machine in through a browser', () => {
     expect(mocks.startMachineBrowserSignIn).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ id: 'server-1' }),
       'controller-1',
-      'claude'
+      'claude',
+      {}
     );
     expect(mocks.fetchManagementControllers).not.toHaveBeenCalled();
     expect(mocks.giveMachineLogin).not.toHaveBeenCalled();
+  });
+
+  it('starts a Kiro sign-in with the account the person chose', async () => {
+    mocks.startMachineBrowserSignIn.mockResolvedValue({ operationId: 'op-k' });
+    await managedAgentsController.startMachineBrowserSignIn({
+      serverId: 'server-1',
+      machineId: 'controller-1',
+      provider: 'kiro',
+      kiro: { via: 'github' },
+    });
+    expect(mocks.startMachineBrowserSignIn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'server-1' }),
+      'controller-1',
+      'kiro',
+      { kiro: { via: 'github' } }
+    );
   });
 
   it("says why Switch refused to start it, in Switch's words", async () => {
