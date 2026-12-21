@@ -253,4 +253,17 @@ describe('RoomSkillsSection', () => {
       await dialog.findByText('Only your agents in this room · includes scripts')
     ).toBeInTheDocument();
   });
+
+  it("always says first what the viewer's own agents got", async () => {
+    setup(
+      [skill({ reach: [reach('grace-bot', 'sent'), reach('Ada bot', null)] })],
+      {},
+      { viewerId: 'grace' }
+    );
+    expect(
+      await screen.findByText(
+        'Sent to grace-bot · 1 other person’s agent · its owner sees whether it was sent'
+      )
+    ).toBeInTheDocument();
+  });
 });

@@ -143,7 +143,10 @@ async def detach_rule(
 ) -> Callable[[Skill], bool]:
     """Whether `principal` may take a given skill off `room`: the rule the
     DELETE route authorizes by (the room policy's `skills` action, owning the
-    skill counting while in the room), decided once for the room."""
+    skill counting while in the room), decided once for the room. Nobody,
+    on a frozen or archived room: its skills don't change."""
+    if read_only_state(room) is not None:
+        return lambda _skill: False
     may_remove_any = (
         await decide_room_action(session, room_store, room, principal, "skills")
     ).allowed

@@ -99,8 +99,10 @@ async def attach_skill_to_room(
 
     Returns:
         `{name, room_id, attached: true}`, plus `already_attached: true` when
-        it was on the room already and `needs_update` naming agents in the
-        room whose machine must be updated before they can use room skills.
+        it was on the room already. `needs_update` names your owner's agents
+        in the room whose machine must be updated before they can use room
+        skills, and `others_needing_update` counts anyone else's (never
+        named).
     """
     has_name = bool(name and name.strip())
     has_id = bool(skill_id and skill_id.strip())
@@ -148,7 +150,9 @@ async def attach_skill_to_room(
         ) as exc:
             raise ValueError(str(exc)) from exc
         await session.commit()
-        needs_update = await _needs_update(session, room.id)
+        needs_update, others_needing_update = await _needs_update(
+            session, room.id, owner_id
+        )
         private, for_whom = await _told_as(session, skill, owner_id)
     if added:
         await tell_room_skill_change(
@@ -165,6 +169,8 @@ async def attach_skill_to_room(
         result["already_attached"] = True
     if needs_update:
         result["needs_update"] = needs_update
+    if others_needing_update:
+        result["others_needing_update"] = others_needing_update
     return result
 
 
@@ -250,21 +256,26 @@ async def _told_as(
     return private, f"{names.get(owner_id) or 'their owner'}'s agents"
 
 
-async def _needs_update(session: AsyncSession, room_id: str) -> list[str]:
-    """Names of the room's agents on a device that doesn't take room skills
-    yet: by the device alone, whoever owns them, never by what any skill does
-    to them."""
+async def _needs_update(
+    session: AsyncSession, room_id: str, owner_id: str
+) -> tuple[list[str], int]:
+    """The room's agents on a device that doesn't take room skills yet, by
+    the device alone and never by what any skill does to them: `owner_id`'s
+    by name, and how many of anyone else's (as the screens say it)."""
     waiting = await agents_needing_device_update(
         session, await room_agent_ids(session, room_id)
     )
     if not waiting:
-        return []
-    rows = await session.execute(
-        select(Agent.name).where(
-            Agent.tenant_id == require_tenant_id(), Agent.id.in_(list(waiting))
+        return [], 0
+    rows = (
+        await session.execute(
+            select(Agent.name, Agent.owner_id).where(
+                Agent.tenant_id == require_tenant_id(), Agent.id.in_(list(waiting))
+            )
         )
-    )
-    return sorted(row[0] for row in rows.all())
+    ).all()
+    mine = sorted(name for name, owner in rows if owner == owner_id)
+    return mine, len(rows) - len(mine)
 
 
 __all__ = ["attach_skill_to_room", "detach_skill_from_room"]

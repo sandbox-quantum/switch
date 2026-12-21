@@ -34,8 +34,10 @@ export function roomSkillReachLine(skill: RoomSkill, vocabulary: SkillAttachVoca
     own.filter((reach) => reach.status === status).map(nameOf);
   const parts: string[] = [];
 
-  const sent = withStatus('sent').length;
-  if (sent > 0 && sent < own.length) parts.push(`Sent to ${sent} of your ${own.length} agents`);
+  // The viewer's own agents' result first, whenever they have one here.
+  const sent = withStatus('sent');
+  if (sent.length > 0 && sent.length === own.length) parts.push(`Sent to ${listedNames(sent)}`);
+  else if (sent.length > 0) parts.push(`Sent to ${sent.length} of your ${own.length} agents`);
 
   // The viewer's own agents by name; anyone else's only counted, and not at
   // all for a skill that never reaches them.

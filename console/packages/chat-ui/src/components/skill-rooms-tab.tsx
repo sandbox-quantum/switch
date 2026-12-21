@@ -50,6 +50,9 @@ function useCandidates(host: SkillRoomsHost, skillId: string, enabled: boolean) 
     queryKey: ['skill-room-candidates', host.scope, skillId],
     queryFn: () => host.candidates(),
     enabled,
+    // A failure says so at once, with Retry, rather than after the app's
+    // usual retries leave the tab without an Attach button for a while.
+    retry: false,
   });
 }
 

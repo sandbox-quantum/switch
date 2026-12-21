@@ -368,7 +368,7 @@ async def test_a_skill_from_a_room_past_the_cap_is_not_read(
         set_skill_limits(DEFAULT_SKILL_LIMITS)
 
 
-async def test_needs_update_names_another_owners_agent_whatever_a_hidden_skill_does(
+async def test_needs_update_names_only_the_owners_agents_and_counts_the_rest(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     from tests.switch_core.gateway.test_room_skills_routes import _on_an_old_device
@@ -376,6 +376,7 @@ async def test_needs_update_names_another_owners_agent_whatever_a_hidden_skill_d
     w = await _world(session_factory)
     init_operations_protocol(_Protocol(session_factory))  # type: ignore[arg-type]
     await _on_an_old_device(session_factory, w["grace_bot"].id, w["grace"])
+    await _on_an_old_device(session_factory, w["ada_bot"].id, w["ada"])
     hidden = await _skill(session_factory, w["grace"], "acme-merger")
     async with session_factory() as session:
         await _STORE.attach_to_room(session, w["room"].id, hidden.id, w["grace"].id)
@@ -385,7 +386,11 @@ async def test_needs_update_names_another_owners_agent_whatever_a_hidden_skill_d
     with _as(w["ada_bot"]):
         probe = await attach_skill_to_room("acme-merger", room_id=w["room"].id)
         control = await attach_skill_to_room("control", room_id=w["room"].id)
-    assert probe["needs_update"] == control["needs_update"] == ["grace-bot"]
+    # Ada's agent by name; Grace's only counted, the same whatever a hidden
+    # skill does to it.
+    assert probe["needs_update"] == control["needs_update"] == ["ada-bot"]
+    assert probe["others_needing_update"] == control["others_needing_update"] == 1
+    assert "grace-bot" not in str(probe) + str(control)
 
 
 async def test_needs_update_is_read_from_the_device_whatever_the_room_gives(
@@ -405,7 +410,11 @@ async def test_needs_update_is_read_from_the_device_whatever_the_room_gives(
         assert room is not None
         room.archived_at = datetime.now(UTC)
         await session.commit()
-        assert await _needs_update(session, w["room"].id) == ["grace-bot"]
+        assert await _needs_update(session, w["room"].id, w["grace"].id) == (
+            ["grace-bot"],
+            0,
+        )
+        assert await _needs_update(session, w["room"].id, w["ada"].id) == ([], 1)
 
 
 async def test_an_archived_room_takes_no_skill_changes_from_an_agent(

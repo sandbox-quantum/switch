@@ -920,7 +920,11 @@ async def test_an_archived_rooms_skills_dont_change(
             assert answer.status_code == 409
             assert "is archived" in answer.json()["detail"]
         listed = (await client.get(world.url())).json()
+        rooms = (await client.get(f"/gateway/skills/{on}")).json()["rooms"]
     assert [entry["id"] for entry in listed] == [on]
+    # Nobody is offered a removal the room would refuse.
+    assert [entry["can_detach"] for entry in listed] == [False]
+    assert [room["can_detach"] for room in rooms] == [False]
 
 
 async def test_a_skills_rooms_show_an_old_device_by_that_device_alone(

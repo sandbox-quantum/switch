@@ -76,7 +76,8 @@ function setup(
   rooms: SkillRoom[] | undefined,
   candidates: SkillRoomCandidate[],
   overrides: Partial<SkillRoomsHost> = {},
-  skill: SkillRoomsSkill = SKILL
+  skill: SkillRoomsSkill = SKILL,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const host: SkillRoomsHost = {
     scope: 'ws',
@@ -87,7 +88,6 @@ function setup(
     describe: (cause, fallback) => (cause instanceof Error ? cause.message : fallback),
     ...overrides,
   };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
       <Page rooms={rooms} host={host} skill={skill} />
@@ -173,5 +173,15 @@ describe('the skill page’s Rooms tab', () => {
     expect(screen.queryByRole('button', { name: /Attach/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByRole('button', { name: /Attach/ })).toBeInTheDocument();
+  });
+
+  it('says at once when the rooms can’t be loaded the first time, whatever the app retries', async () => {
+    const candidates = vi.fn().mockRejectedValue(new Error('down'));
+    // The app's own client, which retries a failed read.
+    setup([], [], { candidates }, SKILL, new QueryClient());
+    fireEvent.click(screen.getByText('Rooms (0)'));
+    expect(await screen.findByText('down')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(candidates).toHaveBeenCalledTimes(1);
   });
 });
