@@ -569,7 +569,7 @@ describe('downloading a skill piece', () => {
   it('takes the piece its digest names', async () => {
     core.skillPieces.set(piece.digest, { body: body(new Map(piece.files)) });
     const got = await client().client.skillPiece('agent-1', ref);
-    expect(got.digest).toBe(piece.digest);
+    expect(got).toEqual({ name: piece.name, digest: piece.digest, files: piece.files });
   });
 
   it('reports a piece that came back as something else, or malformed, as a fetch failure', async () => {

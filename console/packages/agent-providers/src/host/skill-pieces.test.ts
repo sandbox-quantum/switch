@@ -81,7 +81,10 @@ describe('pieces on disk', () => {
   it.skipIf(process.platform === 'win32')(
     'shares a piece read-only with the group an agent of its own user reads through',
     async () => {
-      const gid = process.getgid!();
+      // A group of this user's other than its own, where it has one, so the
+      // group is seen to change rather than stay what it was.
+      const gid =
+        process.getgroups!().find((group) => group !== process.getgid!()) ?? process.getgid!();
       await writePiece(store, runbook, { gid });
       const folder = join(store, runbook.digest);
       for (const path of [store, folder, join(folder, 'scripts')]) {

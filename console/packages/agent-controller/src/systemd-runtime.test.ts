@@ -114,7 +114,8 @@ beforeEach(() => {
     v: 1,
     user: 'controller',
     uid: process.getuid!(),
-    gid: process.getgid!(),
+    // A group of this user's other than its own, where it has one: the group is seen to change.
+    gid: process.getgroups!().find((group) => group !== process.getgid!()) ?? process.getgid!(),
     dataDir: join(dir, 'data'),
     agentsDir: join(dir, 'agents'),
     agentUsers: 2,
