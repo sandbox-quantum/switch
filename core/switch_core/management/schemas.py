@@ -15,6 +15,7 @@ same files.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
 
@@ -55,6 +56,7 @@ from switch_core.skill_validation import (
     validate_skill_name,
     validate_skill_total_bytes,
 )
+from switch_core.system_skills import served_template_skills
 from switch_core.text_limits import bytes_refusal, json_bytes, length_refusal
 from switch_core.working_directory import check_directory
 
@@ -853,6 +855,7 @@ def assignment_entry(
     *,
     workspace_archived: bool,
     room_settings: dict[str, dict[str, Any]],
+    feature_flags: Mapping[str, bool],
     attached_skills: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
@@ -873,7 +876,8 @@ def assignment_entry(
     controller from before them drops the field unread."""
     definition = row.definition
     effective_skills = _merge_assignment_skills(
-        list(definition.get("skills") or []), attached_skills
+        served_template_skills(list(definition.get("skills") or []), feature_flags),
+        attached_skills,
     )
     stopped = workspace_archived or agent.suspended_at is not None
     return {

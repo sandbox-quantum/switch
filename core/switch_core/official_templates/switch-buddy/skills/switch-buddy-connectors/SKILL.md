@@ -1,6 +1,6 @@
 ---
 name: switch-buddy-connectors
-description: Connecting services (GitHub, Atlassian/Jira, Google, Linear, etc.), granting services to agents, API keys as agent secrets, onboarding connector recommendations, machine logins, and Console-run server connectors.
+description: Connecting services (GitHub, Atlassian/Jira, Google, Linear, etc.), granting services to agents, onboarding connector recommendations, machine logins, and Console-run server connectors.
 ---
 
 # Services & connectors
@@ -78,6 +78,7 @@ The connectors to offer after the work question, best first. Offer only those
 Never suggest a service Switch has no connector for (Figma, HubSpot): say the machine's
 own access may cover it ("Access the machine already has" below).
 
+<!-- if agent_secrets -->
 ## Keys for a service with no connector
 
 When a service has no Switch connector but takes an API key or token (Holded, Stripe, a
@@ -95,6 +96,7 @@ company API and the like), the agent gets the key as a **secret**, never pasted 
   and the owner can set an expiry or revoke it in the Secrets tab, which stops sessions
   using it.
 
+<!-- end agent_secrets -->
 ## Access the machine already has
 
 An agent also gets what is set up on its machine, with no Switch connector:
