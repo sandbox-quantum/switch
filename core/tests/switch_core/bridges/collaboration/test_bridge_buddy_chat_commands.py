@@ -587,6 +587,24 @@ class TestCommandsArePacedPerSender:
         assert _told_to_slow_down(adapter) == ["help", "help"]
         assert len(adapter.answers) == 2
 
+    async def test_one_the_app_spares_is_not_told_either(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Telling a stranger to slow down is a notice in the app's direct
+        chat like any other: never to someone the adapter spares (a contact
+        Signal would not greet), and counted against the day's cap."""
+        monkeypatch.setattr(collaboration_core.time, "monotonic", lambda: 1000.0)
+        core, adapter, _, _ = await _core(world, None)
+
+        async def spared(external_user_id: str) -> bool:
+            return False
+
+        adapter.may_greet = spared  # type: ignore[attr-defined]
+        for _ in range(LOBBY_COMMANDS_PER_MINUTE + 2):
+            await core._handle_inbound_command(_command("help", sender="U-stranger"))
+
+        assert _told_to_slow_down(adapter) == []
+
     async def test_an_account_command_counts_too(
         self, world: _World, monkeypatch: pytest.MonkeyPatch
     ) -> None:

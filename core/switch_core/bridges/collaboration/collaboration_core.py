@@ -2871,9 +2871,11 @@ class CollaborationCore:
         """Whether a command typed in the app's direct chat is run: its
         sender has typed fewer than `LOBBY_COMMANDS_PER_MINUTE` there in the
         last minute, counting the ones not run, so someone typing on has to
-        stop for a minute. The first one not run since one was is answered
-        with why, and logged as a warning; the rest are neither answered nor
-        logged above debug. In memory, like `_lobby_notice_due`."""
+        stop for a minute. The first one not run since one was is logged as a
+        warning and answered with why, where a notice in that chat may go to
+        them at all (`_lobby_notice_allowed_today`, which spends the day's
+        count for it); the rest are neither answered nor logged above debug.
+        In memory, like `_lobby_notice_due`."""
         now = time.monotonic()
         sent = self._lobby_commands.pop(cmd.sender_id, None)
         if sent is None:
@@ -2899,7 +2901,7 @@ class CollaborationCore:
             _log_id(cmd.channel_id),
             LOBBY_COMMANDS_PER_MINUTE,
         )
-        if first:
+        if first and await self._lobby_notice_allowed_today(cmd.sender_id):
             await self._adapter.answer_command(
                 cmd,
                 f"🚫 Your `{cmd.command}` command was not run. Slow down: "

@@ -450,6 +450,15 @@ class _StoppedLifecycle:
     ) -> dict[str, str]:
         return {}
 
+    def unoffered_platform(self, bridge_type: str) -> None:
+        return None
+
+    def shared_claim_attention(self, bridge_id: str) -> None:
+        return None
+
+    def agent_bots_owner(self, bridge_type: str, config: dict[str, object]) -> None:
+        return None
+
 
 @pytest.mark.parametrize(
     ("config", "keeps"),

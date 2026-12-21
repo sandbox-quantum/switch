@@ -13,7 +13,11 @@ from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
 )
 from switch_core.bridges.collaboration.platforms import register_platforms
-from switch_core.feature_flags import ADDITIONAL_MESSAGING_PLATFORMS, SIGNAL_MESSAGING
+from switch_core.feature_flags import (
+    ADDITIONAL_MESSAGING_PLATFORMS,
+    SIGNAL_MESSAGING,
+    ZULIP_MESSAGING,
+)
 from switch_core.main import _offers_installs
 from tests.ownership import SoleOwner
 
@@ -39,7 +43,12 @@ def _lifecycle(*, signal: bool) -> CollaborationBridgeLifecycleService:
         cursor_writer=SoleOwner.cursor_writer(MagicMock()),
     )
     register_platforms(
-        lifecycle, {ADDITIONAL_MESSAGING_PLATFORMS: False, SIGNAL_MESSAGING: signal}
+        lifecycle,
+        {
+            ADDITIONAL_MESSAGING_PLATFORMS: False,
+            ZULIP_MESSAGING: False,
+            SIGNAL_MESSAGING: signal,
+        },
     )
     return lifecycle
 

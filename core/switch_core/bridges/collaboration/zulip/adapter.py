@@ -4856,6 +4856,9 @@ class ZulipAdapter(PlatformAdapter):
         )
         return f"{mention}\n" if mention else ""
 
+    def is_direct_chat(self, channel_id: str) -> bool:
+        return _dm_user(channel_id) is not None
+
     def responder_label(self, channel_id: str, external_user_id: str) -> str | None:
         """ "you" in that person's own direct chat; elsewhere a silent mention,
         which links the person without notifying them again."""
