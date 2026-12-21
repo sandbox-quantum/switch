@@ -1181,3 +1181,64 @@ async def test_http_media_and_message_cross_room_marker(
             connection_id="dead-connection-id",
         )
         assert await _row_marker(str(res_dead_conn["event_id"])) is None
+
+
+async def test_http_message_refreshes_connections_before_live_in_room(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """`/message` refreshes connections before checking `live_in_room`, so a
+    connection opened on another process is seen and the post is not stamped
+    as cross-room."""
+    async with session_factory() as session:
+        owner = await _seed_user(session, TENANT_ZERO_ID, "owner")
+        agent, client_row = await _seed_agent(
+            session, TENANT_ZERO_ID, owner.id, "alpha"
+        )
+        room_b = await _seed_room(session, TENANT_ZERO_ID, owner.id, "Room B")
+        await _join_agent(session, TENANT_ZERO_ID, room_b, agent, client_row)
+        await session.commit()
+
+    process = process_on(session_factory)
+    transport = process.transport(client_row)
+    core = _build_agent_core(
+        session_factory, agent=agent, client_row=client_row, transport=transport
+    )
+
+    refreshed: list[str] = []
+
+    async def _refresh_from_other_process(agent_id: str) -> None:
+        refreshed.append(agent_id)
+        conn = core.connections.open(
+            agent_id=agent_id,
+            connection_id="conn-remote",
+            scope={room_b.id},
+            delivery_filter="addressed",
+            spawn_capable=False,
+            position={OWN_EVENTS: 0},
+            declaration=ClientDeclaration(),
+            expected_generation=None,
+        )
+        core.connections.claim_room(conn, room_b.id)
+
+    core.connections.refresh = _refresh_from_other_process  # type: ignore[method-assign]
+
+    with tenant_scope(TENANT_ZERO_ID):
+        res = await agent_handlers.send_message(
+            agent_id=agent.id,
+            req=agent_handlers.SendMessageRequest(
+                room_id=room_b.id, content="turn cut from Console"
+            ),
+            agent=agent,
+            protocol=core,
+        )
+
+    assert refreshed == [agent.id]
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        row = await session.scalar(
+            select(Message).where(
+                Message.room_id == room_b.id,
+                Message.transport_event_id == str(res["event_id"]),
+            )
+        )
+        assert row is not None
+        assert CROSS_ROOM_POST_KEY not in row.content

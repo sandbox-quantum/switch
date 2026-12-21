@@ -668,7 +668,7 @@ class RoomReads:
         caught_up = {aid: int(seq) for aid, seq in caught_up_rows}
 
         window_start = await self._services.event_buffer.room_window_start_in(
-            session, self.room_id
+            session, self.tenant_id, self.room_id
         )
         floors = {aid: max(caught_up.get(aid, 0), window_start) for aid in agent_ids}
         min_floor = min(floors.values())

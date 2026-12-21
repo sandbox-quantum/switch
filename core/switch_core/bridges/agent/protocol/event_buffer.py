@@ -1322,11 +1322,15 @@ class EventBuffer:
                 past.append(room_id)
         return clamped, sorted(past)
 
-    async def room_window_start_in(self, session: AsyncSession, room_id: str) -> int:
+    async def room_window_start_in(
+        self, session: AsyncSession, tenant_id: str, room_id: str
+    ) -> int:
         """The `messages.seq` of the newest row in `room_id` older than the
         retention window (or 0 if none), read inside a caller's own session."""
         cutoff = self.retention_cutoff()
-        return max(await session.scalar(_window_start(room_id, cutoff)) or 0, 0)
+        return max(
+            await session.scalar(_window_start(tenant_id, room_id, cutoff)) or 0, 0
+        )
 
     async def room_window_starts(
         self, tenant_id: str, room_ids: set[str]
@@ -1344,7 +1348,9 @@ class EventBuffer:
         async with tenant_session(self._session_factory, tenant_id) as session:
             return {
                 room_id: max(
-                    await session.scalar(_window_start(room_id, cutoff)) or 0, 0
+                    await session.scalar(_window_start(tenant_id, room_id, cutoff))
+                    or 0,
+                    0,
                 )
                 for room_id in room_ids
             }
@@ -2647,14 +2653,18 @@ def _counting_rooms(agent_id: str, room_ids: list[str], *, occupant: Reader) -> 
     )
 
 
-def _window_start(room_id: str, cutoff: datetime) -> Any:
+def _window_start(tenant_id: str, room_id: str, cutoff: datetime) -> Any:
     """A query for the `messages.seq` of the room's newest row sent before
     `cutoff`. It reads the room's `sent_at` index from the cutoff back instead
     of scanning every row sent since. Rows written in one transaction share
     their `sent_at`, so the last of them by `seq` is the newest."""
     return (
         select(Message.seq)
-        .where(Message.room_id == room_id, Message.sent_at < cutoff)
+        .where(
+            Message.tenant_id == tenant_id,
+            Message.room_id == room_id,
+            Message.sent_at < cutoff,
+        )
         .order_by(Message.sent_at.desc(), Message.seq.desc())
         .limit(1)
     )
