@@ -18,7 +18,8 @@ For each of the agent's rooms, and each skill on it (earliest attached first):
    attachment wins (`room_skill_same_name`). Attaching refuses a second one,
    but renaming a skill can make one.
 
-Whatever is left is `sent`, unless the agent's device can't take room skills
+A skill the owner may use whose content the server can't load is
+`skill_unavailable`. Whatever is left is `sent`, unless the agent's device can't take room skills
 (`device_needs_update`, `device_problem`) or Switch doesn't run the agent
 (`index_only`: it can read them with `read_skill`, nothing is loaded for it).
 """
@@ -37,6 +38,7 @@ RoomSkillStatus = Literal[
     "own_skill_same_name",
     "room_skill_same_name",
     "owner_cannot_use",
+    "skill_unavailable",
     "device_needs_update",
     "device_problem",
     "index_only",
@@ -66,7 +68,7 @@ class RoomSkill:
     `wire` is the skill as this agent would receive it (`name`, `content`,
     `files`): its header already cut down when the agent's owner didn't write
     it. None when the owner may not use the skill (its content is never read
-    for them) or its content can't be delivered, and then it is passed over."""
+    for them) or the server can't load its content."""
 
     skill_id: str
     name: str
@@ -128,7 +130,9 @@ def resolve_room_skills(
             ):
                 result.status[key] = "owner_cannot_use"
             elif skill.wire is None:
-                continue  # its content can't be delivered; logged where read
+                # The server can't load it (a missing file, a SKILL.md that
+                # won't render): logged where it was read.
+                result.status[key] = "skill_unavailable"
             elif skill.skill_id in own_ids or skill.name in taken:
                 result.status[key] = "own_skill_same_name"
             elif skill.name in names_here:

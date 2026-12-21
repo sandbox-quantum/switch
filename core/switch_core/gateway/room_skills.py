@@ -152,16 +152,19 @@ async def _entries(
     may_remove_any = (
         await decide_room_action(session, room_store, room, principal, "skills")
     ).allowed
+    may_remove_own = (
+        may_remove_any
+        or (
+            await decide_room_action(
+                session, room_store, room, principal, "skills", owns_target=True
+            )
+        ).allowed
+    )
     entries: list[RoomSkillEntry] = []
     for attachment in attachments:
         skill = attachment.skill
         can_detach = may_remove_any or (
-            owns(principal, skill.owner_id)
-            and (
-                await decide_room_action(
-                    session, room_store, room, principal, "skills", owns_target=True
-                )
-            ).allowed
+            may_remove_own and owns(principal, skill.owner_id)
         )
         reach = [
             RoomSkillReach(
@@ -182,7 +185,9 @@ async def _entries(
                     id=skill.owner_id, name=names.get(skill.owner_id)
                 ),
                 shared=skill.read_visibility == "public",
-                only_owner_agents=skill.read_visibility != "public",
+                # Reaches only its owner's agents: private, or any skill
+                # while the workspace's sharing is off.
+                only_owner_agents=skill.read_visibility != "public" or not sharing_on,
                 attached_by=(
                     RoomSkillPerson(
                         id=attachment.attached_by,
@@ -206,8 +211,9 @@ def _status(
         found = resolution.status.get((room_id, attachment.skill.id))
         if found is not None:
             return found
-    # Not looked at: its content couldn't be read for this agent.
-    return "device_problem"
+    # An agent in no room with skills the resolver could read: nothing to say
+    # but that the server couldn't load it for them.
+    return "skill_unavailable"
 
 
 @router.get("/rooms/{room_id}/skills", response_model=list[RoomSkillEntry])

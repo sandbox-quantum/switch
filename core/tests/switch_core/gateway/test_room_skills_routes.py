@@ -9,20 +9,25 @@ row-level security (as local, Helm and test databases do).
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from sqlalchemy import insert
+import pytest
+from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
     Room,
+    RoomAdmin,
+    Skill,
     Tenant,
     TenantMember,
     User,
     require_tenant_id,
     room_agents,
 )
+from switch_core.db.stores import skill_store as skill_store_module
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.skill_delivery import set_skills_change_notifier
@@ -279,3 +284,196 @@ async def test_a_rooms_skills_stay_in_their_workspace_without_row_level_security
         assert await _STORE.agents_receiving(session, [skill_id]) == sorted(
             [world.ada_bot.id, world.grace_bot.id]
         )
+
+
+async def _make_admin(
+    session_factory: async_sessionmaker[AsyncSession], room: Room, user: User, by: User
+) -> None:
+    async with session_factory() as session:
+        session.add(RoomAdmin(room_id=room.id, user_id=user.id, granted_by=by.id))
+        await session.commit()
+
+
+async def test_a_private_skill_someone_else_cant_see_doesnt_block_their_name(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    world = _World(session_factory)
+    await world.build()
+    await _make_admin(session_factory, world.room, world.grace, world.ada)
+    async with world.client() as client:
+        adas = await world.skill(client)  # private "postmortem"
+        assert (await client.post(world.url(adas))).status_code == 201
+        world.who[0] = world.grace
+        graces = await world.skill(client)  # her own "postmortem"
+        attached = await client.post(world.url(graces))
+        assert attached.status_code == 201, attached.text
+        listed = (await client.get(world.url())).json()
+        assert [e["id"] for e in listed] == [graces]  # Ada's still unnamed to her
+    async with session_factory() as session:
+        resolved = await resolve_agents_room_skills(
+            session, [world.ada_bot.id, world.grace_bot.id]
+        )
+    assert resolved[world.ada_bot.id].rooms == {world.room.id: [adas]}
+    assert resolved[world.grace_bot.id].rooms == {world.room.id: [graces]}
+
+
+async def test_only_owner_agents_follows_the_sharing_switch(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    world = _World(session_factory)
+    await world.build()
+    async with world.client() as client:
+        private = await world.skill(client, "triage")
+        shared = await world.skill(client)
+        await client.post(f"/gateway/skills/{shared}/share")
+        for skill_id in (private, shared):
+            assert (await client.post(world.url(skill_id))).status_code == 201
+        flags = {
+            e["name"]: e["only_owner_agents"]
+            for e in (await client.get(world.url())).json()
+        }
+        assert flags == {"triage": True, "postmortem": False}
+        async with session_factory() as session:
+            await _STORE.set_sharing_on(session, False)
+            await session.commit()
+        flags = {
+            e["name"]: e["only_owner_agents"]
+            for e in (await client.get(world.url())).json()
+        }
+        assert flags == {"triage": True, "postmortem": True}
+
+
+async def test_the_agents_room_skills_page_for_its_owner(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    world = _World(session_factory)
+    await world.build()
+    async with session_factory() as session:
+        older = await session.get(Room, world.room.id)
+        assert older is not None
+        older.created_at = datetime(2026, 1, 1, tzinfo=UTC)
+        newer = await _room(session, world.ada, world.ada_bot.id, world.grace_bot.id)
+        newer_id = newer.id
+        await session.commit()
+    async with world.client() as client:
+        own = await world.skill(client, "notes")
+        await client.post(f"/gateway/agents/{world.ada_bot.id}/skills/{own}")
+        shared = await world.skill(client)
+        await client.post(f"/gateway/skills/{shared}/share")
+        assert (
+            await client.post(f"/gateway/rooms/{newer_id}/skills/{shared}")
+        ).status_code == 201
+        assert (await client.post(world.url(own))).status_code == 201
+        world.who[0] = world.grace
+        graces = await world.skill(client, "triage")  # private, Grace's
+        world.who[0] = world.ada
+        await _make_admin(session_factory, world.room, world.grace, world.ada)
+        world.who[0] = world.grace
+        assert (await client.post(world.url(graces))).status_code == 201
+
+        world.who[0] = world.ada
+        page = await client.get(f"/gateway/agents/{world.ada_bot.id}/room-skills")
+        assert page.status_code == 200, page.text
+        assert [
+            (r["room_id"], [(s["name"], s["status"]) for s in r["skills"]])
+            for r in page.json()
+        ] == [
+            (
+                world.room.id,
+                [("notes", "own_skill_same_name")],
+            ),  # Grace's private one left out
+            (newer_id, [("postmortem", "index_only")]),
+        ]
+        assert page.json()[1]["skills"][0]["owner"]["id"] == world.ada.id
+        assert page.json()[1]["skills"][0]["shared"] is True
+        world.who[0] = world.grace
+        refused = await client.get(f"/gateway/agents/{world.ada_bot.id}/room-skills")
+        assert refused.status_code == 403
+
+
+async def test_a_skills_rooms_on_its_page_and_who_may_take_one_off(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    world = _World(session_factory)
+    await world.build()
+    async with session_factory() as session:
+        hidden = await _room(session, world.ada, world.ada_bot.id)  # no Grace in it
+        hidden_id = hidden.id
+        await session.commit()
+    async with world.client() as client:
+        world.who[0] = world.grace
+        graces = await world.skill(client)
+        await client.post(f"/gateway/skills/{graces}/share")
+        world.who[0] = world.ada
+        for room_id in (world.room.id, hidden_id):
+            assert (
+                await client.post(f"/gateway/rooms/{room_id}/skills/{graces}")
+            ).status_code == 201
+
+        world.who[0] = world.grace
+        mine = (await client.get(f"/gateway/skills/{graces}")).json()
+        assert [r["id"] for r in mine["rooms"]] == [world.room.id]  # the other is Ada's
+        assert mine["rooms_count"] == 2
+        world.who[0] = world.ada
+        theirs = (await client.get(f"/gateway/skills/{graces}")).json()
+        assert sorted(r["id"] for r in theirs["rooms"]) == sorted(
+            [world.room.id, hidden_id]
+        )
+        assert theirs["rooms_count"] is None
+
+        # Grace isn't an admin here, but may take her own skill off.
+        world.who[0] = world.grace
+        assert (await client.delete(world.url(graces))).status_code == 204
+        assert (await client.get(world.url())).json() == []
+
+
+async def test_a_kept_copy_cant_go_on_a_room(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    world = _World(session_factory)
+    await world.build()
+    await _make_admin(session_factory, world.room, world.grace, world.ada)
+    async with world.client() as client:
+        adas = await world.skill(client)
+        await client.post(f"/gateway/skills/{adas}/share")
+        world.who[0] = world.grace
+        await client.post(f"/gateway/agents/{world.grace_bot.id}/skills/{adas}")
+        world.who[0] = world.ada
+        await client.post(f"/gateway/skills/{adas}/unshare")
+        world.who[0] = world.grace
+        async with session_factory() as session:
+            kept_id = (
+                await session.execute(
+                    select(Skill.id).where(Skill.kept_from_skill_id == adas)
+                )
+            ).scalar_one()
+        refused = await client.post(world.url(kept_id))
+        assert refused.status_code == 409, refused.text
+        assert "kept for the agents" in refused.json()["detail"]
+
+
+async def test_a_skill_the_server_cant_load_is_said_to_be_unavailable(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(session_factory)
+    await world.build()
+    async with world.client() as client:
+        broken = await world.skill(client, "broken")
+        assert (await client.post(world.url(broken))).status_code == 201
+        real = skill_store_module.render_skill_markdown_cached
+
+        def refuse_broken(slug: str, description: str, content: str) -> str:
+            if slug == "broken":
+                raise ValueError("cannot render")
+            return real(slug, description, content)
+
+        monkeypatch.setattr(
+            skill_store_module, "render_skill_markdown_cached", refuse_broken
+        )
+        listed = (await client.get(world.url())).json()
+        assert _reach(listed[0])["ada-bot"] == "skill_unavailable"
+        page = (
+            await client.get(f"/gateway/agents/{world.ada_bot.id}/room-skills")
+        ).json()
+        assert page[0]["skills"][0]["status"] == "skill_unavailable"

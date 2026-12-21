@@ -2017,8 +2017,8 @@ class SkillStore:
                     skill, owner_id, sharing_on=sharing_on
                 )
                 bundle = bundles.get((agent_id, room_id, skill.id))
-                if readable and bundle is None:
-                    continue  # unreadable content, logged by the loader
+                # A readable skill whose bundle the loader left out (logged
+                # there) comes without one: `skill_unavailable`.
                 room_skills.append(
                     RoomSkill(
                         skill_id=skill.id,
@@ -2027,7 +2027,9 @@ class SkillStore:
                         read_visibility=skill.read_visibility,
                         kept_from_skill_id=skill.kept_from_skill_id,
                         attached_at=attachment.attached_at,
-                        wire=bundle_wire(bundle) if bundle is not None else None,
+                        wire=bundle_wire(bundle)
+                        if readable and bundle is not None
+                        else None,
                     )
                 )
             if room_skills:

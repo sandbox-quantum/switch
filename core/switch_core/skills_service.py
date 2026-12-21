@@ -481,7 +481,7 @@ async def attach_skill_to_room(
     Whether `user_id` may change the room's skills is the caller's (the room
     policy's `skills` action). Here, under the locks: the skill is one the
     caller may use and not a kept copy, the room has no other skill of its
-    name, and it isn't full. Locks the workspace's sharing switch (`FOR
+    name that the caller may read, and it isn't full. Locks the workspace's sharing switch (`FOR
     SHARE`), then the room, then the skill, the order every room-skill path
     takes; never an agent row. The room's agents are re-synced when this
     commits.
@@ -512,7 +512,14 @@ async def attach_skill_to_room(
     on_room = await store.list_room_attachments(session, [room_id])
     if any(a.skill.id == skill.id for a in on_room):
         return skill, False
-    if any(a.skill.slug == skill.slug for a in on_room):
+    # Only a skill the caller may read blocks the name: a private one of
+    # someone else's stays unnamed to them, and the resolver settles, agent by
+    # agent, which of two same-name skills each gets (the earlier one).
+    if any(
+        a.skill.slug == skill.slug
+        and can_read_skill(a.skill, user_id, sharing_on=sharing_on)
+        for a in on_room
+    ):
         raise SkillAttachConflictError(
             f"This room already has a skill named '{skill.slug}'."
         )
