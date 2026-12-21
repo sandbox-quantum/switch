@@ -645,11 +645,15 @@ reinstall them first.
 **Switch Console's standard install.** With a release named in
 `switchCore.controllerRelease`, Switch Console installs that release on the SSH
 hosts it sets up, as a controller that updates itself from here on, instead of
-carrying its own controller there. With no release named, Console installs as
-before. A host with no route to the release URL, without systemd or npm, or not
-on Linux falls back to Console's controller, and Console says why. Naming a
-release is what turns this on, so name one that has the start guard: these
-hosts then get back on their own from a later release that doesn't start.
+carrying its own controller there. A published chart already names its own
+release, built from the same commit and so with the start guard: the standard
+install is on as soon as you upgrade, with nothing to name. The only way to
+turn it off is to clear `controllerRelease`, which also stops updates for every
+self-updating device. With no release named, Console installs as before. A host
+with no route to the release URL, without systemd or npm, or not on Linux falls
+back to Console's controller, and Console says why. If you set your own
+release, name one that has the start guard, so these hosts get back on their
+own from a later release that doesn't start.
 
 ## Hosted agents
 
