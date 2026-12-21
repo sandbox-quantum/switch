@@ -1525,6 +1525,11 @@ ROUTES: dict[str, Case] = {
         },
     ),
     "GET /gateway/management/controllers": get(f"{G}/management/controllers", SELF),
+    "GET /gateway/management/controller-release": get(
+        f"{G}/management/controller-release",
+        SELF,
+        why="What Switch Console installs on an SSH host, for anyone who may add one.",
+    ),
     "GET /gateway/management/workspace": get(
         f"{G}/management/workspace",
         SELF,

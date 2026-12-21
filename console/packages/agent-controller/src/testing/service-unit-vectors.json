@@ -1,0 +1,17 @@
+{
+  "description": "The systemd user unit install-service names a controller's service for a data folder other than the default one: switch-agent-controller-<first 8 hex of the SHA-256 of the folder's path>. Read by the controller's own test (serviceIdentity) and by Switch Console, which works the name out after enroll to record it before installing the service.",
+  "vectors": [
+    {
+      "dataDir": "/home/tester/.local/state/switch/agent-controller/server-9b092e1a-8d5d-4738-a16f-482dd6139c65/workspace-controllers/localhost-8000/workspace-00000000-0000-0000-0000-000000000000",
+      "unit": "switch-agent-controller-1cf03e11"
+    },
+    {
+      "dataDir": "/srv/controller",
+      "unit": "switch-agent-controller-0c998f10"
+    },
+    {
+      "dataDir": "/home/ada/.local/state/switch/agent-controller/server-server-1/workspace-controllers/switch.example.com/workspace-workspace-1",
+      "unit": "switch-agent-controller-4bfff054"
+    }
+  ]
+}

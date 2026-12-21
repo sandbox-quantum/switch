@@ -2885,6 +2885,15 @@
         ]
       }
     },
+    "/management/controller-release": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
     "/management/controllers": {
       "GET": {
         "has_request_body": false,
@@ -6984,5 +6993,5 @@
       }
     }
   },
-  "route_count": 475
+  "route_count": 476
 }
