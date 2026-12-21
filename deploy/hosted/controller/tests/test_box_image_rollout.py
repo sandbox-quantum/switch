@@ -1444,3 +1444,43 @@ def test_the_capacity_pause_holds_through_core_s_retries_until_the_box_is_ready(
     retried = Health(frozenset({ns(1)}), frozenset(), frozenset(), 80)
     state = rollout_pass(kube, kube.sts, s, state, 80, retried)
     assert state.capacity == {ns(1)} and ns(2) not in kube.updated
+
+
+def test_every_box_failing_in_one_pass_is_queued_for_its_rollback():
+    """Petr: `_check_wakes` stopped at the first failure past the threshold, so a stopped rollout queued one stuck
+    box a pass and skipped the rest of the boxes."""
+    kube = Kube({ns(i): OLD for i in range(1, 7)})
+    s = settings(ready_within_s=60, stop_after_failures=1)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    for i in range(1, 7):
+        kube.wake(ns(i), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(kube, kube.sts, s, state, 100)
+    assert state.stopped is not None
+    assert state.stuck == {ns(i) for i in range(1, 7)}  # all six in one pass, not one
+
+
+def test_boxes_failing_after_the_stop_are_all_queued_in_one_pass_too():
+    kube = Kube({ns(i): OLD for i in range(1, 7)})
+    s = settings(ready_within_s=60, stop_after_failures=1)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(kube, kube.sts, s, state, 100)
+    assert state.stopped == ns(1)
+    for i in range(2, 7):
+        kube.wake(ns(i), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 110)
+    state = rollout_pass(kube, kube.sts, s, state, 200)
+    assert {ns(i) for i in range(2, 7)} <= state.stuck | state.rolled_back
+
+
+def test_the_boxes_a_pass_moves_have_where_they_came_from_saved_even_behind_awake_ones():
+    """Petr: the previous images were saved for the first boxes in the pass's order, awake ones included, while
+    the moves went to asleep boxes further down, which then had nothing to go back to."""
+    kube = Kube({ns(i): OLD for i in range(1, 5)}, awake={ns(1), ns(2)})
+    s = settings(max_moves_per_pass=2)
+    state = Rollout(image=NEW, awake_movable=frozenset({ns(1), ns(2)}), baseline_done=True)
+    state = rollout_pass(kube, kube.sts, s, state, 0)
+    assert sorted(kube.updated) == [ns(3), ns(4)]
+    assert state.previous == {ns(3): OLD, ns(4): OLD}

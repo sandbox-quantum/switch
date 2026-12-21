@@ -319,6 +319,9 @@ def _check_wakes(
     None."""
     first = not state.baseline_done
     state.baseline_done = True
+    # The first box whose failure reaches the stop threshold. Every box is still checked this pass (each failed
+    # box queued for its rollback, each proof and pause kept), not only those up to it.
+    stops: str | None = None
     for ns in list(state.checks):
         if ns not in current and ns not in unreadable:
             del state.checks[ns]  # gone
@@ -352,7 +355,7 @@ def _check_wakes(
                 and check.last_awake - check.awake_since >= ASLEEP_FAILURE_AFTER_S
             ):
                 if _fail(ns, "back asleep without coming ready", check, settings, state):
-                    return ns
+                    stops = stops or ns
             continue
         if ns in state.proven:
             continue
@@ -405,13 +408,13 @@ def _check_wakes(
         ):
             why = "not healthy within the wait" if check.was_ready else "not ready within the wait"
             if _fail(ns, why, check, settings, state):
-                return ns
+                stops = stops or ns
     for ns in list(state.capacity):
         if ns not in current and ns not in unreadable:
             state.capacity.discard(ns)  # gone
     # Asked about: the wakes being checked, and the boxes waiting for room (asleep between Core's retries too).
     state.ask = frozenset(state.checks) | frozenset(state.capacity)
-    return None
+    return stops
 
 
 def _prove(ns: str, state: Rollout) -> None:
@@ -805,13 +808,11 @@ def _move_pass(
     # the rest wait in `backlog` for the chunks right after (`drain_backlog`), with the operator's claims in between.
     critical = [(stage, ns) for stage, ns in order if stage == "critical"]
     rest = [(stage, ns) for stage, ns in order if stage != "critical"]
-    _note_previous(
-        state,
-        current,
-        [ns for _, ns in critical[:CRITICAL_CHUNK]]
-        + [ns for _, ns in rest[: settings.max_moves_per_pass]],
-        settings,
-    )
+    # Where each box this pass may move comes from, saved before any write: of the asleep ones only (an awake box
+    # isn't moved, and doesn't use up the pass's room), as many as the pass can move.
+    asleep_critical = [ns for _, ns in critical if _asleep(current[ns])][:CRITICAL_CHUNK]
+    asleep_rest = [ns for _, ns in rest if _asleep(current[ns])][: settings.max_moves_per_pass]
+    _note_previous(state, current, asleep_critical + asleep_rest, settings)
     left = settings.max_moves_per_pass
     chunk = CRITICAL_CHUNK
     state.backlog = []
@@ -952,6 +953,9 @@ def _move_asleep(
             sts = kube.statefulset(ns)  # again, just before the write
             if sts is None or not _asleep(sts):
                 continue
+            if ns not in state.previous:
+                # Where it comes from, if the pass didn't save it already: saved before the write all the same.
+                _note_previous(state, {ns: sts}, [ns], settings)
             # At the version just read (replicas 0): a wake since then
             # makes the API server refuse it, and the box waits a pass.
             kube.update_image(ns, settings.image, sts)

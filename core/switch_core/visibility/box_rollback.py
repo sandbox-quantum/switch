@@ -151,6 +151,31 @@ class RollbackReport:
     found_no_room: list[str] = field(default_factory=list)
 
 
+def _wake_if_waited(
+    store: CloudMachineStore,
+    session: AsyncSession,
+    machine: CloudMachine,
+    now: datetime,
+) -> None:
+    """Let go of a held wake: the box is woken only if a message or its owner
+    waited for it and it's still asleep as idle, never one its owner stopped,
+    turned off, retained, deleted or left in an error. The caller holds its
+    lock."""
+    waited = machine.wake_held_at is not None
+    machine.wake_held_at = None
+    if (
+        not waited
+        or machine.state in ("deleted", "error")
+        or not idle_sleeping(machine)
+    ):
+        return
+    try:
+        store.start(machine, now)
+        record_machine_event(session, "woken", "rolled_back", machine.backend)
+    except CloudMachineConflict:
+        pass
+
+
 async def apply_rollback_report(
     session: AsyncSession,
     key: KeyedIdKey,
@@ -181,7 +206,9 @@ async def apply_rollback_report(
         # A box no longer listed as stuck (moved back below, left for a person,
         # come ready, or the target changed) isn't held any longer.
         for machine in await session.scalars(
-            select(CloudMachine).where(CloudMachine.stuck_at.is_not(None))
+            select(CloudMachine).where(
+                CloudMachine.stuck_at.is_not(None), CloudMachine.state != "deleted"
+            )
         ):
             if (
                 box_namespace_for(
@@ -192,12 +219,7 @@ async def apply_rollback_report(
                 held = await store.locked(session, machine.id)
                 if held is not None and held.stuck_at is not None:
                     held.stuck_at = None
-                    if held.wake_held_at is not None:
-                        held.wake_held_at = None
-                        try:
-                            store.start(held, now)
-                        except CloudMachineConflict:
-                            pass
+                    _wake_if_waited(store, session, held, now)
     for ns in sorted(report.rolled_back):
         found = machines.get(ns)
         if found is None:
@@ -224,14 +246,7 @@ async def apply_rollback_report(
             if machine.desired_state == "running" or machine.stop_reason is None:
                 machine.desired_state = "stopped"
                 machine.stop_reason = "idle"
-        if machine.wake_held_at is not None:
-            # A message or its owner waited for it: woken now, on the old image.
-            machine.wake_held_at = None
-            try:
-                store.start(machine, now)
-                record_machine_event(session, "woken", "rolled_back", machine.backend)
-            except CloudMachineConflict:
-                pass
+        _wake_if_waited(store, session, machine, now)
     report.found_no_room = sorted(
         ns for ns, machine in machines.items() if no_room(machine)
     )
@@ -408,8 +423,20 @@ async def rollback_sweep(
                     running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get(
                         "image"
                     )
-                    if machine.state == "deleted" or not _behind(
-                        digests, running, machine.rolled_back_target or ""
+                    # Seen up since it was moved back: ready, at a start Core saw
+                    # after then. The image a box asleep last reported is stale
+                    # (it still names the target it was stuck on).
+                    up_since = (
+                        machine.state == "ready"
+                        and machine.running_observed_at is not None
+                        and machine.rolled_back_at is not None
+                        and machine.running_observed_at > machine.rolled_back_at
+                    )
+                    if machine.state == "deleted" or (
+                        up_since
+                        and not _behind(
+                            digests, running, machine.rolled_back_target or ""
+                        )
                     ):
                         machine.rolled_back_at = None
                         machine.rolled_back_target = None
@@ -417,6 +444,8 @@ async def rollback_sweep(
                     elif (
                         machine.rollback_failed_at is not None
                         and machine.state == "ready"
+                        and machine.running_observed_at is not None
+                        and machine.running_observed_at > machine.rollback_failed_at
                     ):
                         machine.rollback_failed_at = None
                 await session.commit()

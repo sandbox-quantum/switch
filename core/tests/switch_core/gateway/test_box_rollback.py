@@ -159,7 +159,9 @@ async def test_failed_rollbacks_are_one_alert_for_the_target_with_the_boxes(
         box_keyed_id_at(KEY, app.machine_id, 0)
     ]
     # Ready since (on its old image): off the list, and the alert clears.
-    await _set(app, state="ready")
+    await _set(
+        app, state="ready", running_observed_at=datetime.now(UTC) + timedelta(seconds=1)
+    )
     await rollback_sweep(app.factory, KEY, now + timedelta(minutes=1))
     assert await _open(app, Condition.BOX_ROLLBACK_FAILED) == []
 
@@ -197,8 +199,13 @@ async def test_a_box_held_back_on_a_critical_update_stays_listed_until_it_runs_i
         await session.commit()
     await rollback_sweep(app.factory, KEY, now + timedelta(hours=1))
     assert len(await _open(app, Condition.BOX_HELD_BACK_ON_CRITICAL)) == 1
-    # It runs a newer target: cleared, and the box's mark too.
-    await _set(app, heartbeat={"box": {"image": "sha256:" + "d" * 64}})
+    # It came up on a newer target: cleared, and the box's mark too.
+    await _set(
+        app,
+        state="ready",
+        running_observed_at=datetime.now(UTC) + timedelta(seconds=1),
+        heartbeat={"box": {"image": "sha256:" + "d" * 64}},
+    )
     await rollback_sweep(app.factory, KEY, now + timedelta(hours=2))
     assert await _open(app, Condition.BOX_HELD_BACK_ON_CRITICAL) == []
     assert (await _get(app)).rolled_back_target is None
@@ -500,3 +507,119 @@ async def test_a_rolled_back_box_is_neither_stopped_by_the_sweep_nor_held_for_a_
     assert not await pending.still_pending(
         await _get(app), UpdateTarget(f"sha256:{SHORT}", "critical", now), now
     )
+
+
+async def test_a_box_moved_back_keeps_its_marks_while_its_last_report_is_stale(
+    provisioner_app,  # noqa: F811
+) -> None:
+    """Asleep after its rollback, a box's last report still names the target it
+    was stuck on. That isn't a sign it runs the target: its marks stay until it
+    comes up on the target (or newer) after it was moved back."""
+    app = provisioner_app
+    now = datetime.now(UTC)
+    await _set(
+        app,
+        backend="box",
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="idle",
+        running_observed_at=now - timedelta(hours=1),
+        heartbeat={"box": {"image": TARGET}},
+    )
+    await _say(app, rolled_back=[_ns(app.machine_id)])
+    await _say(app, rollback_failed=[_ns(app.machine_id)])
+    await rollback_sweep(app.factory, KEY, now + timedelta(minutes=1))
+    machine = await _get(app)
+    assert machine.rolled_back_target == SHORT
+    assert machine.rolled_back_at is not None
+    assert machine.rollback_failed_at is not None
+    # Ready, but last seen up before it was moved back: still kept.
+    await _set(app, state="ready")
+    await rollback_sweep(app.factory, KEY, now + timedelta(minutes=2))
+    machine = await _get(app)
+    assert machine.rolled_back_target == SHORT
+    assert machine.rollback_failed_at is not None
+    # Came up on the target after it was moved back: cleared.
+    await _set(app, running_observed_at=datetime.now(UTC) + timedelta(seconds=1))
+    await rollback_sweep(app.factory, KEY, now + timedelta(minutes=3))
+    machine = await _get(app)
+    assert machine.rolled_back_target is None
+    assert machine.rolled_back_at is None
+    assert machine.rollback_failed_at is None
+
+
+async def test_a_deleted_box_loses_its_rollback_marks(
+    provisioner_app,  # noqa: F811
+) -> None:
+    app = provisioner_app
+    await _set(app, backend="box", state="stopped", heartbeat={"box": {"image": OLD}})
+    await _say(app, rolled_back=[_ns(app.machine_id)])
+    await _set(app, state="deleted")
+    await rollback_sweep(app.factory, KEY, datetime.now(UTC))
+    assert (await _get(app)).rolled_back_at is None
+
+
+async def test_a_held_wake_never_starts_a_box_its_owner_stopped(
+    provisioner_app,  # noqa: F811
+) -> None:
+    """Moved back with a wake waiting, but its owner has since turned it off:
+    the wake is let go, and the box stays off."""
+    app = provisioner_app
+    now = datetime.now(UTC)
+    await _set(
+        app,
+        backend="box",
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="idle",
+        heartbeat={"box": {"image": TARGET}},
+    )
+    await _say(app, stuck=[_ns(app.machine_id)])
+    await _set(app, wake_held_at=now, stop_reason="owner")
+    await _say(app, rolled_back=[_ns(app.machine_id)])
+    machine = await _get(app)
+    assert machine.wake_held_at is None
+    assert (machine.desired_state, machine.stop_reason) == ("stopped", "owner")
+
+
+async def test_a_held_wake_let_go_when_no_longer_stuck_never_starts_an_owner_stopped_box(
+    provisioner_app,  # noqa: F811
+) -> None:
+    app = provisioner_app
+    now = datetime.now(UTC)
+    await _set(
+        app,
+        backend="box",
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="idle",
+        heartbeat={"box": {"image": TARGET}},
+    )
+    await _say(app, stuck=[_ns(app.machine_id)])
+    await _set(app, wake_held_at=now, stop_reason="owner")
+    # No longer stuck (left for a person, or the target changed).
+    await _say(app, stuck=[])
+    machine = await _get(app)
+    assert machine.stuck_at is None and machine.wake_held_at is None
+    assert (machine.desired_state, machine.stop_reason) == ("stopped", "owner")
+
+
+async def test_a_held_wake_never_starts_a_deleted_box(
+    provisioner_app,  # noqa: F811
+) -> None:
+    app = provisioner_app
+    now = datetime.now(UTC)
+    await _set(
+        app,
+        backend="box",
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="idle",
+        heartbeat={"box": {"image": TARGET}},
+    )
+    await _say(app, stuck=[_ns(app.machine_id)])
+    await _set(app, wake_held_at=now, state="deleted")
+    await _say(app, stuck=[])
+    machine = await _get(app)
+    assert machine.state == "deleted"
+    assert machine.desired_state == "stopped"
