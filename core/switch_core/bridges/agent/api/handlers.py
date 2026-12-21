@@ -537,6 +537,12 @@ async def send_message(
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
 ) -> dict[str, object]:
+    """Post a message to `req.room_id` on behalf of the agent.
+
+    When the agent has no live connection or session in `req.room_id`, the
+    message is stamped with the cross-room marker so any session in that room
+    later sees its own post as unread and receives the cross-room reply notice.
+    """
     logger.debug(
         "Received message from agent %s for room %s (%d characters)",
         agent.id,
@@ -661,6 +667,8 @@ async def upload_media(
         )
         for data, upload in zip(contents, uploads, strict=True)
     ]
+    # Function-local to break the import cycle:
+    # operations.definitions -> api.handlers -> api.operations -> operations.
     from switch_core.bridges.agent.api.operations import media_cross_room_content
 
     extra_content = await media_cross_room_content(

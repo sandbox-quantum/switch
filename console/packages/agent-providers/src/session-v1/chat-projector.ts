@@ -63,7 +63,7 @@ function newTurnState(): TurnState {
 
 /** Projects chat and tool summaries only. The host owns sequencing and durable publication. */
 const SWITCH_POST_TOOL =
-  /^(?:mcp__switch__|switch[._])?(post_message|send_targeted_message|send_attachment)(?:\s|$)/;
+  /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])?(post_message|send_targeted_message|send_attachment)(?:[\s:]|$)/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

@@ -63,11 +63,13 @@ const AGENT = new Set(['Task', 'Agent', 'task']);
 const TODO = new Set(['TodoWrite', 'TodoRead', 'todowrite', 'todoread']);
 
 /**
- * A Switch tool's name as each provider titles it: Claude Code
- * `mcp__switch__post_message`, Codex `switch.post_message`, OpenCode
- * `switch_post_message`.
+ * A Switch tool's name as each provider titles it: Claude Code / DeepSeek /
+ * Pi / Qwen Code `mcp__switch__post_message`, Antigravity / Junie
+ * `mcp_switch_post_message`, Hermes `mcp__editor_switch_<tag>__post_message`,
+ * Codex `switch.post_message`, OpenCode `switch_post_message`.
  */
-const SWITCH_TOOL = /^(?:mcp__switch__|switch[._])(\w+)(?:\s|$)/;
+const SWITCH_TOOL =
+  /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])(\w+)(?:[\s:]|$)/;
 
 /** The Switch tool a name or title calls (`post_message`), or null when it is not one. */
 export function switchTool(name: string): string | null {
@@ -388,14 +390,19 @@ export function presentTool(
         const crossTarget = crossRoomPostTarget(item, item.roomId);
         if (crossTarget !== null) {
           const where = targetRoomName?.trim() || 'another room';
+          const failed = item.status === 'failed';
           const crossLabel =
             tool === 'send_attachment'
               ? running
                 ? `Switch: sending an attachment to ${where}`
-                : `Switch: sent an attachment to ${where}`
+                : failed
+                  ? `Switch: couldn't send an attachment to ${where}`
+                  : `Switch: sent an attachment to ${where}`
               : running
                 ? `Switch: posting in ${where}`
-                : `Switch: posted in ${where}`;
+                : failed
+                  ? `Switch: couldn't post in ${where}`
+                  : `Switch: posted in ${where}`;
           return {
             ...base,
             verb: crossLabel,

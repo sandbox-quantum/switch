@@ -1436,6 +1436,150 @@ it('drops target_room_id first on 422 so later tool rows keep their tool name an
   }
 }, 20000);
 
+it('keeps target_room_id when a 422 is about another field', async () => {
+  const host = await start({ rooms: true });
+  host.switchCore.state.refusesTool = true;
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Post an update') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+    host.emit({
+      type: 'item.started',
+      turnId,
+      item: {
+        id: 'call-cross-1',
+        type: 'mcp_tool_call',
+        status: 'in_progress',
+        title: 'mcp__switch__post_message',
+        tool: 'mcp__switch__post_message',
+        payload: { room_id: 'room-b', body: 'hi' },
+      },
+    });
+    await until(() =>
+      expect(
+        activity().filter((row) => row.title === 'mcp__switch__post_message' && !('tool' in row))
+          .length
+      ).toBeGreaterThan(0)
+    );
+    const retried = activity()
+      .filter((row) => row.title === 'mcp__switch__post_message' && !('tool' in row))
+      .at(-1);
+    expect(retried).toMatchObject({ target_room_id: 'room-b' });
+
+    host.emit({
+      type: 'item.started',
+      turnId,
+      item: {
+        id: 'call-cross-2',
+        type: 'mcp_tool_call',
+        status: 'in_progress',
+        title: 'mcp__switch__send_attachment',
+        tool: 'mcp__switch__send_attachment',
+        payload: { room_id: 'room-c', path: 'a.txt' },
+      },
+    });
+    await until(() =>
+      expect(
+        activity().filter((row) => row.title === 'mcp__switch__send_attachment').length
+      ).toBeGreaterThan(0)
+    );
+    const later = activity()
+      .filter((row) => row.title === 'mcp__switch__send_attachment')
+      .at(-1);
+    expect(later).toMatchObject({ target_room_id: 'room-c' });
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
+it('fills target_room_id from the tool pipe when a host omits item payload (Antigravity / Hermes)', async () => {
+  const host = await start({ rooms: true });
+  const asks = (type: string) =>
+    host.parent.sent.filter(
+      (message): message is typeof message & { id: number; ask: Record<string, unknown> } =>
+        message.kind === 'ask' && message.ask?.type === type
+    );
+  const answer = (id: number, value: unknown) =>
+    host.parent.port.emit('message', { kind: 'answer', id, ok: true, value });
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Post across rooms') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+
+    const posting = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: 'room-b', body: 'hi B' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(1));
+    answer(asks('tool')[0]!.id, {
+      content: [{ type: 'text', text: '{"event_id":"e1","room_id":"room-b"}' }],
+    });
+    await posting;
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-agy',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+
+    const attaching = host.channel.ask({
+      type: 'tool',
+      name: 'send_attachment',
+      arguments: { room_id: 'room-c', path: 'notes.md' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(2));
+    answer(asks('tool')[1]!.id, {
+      content: [{ type: 'text', text: '{"event_id":"e2","room_id":"room-c"}' }],
+    });
+    await attaching;
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-hermes',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp__editor_switch_91b2f41f__send_attachment: notes.md',
+        tool: 'mcp__editor_switch_91b2f41f__send_attachment',
+      },
+    });
+
+    await until(() =>
+      expect(
+        activity().filter(
+          (row) => row.title === 'mcp__editor_switch_91b2f41f__send_attachment: notes.md'
+        ).length
+      ).toBeGreaterThan(0)
+    );
+    expect(
+      activity()
+        .filter((row) => row.title === 'mcp_switch_post_message')
+        .at(-1)
+    ).toMatchObject({ target_room_id: 'room-b' });
+    expect(
+      activity()
+        .filter((row) => row.title === 'mcp__editor_switch_91b2f41f__send_attachment: notes.md')
+        .at(-1)
+    ).toMatchObject({ target_room_id: 'room-c' });
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
 it('tells the session to rejoin its room once a reset asked for there has applied', async () => {
   const host = await start({ resettable: true });
   try {

@@ -71,7 +71,10 @@ export function stubSwitchFetch(server: Fetch, outcomes: unknown[] = []) {
       if (state.refusesTool && 'tool' in body)
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
       if (state.refusesTargetRoom && 'target_room_id' in body)
-        return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
+        return Response.json(
+          { detail: [{ type: 'extra_forbidden', loc: ['body', 'target_room_id'] }] },
+          { status: 422 }
+        );
       if (state.refusesUsage && 'usage' in body)
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
       return Response.json({ recorded: true });

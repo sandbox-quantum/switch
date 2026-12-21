@@ -551,16 +551,27 @@ export async function runSharedHost(
     );
     // Every Switch tool call the provider makes goes up this pipe, whatever
     // the provider calls the tool in its own transcript.
+    const SWITCH_POST_TOOLS = new Set(['post_message', 'send_targeted_message', 'send_attachment']);
+    const SWITCH_POST_TITLE =
+      /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])?(post_message|send_targeted_message|send_attachment)(?:[\s:]|$)/;
+    const answeredTargetRooms = new Map<string, string[]>();
     const hosted = host;
     stopHearingTools =
       parentChannel?.onToolAnswered((name, result, args) => {
+        const callRoomId =
+          typeof args?.room_id === 'string' && args.room_id.trim()
+            ? args.room_id.trim()
+            : undefined;
+        if (SWITCH_POST_TOOLS.has(name) && callRoomId) {
+          const queue = answeredTargetRooms.get(name) ?? [];
+          queue.push(callRoomId);
+          answeredTargetRooms.set(name, queue);
+        }
         const posted = postedToRoom(name, result);
         if (posted) hosted.agentPostedToRoom(posted.roomId);
         if (actedInSwitch(name, result)) hosted.agentActedInSwitch();
         const failure = postFailure(name, result);
         if (failure !== null) {
-          const callRoomId =
-            typeof args?.room_id === 'string' && args.room_id ? args.room_id : undefined;
           hosted.agentPostFailed(failure, callRoomId);
         }
       }) ?? null;
@@ -605,6 +616,19 @@ export async function runSharedHost(
     let refusesBackground = false;
     const sendCompatible = async (item: Report): Promise<void> => {
       let report = item;
+      if (
+        report.kind === 'activity' &&
+        report.row.kind === 'tool-activity' &&
+        report.row.status !== 'in-progress'
+      ) {
+        const bare =
+          SWITCH_POST_TITLE.exec(report.row.tool ?? '')?.[1] ??
+          SWITCH_POST_TITLE.exec(report.row.title)?.[1];
+        const queued = bare ? answeredTargetRooms.get(bare)?.shift() : undefined;
+        if (queued && report.row.target_room_id === undefined) {
+          report = { kind: 'activity', row: { ...report.row, target_room_id: queued } };
+        }
+      }
       if (
         report.kind === 'activity' &&
         (refusesDescription ||
@@ -655,7 +679,10 @@ export async function runSharedHost(
               `Switch refused how message ${row.item_id} was delivered, so platforms do not say it was ${delivery}: ${error.message}`
             );
             report = { kind: 'activity', row };
-          } else if (report.row.target_room_id !== undefined) {
+          } else if (
+            report.row.target_room_id !== undefined &&
+            error.message.includes('target_room_id')
+          ) {
             const { target_room_id: _targetRoomId, ...row } = report.row;
             refusesTargetRoom = true;
             console.warn(
