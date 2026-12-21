@@ -1613,3 +1613,51 @@ async def test_a_failing_age_cleanup_still_lets_the_pass_run(
     await sweeper.sweep_once(_overdue())
 
     assert isinstance(posts, Posts) and len(posts.calls) == 1
+
+
+async def test_a21_clears_after_a_restart_when_a_later_message_is_taken(
+    harness: Harness,
+) -> None:
+    """The process that raised A21 is gone: a fresh one (a restart, or
+    another replica) has no record of which agent it was for, and clears it
+    once a later held message on the box is taken."""
+    controller, agent_id, room_id = await _setup(harness)
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    machine_id = await _machine_of(harness, controller)
+    await _hold(harness, controller, agent_id, room_id, "first", machine_id=machine_id)
+    await _sweeper(harness, Posts()).sweep_once(_overdue())
+    assert await _a21_open(harness) == [await _box_of(harness, machine_id)]
+
+    later = await _hold(
+        harness, controller, agent_id, room_id, "second", machine_id=machine_id
+    )
+    await _attach(harness, agent_id, 0)
+    await _turn(harness, agent_id, room_id, "t-second")
+    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
+        await session.execute(
+            update(AgentSessionActivityItem)
+            .where(AgentSessionActivityItem.turn_id == "t-second")
+            .values(message_id=later.key)
+        )
+        await session.commit()
+
+    restarted = _sweeper(harness, Posts())
+    await restarted.sweep_once(_overdue() + timedelta(seconds=5))
+
+    assert await _a21_open(harness) == []
+
+
+async def test_a21_clears_after_a_restart_when_any_agent_on_the_box_starts(
+    harness: Harness,
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    machine_id = await _machine_of(harness, controller)
+    await _hold(harness, controller, agent_id, room_id, "first", machine_id=machine_id)
+    await _sweeper(harness, Posts()).sweep_once(_overdue())
+    later = _overdue() + timedelta(seconds=5)
+    await _turn(harness, agent_id, room_id, "t-after", later)
+
+    await _sweeper(harness, Posts()).check_unbound(later)
+
+    assert await _a21_open(harness) == []

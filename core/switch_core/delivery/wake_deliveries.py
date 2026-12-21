@@ -906,14 +906,15 @@ class WakeDeliverySweeper:
         self, tenant_id: str, machine_id: str, agent_ids: set[str], now: datetime
     ) -> None:
         """These agents on the box took a message: A21 clears once every agent
-        it was raised for here has."""
+        it was raised for here has. A process that didn't raise it (another
+        replica, or this one before a restart) has no such record, and clears
+        it on any agent of the box taking a message, as before."""
         waiting = self._timed_out.get(machine_id)
-        if not waiting:
-            return
-        waiting -= agent_ids
-        if waiting:
-            return
-        del self._timed_out[machine_id]
+        if waiting is not None:
+            waiting -= agent_ids
+            if waiting:
+                return
+            del self._timed_out[machine_id]
         await self._alert(
             Condition.WAKE_DELIVERY_TIMEOUT,
             tenant_id,
@@ -1132,21 +1133,28 @@ class WakeDeliverySweeper:
                         now=now,
                     )
                 continue
+            # The agents it was raised for, when this process raised it;
+            # otherwise (another replica, or before a restart) any agent of
+            # the box starting a turn clears it.
             waiting = self._timed_out.get(machine_id)
-            if not waiting:
-                # Raised by another process, or before this one started: it
-                # clears with a later message taken there, after a day, or
-                # once the box is gone.
-                continue
+            agents = (
+                AgentSessionActivityItem.agent_id.in_(sorted(waiting))
+                if waiting
+                else AgentSessionActivityItem.agent_id.in_(
+                    select(AgentDefinition.agent_id).where(
+                        AgentDefinition.controller_id == controller_id
+                    )
+                )
+            )
             async with tenant_session(self._session_factory, tenant_id) as session:
                 started = await session.scalar(
                     select(
                         exists().where(
                             AgentSessionActivityItem.item_id == TURN_ITEM_ID,
                             AgentSessionActivityItem.created_at > alert.raised_at,
-                            AgentSessionActivityItem.agent_id.in_(sorted(waiting)),
+                            agents,
                         )
                     )
                 )
             if started:
-                await self._agents_took(tenant_id, machine_id, set(waiting), now)
+                await self._agents_took(tenant_id, machine_id, set(waiting or ()), now)
