@@ -1196,6 +1196,16 @@ def test_the_saved_progress_always_fits_a_config_map_at_50000_boxes() -> None:
         proven=set(boxes),
         seen_well=set(boxes),
         pressed=set(boxes[:MAX_PROGRESS_FAILED]),
+        # The automatic rollback's, at their worst: a critical update stuck on most of the fleet.
+        previous={ns: OLD for ns in boxes},
+        ready_on_target=set(boxes),
+        rolled_back=set(boxes[:30_000]),
+        rollback_failed=set(boxes[30_000:35_000]),
+        stuck=set(boxes[35_000:40_000]),
+        rollback_watch={ns: 5.0 for ns in boxes[:5_000]},
+        left_for_a_person=set(boxes[40_000:45_000]),
+        capacity=set(boxes[45_000:46_000]),
+        said={"rolled_back", "rollback_failed"},
     )
     held = "x" * 50_000
     text, progress = saved_texts(state, 60_000.0, 1_000_000.0, len(held))
@@ -1207,6 +1217,10 @@ def test_the_saved_progress_always_fits_a_config_map_at_50000_boxes() -> None:
     assert max(int(ns[-16:], 16) for ns in back.moved) == 49_999
     progress_from_json(progress, back, 60_000.0, 1_000_000.0)
     assert back.failed  # the failed boxes are cut last
+    # Never cut: a box lost from these could be sent to the bad target again, or its wakes let go.
+    assert back.rolled_back == state.rolled_back and back.rollback_failed == state.rollback_failed
+    assert back.stuck == state.stuck and back.capacity == state.capacity and back.said == state.said
+    assert back.previous and all(image == OLD for image in back.previous.values())
     # A small rollout keeps everything.
     small = Rollout(image=TARGET, moved={ns: Moved(ns, "rest", 1.0) for ns in boxes[:100]})
     text, _ = saved_texts(small, 10.0, 1_000_000.0)

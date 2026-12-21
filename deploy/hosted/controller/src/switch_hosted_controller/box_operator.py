@@ -17,12 +17,15 @@ and the scaler asks Core for the enrolment code and starts the box. So this neve
 
 from __future__ import annotations
 
+import base64
+import binascii
 import copy
 import hashlib
 import json
 import logging
 import re
 import time
+import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -896,18 +899,7 @@ def progress_to_json(state: Rollout, now: float, wall: float, scale: float = 1.0
             "proven": sorted(state.proven)[:proven],
             "seen_well": sorted(state.seen_well)[:proven],
             "pressed": sorted(state.pressed)[:failed],
-            # The automatic rollback's, all for this target (`Rollout.previous` and the rest). `previous` grouped by
-            # image, the latest moves first when cut: a box without it is left for a person, never moved back blind.
-            "previous": _grouped(state, int(MAX_PROGRESS_PREVIOUS * scale)),
-            "ready_on_target": sorted(state.ready_on_target)[:proven],
-            "stuck": sorted(state.stuck),
-            "rolled_back": sorted(state.rolled_back),
-            "rollback_watch": {ns: age(at) for ns, at in sorted(state.rollback_watch.items())},
-            "rollback_failed": sorted(state.rollback_failed),
-            "left_for_a_person": sorted(state.left_for_a_person)[:kept_failed],
-            "capacity": sorted(state.capacity),
-            # What's been said once for this target (`Rollout.said`), so a restart doesn't page again.
-            "said": sorted(state.said),
+            **_rollback_progress(state, age, scale, proven, kept_failed),
             "movable_refused_age_s": age(state.movable_refused_since),
             "movable_refused_alerted": state.movable_refused_alerted,
             "stop_reason": state.stop_reason,
@@ -936,6 +928,61 @@ def progress_to_json(state: Rollout, now: float, wall: float, scale: float = 1.0
         sort_keys=True,
         separators=(",", ":"),
     )
+
+
+def _rollback_progress(
+    state: Rollout,
+    age: Callable[[float | None], float | None],
+    scale: float,
+    proven: int,
+    kept: int,
+) -> dict[str, Any]:
+    """The automatic rollback's progress, all for this target (`Rollout.previous` and the rest). `previous` grouped
+    by image, the latest moves first when cut: a box without it is left for a person, never moved back blind. The
+    boxes moved back (or failed to come back), stuck, or waiting for room are never cut: lost, a moved-back box
+    could be moved to the bad target again. When the progress doesn't fit plain (`scale` below 1), the whole block
+    goes packed (`rollback_packed`: zlib and base64, about 13 bytes a box)."""
+    block = {
+        "previous": _grouped(state, int(MAX_PROGRESS_PREVIOUS * scale)),
+        "ready_on_target": sorted(state.ready_on_target)[:proven],
+        "stuck": sorted(state.stuck),
+        "rolled_back": sorted(state.rolled_back),
+        "rollback_watch": {ns: age(at) for ns, at in sorted(state.rollback_watch.items())},
+        "rollback_failed": sorted(state.rollback_failed),
+        "left_for_a_person": sorted(state.left_for_a_person)[:kept],
+        "capacity": sorted(state.capacity),
+        # What's been said once for this target (`Rollout.said`), so a restart doesn't page again.
+        "said": sorted(state.said),
+    }
+    if scale >= 1:
+        return block
+    raw = json.dumps(block, sort_keys=True, separators=(",", ":")).encode()
+    return {"rollback_packed": base64.b64encode(zlib.compress(raw, 9)).decode("ascii")}
+
+
+def _unpacked_rollback(raw: dict) -> dict:
+    """The rollback block as saved, unpacked if it was packed (ValueError if that's off or unpacks too large)."""
+    packed = raw.get("rollback_packed")
+    if packed is None:
+        return raw
+    if not isinstance(packed, str) or len(packed) > ROLLOUT_SAVE_MAX_BYTES:
+        raise ValueError("the packed rollback progress is off")
+    try:
+        data = base64.b64decode(packed, validate=True)
+        unpacker = zlib.decompressobj()
+        text = unpacker.decompress(data, ROLLBACK_UNPACKED_MAX_BYTES)
+    except (binascii.Error, zlib.error):
+        raise ValueError("the packed rollback progress is off") from None
+    if unpacker.unconsumed_tail or not unpacker.eof:
+        raise ValueError("the packed rollback progress is too large")
+    block = json.loads(text)
+    if not isinstance(block, dict):
+        raise ValueError("the packed rollback progress is off")
+    return block
+
+
+# The most the packed rollback progress may unpack to (a box is at most about 120 bytes in it, in all its lists).
+ROLLBACK_UNPACKED_MAX_BYTES = 16 * 1024 * 1024
 
 
 def _grouped(state: Rollout, limit: int) -> dict[str, list[str]]:
@@ -1046,7 +1093,7 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
         aged = _age(value)
         return None if aged is None else now - aged - away
 
-    put_rollback = _read_rollback(raw, at)
+    put_rollback = _read_rollback(_unpacked_rollback(raw), at)
     stop_reason = raw.get("stop_reason")
     if stop_reason not in (None, "canary", "failures"):
         raise ValueError("the stop reason is off")
