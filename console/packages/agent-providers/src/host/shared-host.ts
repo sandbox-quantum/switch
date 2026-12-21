@@ -624,7 +624,7 @@ export async function runSharedHost(
       if (
         report.kind === 'activity' &&
         report.row.kind === 'tool-activity' &&
-        report.row.status !== 'in-progress'
+        (report.row.status === 'completed' || report.row.status === 'failed')
       ) {
         const bare =
           SWITCH_POST_TITLE.exec(report.row.tool ?? '')?.[1] ??
@@ -634,15 +634,15 @@ export async function runSharedHost(
         if (queue && queue.length > 0) {
           const rowRoomId = report.row.target_room_id;
           const rowFailed = report.row.status === 'failed';
-          // MCP tool answers carry no provider call id; match by target room
-          // and outcome before falling back to FIFO so out-of-order rows keep
-          // their own status and target.
+          // Match terminal reports only: oldest answer for the row's target
+          // room (or oldest overall when the row carries no target), using
+          // outcome only as a tie-break when the row arrives failed.
           let idx = -1;
           if (rowRoomId !== undefined) {
-            idx = queue.findIndex((e) => e.roomId === rowRoomId && e.failed === rowFailed);
+            if (rowFailed) idx = queue.findIndex((e) => e.roomId === rowRoomId && e.failed);
             if (idx === -1) idx = queue.findIndex((e) => e.roomId === rowRoomId);
           } else {
-            idx = queue.findIndex((e) => e.failed === rowFailed);
+            if (rowFailed) idx = queue.findIndex((e) => e.failed);
             if (idx === -1) idx = 0;
           }
           if (idx !== -1) [queued] = queue.splice(idx, 1);

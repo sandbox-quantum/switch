@@ -1796,6 +1796,7 @@ it('keeps each row’s own status and target_room_id when two posts of the same 
         status: 'completed',
         title: 'mcp_switch_post_message',
         tool: 'mcp_switch_post_message',
+        payload: { room_id: 'room-ok', body: 'hi ok' },
       },
     });
     host.emit({
@@ -1807,6 +1808,7 @@ it('keeps each row’s own status and target_room_id when two posts of the same 
         status: 'failed',
         title: 'mcp_switch_post_message',
         tool: 'mcp_switch_post_message',
+        payload: { room_id: 'room-bad', body: 'hi bad' },
       },
     });
 
@@ -1823,6 +1825,247 @@ it('keeps each row’s own status and target_room_id when two posts of the same 
       .at(-1);
     expect(okRow).toMatchObject({ status: 'completed', target_room_id: 'room-ok' });
     expect(badRow).toMatchObject({ status: 'failed', target_room_id: 'room-bad' });
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
+it('marks the refused row failed and keeps the successful one completed when both arrive completed for the same room', async () => {
+  const host = await start({ rooms: true });
+  const asks = (type: string) =>
+    host.parent.sent.filter(
+      (message): message is typeof message & { id: number; ask: Record<string, unknown> } =>
+        message.kind === 'ask' && message.ask?.type === type
+    );
+  const answer = (id: number, value: unknown) =>
+    host.parent.port.emit('message', { kind: 'answer', id, ok: true, value });
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Two posts to room-b') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+
+    // Answer 1 refused, Answer 2 ok, both targeting room-b.
+    const refused = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: 'room-b', body: 'first' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(1));
+    answer(asks('tool')[0]!.id, {
+      isError: true,
+      content: [{ type: 'text', text: 'Refused' }],
+    });
+    await refused;
+
+    const ok = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: 'room-b', body: 'second' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(2));
+    answer(asks('tool')[1]!.id, {
+      content: [{ type: 'text', text: '{"event_id":"e2","room_id":"room-b"}' }],
+    });
+    await ok;
+
+    // Both rows arrive as status: 'completed' with target room-b.
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-refused',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+        payload: { room_id: 'room-b', body: 'first' },
+      },
+    });
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-ok',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+        payload: { room_id: 'room-b', body: 'second' },
+      },
+    });
+
+    await until(() =>
+      expect(
+        activity().filter((row) => row.item_id === JSON.stringify([turnId, 'call-ok'])).length
+      ).toBeGreaterThan(0)
+    );
+    const refusedRow = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-refused']))
+      .at(-1);
+    const okRow = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-ok']))
+      .at(-1);
+    expect(refusedRow).toMatchObject({ status: 'failed', target_room_id: 'room-b' });
+    expect(okRow).toMatchObject({ status: 'completed', target_room_id: 'room-b' });
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
+it('marks the refused row failed and keeps the successful one completed when both arrive completed with no target', async () => {
+  const host = await start({ rooms: true });
+  const asks = (type: string) =>
+    host.parent.sent.filter(
+      (message): message is typeof message & { id: number; ask: Record<string, unknown> } =>
+        message.kind === 'ask' && message.ask?.type === type
+    );
+  const answer = (id: number, value: unknown) =>
+    host.parent.port.emit('message', { kind: 'answer', id, ok: true, value });
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Two posts without payload') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+
+    const refused = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: 'room-b', body: 'first' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(1));
+    answer(asks('tool')[0]!.id, {
+      isError: true,
+      content: [{ type: 'text', text: 'Refused' }],
+    });
+    await refused;
+
+    const ok = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: 'room-c', body: 'second' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(2));
+    answer(asks('tool')[1]!.id, {
+      content: [{ type: 'text', text: '{"event_id":"e2","room_id":"room-c"}' }],
+    });
+    await ok;
+
+    // Both rows arrive as status: 'completed' with NO target payload.
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-refused',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-ok',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+
+    await until(() =>
+      expect(
+        activity().filter((row) => row.item_id === JSON.stringify([turnId, 'call-ok'])).length
+      ).toBeGreaterThan(0)
+    );
+    const refusedRow = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-refused']))
+      .at(-1);
+    const okRow = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-ok']))
+      .at(-1);
+    expect(refusedRow).toMatchObject({ status: 'failed', target_room_id: 'room-b' });
+    expect(okRow).toMatchObject({ status: 'completed', target_room_id: 'room-c' });
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
+it('does not let an in-progress update for call 2 steal call 1’s answered target_room_id', async () => {
+  const host = await start({ rooms: true });
+  const asks = (type: string) =>
+    host.parent.sent.filter(
+      (message): message is typeof message & { id: number; ask: Record<string, unknown> } =>
+        message.kind === 'ask' && message.ask?.type === type
+    );
+  const answer = (id: number, value: unknown) =>
+    host.parent.port.emit('message', { kind: 'answer', id, ok: true, value });
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Overlapping posts') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+
+    // Call 1 answers on the tool pipe first.
+    const first = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: 'room-first', body: 'first' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(1));
+    answer(asks('tool')[0]!.id, {
+      content: [{ type: 'text', text: '{"event_id":"e1","room_id":"room-first"}' }],
+    });
+    await first;
+
+    // Call 2 emits an in-progress update BEFORE call 1's terminal row arrives.
+    host.emit({
+      type: 'item.started',
+      turnId,
+      item: {
+        id: 'call-2',
+        type: 'mcp_tool_call',
+        status: 'in_progress',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-1',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+
+    await until(() =>
+      expect(
+        activity().filter((row) => row.item_id === JSON.stringify([turnId, 'call-1'])).length
+      ).toBeGreaterThan(0)
+    );
+    const call2InProgress = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-2']))
+      .at(-1);
+    const call1Completed = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-1']))
+      .at(-1);
+    expect(call2InProgress).not.toHaveProperty('target_room_id');
+    expect(call1Completed).toMatchObject({ status: 'completed', target_room_id: 'room-first' });
   } finally {
     await host.stop();
   }
