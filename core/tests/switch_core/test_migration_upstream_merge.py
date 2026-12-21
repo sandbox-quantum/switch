@@ -169,6 +169,7 @@ _AFTER_SEVENTEENTH = (
     "3b7e1c9a5d24",  # cloud_machines box rollback and no-room retries
     "44f12dc6c6a7",  # collaboration_bridges.adapter_state
     "52f9cd717c8f",  # the index for the turns running in a room
+    "6c2a9e4f1b37",  # service_grants.withheld_permissions
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

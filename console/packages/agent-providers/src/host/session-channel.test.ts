@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { tokenForms } from './redaction';
 import {
   connectParent,
+  hostAskSchema,
   HOST_HUNG_UP_MS,
   SessionHostFailedError,
   SessionLinks,
@@ -266,7 +267,12 @@ it("shares a token answered to one host with its agent's other hosts, and only t
   sibling.host.identify({ ...IDENTITY, sessionId: 'sibling' });
   other.host.identify({ ...IDENTITY, agentId: 'other-agent', sessionId: 'other' });
 
-  await asking.host.ask({ type: 'service-token', service: 'github', rejected: null });
+  await asking.host.ask({
+    type: 'service-token',
+    service: 'github',
+    rejected: null,
+    insufficient: null,
+  });
 
   expect(sibling.shared).toEqual([...new Set(tokenForms(token))]);
   expect(asking.shared).toEqual([...new Set(tokenForms(token))]);
@@ -558,4 +564,10 @@ it('stops asking a host that predates reasoning, and asks the next host again', 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('reads a token ask from a session host from before it could say a token was insufficient', () => {
+  expect(hostAskSchema.parse({ type: 'service-token', service: 'github', rejected: null })).toEqual(
+    { type: 'service-token', service: 'github', rejected: null, insufficient: null }
+  );
 });

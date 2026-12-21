@@ -7,6 +7,7 @@ import {
   grantedRepositoryNames,
   onOffGrantBlock,
   onOffGrantNote,
+  withheldNotes,
 } from './service-grants';
 
 const GITHUB = {
@@ -161,5 +162,77 @@ describe('the note on an on/off grant', () => {
         levels_from_vendor: false,
       })
     ).not.toContain('A token');
+  });
+});
+
+describe('what a grant goes without', () => {
+  const issues = { permission: 'issues', level: 'write' as const };
+
+  it('names the App owner and its settings where the App does not ask for it', () => {
+    expect(
+      withheldNotes({
+        withheld_permissions: [
+          {
+            ...issues,
+            given: null,
+            missing_from: 'app',
+            account: 'example-org',
+            url: 'https://github.com/organizations/example-org/settings/apps/example-switch',
+          },
+        ],
+      })
+    ).toEqual([
+      {
+        short: 'No Issues for now',
+        text: "No Issues for now: the Switch GitHub App doesn't ask for it yet. Its owner, example-org, adds it in the App's settings on GitHub. The agent gets it within about ten minutes of that.",
+        link: {
+          label: 'App settings',
+          url: 'https://github.com/organizations/example-org/settings/apps/example-switch',
+        },
+      },
+    ]);
+  });
+
+  it("names the installation's account and page where the installation has not accepted it", () => {
+    const [note] = withheldNotes({
+      withheld_permissions: [
+        {
+          ...issues,
+          given: 'read',
+          missing_from: 'installation',
+          account: 'example-org',
+          url: 'https://github.com/organizations/example-org/settings/installations/7',
+        },
+      ],
+    });
+    expect(note?.short).toBe('Issues is read-only for now');
+    expect(note?.text).toBe(
+      'Issues is read-only for now: example-org has accepted only Read for the Switch GitHub App. An owner of example-org accepts more on GitHub. The agent gets it within about ten minutes of that.'
+    );
+    expect(note?.link).toEqual({
+      label: 'Review on GitHub',
+      url: 'https://github.com/organizations/example-org/settings/installations/7',
+    });
+  });
+
+  it('says it could not tell, with no link, where Switch could not read the App', () => {
+    expect(
+      withheldNotes({
+        withheld_permissions: [
+          { ...issues, given: null, missing_from: null, account: null, url: null },
+        ],
+      })
+    ).toEqual([
+      {
+        short: 'No Issues for now',
+        text: "No Issues for now. Switch couldn't tell whether the Switch GitHub App or its installation lacks it; ask whoever runs Switch.",
+        link: null,
+      },
+    ]);
+  });
+
+  it('says nothing for a grant with everything, or from a server that does not say', () => {
+    expect(withheldNotes({ withheld_permissions: [] })).toEqual([]);
+    expect(withheldNotes({})).toEqual([]);
   });
 });

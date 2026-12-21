@@ -357,6 +357,22 @@ class ServiceConnectionStore:
         )
         return result.scalar_one_or_none() is not None
 
+    async def set_withheld_permissions(
+        self, session: AsyncSession, grant_id: str, withheld: list[dict[str, Any]]
+    ) -> None:
+        """Keep what the grant's last token was made without, where that
+        changed. A status, not a change to the grant: it moves neither its
+        revision (agent hosts keep their tokens) nor `updated_at`."""
+        await session.execute(
+            update(ServiceGrant)
+            .where(
+                ServiceGrant.tenant_id == require_tenant_id(),
+                ServiceGrant.id == grant_id,
+                ServiceGrant.withheld_permissions != cast(withheld, JSONB),
+            )
+            .values(withheld_permissions=withheld, updated_at=ServiceGrant.updated_at)
+        )
+
     async def list_grants(
         self, session: AsyncSession, agent_id: str
     ) -> list[ServiceGrant]:
@@ -399,6 +415,7 @@ class ServiceConnectionStore:
             "resources": resources,
             "chosen_resources": chosen_resources,
             "reach_checked_at": func.now() if chosen_resources else None,
+            "withheld_permissions": [],
             "account_id": account_id,
         }
         await session.execute(

@@ -72,7 +72,9 @@ from switch_core.providers.github import (
 )
 from switch_core.providers.github_installation import (
     MAX_REPOSITORIES,
+    AppPermissions,
     GitHubInstallationCredentials,
+    InstallationPermissions,
 )
 
 logger = logging.getLogger(__name__)
@@ -93,6 +95,19 @@ def level_permissions(
     return {} if level is None else dict(level.permissions or {})
 
 
+def level_optional_permissions(
+    definition: ConnectionDefinition, access: AccessLevel
+) -> dict[str, AccessLevel]:
+    """The App permissions the catalog's `access` level asks for only where
+    an installation has accepted them; none for a level the entry does not
+    have."""
+    levels = definition.access
+    if levels is None:
+        raise ValueError(f"{definition.name} lists no access levels.")
+    level = getattr(levels, access)
+    return {} if level is None else dict(level.optional_permissions or {})
+
+
 def permission_rank(level: object) -> int:
     """Where `level` stands among GitHub's, -1 for none or one unknown."""
     return PERMISSION_LEVELS.index(level) if level in PERMISSION_LEVELS else -1
@@ -108,6 +123,80 @@ def permissions_short(
         for name, level in wanted.items()
         if permission_rank(held.get(name)) < permission_rank(level)
     ]
+
+
+# An optional permission given at a rank from `permission_rank`, -1 first.
+_GIVEN_AT_RANK: tuple[AccessLevel | None, ...] = (None, "read", "write")
+
+# How long what an installation accepted, and what the App asks for, are
+# kept before GitHub is asked again: a permission an owner accepts reaches new
+# tokens within this. A refusal re-reads an installation at most this often.
+INSTALLATION_PERMISSIONS_TTL_SECONDS = 300.0
+
+
+def token_permissions(
+    required: Mapping[str, AccessLevel],
+    optional: Mapping[str, AccessLevel],
+    accepted: Mapping[str, object],
+) -> tuple[dict[str, AccessLevel], dict[str, AccessLevel | None]]:
+    """What to ask a token for, and the optional permissions it gets less of
+    than the level asks for.
+
+    Every required permission as the level names it. Each optional one at
+    the lower of the level's and what the installation accepted (`accepted`,
+    as `GET /app/installations/{id}` answers), and left out where it
+    accepted none. The second answer names each optional permission given
+    less than the level's, with what it was given (None for left out)."""
+    permissions: dict[str, AccessLevel] = dict(required)
+    short: dict[str, AccessLevel | None] = {}
+    for name, wanted in optional.items():
+        # At most the level's, which is read or write.
+        rank = min(permission_rank(wanted), permission_rank(accepted.get(name)))
+        given = _GIVEN_AT_RANK[rank + 1]
+        if given is not None:
+            permissions[name] = given
+        if given != wanted:
+            short[name] = given
+    return permissions, short
+
+
+def _withheld(
+    name: str,
+    level: AccessLevel,
+    given: AccessLevel | None,
+    installation: InstallationPermissions,
+    asked: AppPermissions | None,
+) -> dict[str, Any]:
+    """An optional permission a token got less of than its level, and who
+    can change that: the App's owner, in its settings, while the App asks for
+    less; otherwise an owner of the installation's account, who accepts it.
+    Neither is named when what the App asks for could not be read."""
+    if asked is None:
+        return {
+            "permission": name,
+            "level": level,
+            "given": given,
+            "missing_from": None,
+            "account": None,
+            "url": None,
+        }
+    if permission_rank(asked.permissions.get(name)) < permission_rank(level):
+        return {
+            "permission": name,
+            "level": level,
+            "given": given,
+            "missing_from": "app",
+            "account": asked.owner,
+            "url": asked.settings_url,
+        }
+    return {
+        "permission": name,
+        "level": level,
+        "given": given,
+        "missing_from": "installation",
+        "account": installation.account,
+        "url": installation.html_url,
+    }
 
 
 def permission_name(name: str) -> str:
@@ -233,6 +322,13 @@ class GitHubAdapter:
         # signing key; with it, an App token does.
         self.can_issue = signer is not None or connections is None
         self.read_only = read_only
+        # Each installation's accepted permissions, and when they were read
+        # (`time.monotonic`).
+        self._accepted: dict[int, tuple[float, InstallationPermissions]] = {}
+        # When a refusal last had an installation read again.
+        self._reread_at: dict[int, float] = {}
+        # What the App asks for, and when it was read.
+        self._asked: tuple[float, AppPermissions] | None = None
 
     def _app(self) -> GitHubConnections:
         """The App, for what only a sign-in through it does."""
@@ -567,18 +663,81 @@ class GitHubAdapter:
                 expires_at=access.expires_at,
                 resources=resources,
                 revocable=False,
+                reach=request.reach,
+                withheld=[],
             )
-        permissions = request.reach.get("permissions")
-        if not isinstance(permissions, dict):
+        required = request.reach.get("permissions")
+        optional = request.reach.get("optional_permissions", {})
+        if not isinstance(required, dict) or not isinstance(optional, dict):
             raise ServiceAdapterError("GitHub grants name App permissions.")
-        if self._signer is None:
+        signer = self._signer
+        if signer is None:
             raise ServiceAdapterError(
                 "GitHub cannot be granted here: no signing key is configured."
             )
+        installation_id = resources["installation_id"]
         try:
-            token = await self._signer.mint(
-                resources["installation_id"], resources["repository_ids"], permissions
+            if not optional:
+                token = await signer.mint(
+                    installation_id, resources["repository_ids"], required
+                )
+                return IssuedToken(
+                    token=token.token,
+                    expires_at=token.expires_at,
+                    resources=resources,
+                    revocable=True,
+                    reach={"permissions": dict(required)},
+                    withheld=[],
+                )
+            installation, fresh = await self._installation(signer, installation_id)
+            permissions, short = token_permissions(
+                required, optional, installation.permissions
             )
+            try:
+                token = await signer.mint(
+                    installation_id, resources["repository_ids"], permissions
+                )
+            except GitHubUnavailableError:
+                raise
+            except GitHubError:
+                # What was kept may be out of date (the App lost a permission
+                # since): read it again, at most once a while per
+                # installation, and ask for what that allows if it differs.
+                now = time.monotonic()
+                reread = self._reread_at.get(installation_id)
+                if (
+                    fresh
+                    or permissions == required
+                    or (
+                        reread is not None
+                        and now - reread < INSTALLATION_PERMISSIONS_TTL_SECONDS
+                    )
+                ):
+                    raise
+                self._reread_at[installation_id] = now
+                self._accepted.pop(installation_id, None)
+                installation, _ = await self._installation(signer, installation_id)
+                again, short = token_permissions(
+                    required, optional, installation.permissions
+                )
+                if again == permissions:
+                    raise
+                permissions = again
+                token = await signer.mint(
+                    installation_id, resources["repository_ids"], permissions
+                )
+            asked: AppPermissions | None = None
+            if short:
+                try:
+                    asked = await self._app_permissions(signer)
+                except GitHubError as error:
+                    logger.warning(
+                        "Could not read the GitHub App's permissions to say why "
+                        "installation %s's token lacks %s: %s",
+                        installation_id,
+                        ", ".join(sorted(short)),
+                        error,
+                    )
         except GitHubError as error:
             raise _vendor_error(error) from None
         return IssuedToken(
@@ -586,7 +745,39 @@ class GitHubAdapter:
             expires_at=token.expires_at,
             resources=resources,
             revocable=True,
+            reach={"permissions": permissions},
+            withheld=[
+                _withheld(name, optional[name], given, installation, asked)
+                for name, given in sorted(short.items())
+            ],
         )
+
+    async def _installation(
+        self, signer: GitHubInstallationCredentials, installation_id: int
+    ) -> tuple[InstallationPermissions, bool]:
+        """What `installation_id` has accepted, and whether it was read from
+        GitHub just now rather than kept."""
+        kept = self._accepted.get(installation_id)
+        now = time.monotonic()
+        if kept is not None and now - kept[0] < INSTALLATION_PERMISSIONS_TTL_SECONDS:
+            return kept[1], False
+        installation = await signer.installation(installation_id)
+        self._accepted[installation_id] = (now, installation)
+        return installation, True
+
+    async def _app_permissions(
+        self, signer: GitHubInstallationCredentials
+    ) -> AppPermissions:
+        """What the App asks installations for, kept a while."""
+        now = time.monotonic()
+        if (
+            self._asked is not None
+            and now - self._asked[0] < INSTALLATION_PERMISSIONS_TTL_SECONDS
+        ):
+            return self._asked[1]
+        asked = await signer.app()
+        self._asked = (now, asked)
+        return asked
 
     async def revoke_issued(self, token: str) -> None:
         try:

@@ -1,7 +1,8 @@
+import { withheldNotes } from '@switch-console/chat-ui/model/service-grants';
 import { Alert, AlertDescription, AlertTitle } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { CirclePause, ExternalLink, Plus, Search, TriangleAlert, X } from 'lucide-react';
+import { CirclePause, ExternalLink, Info, Plus, Search, TriangleAlert, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useRef, useState } from 'react';
 import { agentsStore } from '@renderer/features/locations/stores/agents-store';
@@ -14,6 +15,7 @@ import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
+import { openExternalUrl } from '@renderer/lib/open-external';
 import { useWorkspaceAgents } from '@renderer/lib/stores/use-workspace-agents';
 import {
   InputGroup,
@@ -282,6 +284,7 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
           {cards.map((agent) => {
             const trouble = grantTrouble(agent, connection);
             const onFix = fixOf(agent, trouble);
+            const withheld = trouble === null && agent.grant ? withheldNotes(agent.grant) : [];
             const link = agentLinkFor(agent.agent_id, local, managed.data);
             const body = (
               <>
@@ -359,6 +362,28 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
                     )}
                   </div>
                 )}
+                {withheld.map(({ short, text, link: page }) => (
+                  <div
+                    key={text}
+                    className="relative z-10 flex basis-full items-center gap-2 pl-10"
+                    data-testid={`connector-agent-withheld-${agent.agent_id}`}
+                    title={text}
+                  >
+                    <Info aria-hidden className="size-3.5 shrink-0 text-foreground-muted" />
+                    <span className="min-w-0 flex-1 truncate text-xs text-foreground-muted">
+                      {short}
+                    </span>
+                    {page && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => void openExternalUrl(page.url, 'Could not open GitHub')}
+                      >
+                        {page.label}
+                      </Button>
+                    )}
+                  </div>
+                ))}
                 <button
                   type="button"
                   aria-label={`Turn ${name} off for ${agent.name}`}

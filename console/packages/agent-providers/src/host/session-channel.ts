@@ -153,11 +153,16 @@ export const hostAskSchema = z.discriminatedUnion('type', [
    * A token for one of the agent's granted services, answered with a
    * `ServiceTokenAnswer`. `rejected` is a token the service refused (Git
    * erasing it, or `gh` told 401): the parent stops handing it out.
+   * `insufficient` is one the service said cannot do what was asked (`gh`
+   * told "Resource not accessible by integration"): the parent asks for
+   * another if it was made without a permission its grant asks for.
    */
   z.object({
     type: z.literal('service-token'),
     service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
     rejected: z.string().nullable(),
+    // Absent from a session host from before it.
+    insufficient: z.string().nullable().default(null),
   }),
   /**
    * The agent's secrets for this session, as it starts, answered with an

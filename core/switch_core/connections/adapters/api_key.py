@@ -271,7 +271,14 @@ class ApiKeyAdapter:
     async def issue(self, access: AccessToken, request: IssueRequest) -> IssuedToken:
         """The key itself, for the session host to put in each request and
         hide from the agent. Only the vendor ends it, so it carries no expiry."""
-        return IssuedToken(access.token, access.expires_at, {}, revocable=False)
+        return IssuedToken(
+            access.token,
+            access.expires_at,
+            {},
+            revocable=False,
+            reach=request.reach,
+            withheld=[],
+        )
 
     async def revoke_issued(self, token: str) -> None:
         raise ServiceAdapterError(

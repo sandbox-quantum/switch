@@ -200,6 +200,35 @@ it('marks a GitHub grant short of its repositories, and offers to fix it', async
   expect(button(drawer, 'Fix access')).toBeDefined();
 });
 
+it('says on the grant what its agent goes without, who adds it and where', async () => {
+  const withheld: ServiceGrant = {
+    ...GITHUB_GRANT,
+    withheld_permissions: [
+      {
+        permission: 'issues',
+        level: 'write',
+        given: null,
+        missing_from: 'installation',
+        account: 'example-org',
+        url: 'https://github.com/organizations/example-org/settings/installations/7',
+      },
+    ],
+  };
+  const el = await render([github({})], [withheld]);
+  const drawer = await openDrawer(el, 'GitHub');
+  await vi.waitFor(() =>
+    expect(drawer.textContent).toContain(
+      "No Issues for now: example-org hasn't accepted it for the Switch GitHub App yet."
+    )
+  );
+  const link = Array.from(drawer.querySelectorAll<HTMLAnchorElement>('a')).find(
+    (anchor) => anchor.textContent === 'Review on GitHub'
+  );
+  expect(link?.href).toBe('https://github.com/organizations/example-org/settings/installations/7');
+  // Not something to fix here: the card keeps its usual badge.
+  expect(card(el, 'GitHub')!.textContent).not.toContain('Partial access');
+});
+
 it('says why a GitHub the workspace switched off does nothing, as its card does, and offers only Remove', async () => {
   const el = await render([github({ workspace_enabled: false })], [GITHUB_GRANT]);
   const drawer = await openDrawer(el, 'GitHub');

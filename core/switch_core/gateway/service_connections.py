@@ -137,6 +137,9 @@ async def _grant_view(
         ),
         "resources": dict(grant.resources),
         "reach": _reach_view(grant),
+        # What its last token was made without, and who can change that
+        # (GitHub's Issues, where the App or its installation lacks them).
+        "withheld_permissions": list(grant.withheld_permissions),
         "summary": await broker.summary(
             session, agent.display_name or agent.name, grant, connection
         ),
