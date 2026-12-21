@@ -389,10 +389,11 @@ async def connect_to_room(
     )
     roles = await protocol.list_room_roles(agent_id, room.id)
     items = await protocol.list_room_items(agent_id, room.id)
-    skills = await _room_skills_for(protocol, agent_id, room.id)
     # When the agent last used the room, for which of its rooms' skills it
-    # gets first.
+    # gets first: before its skills are read, since this connect can bring the
+    # room inside the agent's counts.
     await protocol.note_rooms_used(require_tenant_id(), agent_id, {room.id})
+    skills = await _room_skills_for(protocol, agent_id, room.id)
 
     key = session_key()
     if not key:

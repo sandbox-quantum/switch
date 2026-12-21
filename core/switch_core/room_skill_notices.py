@@ -6,8 +6,9 @@ Console or the dashboard, or an agent through its tools. Switch posts the line
 itself, after the change has committed, so it needs no live client of the
 person or agent who acted.
 
-A shared skill is named. A private one never is: it reaches only its owner's
-agents, and nobody else in the room may learn its name from the room. Names
+A shared skill is named. A private one never is (nor any skill while the
+workspace's sharing is off): it reaches only its owner's agents, and nobody
+else in the room may learn its name from the room. Names
 (the actor's and the skill's) are free text, so they are defused before they
 go in, and can't mention anyone or carry a link. Edits to a skill post nothing.
 """
@@ -25,13 +26,19 @@ from switch_core.tenant_context import tenant_scope
 logger = logging.getLogger(__name__)
 
 
-def room_skill_notice(*, actor: str, skill: Skill, added: bool) -> str:
-    """What the room is told: the skill named when it is shared, never when
-    it is private."""
+def room_skill_notice(
+    *, actor: str, skill: Skill, added: bool, private: bool, for_whom: str | None
+) -> str:
+    """What the room is told. A shared skill is named; a `private` one (its
+    owner's alone, or any skill while the workspace's sharing is off) never
+    is. `for_whom` says whose agents a private skill is for, as the actor's
+    side words it ("their own agents", "ada's agents"); None when the actor
+    isn't its owner's, and the line says only that a private skill went."""
     who = defuse_label_markup(actor)
-    if skill.read_visibility != "public":
+    if private:
         verb = "added" if added else "removed"
-        return f"🧩 {who} {verb} a private skill for their own agents."
+        whose = f" for {defuse_label_markup(for_whom)}" if for_whom else ""
+        return f"🧩 {who} {verb} a private skill{whose}."
     title = defuse_label_markup(skill.title or skill.slug)
     if added:
         return f"🧩 {who} added skill “{title}” to this room; agents here get it."
@@ -39,12 +46,21 @@ def room_skill_notice(*, actor: str, skill: Skill, added: bool) -> str:
 
 
 async def tell_room_skill_change(
-    client_lifecycle: Any, room: Room, *, actor: str, skill: Skill, added: bool
+    client_lifecycle: Any,
+    room: Room,
+    *,
+    actor: str,
+    skill: Skill,
+    added: bool,
+    private: bool,
+    for_whom: str | None,
 ) -> None:
-    """Post the notice in `room` as Switch. The change has committed and
-    stands either way, so a notice that can't be posted is logged, not
-    raised."""
-    body = room_skill_notice(actor=actor, skill=skill, added=added)
+    """Post the notice in `room` as Switch (`room_skill_notice`). The change
+    has committed and stands either way, so a notice that can't be posted is
+    logged, not raised."""
+    body = room_skill_notice(
+        actor=actor, skill=skill, added=added, private=private, for_whom=for_whom
+    )
     admin = next(
         (
             client

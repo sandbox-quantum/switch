@@ -15,7 +15,7 @@ from collections.abc import Collection, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core import skill_delivery
@@ -27,7 +27,6 @@ from switch_core.db.models import (
     Skill,
     require_tenant_id,
     room_agents,
-    room_user_skills,
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.skill_store import (
@@ -727,10 +726,11 @@ async def note_rooms_used(
     unset or more than `ROOM_USE_WRITE_EVERY` old, for the most-recently-used
     ranking of its rooms' skills.
 
-    An agent with skills from more rooms than it may have gets them from the
-    most recently used; one of those rooms that was past the cap now moves
-    into it, so the agent is re-synced in this same transaction. Below the cap
-    nothing it gets changes, and nothing is re-synced. The caller commits.
+    An agent past either count (rooms with skills, or room skills) gets its
+    rooms' skills from the most recently used; when this write changes which
+    rooms are inside, the agent is re-synced in this same transaction. Below
+    both counts nothing it gets changes, and nothing is re-synced. The caller
+    commits.
     """
     if not room_ids:
         return
@@ -753,32 +753,10 @@ async def note_rooms_used(
     )
     if not stale:
         return
-    # The agent's active rooms with skills, most recently used first, as they
-    # stand before this write (`resolve_room_skills` ranks them the same way).
-    ranked = list(
-        (
-            await session.execute(
-                select(Room.id)
-                .join(room_agents, room_agents.c.room_id == Room.id)
-                .where(
-                    room_agents.c.tenant_id == tenant_id,
-                    room_agents.c.agent_id == agent_id,
-                    Room.tenant_id == tenant_id,
-                    Room.archived_at.is_(None),
-                    exists().where(
-                        room_user_skills.c.tenant_id == tenant_id,
-                        room_user_skills.c.room_id == Room.id,
-                    ),
-                )
-                .order_by(
-                    func.coalesce(
-                        room_agents.c.last_connected_at, Room.created_at
-                    ).desc(),
-                    Room.id.asc(),
-                )
-            )
-        ).scalars()
-    )
+    # What the agent gets before the write and after it: the ranking moves
+    # only the rooms past a cap (rooms with skills, or room skills), so a
+    # change there is what has to reach the device.
+    before = await resolve_agents_room_skills(session, [agent_id])
     await session.execute(
         update(room_agents)
         .where(
@@ -788,6 +766,8 @@ async def note_rooms_used(
         )
         .values(last_connected_at=now)
     )
-    cap = get_skill_limits().max_skill_rooms_per_agent
-    if len(ranked) > cap and set(stale) & set(ranked[cap:]):
+    if agent_id not in before:
+        return  # in no active room with skills: nothing to move
+    after = await resolve_agents_room_skills(session, [agent_id])
+    if after[agent_id].rooms != before[agent_id].rooms:
         await skill_delivery.restart_agents_on_commit(session, tenant_id, [agent_id])

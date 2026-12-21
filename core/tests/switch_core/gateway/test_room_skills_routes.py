@@ -510,3 +510,60 @@ async def test_a_person_putting_a_skill_on_tells_the_room_without_naming_a_priva
         (room, "🧩 ada added a private skill for their own agents."),
         (room, "🧩 ada removed a private skill for their own agents."),
     ]
+
+
+async def test_with_sharing_off_a_shared_skill_is_told_unnamed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    world = _World(session_factory)
+    await world.build()
+    await _make_admin(session_factory, world.room, world.grace, world.ada)
+    admin = _Admin()
+    async with gateway_client(
+        session_factory,
+        user_ref=world.who,
+        room_store=RoomStore(),
+        client_lifecycle=_Lifecycle(admin),
+    ) as client:
+        shared = await world.skill(client, title="Release checklist")
+        await client.post(f"/gateway/skills/{shared}/share")
+        private = await world.skill(client, "secret-plan")
+        assert (await client.post(world.url(private))).status_code == 201
+        async with session_factory() as session:
+            await _STORE.set_sharing_on(session, False)
+            await session.commit()
+        assert (await client.post(world.url(shared))).status_code == 201
+        assert (await client.delete(world.url(shared))).status_code == 204
+        # A room admin taking off someone else's private skill.
+        world.who[0] = world.grace
+        assert (await client.delete(world.url(private))).status_code == 204
+    assert [body for _, body in admin.sent] == [
+        "🧩 ada added a private skill for their own agents.",
+        "🧩 ada added a private skill for their own agents.",
+        "🧩 ada removed a private skill for their own agents.",
+        "🧩 grace removed a private skill.",
+    ]
+
+
+async def test_why_another_persons_agent_isnt_sent_a_skill_names_nothing_hidden(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    world = _World(session_factory)
+    await world.build()
+    await _make_admin(session_factory, world.room, world.grace, world.ada)
+    async with world.client() as client:
+        adas = await world.skill(client)  # Ada's private "postmortem", first on
+        assert (await client.post(world.url(adas))).status_code == 201
+        world.who[0] = world.grace
+        graces = await world.skill(client)
+        await client.post(f"/gateway/skills/{graces}/share")
+        assert (await client.post(world.url(graces))).status_code == 201
+        # Grace: Ada's agent isn't sent hers, and she isn't told it's because
+        # of a skill of the same name she can't see.
+        mine = (await client.get(world.url())).json()
+        assert _reach(mine[0]) == {"ada-bot": "not_sent", "grace-bot": "index_only"}
+        # Ada sees why, for her own agent.
+        world.who[0] = world.ada
+        theirs = {e["id"]: e for e in (await client.get(world.url())).json()}
+        assert _reach(theirs[graces])["ada-bot"] == "room_skill_same_name"
+        assert _reach(theirs[graces])["grace-bot"] == "index_only"

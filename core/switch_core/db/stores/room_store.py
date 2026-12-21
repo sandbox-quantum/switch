@@ -1668,11 +1668,17 @@ class RoomStore:
         room = await session.get(Room, room_id)
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
+        changes = (room.archived_at is None) == archived
         if archived:
             room.archived_at = datetime.now(UTC)  # type: ignore[assignment]
         else:
             room.archived_at = None
         await session.flush()
+        if changes:
+            # An archived room gives its agents none of its skills.
+            await self._resync_room_skills(
+                session, room_id, await self.get_agent_ids(session, room_id)
+            )
 
     async def set_archived_many(
         self, session: AsyncSession, room_ids: Collection[str], archived: bool
@@ -1681,12 +1687,30 @@ class RoomStore:
         changes nothing."""
         if not room_ids:
             return
+        # The rooms whose state this changes; an archived one gives its agents
+        # none of its skills.
+        changing = list(
+            (
+                await session.execute(
+                    select(Room.id).where(
+                        any_of(Room.id, room_ids),
+                        Room.archived_at.is_(None)
+                        if archived
+                        else Room.archived_at.is_not(None),
+                    )
+                )
+            ).scalars()
+        )
         await session.execute(
             update(Room)
             .where(any_of(Room.id, room_ids))
             .values(archived_at=datetime.now(UTC) if archived else None)
             .execution_options(synchronize_session=False)
         )
+        for room_id in changing:
+            await self._resync_room_skills(
+                session, room_id, await self.get_agent_ids(session, room_id)
+            )
 
     async def set_frozen(
         self,

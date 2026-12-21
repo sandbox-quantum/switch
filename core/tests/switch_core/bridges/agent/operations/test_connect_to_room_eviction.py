@@ -260,3 +260,28 @@ async def test_connecting_tells_the_caller_the_rooms_items(harness: Any) -> None
 
     assert result["items"] == [_ITEM]
     assert result["item_types"] == [_ITEM_TYPE]
+
+
+@pytest.mark.asyncio
+async def test_connecting_records_the_room_used_before_reading_its_skills(
+    harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This connect can bring the room inside the agent's counts, so its use
+    is recorded first, and the skills listed are what it gets after."""
+    order: list[str] = []
+
+    async def noted(*_: object) -> None:
+        order.append("recorded the room used")
+
+    async def listed(*_: object) -> list[Any]:
+        order.append("read the room's skills")
+        return []
+
+    protocol = definitions.get_protocol()
+    monkeypatch.setattr(protocol, "note_rooms_used", noted, raising=False)
+    monkeypatch.setattr(definitions, "_room_skills_for", listed)
+    _open(harness.registry, "session-one")
+
+    await _connect_as("session-one")
+
+    assert order == ["recorded the room used", "read the room's skills"]

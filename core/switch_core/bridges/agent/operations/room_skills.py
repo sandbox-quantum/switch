@@ -2,10 +2,10 @@
 
 `attach_skill_to_room` and `detach_skill_from_room` change a room's skills on
 the agent's owner's behalf, and only at the owner's own request, under the
-same room rule as a person (room owner or room admin; a skill's owner in the
-room may take their own off). An agent attaches only skills its owner wrote:
-someone else's shared skill goes on a room through a person, which keeps the
-tools out of the approval a shared skill with scripts asks for on an agent.
+same room rule and the same read check as a person: room owner or room admin,
+with any skill the owner may use, a workspace-shared one included (a kept copy
+never); a skill's owner in the room may take their own off. No approval step:
+a room's skills are its admins' to choose.
 
 What an agent is told of a room's skills (`connect_to_room`,
 `get_room_detail`, `read_skill`) is `skills_service.room_skill_index` and
@@ -34,6 +34,7 @@ from switch_core.bridges.agent.operations.skills import (
 from switch_core.db.models import Agent, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import KeptCopyNotAttachable, SkillStore
+from switch_core.db.stores.user_store import UserStore
 from switch_core.room_skill_notices import tell_room_skill_change
 from switch_core.skill_access import can_read_skill
 from switch_core.skill_validation import validate_skill_name
@@ -146,6 +147,7 @@ async def attach_skill_to_room(
             raise ValueError(str(exc)) from exc
         await session.commit()
         needs_update = await _needs_update(session, room.id, skill.id)
+        private, for_whom = await _told_as(session, skill, owner_id)
     if added:
         await tell_room_skill_change(
             protocol.client_lifecycle,
@@ -153,6 +155,8 @@ async def attach_skill_to_room(
             actor=_actor_label(caller),
             skill=skill,
             added=True,
+            private=private,
+            for_whom=for_whom,
         )
     result: dict[str, Any] = {"name": skill.slug, "room_id": room.id, "attached": True}
     if not added:
@@ -212,6 +216,11 @@ async def detach_skill_from_room(
             store=_STORE,
         )
         await session.commit()
+        private, for_whom = (
+            await _told_as(session, found, owner_id)
+            if found is not None
+            else (False, None)
+        )
     if removed and found is not None:
         await tell_room_skill_change(
             protocol.client_lifecycle,
@@ -219,8 +228,22 @@ async def detach_skill_from_room(
             actor=_actor_label(caller),
             skill=found,
             added=False,
+            private=private,
+            for_whom=for_whom,
         )
     return {"name": slug, "room_id": room.id, "detached": bool(removed)}
+
+
+async def _told_as(
+    session: AsyncSession, skill: Any, owner_id: str
+) -> tuple[bool, str | None]:
+    """Whether the room is told the skill is private, and whose agents it is
+    for: the agent's owner's, named, when the skill is theirs."""
+    private = skill.read_visibility != "public" or not await _STORE.sharing_on(session)
+    if skill.owner_id != owner_id:
+        return private, None
+    names = await UserStore().names_by_id(session, {owner_id})
+    return private, f"{names.get(owner_id) or 'their owner'}'s agents"
 
 
 async def _needs_update(

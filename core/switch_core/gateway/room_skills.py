@@ -14,7 +14,7 @@ Mounted only with the `skills` feature flag, like the Library's own routes.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -22,7 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.authz import Principal, owns
-from switch_core.db.models import Agent, Room, User, require_tenant_id
+from switch_core.db.models import Agent, Room, Skill, User, require_tenant_id
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import (
     KeptCopyNotAttachable,
@@ -67,13 +67,21 @@ class RoomSkillPerson(BaseModel):
     name: str | None = None
 
 
+# Why another person's agent isn't sent a skill, when the reason would tell
+# the viewer about skills they can't see: it has one of its own of that name,
+# or the room has another. Said only as `not_sent`.
+_HIDDEN_REASONS = frozenset({"own_skill_same_name", "room_skill_same_name"})
+
+
 class RoomSkillReach(BaseModel):
-    """Whether one agent in the room is sent the skill, and if not, why."""
+    """Whether one agent in the room is sent the skill, and if not, why. For
+    an agent the viewer doesn't own, a reason that would name a skill they
+    can't see is only `not_sent`."""
 
     agent_id: str
     agent_name: str
     display_name: str | None = None
-    status: RoomSkillStatus
+    status: RoomSkillStatus | Literal["not_sent"]
 
 
 class RoomSkillEntry(BaseModel):
@@ -173,7 +181,10 @@ async def _entries(
                 agent_id=agent.id,
                 agent_name=agent.name,
                 display_name=agent.display_name,
-                status=_status(resolved.get(agent.id), room.id, attachment),
+                status=_shown_status(
+                    _status(resolved.get(agent.id), room.id, attachment),
+                    viewer_owns=agent.owner_id == user.id,
+                ),
             )
             for agent in sorted(agents.values(), key=lambda a: (a.name, a.id))
             # An archived room gives its agents nothing.
@@ -206,6 +217,22 @@ async def _entries(
             )
         )
     return entries
+
+
+async def _privacy(session: AsyncSession, skill: Skill, user: User) -> dict[str, Any]:
+    """How a person's change to the room's skills is told: whether the skill
+    is private there, and whose agents it is for when the person owns it."""
+    sharing_on = await _store.sharing_on(session)
+    return {
+        "private": skill.read_visibility != "public" or not sharing_on,
+        "for_whom": "their own agents" if skill.owner_id == user.id else None,
+    }
+
+
+def _shown_status(
+    status: RoomSkillStatus, *, viewer_owns: bool
+) -> RoomSkillStatus | Literal["not_sent"]:
+    return "not_sent" if not viewer_owns and status in _HIDDEN_REASONS else status
 
 
 def _status(
@@ -271,7 +298,12 @@ async def attach_room_skill(
     await session.commit()
     if added:
         await tell_room_skill_change(
-            get_client_lifecycle(), room, actor=user.name, skill=skill, added=True
+            get_client_lifecycle(),
+            room,
+            actor=user.name,
+            skill=skill,
+            added=True,
+            **await _privacy(session, skill, user),
         )
     entries = await _entries(
         session,
@@ -319,7 +351,12 @@ async def detach_room_skill(
     await session.commit()
     if removed and skill is not None:
         await tell_room_skill_change(
-            get_client_lifecycle(), room, actor=user.name, skill=skill, added=False
+            get_client_lifecycle(),
+            room,
+            actor=user.name,
+            skill=skill,
+            added=False,
+            **await _privacy(session, skill, user),
         )
 
 

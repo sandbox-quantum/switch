@@ -292,13 +292,39 @@ def test_a_private_skill_is_never_named_and_names_cant_mention_anyone() -> None:
         title="@grace see [this](http://x)",
         read_visibility="public",
     )
-    shared = room_skill_notice(actor="@everyone", skill=skill, added=True)
+    shared = room_skill_notice(
+        actor="@everyone", skill=skill, added=True, private=False, for_whom=None
+    )
     assert "@grace" not in shared and "@everyone" not in shared
     assert "](" not in shared
-    skill.read_visibility = "private"
-    private = room_skill_notice(actor="ada", skill=skill, added=True)
-    assert private == "🧩 ada added a private skill for their own agents."
-    assert "plan" not in private
+    private = room_skill_notice(
+        actor="ada", skill=skill, added=True, private=True, for_whom="@here's agents"
+    )
+    assert private.startswith("🧩 ada added a private skill for @\u200bhere's agents")
+    assert "plan" not in private and "@grace" not in private
+    # Someone else taking it off is told without whose it was.
+    assert (
+        room_skill_notice(
+            actor="grace", skill=skill, added=False, private=True, for_whom=None
+        )
+        == "🧩 grace removed a private skill."
+    )
+
+
+async def test_an_agent_putting_a_private_skill_on_names_its_owners_agents(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    w = await _world(session_factory)
+    protocol = _Protocol(session_factory)
+    init_operations_protocol(protocol)  # type: ignore[arg-type]
+    await _skill(session_factory, w["ada"], "secret-plan")
+    with _as(w["ada_bot"]):
+        await attach_skill_to_room("secret-plan", room_id=w["room"].id)
+        await detach_skill_from_room("secret-plan", room_id=w["room"].id)
+    assert [body for _, body in protocol.admin.sent] == [
+        "🧩 ada-bot added a private skill for ada's agents.",
+        "🧩 ada-bot removed a private skill for ada's agents.",
+    ]
 
 
 async def test_a_skill_from_a_room_past_the_cap_is_not_read(

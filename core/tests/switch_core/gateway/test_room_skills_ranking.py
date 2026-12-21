@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.db.models import TENANT_ZERO_ID, Room, Skill, User, room_agents
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.skill_delivery import set_skills_change_notifier
 from switch_core.skill_limits import (
@@ -195,3 +196,78 @@ async def test_the_controllers_placement_report_records_the_rooms_used(
     await core.note_rooms_used(TENANT_ZERO_ID, bot.id, {room_id})
     async with session_factory() as session:
         assert await _used_at(session, bot.id, room_id) is not None
+
+
+async def test_past_the_room_skill_count_a_connect_that_moves_a_room_in_resyncs(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Under the room cap but over the room-skill count: the connect still
+    changes which rooms are inside."""
+    set_skill_limits(
+        SkillLimits(max_room_skills_per_agent=1, max_skill_rooms_per_agent=10)
+    )
+    notifier = _RecordingNotifier()
+    set_skills_change_notifier(notifier)
+    try:
+        async with session_factory() as session:
+            ada = await add_user(session, name="ada")
+            bot = await add_agent(session, name="ada-bot", owner_id=ada.id)
+            older, alpha = await _room_with_skill(session, ada, bot.id, _T0, "alpha")
+            newer, beta = await _room_with_skill(
+                session, ada, bot.id, _T0 + timedelta(days=1), "beta"
+            )
+            await session.commit()
+        async with session_factory() as session:
+            got = (await resolve_agents_room_skills(session, [bot.id]))[bot.id]
+        assert got.rooms == {newer: [beta]}
+        assert got.status[(older, alpha)] == "over_count"
+        async with session_factory() as session:
+            await note_rooms_used(session, bot.id, [older])
+            await session.commit()
+        assert notifier.changed == [[bot.id]]
+        async with session_factory() as session:
+            got = (await resolve_agents_room_skills(session, [bot.id]))[bot.id]
+        assert got.rooms == {older: [alpha]}
+    finally:
+        set_skill_limits(DEFAULT_SKILL_LIMITS)
+        set_skills_change_notifier(None)
+
+
+async def test_archiving_or_bringing_back_a_room_with_skills_resyncs_its_agents(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    notifier = _RecordingNotifier()
+    set_skills_change_notifier(notifier)
+    try:
+        async with session_factory() as session:
+            ada = await add_user(session, name="ada")
+            bot = await add_agent(session, name="ada-bot", owner_id=ada.id)
+            room_id, _ = await _room_with_skill(session, ada, bot.id, _T0, "alpha")
+            bare = Room(
+                transport_room_id=f"!{uuid.uuid4().hex}:test",
+                name="bare",
+                description="",
+                owner_id=ada.id,
+            )
+            session.add(bare)
+            await session.flush()
+            await session.execute(
+                insert(room_agents).values(room_id=bare.id, agent_id=bot.id)
+            )
+            await session.commit()
+        store = RoomStore()
+        # Archiving twice changes nothing the second time; bringing it back does.
+        for archived, resynced in ((True, [[bot.id]]), (True, []), (False, [[bot.id]])):
+            notifier.changed.clear()
+            async with session_factory() as session:
+                await store.set_archived(session, room_id, archived)
+                await session.commit()
+            assert notifier.changed == resynced
+        notifier.changed.clear()
+        async with session_factory() as session:
+            await store.set_archived_many(session, [room_id, bare.id], True)
+            await session.commit()
+        # Only the room with skills re-syncs anyone.
+        assert notifier.changed == [[bot.id]]
+    finally:
+        set_skills_change_notifier(None)
