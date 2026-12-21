@@ -1086,6 +1086,8 @@ async def send_targeted_message(
             are sent a notice under it saying why.
         room_id: Optional. Send into this room instead of the one you are
             connected to, without moving there: any room you are a member of.
+            Use it rather than connecting to another room just to post:
+            connecting moves you out of your own room.
 
     At least one of target_names / target_roles is required.
 

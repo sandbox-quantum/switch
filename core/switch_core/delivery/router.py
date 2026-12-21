@@ -68,7 +68,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
-from sqlalchemy import Row, and_, bindparam, delete, func, literal, select, update
+from sqlalchemy import Row, and_, bindparam, delete, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
@@ -80,6 +80,7 @@ from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AUTO_REPLY_FLAG,
     PLATFORM_MARKER,
+    SAID_FOR_AGENT_FLAG,
 )
 from switch_core.clients.mention_warnings import MentionWarnings, unmatched_mentions
 from switch_core.clients.room_meta import RoomMeta
@@ -90,6 +91,7 @@ from switch_core.db.agent_event_notify_ddl import (
 from switch_core.db.models import (
     Agent,
     AgentConnectionRecord,
+    AgentRoomRead,
     Client,
     ClientRoom,
     CollaborationBridge,
@@ -170,6 +172,7 @@ from switch_core.room_read_only import (
 )
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.tenant_context import tenant_scope
+from switch_core.transport.content import CROSS_ROOM_POST_KEY
 from switch_core.transport.stored import to_inbound
 from switch_core.transport.types import (
     InboundCustomEvent,
@@ -424,6 +427,7 @@ class RoomReads:
         self._standings: list[BudgetStanding] | None = None
         self._clients: dict[str, Client | None] = {}
         self._notices: dict[str, str] | None = None
+        self._cross_room_notices: dict[str | None, dict[str, str]] = {}
         self.addressing = _RoomAddressing(
             self, services=services, client_store=client_store
         )
@@ -631,6 +635,128 @@ class RoomReads:
                 session, [member.agent.id for member in self.members]
             )
         return self._notices.get(agent_id)
+
+    async def cross_room_reply_notice(
+        self, session: AsyncSession, agent_id: str, thread_id: str | None
+    ) -> str | None:
+        """Batched across all agent members of this room (O(1) queries per
+        message, regardless of agent count). Returns a trusted Switch notice
+        when `agent_id`'s latest own message in `thread_id` (or top-level) after
+        its unread floor was posted from outside this room."""
+        if thread_id not in self._cross_room_notices:
+            self._cross_room_notices[thread_id] = await self._load_cross_room_notices(
+                session, thread_id
+            )
+        return self._cross_room_notices[thread_id].get(agent_id)
+
+    async def _load_cross_room_notices(
+        self, session: AsyncSession, thread_id: str | None
+    ) -> dict[str, str]:
+        if not self.members:
+            return {}
+        member_by_sender = {m.transport_user_id: m for m in self.members}
+        agent_ids = [m.agent.id for m in self.members]
+        caught_up_rows = (
+            await session.execute(
+                select(AgentRoomRead.agent_id, AgentRoomRead.caught_up_seq).where(
+                    AgentRoomRead.tenant_id == self.tenant_id,
+                    AgentRoomRead.room_id == self.room_id,
+                    AgentRoomRead.agent_id.in_(agent_ids),
+                )
+            )
+        ).all()
+        caught_up = {aid: int(seq) for aid, seq in caught_up_rows}
+
+        retention = getattr(self._services.event_buffer, "_retention_seconds", 3600)
+        cutoff = datetime.now(UTC) - timedelta(seconds=retention)
+        window_start = (
+            await session.scalar(
+                select(Message.seq)
+                .where(
+                    Message.tenant_id == self.tenant_id,
+                    Message.room_id == self.room_id,
+                    Message.sent_at < cutoff,
+                )
+                .order_by(Message.sent_at.desc(), Message.seq.desc())
+                .limit(1)
+            )
+            or 0
+        )
+        floors = {aid: max(caught_up.get(aid, 0), window_start) for aid in agent_ids}
+        min_floor = min(floors.values())
+
+        filters = [
+            Message.tenant_id == self.tenant_id,
+            Message.room_id == self.room_id,
+            Message.sender_id.in_(list(member_by_sender)),
+            Message.event_type == "m.room.message",
+            Message.seq > min_floor,
+            ~Message.content.has_key(AUTO_REPLY_FLAG),
+            ~Message.content.has_key(SAID_FOR_AGENT_FLAG),
+        ]
+        if thread_id is not None:
+            filters.append(
+                or_(
+                    Message.transport_event_id == thread_id,
+                    Message.thread_root_event_id == thread_id,
+                )
+            )
+        else:
+            filters.append(Message.thread_root_event_id.is_(None))
+
+        latest_rows = (
+            await session.execute(
+                select(Message.sender_id, Message.seq, Message.content)
+                .where(*filters)
+                .distinct(Message.sender_id)
+                .order_by(Message.sender_id, Message.seq.desc())
+            )
+        ).all()
+
+        notices: dict[str, str] = {}
+        for sender_id, seq, content in latest_rows:
+            member = member_by_sender.get(sender_id)
+            if member is None:
+                continue
+            aid = member.agent.id
+            if seq <= floors[aid]:
+                continue
+            if not isinstance(content, dict) or CROSS_ROOM_POST_KEY not in content:
+                continue
+            marker = content[CROSS_ROOM_POST_KEY]
+            from_room_id = (
+                marker.get("from_room_id") if isinstance(marker, dict) else None
+            )
+            verified_id: str | None = None
+            if isinstance(from_room_id, str) and from_room_id:
+                found = await self._services.room_store.get_with_membership(
+                    session, from_room_id, aid
+                )
+                if found is not None and found[1]:
+                    verified_id = found[0].id
+            if thread_id is not None:
+                if verified_id is not None:
+                    notices[aid] = (
+                        "This replies to a post of yours made from outside this room "
+                        f"(room {verified_id}) — call read_context if you need what you wrote."
+                    )
+                else:
+                    notices[aid] = (
+                        "This replies to a post of yours made from outside this room "
+                        "— call read_context if you need what you wrote."
+                    )
+            else:
+                if verified_id is not None:
+                    notices[aid] = (
+                        "Your last post in this room was made from outside it "
+                        f"(room {verified_id}) — call read_context if you need what you wrote."
+                    )
+                else:
+                    notices[aid] = (
+                        "Your last post in this room was made from outside it "
+                        "— call read_context if you need what you wrote."
+                    )
+        return notices
 
     async def get_by_transport_user_id(
         self, session: AsyncSession, transport_user_id: str

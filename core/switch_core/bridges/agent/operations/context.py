@@ -104,7 +104,7 @@ def counting_reader() -> Reader | None:
     return Reader(id=key, is_session=False) if key is not None else None
 
 
-async def bound_rooms() -> set[str]:
+async def bound_rooms(protocol: AgentCore | None = None) -> set[str]:
     """The rooms this caller is bound to, empty when it is bound to none.
 
     A caller that named its session is answered from that session's own
@@ -126,13 +126,13 @@ async def bound_rooms() -> set[str]:
     if not key:
         return set()
 
-    protocol = get_protocol()
-    connection = protocol.connections.get(key)
+    proto = protocol if protocol is not None else get_protocol()
+    connection = proto.connections.get(key)
     if connection is not None and connection.rooms:
         return set(connection.rooms)
 
-    async with protocol.session_factory() as db:
-        result = await protocol.agent_session_store.get_connected_room(db, key)
+    async with proto.session_factory() as db:
+        result = await proto.agent_session_store.get_connected_room(db, key)
     if result is None:
         return set()
     _, room_id = result
@@ -177,6 +177,16 @@ class PostingRoom:
     cross_room: bool
 
 
+def classify_posting_room(target_room_id: str, connected: set[str]) -> PostingRoom:
+    """Whether posting to `target_room_id` is from outside `connected`."""
+    if target_room_id in connected:
+        return PostingRoom(
+            room_id=target_room_id, origin_room_id=None, cross_room=False
+        )
+    origin = next(iter(connected)) if len(connected) == 1 else None
+    return PostingRoom(room_id=target_room_id, origin_room_id=origin, cross_room=True)
+
+
 async def posting_room(room_id: str | None) -> PostingRoom:
     """The room a post goes to: `room_id` when the caller named one it is a
     member of, else the room it is connected to.
@@ -192,11 +202,7 @@ async def posting_room(room_id: str | None) -> PostingRoom:
             cross_room=False,
         )
     await get_protocol().require_room_member(get_agent_id(), room_id)
-    connected = await bound_rooms()
-    if room_id in connected:
-        return PostingRoom(room_id=room_id, origin_room_id=None, cross_room=False)
-    origin = next(iter(connected)) if len(connected) == 1 else None
-    return PostingRoom(room_id=room_id, origin_room_id=origin, cross_room=True)
+    return classify_posting_room(room_id, await bound_rooms())
 
 
 async def connected_room() -> str | None:

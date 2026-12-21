@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 from urllib.parse import quote
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
 from switch_core.attachments import parse_attachment_group
 from switch_core.authz import ORGANIZATION_ADMIN_TENANT_ROLE, TENANT_ADMIN_ROLES
@@ -79,10 +79,8 @@ from switch_core.clients.room_meta import RoomMeta
 from switch_core.db.models import (
     Agent,
     AgentController,
-    AgentRoomRead,
     CloudMachine,
     MachineWorkspace,
-    Message,
     TenantMember,
     User,
 )
@@ -126,7 +124,6 @@ from switch_core.transport import (
     InboundMessage,
     RoomRef,
 )
-from switch_core.transport.content import CROSS_ROOM_POST_KEY
 from switch_core.visibility.hosted_access import block_reason_in
 from switch_core.visibility.reason_codes import StopReason
 from switch_core.visibility.stop_reasons import room_line
@@ -815,9 +812,7 @@ class AgentRecipient:
             else None
         )
         notice = (
-            await self._switch_notice(
-                session, room_id=meta.room_id, thread_id=thread_id
-            )
+            await _message_switch_notice(self, session, thread_id=thread_id)
             if addressed
             else None
         )
@@ -901,8 +896,8 @@ class AgentRecipient:
             await self._after_follow_up(row, has_attachment=False, asked=asked)
 
         sender_role = await self._sender_role(session, event.sender, event.content)
-        notice = await self._switch_notice(
-            session, room_id=meta.room_id, thread_id=event.thread_root_id
+        notice = await _message_switch_notice(
+            self, session, thread_id=event.thread_root_id
         )
         return Delivery(
             own_event=_message_own_event(
@@ -1013,8 +1008,8 @@ class AgentRecipient:
             await self._after_follow_up(row, has_attachment=False, asked=asked)
 
         sender_role = await self._sender_role(session, event.sender, event.content)
-        notice = await self._switch_notice(
-            session, room_id=meta.room_id, thread_id=event.thread_root_id
+        notice = await _message_switch_notice(
+            self, session, thread_id=event.thread_root_id
         )
         return Delivery(
             own_event=_message_own_event(
@@ -1278,9 +1273,7 @@ class AgentRecipient:
             else None
         )
         switch_notice = (
-            await self._switch_notice(
-                session, room_id=meta.room_id, thread_id=thread_id
-            )
+            await _message_switch_notice(self, session, thread_id=thread_id)
             if delivered
             else None
         )
@@ -2396,75 +2389,12 @@ class AgentRecipient:
             message=IncomingMessage(sender="", body=text),
         )
 
-    async def _switch_notice(
-        self, session: AsyncSession, *, room_id: str, thread_id: str | None
-    ) -> str | None:
-        """What Switch has to tell the agent before its next message: template
-        revision notices (`management/template_updates.py`) and, when this
-        message replies to an unread post the agent made from outside this
-        room, a note saying so."""
-        base = await self._notices.switch_notice(session, self.agent.id)
-        cross = await self._cross_room_reply_notice(session, room_id, thread_id)
-        parts = [p for p in (base, cross) if p]
-        return "\n".join(parts) if parts else None
-
-    async def _cross_room_reply_notice(
-        self, session: AsyncSession, room_id: str, thread_id: str | None
-    ) -> str | None:
-        """Notice when `room_id`/`thread_id` replies to an unread post of this
-        agent made from outside `room_id`. Looks only at this agent's own
-        `m.room.message` rows, and prints only the verified room id (never the
-        person-written room name) when membership in the origin room holds."""
-        caught_up = (
-            await session.scalar(
-                select(AgentRoomRead.caught_up_seq).where(
-                    AgentRoomRead.tenant_id == self.tenant_id,
-                    AgentRoomRead.agent_id == self.agent.id,
-                    AgentRoomRead.room_id == room_id,
-                )
-            )
-            or 0
-        )
-        filters = [
-            Message.tenant_id == self.tenant_id,
-            Message.room_id == room_id,
-            Message.sender_id == self.transport_user_id,
-            Message.event_type == "m.room.message",
-            ~Message.content.has_key(AUTO_REPLY_FLAG),
-            ~Message.content.has_key(SAID_FOR_AGENT_FLAG),
-        ]
-        if thread_id is not None:
-            filters.append(
-                or_(
-                    Message.transport_event_id == thread_id,
-                    Message.thread_root_event_id == thread_id,
-                )
-            )
-        else:
-            filters.append(Message.thread_root_event_id.is_(None))
-        latest = await session.scalar(
-            select(Message).where(*filters).order_by(Message.seq.desc()).limit(1)
-        )
-        if latest is None or latest.seq <= caught_up:
-            return None
-        content = latest.content
-        if not isinstance(content, dict) or CROSS_ROOM_POST_KEY not in content:
-            return None
-        marker = content[CROSS_ROOM_POST_KEY]
-        from_room_id = marker.get("from_room_id") if isinstance(marker, dict) else None
-        if isinstance(from_room_id, str) and from_room_id:
-            found = await self._room_store.get_with_membership(
-                session, from_room_id, self.agent.id
-            )
-            if found is not None and found[1]:
-                return (
-                    "This replies to a post of yours made from outside this room "
-                    f"(room {found[0].id}) — call read_context if you need what you wrote."
-                )
-        return (
-            "This replies to a post of yours made from outside this room "
-            "— call read_context if you need what you wrote."
-        )
+    async def _switch_notice(self, session: AsyncSession) -> str | None:
+        """What Switch has to tell the agent before its next message: that
+        its template has a revision it was not brought fully up to
+        (`management/template_updates.py`). Told with every message until the
+        agent reads how it differs (`get_template_status`)."""
+        return await self._notices.switch_notice(session, self.agent.id)
 
     def _mid_turn_delivery(self) -> Literal["steer", "queue"]:
         """The agent's setting for messages sent while it works, sent with
@@ -2674,3 +2604,22 @@ async def _note_addressed(recipient: AgentRecipient, event: InboundMessage) -> N
         await agent_addressed(
             recipient.tenant_id, recipient.agent.id, datetime.now(UTC)
         )
+
+
+async def _message_switch_notice(
+    recipient: AgentRecipient,
+    session: AsyncSession,
+    *,
+    thread_id: str | None,
+) -> str | None:
+    """Combine template revision notice with any cross-room reply notice."""
+    base = await recipient._switch_notice(session)
+    notices = getattr(recipient, "_notices", None)
+    cross_fn = getattr(notices, "cross_room_reply_notice", None)
+    cross = (
+        await cross_fn(session, recipient.agent.id, thread_id)
+        if cross_fn is not None
+        else None
+    )
+    parts = [p for p in (base, cross) if p]
+    return "\n".join(parts) if parts else None
