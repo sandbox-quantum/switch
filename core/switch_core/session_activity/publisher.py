@@ -1478,8 +1478,10 @@ class AgentSessionActivityPublisher:
             )
             if post is not None or (view.settled and unposted.mark is None):
                 self._unposted.pop(key, None)
-        elif not self._adapter.edits_messages:
-            # No message to redraw: the marks are all the turn shows here.
+        elif not self._adapter.edits_messages or post.external_post_id is None:
+            # No message to redraw: the marks are all the turn shows here. A
+            # turn begun while the platform could not edit has none even once
+            # it can.
             drawn.status_state = state
             drawn.final = view.settled
             await self._marks(key, post, view, target, waiting_behind=bool(unended))

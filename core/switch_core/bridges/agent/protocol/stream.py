@@ -42,6 +42,8 @@ from switch_core.bridges.agent.protocol.event_buffer import (
     BufferedEvent,
     CursorExpiredError,
     EventBuffer,
+    hands_room_context,
+    is_context,
     transient_failure,
 )
 from switch_core.bridges.agent.protocol.positions import (
@@ -478,7 +480,19 @@ async def _event_stream(
                         [
                             (item.room_id, item.room_seq)
                             for item, send in zip(pending, covered, strict=True)
-                            if send and item.notifiable
+                            if send and item.notifiable and not is_context(item.event)
+                        ],
+                    )
+                    # The room's messages since the agent was last asked
+                    # there, handed over with each message it is asked in a
+                    # room whose people read threads as one conversation.
+                    context = await buffer.room_context(
+                        tenant,
+                        agent_id,
+                        [
+                            (item.room_id, item.room_seq)
+                            for item, send in zip(pending, covered, strict=True)
+                            if send and hands_room_context(item.event)
                         ],
                     )
             except CursorExpiredError as exc:
@@ -522,7 +536,7 @@ async def _event_stream(
                     payload["sequence"] = frame_seq
                 if conn.speaks_positions:
                     payload["position"] = {item.source: item.seq}
-                if item.notifiable:
+                if item.notifiable and not is_context(item.event):
                     # Told on the way past, on the one event the agent is being
                     # woken for anyway. A count of its own would be a wake
                     # spent on "you may have missed something you may not care
@@ -532,6 +546,9 @@ async def _event_stream(
                         "count": unread.count,
                         "reason": unread.reason,
                     }
+                handed = context.get((item.room_id, item.room_seq))
+                if handed is not None and hands_room_context(item.event):
+                    payload["room_context"] = handed.as_json()
                 # Advance before yielding, because the position records what
                 # the server has written out. Where the client resumes after a
                 # drop is its own position, which it sends when it reopens.

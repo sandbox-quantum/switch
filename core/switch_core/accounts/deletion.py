@@ -1488,7 +1488,7 @@ class AccountDeletion:
                         session, transport_user_id=sender_id, limit=RENAME_BATCH
                     )
                     await retention.delete_bridge_mappings(session, deleted.event_ids)
-                    await retention.delete_agent_copies(session, deleted.message_keys)
+                    await retention.delete_agent_copies(session, deleted)
                     await retention.delete_unreferenced_files(session, deleted.uris)
                 total += len(deleted.event_ids)
                 if len(deleted.event_ids) < RENAME_BATCH:
@@ -1519,7 +1519,7 @@ class AccountDeletion:
                     session, transport_user_id=sender_id, limit=RENAME_BATCH
                 )
                 await retention.delete_bridge_mappings(session, deleted.event_ids)
-                await retention.delete_agent_copies(session, deleted.message_keys)
+                await retention.delete_agent_copies(session, deleted)
                 await retention.delete_unreferenced_files(session, deleted.uris)
                 total += len(deleted.event_ids)
                 if len(deleted.event_ids) < RENAME_BATCH:

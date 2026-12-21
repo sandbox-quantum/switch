@@ -9,7 +9,14 @@ import re
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -2019,7 +2026,7 @@ class TeamsAdapter(PlatformAdapter):
             )
         return " ".join(notes) or None
 
-    async def withdraw(self) -> None:
+    async def withdraw(self, others: Sequence[PlatformAdapter]) -> None:
         """Stop listening in the organisation, because the bridge is being removed.
 
         Graph keeps delivering a subscription until it runs out, and a removed

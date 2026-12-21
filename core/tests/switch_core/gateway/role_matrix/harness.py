@@ -47,7 +47,9 @@ from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.install import MessagingInstallerRegistry
+from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.config import SwitchConfig
 from switch_core.connections.app_credentials import ConnectorApps
@@ -288,6 +290,23 @@ class _Bridges:
 
     def webhook_url(self, bridge_id: str, bridge_type: str) -> str | None:
         return None
+
+    def unoffered_platform(self, bridge_type: str) -> str | None:
+        return None
+
+    def shared_claim_attention(self, bridge_id: str) -> str | None:
+        return None
+
+    def agent_bots_owner(self, bridge_type: str, connection_config: object) -> None:
+        return None
+
+    def edit_needs_credentials(
+        self, bridge_type: str, current: object, changes: object
+    ) -> str | None:
+        return None
+
+    def adapter_class(self, bridge_type: str) -> type[PlatformAdapter] | None:
+        return ZulipAdapter if bridge_type == "zulip" else None
 
     def __getattr__(self, attr: str) -> Any:
         return getattr(self._fake, attr)

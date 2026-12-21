@@ -1372,6 +1372,32 @@ ROUTES: dict[str, Case] = {
         json={"bot_token": "not-a-bot-token", "app_token": "not-an-app-token"},
         why="Let through, then refused before Slack is asked: neither token is one.",
     ),
+    "POST /gateway/collaborations/setup/zulip/server": post(
+        f"{G}/collaborations/setup/zulip/server",
+        admins(ok=422),
+        json={"server_url": "not-an-address"},
+        why="Let through, then refused before any server is asked: not an address.",
+    ),
+    "POST /gateway/collaborations/setup/zulip/account": post(
+        f"{G}/collaborations/setup/zulip/account",
+        admins(ok=422),
+        json={
+            "server_url": "not-an-address",
+            "email": "person@zulip.example.com",
+            "api_key": "not-a-key",
+        },
+        why="Let through, then refused before any server is asked: not an address.",
+    ),
+    "POST /gateway/collaborations/setup/zulip/check": post(
+        f"{G}/collaborations/setup/zulip/check",
+        admins(ok=422),
+        json={
+            "server_url": "not-an-address",
+            "bot_email": "bot@zulip.example.com",
+            "api_key": "not-a-key",
+        },
+        why="Let through, then refused before any server is asked: not an address.",
+    ),
     "POST /gateway/collaborations": post(
         f"{G}/collaborations",
         admins(),

@@ -4494,7 +4494,9 @@ class SlackAdapter(PlatformAdapter):
             return
         await self._retire_agent_group(group_id, agent.name)
 
-    async def check_agent_identity_name(self, agent_id: str, new_name: str) -> None:
+    async def check_agent_identity_name(
+        self, agent_id: str, new_name: str, new_display_name: str | None
+    ) -> None:
         if not await self._agent_groups_ready("check a Slack handle"):
             return
         handle = self._usergroup_handle(new_name)

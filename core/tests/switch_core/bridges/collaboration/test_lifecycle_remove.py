@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Sequence
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -356,17 +357,28 @@ class _WithdrawingAdapter:
     def __init__(self, events: list[str], *, fail: bool = False) -> None:
         self._events = events
         self._fail = fail
+        self.others: list[object] | None = None
 
-    async def withdraw(self) -> None:
+    async def withdraw(self, others: Sequence[object]) -> None:
         self._events.append("withdraw")
+        self.others = list(others)
         if self._fail:
             raise RuntimeError("the platform would not let go")
 
 
 class _RunningBridge:
-    def __init__(self, adapter: _WithdrawingAdapter, events: list[str]) -> None:
+    def __init__(
+        self,
+        adapter: _WithdrawingAdapter,
+        events: list[str],
+        tenant_id: str = TENANT_ZERO_ID,
+    ) -> None:
         self.adapter = adapter
         self._events = events
+        self.tenant_id = tenant_id
+        # Not told of the removal (`_tell_tenant_bridge_removed`): only the
+        # withdraw is under test here.
+        self.active = False
 
     async def stop(self) -> None:
         self._events.append("stop")
@@ -390,6 +402,50 @@ async def test_a_removed_bridge_withdraws_from_its_platform_before_it_stops(
     await service.remove(bridge_id)
 
     assert events == ["withdraw", "stop"]
+
+
+@pytest.mark.asyncio
+async def test_a_removed_bridge_is_told_which_others_run_here(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """So what it shares with another connection to the same place, such as
+    the agents' bots in one Zulip organization, is left for that one."""
+    service = _service(session_factory, _ClientLifecycle())
+    async with session_factory() as session:
+        bridge_id, _ = await _make_bridge(session)
+        await session.commit()
+    events: list[str] = []
+    removed = _WithdrawingAdapter(events)
+    staying = _WithdrawingAdapter([])
+    service._bridges[bridge_id] = _RunningBridge(removed, events)  # type: ignore[assignment]
+    service._bridges["another-bridge"] = _RunningBridge(staying, [])  # type: ignore[assignment]
+
+    await service.remove(bridge_id)
+
+    assert removed.others == [staying]
+    assert staying.others is None
+
+
+@pytest.mark.asyncio
+async def test_a_removed_bridge_is_told_of_no_other_tenants_bridges(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """What a bridge holds on its platform is its tenant's: another tenant's
+    connection to the same place keeps none of it, nor learns of it."""
+    service = _service(session_factory, _ClientLifecycle())
+    async with session_factory() as session:
+        bridge_id, _ = await _make_bridge(session)
+        await session.commit()
+    events: list[str] = []
+    removed = _WithdrawingAdapter(events)
+    service._bridges[bridge_id] = _RunningBridge(removed, events)  # type: ignore[assignment]
+    service._bridges["elsewhere"] = _RunningBridge(  # type: ignore[assignment]
+        _WithdrawingAdapter([]), [], tenant_id="another-tenant"
+    )
+
+    await service.remove(bridge_id)
+
+    assert removed.others == []
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,8 @@
+import type { ZulipAccount } from '@switch-console/chat-ui/contracts/switch-servers';
 import {
   GatewayError,
   restartBridge,
+  setZulipAgentBotsOwner,
   updateBridge,
 } from '@main/core/switch-servers/gateway-client';
 import type {
@@ -43,6 +45,24 @@ export async function restartBridgeOnServer(
 ): Promise<UpdateBridgeResult> {
   try {
     return { kind: 'updated', bridge: await restartBridge(server, bridgeId) };
+  } catch (cause) {
+    return recoverable(cause);
+  }
+}
+
+/**
+ * Name the account that makes a Zulip connection's agent bots on `server`, or
+ * with null turn agent bots off, mapping the same recoverable failures as an
+ * edit: the server's refusal of the account (a bot, a guest, a wrong key, or
+ * someone it does not accept as owner) is `invalid`, with its sentence.
+ */
+export async function setZulipAgentBotsOwnerOnServer(
+  server: SwitchServer,
+  bridgeId: string,
+  owner: ZulipAccount | null
+): Promise<UpdateBridgeResult> {
+  try {
+    return { kind: 'updated', bridge: await setZulipAgentBotsOwner(server, bridgeId, owner) };
   } catch (cause) {
     return recoverable(cause);
   }

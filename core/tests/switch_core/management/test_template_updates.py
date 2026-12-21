@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -43,6 +44,11 @@ from switch_core.official_templates import (
     official_template,
     released_agent_fingerprints,
     revisions,
+)
+from tests.switch_core.bridges.agent.protocol.test_rename_agent import (
+    _Bridges,
+    _FakeAdapter,
+    _FakeBridge,
 )
 from tests.switch_core.management.harness import (
     Harness,
@@ -215,6 +221,42 @@ async def test_values_nobody_changed_follow_the_new_revision(
     install, resource = await _install(harness, agent_id)
     assert install.revision == new.version
     assert resource.notice is None
+
+
+async def test_a_display_name_a_messaging_app_refuses_waits_for_the_next_revision(
+    harness: Harness, client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A revision is applied without the display name a messaging app keeps
+    for another account, said in the log, and the next revision may try
+    again: the agent's display name still counts as nobody's change."""
+    owner = await add_member(harness.session_factory, "ada")
+    agent_id = await _create_buddy(harness, client, owner, "switch-buddy-ada")
+    install, before = await _install(harness, agent_id)
+    revised = _next_revision()
+    new = replace(
+        revised,
+        content=revised.content.replace(
+            "    name: '{agent_name}'\n",
+            "    name: '{agent_name}'\n    display_name: Buddy\n",
+        ),
+    )
+    assert new.content != revised.content
+    harness.protocol.collab_lifecycle = _Bridges(  # type: ignore[assignment]
+        [_FakeBridge(_FakeAdapter(conflict="Zulip already has 'Buddy'"))]
+    )
+
+    with caplog.at_level(logging.WARNING):
+        await _updates(harness).update_install(TENANT_ZERO_ID, new, install)
+
+    agent, _ = await _agent(harness, agent_id)
+    assert agent.display_name is None
+    assert agent.description.startswith("Your assistant in Switch, revised.")
+    install, resource = await _install(harness, agent_id)
+    assert install.revision == new.version
+    assert resource.fingerprints.get("display_name") == before.fingerprints.get(
+        "display_name"
+    )
+    assert "keeps the one it has" in caplog.text
 
 
 async def test_values_somebody_changed_stay_theirs_and_the_agent_is_told(
