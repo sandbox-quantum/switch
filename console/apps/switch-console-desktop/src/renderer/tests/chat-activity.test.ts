@@ -339,6 +339,27 @@ describe('placeTurns', () => {
     ]);
     expect(ids(placeTurns(messages, 'helper', bound))).toEqual({ q1: ['t1'], q2: ['t2'] });
   });
+
+  it('treats "I finished without replying." as ending the previous turn so later turns stay under their own prompts', () => {
+    const messages = [
+      said('q1', null),
+      { ...said('n1', 'helper'), body: 'I finished without replying.' },
+      said('q2', null),
+      { ...said('n2', 'helper'), body: 'I finished without replying.' },
+      said('q3', null),
+      said('r3', 'helper'),
+    ];
+    const bound = new Map([
+      ['q1', turn('t1')],
+      ['q2', turn('t2')],
+      ['q3', turn('t3')],
+    ]);
+    expect(ids(placeTurns(messages, 'helper', bound))).toEqual({
+      q1: ['t1'],
+      q2: ['t2'],
+      q3: ['t3'],
+    });
+  });
 });
 
 describe('splitTurn', () => {

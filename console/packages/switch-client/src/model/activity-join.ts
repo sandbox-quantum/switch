@@ -192,14 +192,19 @@ export function placeTurns(
   const placed = new Map<string, TurnActivity[]>();
   let previous: number | null = null;
   const shown = (each: ChatMessage) => isAgentReply(each, agentId);
+  const endedWithNotice = (each: ChatMessage) =>
+    each.sender.kind === 'agent' && each.sender.agentId === agentId && turnEndNotice(each) !== null;
   messages.forEach((message, at) => {
     const turn = bound.get(message.messageId);
     if (!turn) return;
     let anchor = at;
     if (previous !== null) {
       const after = previous;
-      const reply = messages.findIndex((each, index) => index > after && shown(each));
-      anchor = Math.max(at, reply === -1 ? previous : reply);
+      const endedBefore = messages.slice(after + 1, at).some(endedWithNotice);
+      if (!endedBefore) {
+        const reply = messages.findIndex((each, index) => index > after && shown(each));
+        anchor = Math.max(at, reply === -1 ? previous : reply);
+      }
     }
     const firstStep = firstStepAt(turn);
     for (let next = anchor + 1; firstStep !== null && next < messages.length; next++) {
