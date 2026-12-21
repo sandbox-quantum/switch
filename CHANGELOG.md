@@ -466,17 +466,15 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
-- **Dashboard pages open on one address.** Where switch-core serves the
-  dashboard, a page opened at another address than `GATEWAY_PUBLIC_URL` (the
-  API's own hostname, say) is sent there with its path and query, so the
-  session it signs in with is the one connector sign-ins come back to. Only
-  pages move: the API, agents and the files an open page loads answer wherever
-  they are asked for. Where single sign-on returns to another host than
-  `GATEWAY_PUBLIC_URL`, pages stay where they are, since sending them away
-  could leave people signed out. A connector started from the wrong address
-  now names both: "You're on <this address>; GitHub returns sign-ins to
-  <that address>. Open Switch at <that address>…", rather than naming one
-  address in a way that read as the same address twice.
+- **Connecting from the wrong address names both addresses.** When a
+  connector can't start because the page is open on a different host from the
+  one the vendor returns sign-ins to, the message now says which is which:
+  "You're on <this address>; GitHub returns sign-ins to <that address>. Open
+  Switch at <that address> and connect from there." Before, it named only
+  the second address, which read as the same address twice. Because a proxy
+  may send that address straight back, it adds: "If that brings you back
+  here, ask whoever runs Switch to have GitHub return sign-ins to <this
+  address>."
 - **Slack suggests each agent once after you delete an old connection.**
   Slack's `@` menu shows user groups from every workspace in an Enterprise
   org, and deleting a connection left its agent groups on, so each agent

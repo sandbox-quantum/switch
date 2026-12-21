@@ -260,7 +260,9 @@ def opened_elsewhere(request: Request, callback: str, name: str) -> str | None:
     must carry is only if the page is open on that host too: a cookie is the
     host's, whatever the port. The dashboard's POST names the page's origin.
     Both addresses are named: the person is already on a Switch address, so
-    naming only the other reads as being told to go where they are.
+    naming only the other reads as being told to go where they are. Where a
+    proxy sends the callback's host on to the page's, opening it lands right
+    back here, so the last sentence says who can put the two on one address.
     """
     origin = request.headers.get("origin")
     if origin is None:
@@ -268,11 +270,18 @@ def opened_elsewhere(request: Request, callback: str, name: str) -> str | None:
     page, back = urlsplit(origin), urlsplit(callback)
     if page.hostname == back.hostname:
         return None
-    here = f"{page.scheme}://{page.netloc}" if page.hostname else "another address"
     where = f"{back.scheme}://{back.netloc}"
+    if not page.hostname:
+        return (
+            f"This page is open at another address; {name} returns sign-ins to "
+            f"{where}. Open Switch at {where} and connect from there."
+        )
+    here = f"{page.scheme}://{page.netloc}"
     return (
         f"You're on {here}; {name} returns sign-ins to {where}. "
-        f"Open Switch at {where} and connect from there."
+        f"Open Switch at {where} and connect from there. If that brings you "
+        f"back here, ask whoever runs Switch to have {name} return sign-ins "
+        f"to {here}."
     )
 
 

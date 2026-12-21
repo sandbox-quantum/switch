@@ -22,7 +22,6 @@ from switch_core.gateway.ui import (
     GatewayUi,
     GatewayUiMiddleware,
     GatewayUiNotBuiltError,
-    dashboard_home,
     is_page,
 )
 from switch_core.keys import Keyring
@@ -72,7 +71,7 @@ class _RejectEverything:
         )
 
 
-def _app(dist: Path, home: str | None = None) -> FastAPI:
+def _app(dist: Path) -> FastAPI:
     app = FastAPI()
 
     @app.post("/agents")
@@ -84,9 +83,7 @@ def _app(dist: Path, home: str | None = None) -> FastAPI:
         return {"api": "yes"}
 
     app.add_middleware(_RejectEverything)
-    app.add_middleware(
-        GatewayUiMiddleware, ui=GatewayUi.load(dist), router=app.router, home=home
-    )
+    app.add_middleware(GatewayUiMiddleware, ui=GatewayUi.load(dist), router=app.router)
     return app
 
 
@@ -183,15 +180,8 @@ def test_any_other_path_is_not_a_page(path: str) -> None:
     assert not is_page(path)
 
 
-def _agent_bridge_app(
-    gateway_ui: GatewayUi | None,
-    public_url: str | None = None,
-    sign_in_callback: str | None = None,
-) -> FastAPI:
+def _agent_bridge_app(gateway_ui: GatewayUi | None) -> FastAPI:
     class _Config:
-        gateway_public_url = public_url
-        gateway_sso_enabled = sign_in_callback is not None
-        gateway_oidc_redirect_url = sign_in_callback
         agent_auth_cache_ttl_seconds = 1
         agent_auth_cache_max_entries = 16
         agent_open_limit = 8
@@ -445,205 +435,6 @@ def test_without_a_build_the_agent_bridge_serves_no_pages() -> None:
     assert client.get("/rooms").status_code == 401
 
 
-# ── One host for the dashboard ───────────────────────────────────────────────
-#
-# A session cookie is its host's, so a page open at another address than the
-# one vendors return connector sign-ins to has no session when the browser
-# comes back. switch-core answers on every address that reaches it, the API's
-# own included, so its pages send the browser to the home address.
-
-_HOME = "https://switch.example.com"
-
-
-def _away(dist: Path, home: str | None = _HOME) -> TestClient:
-    """A browser on another address than the dashboard's home."""
-    return TestClient(
-        _app(dist, home=home),
-        base_url="https://switch-api.example.com",
-        follow_redirects=False,
-    )
-
-
-@pytest.mark.parametrize(
-    ("path", "location"),
-    [
-        ("/", f"{_HOME}/"),
-        ("/rooms/4b1d", f"{_HOME}/rooms/4b1d"),
-        (
-            "/connectors/github?sign_in=abc&tab=1",
-            f"{_HOME}/connectors/github?sign_in=abc&tab=1",
-        ),
-        ("/open/rooms/a%20b%2Fc", f"{_HOME}/open/rooms/a%20b%2Fc"),
-    ],
-)
-def test_a_page_at_another_host_is_sent_home_with_its_path_and_query(
-    dist: Path, path: str, location: str
-) -> None:
-    response = _away(dist).get(path)
-    assert response.status_code == 302
-    assert response.headers["location"] == location
-
-
-def test_a_head_for_a_page_at_another_host_is_sent_home_too(dist: Path) -> None:
-    response = _away(dist).head("/rooms")
-    assert response.status_code == 302
-    assert response.headers["location"] == f"{_HOME}/rooms"
-
-
-def test_a_browser_at_no_page_on_another_host_is_sent_home(dist: Path) -> None:
-    response = _away(dist).get("/settings/gone", headers={"accept": "text/html"})
-    assert response.status_code == 302
-    assert response.headers["location"] == f"{_HOME}/settings/gone"
-
-
-@pytest.mark.parametrize(
-    "base_url", [_HOME, "https://switch.example.com:8443", "http://switch.example.com"]
-)
-def test_a_page_at_the_home_host_is_served_whatever_the_port_or_scheme(
-    dist: Path, base_url: str
-) -> None:
-    # A cookie is the host's, whatever the port; a proxy may also drop the
-    # port, or reach switch-core over plain http, so only the host counts.
-    client = TestClient(_app(dist, home=_HOME), base_url=base_url)
-    response = client.get("/rooms", follow_redirects=False)
-    assert response.status_code == 200
-    assert response.text == _INDEX
-
-
-def test_without_a_home_a_page_is_served_at_any_host(dist: Path) -> None:
-    response = _away(dist, home=None).get("/rooms")
-    assert response.status_code == 200
-    assert response.text == _INDEX
-
-
-@pytest.mark.parametrize(
-    ("method", "path", "headers"),
-    [
-        # An API route both could answer, asked for by a browser.
-        ("GET", "/rooms/special", {"accept": "text/html"}),
-        # An agent registering, at a page's path.
-        ("POST", "/agents", {}),
-        # An API call nothing answers.
-        ("GET", "/settings/gone", {"accept": "application/json"}),
-        ("GET", "/agents/4b1d/events", {}),
-        ("GET", "/health", {}),
-    ],
-)
-def test_api_traffic_at_another_host_is_never_redirected(
-    dist: Path, method: str, path: str, headers: dict[str, str]
-) -> None:
-    response = _away(dist).request(method, path, headers=headers)
-    assert response.status_code == 401
-    assert response.json() == {"detail": "unauthorized"}
-
-
-def test_the_dashboards_files_at_another_host_are_served_where_asked(
-    dist: Path,
-) -> None:
-    # Only a page moves the browser; the files a page loads come from wherever
-    # it is, so nothing it already has open breaks.
-    response = _away(dist).get("/assets/index-3f9a1c.js")
-    assert response.status_code == 200
-    assert response.text == _SCRIPT
-
-
-def test_on_the_agent_bridge_pages_go_home_and_agents_stay(dist: Path) -> None:
-    client = TestClient(
-        _agent_bridge_app(GatewayUi.load(dist), public_url=_HOME),
-        base_url="https://switch-api.example.com",
-        follow_redirects=False,
-    )
-    # The API first: the page's redirect leaves the bounce mark on the client.
-    feature_flags = client.get("/agents/feature-flags", headers={"accept": "text/html"})
-    assert feature_flags.status_code == 401
-    assert client.post("/agents", json={}).status_code == 401
-    assert client.get("/agents/4b1d/events").status_code == 401
-    assert client.get("/version").status_code == 401
-    page = client.get("/agents/4b1d")
-    assert page.status_code == 302
-    assert page.headers["location"] == f"{_HOME}/agents/4b1d"
-
-
-def test_a_browser_sent_back_from_home_is_served_rather_than_bounced(
-    dist: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A proxy that rewrites the Host header, or one that redirects the home
-    address back here, would otherwise bounce the browser between the two for
-    good. The redirect leaves a short-lived mark on the host it leaves; coming
-    back with it, the page is served here and the loop is logged."""
-    client = _away(dist)
-    sent = client.get("/rooms")
-    assert sent.status_code == 302
-    with caplog.at_level("WARNING", logger="switch_core.gateway.ui"):
-        back = client.get("/rooms")
-    assert back.status_code == 200
-    assert back.text == _INDEX
-    [warning] = [r for r in caplog.records if r.levelname == "WARNING"]
-    assert "switch-api.example.com" in warning.getMessage()
-    assert _HOME in warning.getMessage()
-
-
-def test_the_bounce_mark_is_brief_and_only_a_mark(dist: Path) -> None:
-    cookie = _away(dist).get("/rooms").headers["set-cookie"].lower()
-    assert "max-age=30" in cookie
-    assert "httponly" in cookie
-    assert "path=/" in cookie
-    assert "samesite=lax" in cookie
-    assert "secure" in cookie
-
-
-@pytest.mark.parametrize(
-    ("public_url", "sign_in_callback", "home"),
-    [
-        (None, None, None),
-        (None, f"{_HOME}/gateway/auth/oidc/callback", None),
-        (_HOME, None, _HOME),
-        ("https://switch.example.com/", None, _HOME),
-        ("http://localhost:8000", None, "http://localhost:8000"),
-        (_HOME, f"{_HOME}/gateway/auth/oidc/callback", _HOME),
-        # Another port on the same host shares the sign-in's cookie.
-        (_HOME, "https://switch.example.com:8443/cb", _HOME),
-    ],
-)
-def test_home_is_where_vendors_return_sign_ins(
-    public_url: str | None, sign_in_callback: str | None, home: str | None
-) -> None:
-    assert dashboard_home(public_url, sign_in_callback) == home
-
-
-def test_no_home_when_single_sign_on_returns_to_another_host(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Single sign-on leaves its session on the host it returns to. Sending
-    that host's pages to another could send the person to sign in again, and
-    back, round and round, so pages stay where they are, and the log says why
-    for whoever runs the server."""
-    with caplog.at_level("INFO", logger="switch_core.gateway.ui"):
-        home = dashboard_home(
-            "https://switch-api.example.com",
-            "https://switch-gateway.example.com/gateway/auth/oidc/callback",
-        )
-    assert home is None
-    [record] = caplog.records
-    assert "https://switch-api.example.com" in record.getMessage()
-    assert "https://switch-gateway.example.com" in record.getMessage()
-
-
-def test_the_agent_bridge_keeps_pages_put_when_sign_in_returns_elsewhere(
-    dist: Path,
-) -> None:
-    client = TestClient(
-        _agent_bridge_app(
-            GatewayUi.load(dist),
-            public_url=_HOME,
-            sign_in_callback="https://switch-api.example.com/gateway/auth/oidc/callback",
-        ),
-        base_url="https://switch-api.example.com",
-        follow_redirects=False,
-    )
-    assert client.get("/rooms").status_code == 200
-
-
 # ── Metrics ──────────────────────────────────────────────────────────────────
 
 
@@ -660,9 +451,7 @@ def test_every_page_load_is_counted_under_one_label(
 ) -> None:
     app = FastAPI()
     app.add_middleware(_RejectEverything)
-    app.add_middleware(
-        GatewayUiMiddleware, ui=GatewayUi.load(dist), router=app.router, home=None
-    )
+    app.add_middleware(GatewayUiMiddleware, ui=GatewayUi.load(dist), router=app.router)
     app.add_middleware(MetricsMiddleware)
     client = TestClient(app)
     for path in ("/rooms/a", "/rooms/b", "/assets/index-3f9a1c.js", "/agents/c"):

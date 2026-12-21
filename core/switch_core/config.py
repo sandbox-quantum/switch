@@ -1066,11 +1066,6 @@ class SwitchConfig(BaseSettings):
     # (Google Workspace, Airtable) is called back at
     # `<this>/gateway/service-connections/<service>/flows/callback`. Unset,
     # neither can be set up under Connector apps.
-    #
-    # Where switch-core serves the dashboard, its pages belong on this host: a
-    # page asked for at another is sent here, so the session it signs in with
-    # is the one those sign-ins come back to (`gateway/ui.py`, `dashboard_home`).
-    # Not while single sign-on returns to another host (GATEWAY_OIDC_REDIRECT_URL).
     gateway_public_url: str | None = None
 
     # Extra origins Switch web's cookie requests may come from, beyond

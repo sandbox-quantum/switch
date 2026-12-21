@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from fastapi import Request
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -52,6 +53,7 @@ from switch_core.gateway.service_connections import (
     router as service_connections_router,
 )
 from switch_core.gateway.service_connections import web_allow_list
+from switch_core.gateway.service_flows import opened_elsewhere
 from switch_core.gateway.service_flows import router as service_flows_router
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import (
@@ -76,6 +78,37 @@ from tests.switch_core.management.harness import (
 )
 
 PUBLIC = "https://switch.example.com"
+
+
+def _from(origin: str | None) -> Request:
+    headers = [] if origin is None else [(b"origin", origin.encode())]
+    return Request({"type": "http", "method": "POST", "headers": headers})
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        None,
+        "https://switch.example.com",
+        "https://switch.example.com:8443",
+        "https://SWITCH.example.com",
+    ],
+)
+def test_a_page_on_the_callbacks_host_may_start_a_sign_in(origin: str | None) -> None:
+    # A cookie is the host's, whatever the port; without an Origin there is no
+    # page to compare.
+    assert opened_elsewhere(_from(origin), f"{PUBLIC}/callback", "Example") is None
+
+
+@pytest.mark.parametrize("origin", ["null", "file://"])
+def test_a_page_with_no_host_is_told_where_to_connect(origin: str) -> None:
+    assert opened_elsewhere(_from(origin), f"{PUBLIC}/callback", "Example") == (
+        "This page is open at another address; Example returns sign-ins to "
+        "https://switch.example.com. Open Switch at https://switch.example.com "
+        "and connect from there."
+    )
+
+
 PORT = 43123
 FLOWS = "/gateway/service-connections/example/flows"
 STORE = ServiceConnectionStore()
@@ -1811,7 +1844,9 @@ class TestWeb:
         assert refused.json()["detail"] == (
             "You're on https://switch.internal.example; Example returns sign-ins "
             "to https://switch.example.com. Open Switch at "
-            "https://switch.example.com and connect from there."
+            "https://switch.example.com and connect from there. If that brings "
+            "you back here, ask whoever runs Switch to have Example return "
+            "sign-ins to https://switch.internal.example."
         )
         assert other_port.status_code == 200, other_port.text
 
