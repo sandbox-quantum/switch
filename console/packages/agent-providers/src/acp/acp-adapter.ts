@@ -15,6 +15,7 @@ import {
   ProviderConversationUnavailableError,
   ProviderSessionError,
   SteerNotSentError,
+  withoutProviderTag,
 } from '../adapter';
 import type {
   ApprovalDecision,
@@ -522,12 +523,15 @@ export class AcpAdapter implements ProviderAdapter {
         SIGNED_OUT_ERROR.test(cause.message)
           ? `. ${signInWith(loginCommandOf(hooks, binaryPath))}`
           : '';
-      const said = `${String(cause)}${details ? `: ${details}` : ''}`;
-      const explained = hooks.explainFailure?.(`${said}\n${client.stderr}`, input.env);
+      // The cause's own words: never its class, nor the `[provider:session]` tag a provider error carries.
+      const reason = cause instanceof Error ? withoutProviderTag(cause.message) : String(cause);
+      const said = `${reason || String(cause)}${details ? `: ${details}` : ''}`;
+      const stderr = withoutNoise(client.stderr, hooks.stderrNoise);
+      const explained = hooks.explainFailure?.(`${said}\n${stderr}`, input.env);
       throw new ProviderSessionError(
         hooks.provider,
         state.id,
-        `Could not start ${hooks.label}: ${said}${signIn}${explained ? `\n${explained}` : ''}${client.stderr ? `\n${client.stderr}` : ''}`,
+        `Could not start ${hooks.label}: ${said}${signIn}${explained ? `\n${explained}` : ''}${stderr ? `\n${stderr}` : ''}`,
         { cause }
       );
     }
@@ -981,16 +985,17 @@ export class AcpAdapter implements ProviderAdapter {
    */
   async setModel(id: string, model: ModelSelection): Promise<void> {
     const state = this.require(id);
+    const modelId = this.sessionModelId(state, model);
     if (!modelConfigOption(state.configOptions)) {
       await state.client.request('session/set_model', {
         sessionId: state.nativeId,
-        modelId: model.id,
+        modelId,
       });
-      state.currentModelId = model.id;
+      state.currentModelId = modelId;
     } else {
-      if (!state.models.some((choice) => choice.id === model.id))
+      if (!state.models.some((choice) => choice.id === modelId))
         throw new ProviderSessionError(this.provider, id, `Unavailable model: ${model.id}`);
-      await this.requestConfigOption(state, 'model', model.id);
+      await this.requestConfigOption(state, 'model', modelId);
     }
     for (const [key, value] of Object.entries(model.options ?? {})) {
       const configId = this.optionConfigId(key);
@@ -1027,9 +1032,14 @@ export class AcpAdapter implements ProviderAdapter {
   }
 
   /** Whether `model` is what the session runs now, options included. */
+  /** The session's own id for `model` (`hooks.sessionModelId`). */
+  private sessionModelId(state: State, model: ModelSelection): string {
+    return this.hooks.sessionModelId?.(model.id, state.models, state.env) ?? model.id;
+  }
+
   private isCurrentModel(state: State, model: ModelSelection): boolean {
     const current = modelConfigOption(state.configOptions)?.currentValue ?? state.currentModelId;
-    if (current !== model.id) return false;
+    if (current !== this.sessionModelId(state, model)) return false;
     return Object.entries(model.options ?? {}).every(
       ([key, value]) =>
         state.configOptions.find((option) => option.id === this.optionConfigId(key))
@@ -1671,6 +1681,16 @@ function readsOnlySkills(skillsDir: string | null, named: NamedByToolCall): bool
  * error thrown in their handler with "Internal error" and the real message in
  * `data.details`, which is then all that is worth saying.
  */
+/** `stderr` without the lines `noise` matches. */
+export function withoutNoise(stderr: string, noise: RegExp | undefined): string {
+  if (!noise) return stderr;
+  return stderr
+    .split('\n')
+    .filter((line) => !noise.test(line))
+    .join('\n')
+    .trim();
+}
+
 export function promptErrorText(error: unknown): string {
   if (!(error instanceof JsonRpcError))
     return error instanceof Error ? error.message : String(error);

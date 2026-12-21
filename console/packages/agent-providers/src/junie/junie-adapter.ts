@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { ModelChoice } from '@switch-console/shared/session-v1';
 import { checkAcpSignIn, createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpConnection, AcpProviderHooks } from '../acp/hooks';
 import {
@@ -22,7 +23,7 @@ import {
   type SignInCheckInput,
 } from '../readiness';
 import { JsonRpcError } from '../transport/stdio-json-rpc';
-import { junieOnGateway, prepareJunieGatewayHome } from './gateway-profile';
+import { junieBedrockModels, junieOnGateway, prepareJunieGatewayHome } from './gateway-profile';
 import { JUNIE_SERVICE_ACCOUNT_VARIABLES } from './service-account';
 
 /**
@@ -450,6 +451,40 @@ export function junieBraveMode(runtimeMode: RuntimeMode, options: AcpConfigOptio
   return choice.value;
 }
 
+/** Junie's banner on standard error, naming its pid and log file. */
+const JUNIE_BANNER = /^Junie \S+ \([^)]*\) \(pid=\d+\): log file: /;
+
+/**
+ * Junie's own id for a model of the Amazon Bedrock login it runs on: it
+ * offers the proxy's `eu.anthropic.claude-opus-5-5` as
+ * `v1:20:proxy:<proxy>:claude-opus-5-5`. Undefined for any other model.
+ */
+export function junieSessionModelId(
+  model: string,
+  offered: readonly ModelChoice[],
+  env: Record<string, string>
+): string | undefined {
+  if (!junieBedrockModels(env)?.includes(model)) return undefined;
+  const bare = model.replace(/^(?:[a-z]+\.)?anthropic\./, '');
+  return offered.find((choice) => choice.id.includes(':proxy:') && choice.id.endsWith(`:${bare}`))
+    ?.id;
+}
+
+/**
+ * Why Junie refused the agent's model on an Amazon Bedrock login: it runs
+ * only the login's model and the faster one beside it, the two its proxy
+ * names.
+ */
+export function explainJunieFailure(
+  message: string,
+  env: Record<string, string>
+): string | undefined {
+  const models = junieBedrockModels(env);
+  if (!models?.length || !/\bUnavailable model: /.test(message)) return undefined;
+  const [model, faster] = models;
+  return `On its Amazon Bedrock login Junie runs only the login's model, ${model}${faster ? `, and the faster one beside it, ${faster}` : ''}. Leave the agent's model empty to run on ${faster ? 'them' : 'it'}, or give Junie the Bedrock login again with the model you want.`;
+}
+
 /** Junie's `junie --acp=true`, with its brave mode, MCP tool naming and subagent markers. */
 export const junieAcp: AcpProviderHooks = {
   provider: 'junie',
@@ -466,6 +501,9 @@ export const junieAcp: AcpProviderHooks = {
   // second `session/prompt` while one runs, and takes a message into the
   // running turn through the same request OpenCode has.
   steerMethod: '_session/steering',
+  sessionModelId: junieSessionModelId,
+  explainFailure: explainJunieFailure,
+  stderrNoise: JUNIE_BANNER,
   // The managed launcher would otherwise check for and download an update on
   // every session start.
   // On a Switch Cloud box's gateway, the model profile it runs on is written

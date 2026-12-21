@@ -1,9 +1,11 @@
 import type * as fs from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkAcpSignIn } from '../acp/acp-adapter';
 import type { AcpConfigOption } from '../acp/protocol';
-import { type ProviderSessionStartInput, SteerNotSentError } from '../adapter';
+import { type ProviderSessionStartInput, SteerNotSentError, withoutProviderTag } from '../adapter';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
 
@@ -21,6 +23,9 @@ const junie = {
   authStatuses: [] as Array<Record<string, unknown>>,
   authRequired: false,
   modelOffered: true,
+  modelOption: undefined as AcpConfigOption | undefined,
+  /** Written to standard error before Junie answers `session/new`. */
+  stderr: '',
 };
 const BRAVE_MODE: AcpConfigOption = {
   id: 'brave_mode',
@@ -47,7 +52,7 @@ const MODEL: AcpConfigOption = {
 };
 const configOptions = () => [
   ...(junie.braveMode ? [BRAVE_MODE] : []),
-  ...(junie.modelOffered ? [MODEL] : []),
+  ...(junie.modelOffered ? [junie.modelOption ?? MODEL] : []),
 ];
 
 vi.mock('node:child_process', () => ({
@@ -60,6 +65,7 @@ vi.mock('node:child_process', () => ({
     }));
     server.on('message', (message: { id?: number; method?: string }) => {
       if (message.method !== 'session/new' || message.id === undefined) return;
+      if (junie.stderr) server.stderr.write(junie.stderr);
       if (junie.authRequired) {
         server.send({
           id: message.id,
@@ -113,6 +119,8 @@ beforeEach(() => {
   junie.authStatuses = [];
   junie.authRequired = false;
   junie.modelOffered = true;
+  junie.modelOption = undefined;
+  junie.stderr = '';
 });
 
 async function setup(input: Partial<ProviderSessionStartInput> = {}) {
@@ -142,6 +150,60 @@ const configSet = (server: FakeAppServer, configId: string) =>
   server.received.find(
     (m) => m.method === 'session/set_config_option' && m.params?.configId === configId
   )?.params;
+
+describe('on an Amazon Bedrock login through the provider gateway', () => {
+  const BEDROCK_MODELS: AcpConfigOption = {
+    id: 'model',
+    type: 'select',
+    currentValue: 'v1:20:proxy:switch-bedrock:claude-opus-5-5',
+    options: [
+      {
+        options: [
+          { value: 'v1:20:proxy:switch-bedrock:claude-haiku-5-5', name: 'Claude Haiku 5.5' },
+          { value: 'v1:20:proxy:switch-bedrock:claude-opus-5-5', name: 'Claude Opus 5.5' },
+        ],
+      },
+    ],
+  };
+  const bedrockEnv = async () => ({
+    HOME: '/home/dev',
+    JUNIE_HOME: await mkdtemp(join(tmpdir(), 'junie-bedrock-test-')),
+    SWITCH_JUNIE_BEDROCK_PROXY: JSON.stringify({
+      name: 'switch-bedrock',
+      kind: 'Bedrock',
+      'api-url': 'http://127.0.0.1:41000',
+      'available-models': ['eu.anthropic.claude-opus-5-5', 'eu.anthropic.claude-haiku-5-5'],
+      headers: ['Authorization: Bearer swpg_placeholder'],
+    }),
+  });
+
+  it("runs the login's own model, named as the login names it", async () => {
+    junie.modelOption = BEDROCK_MODELS;
+    const { server } = await setup({
+      env: await bedrockEnv(),
+      model: { id: 'eu.anthropic.claude-haiku-5-5' },
+    });
+    expect(configSet(server, 'model')).toMatchObject({
+      value: 'v1:20:proxy:switch-bedrock:claude-haiku-5-5',
+    });
+  });
+
+  it("says, in plain words, that a model outside the login's can't run", async () => {
+    junie.modelOption = BEDROCK_MODELS;
+    junie.stderr =
+      'Junie 26.12.1 (4289.3) (pid=25326): log file: /data/agents/watchers/a/junie-home/logs/log-1.log\n';
+    const failure = await setup({
+      env: await bedrockEnv(),
+      model: { id: 'eu.anthropic.claude-sonnet-5-5' },
+    }).then(
+      () => '',
+      (error: Error) => withoutProviderTag(error.message)
+    );
+    expect(failure).toBe(
+      "Could not start Junie: Unavailable model: eu.anthropic.claude-sonnet-5-5\nOn its Amazon Bedrock login Junie runs only the login's model, eu.anthropic.claude-opus-5-5, and the faster one beside it, eu.anthropic.claude-haiku-5-5. Leave the agent's model empty to run on them, or give Junie the Bedrock login again with the model you want."
+    );
+  });
+});
 
 describe('sessions', () => {
   it('runs junie in ACP mode without update checks, with its home in the home it was given', async () => {

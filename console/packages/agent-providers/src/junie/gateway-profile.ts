@@ -151,6 +151,27 @@ export function junieGatewayEnvironment(login: GatewayModelKey): Record<string, 
   };
 }
 
+/**
+ * The models Junie may run on the Amazon Bedrock login `env` carries (its
+ * proxy's `available-models`: the login's model, then the faster one beside
+ * it), or null for any other login.
+ */
+export function junieBedrockModels(env: Record<string, string>): readonly string[] | null {
+  const proxy = env[JUNIE_GATEWAY_PROXY]?.trim();
+  if (!proxy) return null;
+  try {
+    const parsed = JSON.parse(proxy) as { kind?: unknown; 'available-models'?: unknown };
+    const models = parsed['available-models'];
+    return parsed.kind === 'Bedrock' &&
+      Array.isArray(models) &&
+      models.every((model) => typeof model === 'string')
+      ? (models as string[])
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Whether `env` runs Junie on a model provider login the gateway fronts. */
 export function junieOnGateway(env: Record<string, string>): boolean {
   return Boolean(env[JUNIE_GATEWAY_PROFILE]?.trim() || env[JUNIE_GATEWAY_PROXY]?.trim());
