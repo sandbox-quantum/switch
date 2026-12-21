@@ -26,12 +26,14 @@ from switch_core.db.models import (
     Agent,
     AgentController,
     AgentDefinition,
+    Room,
     Skill,
     User,
     require_tenant_id,
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_blob_store import (
     SkillBlobConflictError,
     SkillBlobStorageUnavailableError,
@@ -47,7 +49,12 @@ from switch_core.db.stores.skill_store import (
     is_duplicate_slug_error,
 )
 from switch_core.db.stores.user_store import UserStore
-from switch_core.gateway.auth import get_current_user, require_tenant_admin
+from switch_core.gateway.auth import (
+    caller_principal,
+    get_current_user,
+    readable_room_ids,
+    require_tenant_admin,
+)
 from switch_core.gateway.dependencies import (
     current_telemetry,
     get_agent_store,
@@ -153,6 +160,7 @@ class SkillLimitsResponse(BaseModel):
     max_total_bytes: int
     max_extra_files: int
     max_skills_per_agent: int
+    max_skills_per_room: int
 
 
 class SkillAttachedAgent(BaseModel):
@@ -194,6 +202,9 @@ class SkillSummary(BaseModel):
     attached_agents_count: int = 0
     others_agents_count: int | None = None
     others_people_count: int | None = None
+    # Rooms it is on, whoever can see them: the owner's to know, as a number,
+    # before they stop sharing or delete it. Null for everyone else.
+    rooms_count: int | None = None
     kept: SkillKept | None = None
     # Shown only because the viewer is a workspace admin and sharing is off:
     # view-only, to remove it. It can't be attached, duplicated or delivered.
@@ -206,10 +217,17 @@ class SkillSummary(BaseModel):
     updated_at: str
 
 
+class SkillRoom(BaseModel):
+    id: str
+    name: str
+
+
 class SkillDetail(SkillSummary):
     content: str
     files: dict[str, str] = Field(default_factory=dict)
     attached_agents: list[SkillAttachedAgent] = Field(default_factory=list)
+    # The rooms it is on that the viewer can see.
+    rooms: list[SkillRoom] = Field(default_factory=list)
     edited_since_import: bool = False
 
 
@@ -446,6 +464,7 @@ def _summary_fields(
         "attached_agents_count": 0 if hidden else shown.usage.own_agents,
         "others_agents_count": shown.usage.others_agents if is_owner else None,
         "others_people_count": shown.usage.others_people if is_owner else None,
+        "rooms_count": shown.usage.rooms if is_owner else None,
         "kept": shown.kept,
         "file_count": file_count,
         "source_kind": skill.source_kind,
@@ -615,7 +634,38 @@ async def _detail_for(
             if hidden
             else await _own_attached_agents(session, store, skill.id, viewer)
         ),
+        rooms=[] if hidden else await _visible_rooms(session, store, skill.id, viewer),
     )
+
+
+async def _visible_rooms(
+    session: AsyncSession, store: SkillStore, skill_id: str, viewer: User
+) -> list[SkillRoom]:
+    """The rooms ``skill_id`` is on that ``viewer`` may read, by name."""
+    room_ids = await store.room_ids_of_skill(session, skill_id)
+    if not room_ids:
+        return []
+    readable = await readable_room_ids(
+        session,
+        RoomStore(),
+        caller_principal(viewer, await _user_store.administers(session, viewer)),
+    )
+    rooms = (
+        (
+            await session.execute(
+                select(Room).where(
+                    Room.tenant_id == require_tenant_id(),
+                    Room.id.in_([rid for rid in room_ids if rid in readable]),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        SkillRoom(id=room.id, name=room.name)
+        for room in sorted(rooms, key=lambda r: (r.name.lower(), r.id))
+    ]
 
 
 def _skill_not_found() -> HTTPException:
@@ -1167,6 +1217,8 @@ class SkillRemovalPreview(BaseModel):
     title: str
     agents_count: int
     people_count: int
+    # Rooms it is on, which it comes off too.
+    rooms_count: int = 0
 
 
 class SkillRemovalResult(BaseModel):
@@ -1932,10 +1984,12 @@ async def preview_skill_removal(
     if targets is None:
         raise _skill_not_found()
     named = targets.source or targets.kept_copies[0]
+    rooms = dict(await store.room_counts(session, [skill_id]))
     return SkillRemovalPreview(
         title=named.title,
         agents_count=targets.agents_count,
         people_count=targets.people_count,
+        rooms_count=rooms.get(skill_id, 0) if targets.source is not None else 0,
     )
 
 

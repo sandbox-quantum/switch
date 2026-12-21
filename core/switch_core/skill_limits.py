@@ -24,6 +24,8 @@ class SkillLimits:
     max_total_bytes: int = 256 * 1024
     max_extra_files: int = 20
     max_skills_per_agent: int = 16
+    # Skills attached to one room (`room_user_skills`).
+    max_skills_per_room: int = 16
     max_import_decompressed_bytes: int = 50 * 1024 * 1024
     max_import_archive_members: int = 5_000
     max_concurrent_imports: int = 4
@@ -71,6 +73,7 @@ class SkillLimits:
             "max_total_bytes": self.max_total_bytes,
             "max_extra_files": self.max_extra_files,
             "max_skills_per_agent": self.max_skills_per_agent,
+            "max_skills_per_room": self.max_skills_per_room,
         }
 
 

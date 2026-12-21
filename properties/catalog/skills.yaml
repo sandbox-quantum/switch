@@ -385,3 +385,32 @@ properties:
       so the cut goes to the later line and the text between is dropped (the
       render a save runs refuses that file); and the render with half a
       surrogate pair on the row, which it refuses as text that is not UTF-8.
+  - id: skills.room-skills-reach-whom-the-owner-may
+    title: An agent gets a room's skill only if its owner may use it, and the agent's own skill of that name wins
+    statement: >
+      Of the skills on the rooms an agent is in, it gets, for each room, only
+      those its owner may use (their own, or one shared with the workspace
+      while sharing is on; never a copy someone else keeps), never one with
+      the name of a skill it has of its own (its template's, one attached to
+      it, or `switch`), and never two of one name in a room. Each skill it
+      doesn't get is given a reason.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is `resolve_room_skills` in `switch_core/room_skills.py`, which
+      the room's skills list, the agent's room skills and an agent's room
+      index all ask. `properties/test_room_skills_resolver.py` writes the rule
+      out again, apart from the code, and holds the resolver to it over
+      generated agents (owners, the sharing switch, own skills, rooms whose
+      skills share names, owners and ids, kept copies), then checks the claims
+      on their own: nothing the owner may not use, own name wins, unique
+      names. Planted and caught: the owner check skipped. Not claimed: that
+      the store hands the resolver what the database holds, which is held by
+      `tests/switch_core/gateway/test_room_skills_routes.py` against real
+      Postgres (a private skill reaching and showing to its owner only, the
+      header cut down for another owner's agent, reach lost on unshare, and
+      the store's tenant filters holding on a connection that skips row-level
+      security); and how a device receives them, which is CHOO-5125's.

@@ -201,6 +201,8 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("user_skills", "kept_from_owner_id"): "database clears",
     # What they were told about a skill a workspace admin removed goes with them.
     ("skill_removal_notices", "user_id"): "database cascades",
+    # A skill they attached to a room stays on it; who attached it is forgotten.
+    ("room_user_skills", "attached_by"): "database clears",
     ("rooms", "created_by"): "cleared",
     ("rooms", "owner_id"): "cleared",
     ("rooms", "frozen_by"): "database clears",

@@ -40,6 +40,7 @@ def gateway_client(
     user_ref: list[User],
     tenant_id_ref: list[str] | None = None,
     feature_flags_enabled: str = "skills",
+    room_store: Any = None,
 ) -> httpx.AsyncClient:
     config = _config(
         gateway_public_url="http://test",
@@ -50,7 +51,7 @@ def gateway_client(
     with cached_routes():
         gw: Any = create_gateway_app(
             agent_store=AgentStore(),
-            room_store=MagicMock(),
+            room_store=room_store if room_store is not None else MagicMock(),
             room_group_store=MagicMock(),
             room_service=MagicMock(),
             chat_service=MagicMock(),

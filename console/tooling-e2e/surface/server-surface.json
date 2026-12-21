@@ -356,6 +356,13 @@
       "flags": []
     },
     {
+      "route": "DELETE /gateway/rooms/{room_id}/skills/{skill_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "DELETE /gateway/service-connections/{service}",
       "auth": "session",
       "flags": []
@@ -484,6 +491,13 @@
       "route": "GET /gateway/agents/{agent_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/agents/{agent_id}/room-skills",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "GET /gateway/agents/{agent_id}/service-grants",
@@ -1107,6 +1121,13 @@
       "route": "GET /gateway/rooms/{room_id}/schedules",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/rooms/{room_id}/skills",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "GET /gateway/rooms/{room_id}/yaml",
@@ -2174,6 +2195,13 @@
       "route": "POST /gateway/rooms/{room_id}/schedules",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "POST /gateway/rooms/{room_id}/skills/{skill_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "POST /gateway/rooms/{room_id}/sync-name",

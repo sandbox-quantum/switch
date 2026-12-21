@@ -128,6 +128,9 @@ def test_the_skills_routes_are_mounted_only_with_the_skills_flag() -> None:
         "/skills/{skill_id}/unshare",
         "/skills/{skill_id}/duplicate",
         "/agents/{agent_id}/skills",
+        "/agents/{agent_id}/room-skills",
+        "/rooms/{room_id}/skills",
+        "/rooms/{room_id}/skills/{skill_id}",
     }
     off = paths(_app())
     assert skill_paths.isdisjoint(off)

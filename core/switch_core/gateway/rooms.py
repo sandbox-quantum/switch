@@ -50,6 +50,7 @@ from switch_core.decision.room import (
     set_auto_route_on,
 )
 from switch_core.decision.settings import DecisionAvailability
+from switch_core.feature_flags import skills_enabled
 from switch_core.gateway.auth import (
     authorize_room,
     caller_principal,
@@ -383,6 +384,15 @@ async def _build_room_detail(
             aid: statuses[aid].value for aid in agent_ids if aid in statuses
         },
         agent_room_settings=agent_room_settings,
+        can_attach_skills=(
+            room_policy.allows(
+                RoomCaller(principal, in_room=takes_part, room_admin=where.room_admin),
+                room,
+                "skills",
+            )
+            if skills_enabled(protocol.config.feature_flags)
+            else None
+        ),
         agent_settings_editable=list(agent_settings_fields),
         agent_settings_fields=agent_settings_fields,
         roles=roles,

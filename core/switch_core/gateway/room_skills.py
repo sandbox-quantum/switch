@@ -1,0 +1,393 @@
+"""Gateway routes for Library skills on a room.
+
+A room's owner and its room admins put skills on the room (the room policy's
+`skills` action); a skill's owner in the room may also take their own off.
+Every agent in the room whose owner may use a skill gets it in its session
+there. What each agent is sent, and why not, comes from the one resolver
+(`skills_service.resolve_agents_room_skills`), so the list says what the
+devices get.
+
+People see only the skills they may use themselves: a private skill on a room
+is shown to its owner alone, and nobody else learns its name from the list.
+Mounted only with the `skills` feature flag, like the Library's own routes.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from switch_core.authz import Principal, owns
+from switch_core.db.models import Agent, Room, User, require_tenant_id
+from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.skill_store import (
+    KeptCopyNotAttachable,
+    RoomAttachment,
+    SkillStore,
+)
+from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway.auth import (
+    caller_principal,
+    decide_room_action,
+    get_current_user,
+    get_tenant_is_admin,
+    require_room_access,
+)
+from switch_core.gateway.dependencies import (
+    current_telemetry,
+    get_room_store,
+    get_session,
+)
+from switch_core.room_policy import RoomAction
+from switch_core.room_skills import RoomSkillsResolution, RoomSkillStatus
+from switch_core.skill_access import can_read_skill
+from switch_core.skills_service import (
+    AttachRoomNotFound,
+    SkillAttachConflictError,
+    SkillAttachLimitError,
+    SkillNotReadable,
+    attach_skill_to_room,
+    detach_skill_from_room,
+    resolve_agents_room_skills,
+)
+
+router = APIRouter()
+_store = SkillStore()
+_users = UserStore()
+
+
+class RoomSkillPerson(BaseModel):
+    id: str
+    name: str | None = None
+
+
+class RoomSkillReach(BaseModel):
+    """Whether one agent in the room is sent the skill, and if not, why."""
+
+    agent_id: str
+    agent_name: str
+    display_name: str | None = None
+    status: RoomSkillStatus
+
+
+class RoomSkillEntry(BaseModel):
+    id: str
+    name: str
+    title: str
+    description: str
+    owner: RoomSkillPerson
+    # Shared with the workspace; a private one reaches only its owner's agents
+    # (`only_owner_agents`), and only its owner sees it here.
+    shared: bool
+    only_owner_agents: bool
+    attached_by: RoomSkillPerson | None = None
+    attached_at: str
+    can_detach: bool
+    reach: list[RoomSkillReach]
+
+
+async def _require_room(
+    session: AsyncSession,
+    room_store: RoomStore,
+    room_id: str,
+    user: User,
+    is_admin: bool,
+    action: RoomAction,
+    *,
+    owns_target: bool = False,
+) -> Room:
+    return await require_room_access(
+        session,
+        room_store,
+        room_id,
+        user,
+        action,
+        is_admin,
+        owns_target=owns_target,
+    )
+
+
+async def _entries(
+    session: AsyncSession,
+    room_store: RoomStore,
+    room: Room,
+    principal: Principal,
+    user: User,
+    only_skill_id: str | None = None,
+) -> list[RoomSkillEntry]:
+    """The room's skills that ``user`` may use, each with what every agent in
+    the room is sent of it."""
+    sharing_on = await _store.sharing_on(session)
+    attachments = [
+        a
+        for a in await _store.list_room_attachments(session, [room.id])
+        if can_read_skill(a.skill, user.id, sharing_on=sharing_on)
+        and (only_skill_id is None or a.skill.id == only_skill_id)
+    ]
+    if not attachments:
+        return []
+    agent_ids = await room_store.get_agent_ids(session, room.id)
+    agents = {
+        agent.id: agent
+        for agent in (
+            await session.execute(
+                select(Agent).where(
+                    Agent.tenant_id == require_tenant_id(), Agent.id.in_(agent_ids)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    }
+    resolved = await resolve_agents_room_skills(session, list(agents))
+    names = await _users.names_by_id(
+        session,
+        {a.skill.owner_id for a in attachments}
+        | {a.attached_by for a in attachments if a.attached_by is not None},
+    )
+    may_remove_any = (
+        await decide_room_action(session, room_store, room, principal, "skills")
+    ).allowed
+    entries: list[RoomSkillEntry] = []
+    for attachment in attachments:
+        skill = attachment.skill
+        can_detach = may_remove_any or (
+            owns(principal, skill.owner_id)
+            and (
+                await decide_room_action(
+                    session, room_store, room, principal, "skills", owns_target=True
+                )
+            ).allowed
+        )
+        reach = [
+            RoomSkillReach(
+                agent_id=agent.id,
+                agent_name=agent.name,
+                display_name=agent.display_name,
+                status=_status(resolved.get(agent.id), room.id, attachment),
+            )
+            for agent in sorted(agents.values(), key=lambda a: (a.name, a.id))
+        ]
+        entries.append(
+            RoomSkillEntry(
+                id=skill.id,
+                name=skill.slug,
+                title=skill.title,
+                description=skill.description,
+                owner=RoomSkillPerson(
+                    id=skill.owner_id, name=names.get(skill.owner_id)
+                ),
+                shared=skill.read_visibility == "public",
+                only_owner_agents=skill.read_visibility != "public",
+                attached_by=(
+                    RoomSkillPerson(
+                        id=attachment.attached_by,
+                        name=names.get(attachment.attached_by),
+                    )
+                    if attachment.attached_by is not None
+                    else None
+                ),
+                attached_at=attachment.attached_at.isoformat(),
+                can_detach=can_detach,
+                reach=reach,
+            )
+        )
+    return entries
+
+
+def _status(
+    resolution: RoomSkillsResolution | None, room_id: str, attachment: RoomAttachment
+) -> RoomSkillStatus:
+    if resolution is not None:
+        found = resolution.status.get((room_id, attachment.skill.id))
+        if found is not None:
+            return found
+    # Not looked at: its content couldn't be read for this agent.
+    return "device_problem"
+
+
+@router.get("/rooms/{room_id}/skills", response_model=list[RoomSkillEntry])
+async def list_room_skills(
+    room_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    room_store: Annotated[RoomStore, Depends(get_room_store)],
+    user: Annotated[User, Depends(get_current_user)],
+    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+) -> list[RoomSkillEntry]:
+    """The room's skills the caller may use, with what each agent in the room
+    is sent. Anyone who can see the room."""
+    room = await _require_room(session, room_store, room_id, user, is_admin, "read")
+    return await _entries(
+        session, room_store, room, caller_principal(user, is_admin), user
+    )
+
+
+@router.post(
+    "/rooms/{room_id}/skills/{skill_id}",
+    response_model=RoomSkillEntry,
+    status_code=201,
+)
+async def attach_room_skill(
+    room_id: str,
+    skill_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    room_store: Annotated[RoomStore, Depends(get_room_store)],
+    user: Annotated[User, Depends(get_current_user)],
+    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+) -> RoomSkillEntry:
+    """Put a skill the caller may use on the room. The room's owner and its
+    room admins only. 404 for a skill the caller may not use; 409 for a kept
+    copy, a second skill of the same name, or a full room."""
+    room = await _require_room(session, room_store, room_id, user, is_admin, "skills")
+    try:
+        await attach_skill_to_room(
+            session,
+            user_id=user.id,
+            room_id=room.id,
+            skill_id=skill_id,
+            attached_by_kind="user",
+            telemetry=current_telemetry(),
+        )
+    except (SkillNotReadable, AttachRoomNotFound) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except KeptCopyNotAttachable as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (SkillAttachConflictError, SkillAttachLimitError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await session.commit()
+    entries = await _entries(
+        session,
+        room_store,
+        room,
+        caller_principal(user, is_admin),
+        user,
+        only_skill_id=skill_id,
+    )
+    if not entries:
+        # Taken off, or made private, between the commit and this read.
+        raise HTTPException(status_code=404, detail="Skill not found")
+    return entries[0]
+
+
+@router.delete("/rooms/{room_id}/skills/{skill_id}", status_code=204)
+async def detach_room_skill(
+    room_id: str,
+    skill_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    room_store: Annotated[RoomStore, Depends(get_room_store)],
+    user: Annotated[User, Depends(get_current_user)],
+    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+) -> None:
+    """Take a skill off the room: its owner or a room admin, or the skill's
+    owner if they are in the room."""
+    skill = await _store.get(session, skill_id)
+    room = await _require_room(
+        session,
+        room_store,
+        room_id,
+        user,
+        is_admin,
+        "skills",
+        owns_target=skill is not None
+        and owns(caller_principal(user, is_admin), skill.owner_id),
+    )
+    await detach_skill_from_room(
+        session,
+        room_id=room.id,
+        skill_id=skill_id,
+        detached_by_kind="user",
+        telemetry=current_telemetry(),
+    )
+    await session.commit()
+
+
+class AgentRoomSkill(BaseModel):
+    id: str
+    name: str
+    title: str
+    description: str
+    owner: RoomSkillPerson
+    shared: bool
+    status: RoomSkillStatus
+
+
+class AgentRoomSkills(BaseModel):
+    """The skills one of the agent's rooms gives it, which it has only there."""
+
+    room_id: str
+    room_name: str
+    skills: list[AgentRoomSkill]
+
+
+@router.get("/agents/{agent_id}/room-skills", response_model=list[AgentRoomSkills])
+async def list_agent_room_skills(
+    agent_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> list[AgentRoomSkills]:
+    """For the agent's owner: each room the agent is in that has skills the
+    owner may use, oldest room first, with what the agent is sent of each.
+    A skill the owner may not use is never the agent's, and isn't listed."""
+    agent = (
+        await session.execute(
+            select(Agent).where(
+                Agent.id == agent_id, Agent.tenant_id == require_tenant_id()
+            )
+        )
+    ).scalar_one_or_none()
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    if agent.owner_id != user.id:
+        raise HTTPException(
+            status_code=403, detail="Only the agent's owner can see its skills"
+        )
+    resolution = (await resolve_agents_room_skills(session, [agent.id])).get(agent.id)
+    if resolution is None:
+        return []
+    sharing_on = await _store.sharing_on(session)
+    room_ids = list(dict.fromkeys(room_id for room_id, _ in resolution.status))
+    rooms = {
+        room.id: room
+        for room in (
+            await session.execute(
+                select(Room).where(
+                    Room.tenant_id == require_tenant_id(), Room.id.in_(room_ids)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    }
+    attachments = await _store.list_room_attachments(session, room_ids)
+    names = await _users.names_by_id(session, {a.skill.owner_id for a in attachments})
+    by_room: dict[str, list[AgentRoomSkill]] = {}
+    for attachment in attachments:
+        skill = attachment.skill
+        status = resolution.status.get((attachment.room_id, skill.id))
+        if status is None or not can_read_skill(skill, user.id, sharing_on=sharing_on):
+            continue
+        by_room.setdefault(attachment.room_id, []).append(
+            AgentRoomSkill(
+                id=skill.id,
+                name=skill.slug,
+                title=skill.title,
+                description=skill.description,
+                owner=RoomSkillPerson(
+                    id=skill.owner_id, name=names.get(skill.owner_id)
+                ),
+                shared=skill.read_visibility == "public",
+                status=status,
+            )
+        )
+    ordered = sorted(
+        (rooms[rid] for rid in by_room if rid in rooms),
+        key=lambda room: (room.created_at, room.id),
+    )
+    return [
+        AgentRoomSkills(room_id=room.id, room_name=room.name, skills=by_room[room.id])
+        for room in ordered
+    ]

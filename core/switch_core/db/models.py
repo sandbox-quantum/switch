@@ -2084,6 +2084,54 @@ room_agents = Table(
 )
 
 
+# Library skills attached to a room: every agent in the room whose owner may
+# use the skill gets it in its session there (`room_skills.py`). A pointer,
+# not a grant: what an agent receives is decided per agent by its owner's
+# right to the skill. Not the legacy `room_skills` below, whose keys point at
+# the retired `skills` table.
+room_user_skills = Table(
+    "room_user_skills",
+    Base.metadata,
+    Column(
+        "tenant_id",
+        Text,
+        ForeignKey("tenants.id", name="fk_room_user_skills_tenant"),
+        nullable=False,
+        default=require_tenant_id,
+    ),
+    Column("room_id", Text, primary_key=True),
+    Column("skill_id", Text, primary_key=True),
+    Column(
+        "attached_by",
+        Text,
+        ForeignKey(
+            "users.id", name="fk_room_user_skills_attached_by", ondelete="SET NULL"
+        ),
+        nullable=True,
+    ),
+    Column(
+        "attached_at",
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    ),
+    ForeignKeyConstraint(
+        ["tenant_id", "room_id"],
+        ["rooms.tenant_id", "rooms.id"],
+        name="fk_room_user_skills_room",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["tenant_id", "skill_id"],
+        ["user_skills.tenant_id", "user_skills.id"],
+        name="fk_room_user_skills_skill",
+        ondelete="CASCADE",
+    ),
+    Index("ix_room_user_skills_tenant_id", "tenant_id"),
+    Index("ix_room_user_skills_skill_id", "skill_id"),
+)
+
+
 room_skills = Table(
     "room_skills",
     Base.metadata,

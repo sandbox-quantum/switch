@@ -24,10 +24,11 @@ from switch_core.bridges.agent.operations.skills import (
     save_skill,
 )
 from switch_core.clients.agent_admin import ChangeRequest
-from switch_core.db.models import Skill, TenantMember, User, require_tenant_id
+from switch_core.db.models import Room, Skill, TenantMember, User, require_tenant_id
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import SkillStore
+from switch_core.gateway import room_skills as room_skills_module
 from switch_core.gateway import skills as skills_module
 from switch_core.skills_service import skill_attach_digest
 from switch_core.telemetry.attribution import attributed
@@ -781,6 +782,68 @@ async def _door_skill_sharing_setting_changed(
     )
 
 
+async def _room_of(session: AsyncSession, owner: User) -> str:
+    room = Room(
+        transport_room_id=f"!telemetry-{owner.id}:test",
+        name="telemetry-room",
+        description="",
+        owner_id=owner.id,
+        read_visibility="private",
+        write_visibility="private",
+    )
+    session.add(room)
+    await session.flush()
+    return room.id
+
+
+async def _door_room_attach(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-room-att")
+        grace = await _add_member(session, "grace-room-att")
+        room_id = await _room_of(session, grace)
+        skill = await _seed_skill(session, ada, read_visibility="public")
+        await session.commit()
+
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[grace], room_store=RoomStore()) as client:
+        resp = await client.post(f"/gateway/rooms/{room_id}/skills/{skill.id}")
+        assert resp.status_code == 201, resp.text
+
+    return _EmittedCase(
+        event="skill_attached_to_room",
+        expected={"attached_by_kind": "user", "skill_owner": "other"},
+        secrets=[_SEED_SLUG, _SEED_TITLE, skill.id, room_id, ada.id, grace.id],
+    )
+
+
+async def _door_room_detach(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-room-det")
+        room_id = await _room_of(session, ada)
+        skill = await _seed_skill(session, ada)
+        await _STORE.attach_to_room(session, room_id, skill.id, ada.id)
+        await session.commit()
+
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[ada], room_store=RoomStore()) as client:
+        resp = await client.delete(f"/gateway/rooms/{room_id}/skills/{skill.id}")
+        assert resp.status_code == 204, resp.text
+
+    return _EmittedCase(
+        event="skill_detached_from_room",
+        expected={"detached_by_kind": "user"},
+        secrets=[_SEED_SLUG, _SEED_TITLE, skill.id, room_id, ada.id],
+    )
+
+
 _SUCCESS_DOORS: list[
     tuple[
         str,
@@ -809,6 +872,8 @@ _SUCCESS_DOORS: list[
     ("gateway_duplicate_kept_copy", _door_skill_duplicated_kept_copy),
     ("gateway_remove_by_admin", _door_skill_removed_by_admin),
     ("gateway_sharing_setting", _door_skill_sharing_setting_changed),
+    ("gateway_room_attach", _door_room_attach),
+    ("gateway_room_detach", _door_room_detach),
 ]
 
 
@@ -828,6 +893,7 @@ async def test_each_door_emits_expected_skill_event(
 ) -> None:
     telemetry, sink = recording_telemetry()
     monkeypatch.setattr(skills_module, "current_telemetry", lambda: telemetry)
+    monkeypatch.setattr(room_skills_module, "current_telemetry", lambda: telemetry)
 
     case = await run_door(session_factory, telemetry, sink)
 
@@ -1184,6 +1250,31 @@ async def _noop_sharing_setting_unchanged(
         assert resp.status_code == 200
 
 
+async def _noop_room_attach_refused_and_repeated(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-room-noop")
+        grace = await _add_member(session, "grace-room-noop")
+        room_id = await _room_of(session, ada)
+        skill = await _seed_skill(session, ada, read_visibility="public")
+        await _STORE.attach_to_room(session, room_id, skill.id, ada.id)
+        await session.commit()
+
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[ada], room_store=RoomStore()) as client:
+        again = await client.post(f"/gateway/rooms/{room_id}/skills/{skill.id}")
+        assert again.status_code == 201
+    async with _gateway_client(sf, user_ref=[grace], room_store=RoomStore()) as client:
+        refused = await client.post(f"/gateway/rooms/{room_id}/skills/{skill.id}")
+        assert refused.status_code == 404  # Grace can't see Ada's private room
+        gone = await client.delete(f"/gateway/rooms/{room_id}/skills/{skill.id}")
+        assert gone.status_code == 404
+
+
 _NOTHING_SENT_CASES: list[
     tuple[
         str,
@@ -1213,6 +1304,7 @@ _NOTHING_SENT_CASES: list[
     ("share_already_shared", _noop_share_already_shared),
     ("unshare_private", _noop_unshare_private),
     ("sharing_setting_unchanged", _noop_sharing_setting_unchanged),
+    ("room_attach_refused_and_repeated", _noop_room_attach_refused_and_repeated),
 ]
 
 
@@ -1237,6 +1329,7 @@ async def test_refused_or_unchanged_emits_nothing(
 ) -> None:
     telemetry, sink = recording_telemetry()
     monkeypatch.setattr(skills_module, "current_telemetry", lambda: telemetry)
+    monkeypatch.setattr(room_skills_module, "current_telemetry", lambda: telemetry)
 
     await run_case(session_factory, telemetry, sink, monkeypatch)
 
@@ -1254,6 +1347,7 @@ async def test_gateway_attach_rollback_emits_nothing(
 ) -> None:
     telemetry, sink = recording_telemetry()
     monkeypatch.setattr(skills_module, "current_telemetry", lambda: telemetry)
+    monkeypatch.setattr(room_skills_module, "current_telemetry", lambda: telemetry)
 
     async with session_factory() as session:
         ada = await _add_member(session, "ada-rb-gw")

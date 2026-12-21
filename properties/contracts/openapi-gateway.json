@@ -484,6 +484,22 @@
         ]
       }
     },
+    "/agents/{agent_id}/room-skills": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/agents/{agent_id}/service-grants": {
       "GET": {
         "has_request_body": false,
@@ -5257,6 +5273,62 @@
         ]
       }
     },
+    "/rooms/{room_id}/skills": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/skills/{skill_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
     "/rooms/{room_id}/sync-name": {
       "POST": {
         "has_request_body": false,
@@ -6954,5 +7026,5 @@
       }
     }
   },
-  "route_count": 472
+  "route_count": 476
 }

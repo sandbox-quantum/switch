@@ -11,7 +11,7 @@ controller nudge behaviour.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Literal
 
@@ -19,7 +19,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core import skill_delivery
-from switch_core.db.models import Agent, Skill, require_tenant_id
+from switch_core.db.models import (
+    Agent,
+    AgentController,
+    AgentDefinition,
+    Room,
+    Skill,
+    require_tenant_id,
+    room_agents,
+)
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.skill_store import (
     KeptCopyNotAttachable,
@@ -27,6 +35,7 @@ from switch_core.db.stores.skill_store import (
     SkillStore,
     built_in_skill_names,
 )
+from switch_core.room_skills import Delivery, RoomSkillsResolution, resolve_room_skills
 from switch_core.skill_access import can_read_skill
 from switch_core.skill_delivery import (
     SkillsChangeNotifier as SkillsChangeNotifier,
@@ -38,12 +47,15 @@ from switch_core.skill_limits import get_skill_limits
 from switch_core.skill_validation import (
     compute_skill_bundle_sha256,
     is_executable_skill_file,
+    merge_assignment_skills,
 )
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.skills import (
     report_skill_attached,
+    report_skill_attached_to_room,
     report_skill_created,
     report_skill_detached,
+    report_skill_detached_from_room,
     report_skill_updated,
 )
 
@@ -70,6 +82,10 @@ class AttachNotAgentOwner(PermissionError):
 
 class SkillNotReadable(LookupError):
     """Raised when the skill does not exist or the acting user may not read it."""
+
+
+class AttachRoomNotFound(LookupError):
+    """Raised when the room does not exist in the current tenant."""
 
 
 class SharedSkillHoldRequiredError(ValueError):
@@ -431,3 +447,202 @@ async def remove_skill_from_agent(
             detached_by_kind=detached_by_kind,
         )
     return removed
+
+
+# ── Skills on rooms ────────────────────────────────────────────────────────
+
+
+async def room_agent_ids(session: AsyncSession, room_id: str) -> list[str]:
+    """The agents in the room, whose delivery a change to its skills moves."""
+    rows = await session.execute(
+        select(room_agents.c.agent_id)
+        .where(
+            room_agents.c.tenant_id == require_tenant_id(),
+            room_agents.c.room_id == room_id,
+        )
+        .order_by(room_agents.c.agent_id.asc())
+    )
+    return [row[0] for row in rows.all()]
+
+
+async def attach_skill_to_room(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    room_id: str,
+    skill_id: str,
+    attached_by_kind: Literal["user", "agent"],
+    telemetry: TelemetryService | None,
+    store: SkillStore = _SKILL_STORE,
+) -> tuple[Skill, bool]:
+    """Put `skill_id` on the room for `user_id`, who may use it. Returns
+    `(skill, added)`; `added` is False when it was already there.
+
+    Whether `user_id` may change the room's skills is the caller's (the room
+    policy's `skills` action). Here, under the locks: the skill is one the
+    caller may use and not a kept copy, the room has no other skill of its
+    name, and it isn't full. Locks the workspace's sharing switch (`FOR
+    SHARE`), then the room, then the skill, the order every room-skill path
+    takes; never an agent row. The room's agents are re-synced when this
+    commits.
+    """
+    tenant_id = require_tenant_id()
+    sharing_on = await store.sharing_on(session, lock=True)
+    room = (
+        await session.execute(
+            select(Room)
+            .where(Room.tenant_id == tenant_id, Room.id == room_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if room is None:
+        raise AttachRoomNotFound("Room not found")
+    # A kept copy is decided before any skill lock, as for an agent: it is
+    # never attached anew, and locking it would take a copy before originals.
+    unlocked = await store.get(session, skill_id)
+    if unlocked is None or not can_read_skill(unlocked, user_id, sharing_on=sharing_on):
+        raise SkillNotReadable("Skill not found")
+    if unlocked.is_kept_copy:
+        raise KeptCopyNotAttachable
+    # Whether the caller may use it is read again once its row is locked: an
+    # owner who stops sharing it takes the same lock.
+    skill = await store.get(session, skill_id, for_update=True)
+    if skill is None or not can_read_skill(skill, user_id, sharing_on=sharing_on):
+        raise SkillNotReadable("Skill not found")
+    on_room = await store.list_room_attachments(session, [room_id])
+    if any(a.skill.id == skill.id for a in on_room):
+        return skill, False
+    if any(a.skill.slug == skill.slug for a in on_room):
+        raise SkillAttachConflictError(
+            f"This room already has a skill named '{skill.slug}'."
+        )
+    limit = get_skill_limits().max_skills_per_room
+    if len(on_room) >= limit:
+        raise SkillAttachLimitError(
+            f"This room has {limit} skills, the most it can have; remove one first."
+        )
+    added = await store.attach_to_room(session, room_id, skill.id, user_id)
+    if added:
+        report_skill_attached_to_room(
+            session,
+            telemetry,
+            skill=skill,
+            attached_by=user_id,
+            attached_by_kind=attached_by_kind,
+        )
+        await skill_delivery.restart_agents_on_commit(
+            session, tenant_id, await room_agent_ids(session, room_id)
+        )
+    return skill, added
+
+
+async def detach_skill_from_room(
+    session: AsyncSession,
+    *,
+    room_id: str,
+    skill_id: str,
+    detached_by_kind: Literal["user", "agent"],
+    telemetry: TelemetryService | None,
+    store: SkillStore = _SKILL_STORE,
+) -> bool:
+    """Take `skill_id` off the room. False when it wasn't on it. Whether the
+    caller may is theirs to check; the room's agents are re-synced when this
+    commits."""
+    removed = await store.detach_from_room(session, room_id, skill_id)
+    if removed:
+        report_skill_detached_from_room(
+            session, telemetry, detached_by_kind=detached_by_kind
+        )
+        await skill_delivery.restart_agents_on_commit(
+            session, require_tenant_id(), await room_agent_ids(session, room_id)
+        )
+    return removed
+
+
+ROOM_SKILLS_FEATURE = "skills.rooms"
+
+
+async def resolve_agents_room_skills(
+    session: AsyncSession,
+    agent_ids: Collection[str],
+    *,
+    store: SkillStore = _SKILL_STORE,
+) -> dict[str, RoomSkillsResolution]:
+    """What each of `agent_ids` is sent of its rooms' skills, and why not the
+    rest (`room_skills.resolve_room_skills`), as the assignment, the room's
+    list and the agent's page all see it. An agent in no room with skills is
+    absent.
+
+    How each agent receives them: a managed agent whose device lists
+    `skills.rooms` is `current`, one whose device doesn't `needs_update`, and
+    an agent Switch doesn't run `unmanaged`.
+    """
+    if not agent_ids:
+        return {}
+    tenant_id = require_tenant_id()
+    sharing_on = await store.sharing_on(session)
+    in_rooms = await store.room_bundles_for_agents(
+        session, agent_ids, sharing_on=sharing_on
+    )
+    if not in_rooms:
+        return {}
+    ids = list(in_rooms)
+    owners: dict[str, str | None] = {
+        agent_id: owner_id
+        for agent_id, owner_id in (
+            await session.execute(
+                select(Agent.id, Agent.owner_id).where(
+                    Agent.tenant_id == tenant_id, Agent.id.in_(ids)
+                )
+            )
+        ).all()
+    }
+    managed = {
+        agent_id: (definition, features)
+        for agent_id, definition, features in (
+            await session.execute(
+                select(
+                    AgentDefinition.agent_id,
+                    AgentDefinition.definition,
+                    AgentController.features,
+                )
+                .outerjoin(
+                    AgentController,
+                    (AgentController.id == AgentDefinition.controller_id)
+                    & (AgentController.tenant_id == AgentDefinition.tenant_id),
+                )
+                .where(
+                    AgentDefinition.tenant_id == tenant_id,
+                    AgentDefinition.agent_id.in_(ids),
+                )
+            )
+        ).all()
+    }
+    attached = await store.usable_attachments_by_agent(
+        session, ids, sharing_on=sharing_on
+    )
+    resolved: dict[str, RoomSkillsResolution] = {}
+    for agent_id in ids:
+        definition, features = managed.get(agent_id, (None, None))
+        own_attached = attached.get(agent_id, [])
+        own = merge_assignment_skills(
+            [s for s in (definition or {}).get("skills") or [] if isinstance(s, dict)],
+            [{"name": slug, "content": ""} for _, slug in own_attached],
+        )
+        own_names = {str(entry["name"]) for entry in own}
+        delivery: Delivery
+        if agent_id not in managed:
+            delivery = "unmanaged"
+        elif ROOM_SKILLS_FEATURE in (features or []):
+            delivery = "current"
+        else:
+            delivery = "needs_update"
+        resolved[agent_id] = resolve_room_skills(
+            owner_id=owners.get(agent_id),
+            sharing_on=sharing_on,
+            own_skill_names=own_names,
+            own_skill_ids={sid for sid, slug in own_attached if slug in own_names},
+            rooms=in_rooms[agent_id],
+            delivery=delivery,
+        )
+    return resolved
