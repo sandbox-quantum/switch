@@ -129,7 +129,9 @@ def _protocol(
         agent_session_store=store,
         session_factory=session_factory,
         agent_store=SimpleNamespace(get=_returning(agent)),
-        room_store=SimpleNamespace(get=_returning(room_model)),
+        room_store=SimpleNamespace(
+            get=_returning(room_model), touch_agent_connected=_returning(None)
+        ),
         require_room_member=require_room_member,
         list_participants=list_participants,
         list_room_resources=list_room_resources,

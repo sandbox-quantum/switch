@@ -102,6 +102,16 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
     bindings. Returns the controller as the owner's list shows it.
 - `GET  /v1/management/controllers/{id}/assignment`
   - Honours `If-None-Match`; returns `200` with an `ETag` header, or `304`.
+  - A controller that reports the `skills.pieces` feature gets each agent's skills as
+    `definition.skill_index` (`{skills: [{name, digest, bytes}], own: [index]}`), names and
+    digests only, and no `definition.skills`; any other controller gets the bodies inline in
+    `definition.skills`, as before. The ETag differs between the two shapes.
+- `GET  /v1/management/controllers/{id}/agents/{agent_id}/skills/{digest}`
+  - One skill as a piece: `{name, digest, files: [{path, bytes}]}`, each file's bytes in
+    base64 and `SKILL.md` among them. A piece's content never changes for its digest.
+  - Only for an agent placed on this controller and a digest that agent is delivered now;
+    anything else is `404 not_found`. `503` (retryable) when the skill's stored files can't be
+    read right now.
 - `PUT  /v1/management/controllers/{id}/status`
   - Body: a `StatusReport`.
   - Returns `{assignment_revision, report_within_s, controller_release, offered_providers}`: `offered_providers` is the providers the deployment's feature flags offer, and a box offers a flagged provider only once it names it.

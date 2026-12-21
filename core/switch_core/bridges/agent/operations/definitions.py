@@ -367,6 +367,10 @@ async def connect_to_room(
         bridge: CollaborationBridge | None = None
         if room_model.bridge_id:
             bridge = await session.get(CollaborationBridge, room_model.bridge_id)
+        # When the agent last used the room, which ranks its rooms by recent
+        # use (skills from its most recently used rooms win past a cap).
+        await protocol.room_store.touch_agent_connected(session, room.id, agent_id)
+        await session.commit()
 
     profile = IntegrationProfile(**agent.integration_profile)
     instructions = build_room_instructions(

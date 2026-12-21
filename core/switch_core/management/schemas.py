@@ -45,6 +45,8 @@ from switch_core.management.sealed_logins import PublicKey
 from switch_core.process_lease import ProcessLeases
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
 from switch_core.sealed_envelope import key_id
+from switch_core.skill_delivery import build_skill_index
+from switch_core.skill_delivery import skill_pieces as _skill_pieces
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, get_skill_limits
 from switch_core.skill_validation import (
     merge_assignment_skills as _merge_assignment_skills,
@@ -83,6 +85,9 @@ _FEATURE_RE = re.compile(CONTROLLER_FEATURE_PATTERN)
 # It runs a `provider.login` with `method: "browser"`.
 BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
 ISOLATED_SKILLS_FEATURE = "skills.isolated"
+# It takes skills as pieces: an index of names and digests in its assignment,
+# each piece downloaded by digest (`skill_delivery`), instead of inline bodies.
+SKILL_PIECES_FEATURE = "skills.pieces"
 # It takes box model logins (`providers/box_model_logins.py`).
 MODEL_LOGINS_FEATURE = "provider.model_logins"
 # It runs Antigravity on a Vertex AI login, its own or the box's, through its
@@ -854,6 +859,7 @@ def assignment_entry(
     workspace_archived: bool,
     room_settings: dict[str, dict[str, Any]],
     attached_skills: list[dict[str, Any]] | None = None,
+    skill_pieces: bool = False,
 ) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
     `display_name` and `icon_url` read from its own row.
@@ -870,11 +876,23 @@ def assignment_entry(
 
     `room_settings` are what the agent runs with in particular rooms
     (`room_settings.py`), by room id, sent only when there are any: a
-    controller from before them drops the field unread."""
+    controller from before them drops the field unread.
+
+    With `skill_pieces` (a controller that reports `skills.pieces`), the
+    agent's skills go as `skill_index`, names and digests only, always present
+    even when empty; the controller downloads each piece it lacks. Otherwise
+    they go inline as `skills`, as before."""
     definition = row.definition
     effective_skills = _merge_assignment_skills(
         list(definition.get("skills") or []), attached_skills
     )
+    skills_field: dict[str, Any]
+    if skill_pieces:
+        skills_field = {
+            "skill_index": build_skill_index(_skill_pieces(effective_skills))
+        }
+    else:
+        skills_field = {"skills": effective_skills} if effective_skills else {}
     stopped = workspace_archived or agent.suspended_at is not None
     return {
         "agent_id": row.agent_id,
@@ -889,7 +907,7 @@ def assignment_entry(
             "model": definition.get("model"),
             "advanced_config": definition.get("advanced_config", {}),
             "instructions": definition.get("instructions", ""),
-            **({"skills": effective_skills} if effective_skills else {}),
+            **skills_field,
             "auto_mode": definition.get("auto_mode", False),
             "auto_approve": definition.get("auto_approve", False),
             "directory": definition.get("directory"),
@@ -1085,6 +1103,15 @@ def supports_isolated_skills(controller: AgentController | None) -> bool:
     """Whether the controller delivers isolated multi-file skills per session
     rather than writing into `<cwd>/.switch/skills`."""
     return controller is not None and ISOLATED_SKILLS_FEATURE in (
+        controller.features or []
+    )
+
+
+def supports_skill_pieces(controller: AgentController | None) -> bool:
+    """Whether the controller takes an agent's skills as an index of pieces it
+    downloads by digest (`skill_delivery.build_skill_index`), rather than
+    inline bodies in its assignment."""
+    return controller is not None and SKILL_PIECES_FEATURE in (
         controller.features or []
     )
 

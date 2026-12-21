@@ -194,6 +194,13 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/chats/{room_id}/items"),
     ("gateway", "DELETE", "/chats/{room_id}/items/{item_id}"),
     ("gateway", "POST", "/chats/{room_id}/items/{item_id}/pass"),
+    # A controller downloads its agents' skills, one piece at a time, on every
+    # kind of machine, with or without a box cluster.
+    (
+        "agent_bridge",
+        "GET",
+        "/v1/management/controllers/{controller_id}/agents/{agent_id}/skills/{digest}",
+    ),
 }
 
 

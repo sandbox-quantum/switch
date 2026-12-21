@@ -1,0 +1,162 @@
+"""Skills as pieces: what a device writes, how a piece is named, and the limits
+a skill can travel to a device within.
+
+The path rule and the digest are shared with agent-providers, which writes the
+pieces and checks them: both sides read the same fixture.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from switch_core.skill_delivery import (
+    build_skill_index,
+    is_safe_piece_path,
+    piece_digest,
+    piece_files,
+    resolve_own_skills,
+    skill_pieces,
+)
+from switch_core.skill_limits import (
+    SKILL_PIECE_MAX_BYTES,
+    SkillLimits,
+    get_skill_limits,
+    set_skill_limits,
+)
+
+_FIXTURE: dict[str, Any] = json.loads(
+    (
+        Path(__file__).resolve().parents[3]
+        / "console/packages/agent-providers/src/host/skill-pieces.fixture.json"
+    ).read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize(
+    "case", _FIXTURE["paths"], ids=lambda case: repr(case["path"])[:40]
+)
+def test_a_path_is_written_exactly_when_the_device_would_write_it(
+    case: dict[str, Any],
+) -> None:
+    # The expected answers are agent-providers' `isSafeSkillFilePath`'s.
+    assert is_safe_piece_path(case["path"]) is case["safe"]
+
+
+@pytest.mark.parametrize(
+    "vector", _FIXTURE["digests"], ids=lambda vector: vector["skill"]["name"]
+)
+def test_a_piece_has_the_shared_files_and_digest(vector: dict[str, Any]) -> None:
+    skill = vector["skill"]
+    files = piece_files(skill)
+    assert sorted(files) == sorted(vector["files"])
+    assert piece_digest(skill["name"], files) == vector["digest"]
+
+
+def test_the_digest_is_the_documented_listing() -> None:
+    """Spelled out once, so the format is fixed by more than the code itself."""
+    files = {"b.md": b"two", "SKILL.md": b"# Main\n", "a/c.md": b""}
+    expected = hashlib.sha256(
+        b"switch-skill-piece/1\0"
+        b"my-skill\0"
+        b"SKILL.md\x007\x00# Main\n"
+        b"a/c.md\x000\x00"
+        b"b.md\x003\x00two"
+    ).hexdigest()
+    assert piece_digest("my-skill", files) == expected
+
+
+def test_the_transport_limit_is_the_one_agent_providers_has() -> None:
+    assert _FIXTURE["limits"]["skill_piece_max_bytes"] == SKILL_PIECE_MAX_BYTES
+
+
+@pytest.mark.parametrize(
+    ("limits", "refused"),
+    [
+        (SkillLimits(), None),
+        (
+            SkillLimits(
+                max_total_bytes=SKILL_PIECE_MAX_BYTES - 16 * 1024,
+                max_skill_bytes=64 * 1024,
+            ),
+            None,
+        ),
+        (
+            SkillLimits(max_total_bytes=SKILL_PIECE_MAX_BYTES - 16 * 1024 + 1),
+            "SKILL_MAX_TOTAL_BYTES",
+        ),
+        (SkillLimits(max_skills_per_agent=64), None),
+        (SkillLimits(max_skills_per_agent=65), "SKILL_MAX_PER_AGENT"),
+        (SkillLimits(max_extra_files=64), None),
+        (SkillLimits(max_extra_files=65), "SKILL_MAX_EXTRA_FILES"),
+    ],
+)
+def test_limits_a_skill_cant_travel_with_are_refused(
+    limits: SkillLimits, refused: str | None
+) -> None:
+    if refused is None:
+        limits.validate()
+    else:
+        with pytest.raises(ValueError, match=refused):
+            limits.validate()
+
+
+_names = st.text(alphabet="abcdef", min_size=1, max_size=3)
+_skills = st.lists(
+    st.builds(
+        lambda name, body: {"name": name, "content": body},
+        _names,
+        st.text(max_size=5),
+    ),
+    max_size=8,
+)
+
+
+@given(base=_skills, attached=_skills, cap=st.integers(min_value=1, max_value=6))
+def test_own_skills_keep_definition_skills_first_and_say_what_the_cap_left_out(
+    base: list[dict[str, Any]], attached: list[dict[str, Any]], cap: int
+) -> None:
+    before = get_skill_limits()
+    set_skill_limits(SkillLimits(max_skills_per_agent=cap))
+    try:
+        own = resolve_own_skills(base, attached)
+    finally:
+        set_skill_limits(before)
+    names = [skill["name"] for skill in own.delivered]
+    assert len(names) == len(set(names))
+    base_names = list(dict.fromkeys(skill["name"] for skill in base))
+    # Definition skills always go, first and in order; attached ones fill up
+    # to the cap, in order, and each one left out for it says so.
+    assert names[: len(base_names)] == base_names
+    attached_names = [
+        n for n in dict.fromkeys(s["name"] for s in attached) if n not in base_names
+    ]
+    room = max(cap - len(base_names), 0)
+    assert names[len(base_names) :] == attached_names[:room]
+    assert {n for n, s in own.statuses.items() if s == "over_count"} == set(
+        attached_names[room:]
+    )
+    assert {n for n, s in own.statuses.items() if s == "sent"} == set(names)
+
+
+def test_the_index_names_each_piece_by_digest_and_size_and_marks_them_own() -> None:
+    delivered = [
+        {"name": "one", "content": "# One\n"},
+        {"name": "two", "content": "# Two\n", "files": {"notes.md": "é"}},
+    ]
+    pieces = skill_pieces(delivered)
+    index = build_skill_index(pieces)
+    assert index == {
+        "skills": [
+            {"name": "one", "digest": pieces[0].digest, "bytes": 6},
+            {"name": "two", "digest": pieces[1].digest, "bytes": 8},
+        ],
+        "own": [0, 1],
+    }
+    assert pieces[0].digest != pieces[1].digest

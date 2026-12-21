@@ -10,11 +10,18 @@ itself here, so the code that changes skills need not import it.
 
 from __future__ import annotations
 
-from typing import Protocol
+import hashlib
+import logging
+import re
+import unicodedata
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol
 
 from sqlalchemy import event as sa_event
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction
+
+from switch_core.skill_limits import get_skill_limits
 
 _PENDING = "switch_skill_delivery_pending"
 
@@ -88,3 +95,189 @@ def _on_rollback(session: Session, previous_transaction: SessionTransaction) -> 
     # Only the whole transaction rolling back cancels the nudge.
     if previous_transaction.parent is None and session.info.get(_PENDING):
         session.info[_PENDING] = []
+
+
+# ── What an agent is delivered, piece by piece ────────────────────────────────
+#
+# Each skill reaches a device as one piece: a folder holding `SKILL.md` and its
+# files, named by a digest of its contents. A controller that reports
+# `skills.pieces` is sent an index of names and digests in its assignment and
+# downloads each piece it lacks by digest; an older one keeps the bodies inline.
+# The digest and the path rule below are shared with the controller and host
+# (agent-providers), pinned by
+# `console/packages/agent-providers/src/host/skill-pieces.fixture.json`.
+
+SkillDeliveryStatus = Literal[
+    "sent",
+    "over_count",
+    "own_skill_same_name",
+    "room_skill_same_name",
+    "owner_cannot_use",
+    "device_needs_update",
+    "device_problem",
+    "index_only",
+]
+"""Whether a skill reached an agent, and if not, why (one vocabulary for an
+agent's own skills and its room skills)."""
+
+SkillDeviceCode = Literal[
+    "too_large", "unreadable", "fetch_failed", "write_failed", "launcher_outdated"
+]
+"""Why a device couldn't load a skill (`device_problem`, `device_needs_update`)."""
+
+SKILL_PIECE_MAIN_FILE = "SKILL.md"
+_PIECE_DIGEST_TAG = b"switch-skill-piece/1\0"
+_UNSAFE_PATH_CHARS = frozenset('<>:"|?*\\\x00\x7f\u00a0\u2028\u2029\u3164')
+_WINDOWS_DEVICE_NAME = re.compile(
+    r"^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:\..*)?$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+_logger = logging.getLogger(__name__)
+
+
+def is_safe_piece_path(path: str) -> bool:
+    """Whether a device writes the file at ``path`` into a skill's folder.
+
+    The same rule as agent-providers' `isSafeSkillFilePath`, which skips any
+    other path: a digest that counted such a file could never match the
+    folder written. Stored skills pass stricter checks (`skill_validation`),
+    so this only drops files an older rule let in.
+    """
+    if not path or path.startswith("/") or path.endswith("/"):
+        return False
+    for char in path:
+        if char in _UNSAFE_PATH_CHARS or unicodedata.category(char) in ("Cc", "Cf"):
+            return False
+    segments = path.split("/")
+    for segment in segments:
+        if (
+            not segment
+            or segment in (".", "..")
+            or segment.endswith((".", " "))
+            or _WINDOWS_DEVICE_NAME.match(segment)
+        ):
+            return False
+    return segments[0].lower() != SKILL_PIECE_MAIN_FILE.lower()
+
+
+def piece_files(skill: dict[str, Any]) -> dict[str, bytes]:
+    """A wire skill (`{name, content, files?}`) as the files of its folder,
+    ``SKILL.md`` included, encoded as a device writes them. Raises
+    `UnicodeEncodeError` for text a device couldn't write as UTF-8."""
+    files = {SKILL_PIECE_MAIN_FILE: str(skill.get("content") or "").encode("utf-8")}
+    for path, text in (skill.get("files") or {}).items():
+        if is_safe_piece_path(path):
+            files[path] = str(text).encode("utf-8")
+    return files
+
+
+def piece_digest(name: str, files: dict[str, bytes]) -> str:
+    """The digest a piece is named and checked by: SHA-256 over the skill's
+    name, then each file sorted by its UTF-8 path, as path, length and bytes,
+    NUL-separated. File modes are not part of it."""
+    hasher = hashlib.sha256(_PIECE_DIGEST_TAG)
+    hasher.update(name.encode("utf-8") + b"\0")
+    for path, data in sorted(files.items(), key=lambda item: item[0].encode("utf-8")):
+        hasher.update(path.encode("utf-8") + b"\0" + str(len(data)).encode() + b"\0")
+        hasher.update(data)
+    return hasher.hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class OwnSkills:
+    """An agent's own skills as delivered, and every candidate's status."""
+
+    delivered: list[dict[str, Any]]
+    statuses: dict[str, SkillDeliveryStatus]
+
+
+def _clean_wire_skill(skill: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a wire skill entry, omitting `files` when None or empty."""
+    files = skill.get("files")
+    cleaned: dict[str, Any] = {
+        "name": str(skill.get("name") or ""),
+        "content": str(skill.get("content") or ""),
+    }
+    if isinstance(files, dict) and files:
+        cleaned["files"] = dict(files)
+    return cleaned
+
+
+def resolve_own_skills(
+    base_skills: list[dict[str, Any]],
+    attached_skills: list[dict[str, Any]] | None,
+) -> OwnSkills:
+    """An agent's own skills: its definition's (template and system) skills
+    first, then its attached Library skills, deduped by name, the attached
+    ones capped at `max_skills_per_agent`. A skill left out for the cap is
+    `over_count`; one whose name is already taken isn't listed (attaching
+    refuses that, so only a stale definition can have one)."""
+    delivered: list[dict[str, Any]] = []
+    statuses: dict[str, SkillDeliveryStatus] = {}
+    for skill in base_skills:
+        name = str(skill.get("name") or "")
+        if not name or name in statuses:
+            continue
+        statuses[name] = "sent"
+        delivered.append(_clean_wire_skill(skill))
+    max_skills = get_skill_limits().max_skills_per_agent
+    for skill in attached_skills or []:
+        name = str(skill.get("name") or "")
+        if not name or name in statuses:
+            continue
+        if len(delivered) >= max_skills:
+            _logger.warning(
+                "Dropping attached skill %r: agent already at max_skills_per_agent (%d)",
+                name,
+                max_skills,
+            )
+            statuses[name] = "over_count"
+            continue
+        statuses[name] = "sent"
+        delivered.append(_clean_wire_skill(skill))
+    return OwnSkills(delivered=delivered, statuses=statuses)
+
+
+@dataclass(frozen=True, slots=True)
+class SkillPiece:
+    """One delivered skill as a device stores it."""
+
+    name: str
+    digest: str
+    files: dict[str, bytes]
+
+    @property
+    def size(self) -> int:
+        return sum(len(data) for data in self.files.values())
+
+
+def skill_pieces(delivered: list[dict[str, Any]]) -> list[SkillPiece]:
+    """The pieces of ``delivered``, in order. A skill whose text a device
+    couldn't write is logged and left out, as an unrenderable one is."""
+    pieces: list[SkillPiece] = []
+    for skill in delivered:
+        name = str(skill.get("name") or "")
+        try:
+            files = piece_files(skill)
+        except UnicodeEncodeError:
+            _logger.warning("Leaving out skill %r: its text is not valid UTF-8", name)
+            continue
+        pieces.append(
+            SkillPiece(name=name, digest=piece_digest(name, files), files=files)
+        )
+    return pieces
+
+
+def build_skill_index(pieces: list[SkillPiece]) -> dict[str, Any]:
+    """The index a `skills.pieces` controller gets in place of skill bodies:
+    the pool of pieces (name, digest and raw size, for the controller to cap
+    its download) and which of them are the agent's own. CHOO-5124's room
+    skills add a `rooms` map of indexes into the same pool."""
+    return {
+        "skills": [
+            {"name": piece.name, "digest": piece.digest, "bytes": piece.size}
+            for piece in pieces
+        ],
+        "own": list(range(len(pieces))),
+    }

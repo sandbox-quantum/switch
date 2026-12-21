@@ -441,7 +441,8 @@ def _protocol_for(
             )
         ),
         room_store=SimpleNamespace(
-            get=_returning(SimpleNamespace(id=room_id, name="Room C", bridge_id=None))
+            get=_returning(SimpleNamespace(id=room_id, name="Room C", bridge_id=None)),
+            touch_agent_connected=_returning(None),
         ),
         require_room_member=_returning(room),
         list_participants=_returning([]),

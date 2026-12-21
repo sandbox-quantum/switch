@@ -137,6 +137,7 @@ from switch_core.management.schemas import (
     operation_wire,
     sealed_login_view,
     supports_isolated_skills,
+    supports_skill_pieces,
     takes_model_logins,
     workspaces_dir_of,
 )
@@ -166,6 +167,7 @@ from switch_core.quotas import (
     require_enrollment_code_room,
 )
 from switch_core.sealed_envelope import SealedLogin, key_id
+from switch_core.skill_delivery import SkillPiece, resolve_own_skills, skill_pieces
 from switch_core.skill_validation import (
     log_unrenderable_skill_once,
     render_skill_markdown_cached,
@@ -988,21 +990,49 @@ class ManagementService:
         rows = await self.definitions.list_for_controller(
             session, principal.tenant_id, controller.id
         )
+        pieces = supports_skill_pieces(controller)
         archived = await is_archived(session, principal.tenant_id)
-        attached_by_agent = (
-            await SkillStore().list_bundles_for_agents(
-                session,
-                [agent.id for _, agent in rows],
-                sharing_on=await SkillStore().sharing_on(session),
-            )
-            if supports_isolated_skills(controller)
-            and skills_enabled(getattr(self.settings, "feature_flags", None) or {})
-            else {}
+        attached = await self._attached_wire_skills(
+            session, controller, [agent.id for _, agent in rows]
         )
+        room_settings = await self.rooms.agent_settings_by_room(
+            session, [agent.id for _row, agent in rows]
+        )
+        return {
+            "revision": controller.assignment_revision,
+            "agents": [
+                assignment_entry(
+                    row,
+                    agent,
+                    workspace_archived=archived,
+                    room_settings=room_settings.get(agent.id, {}),
+                    attached_skills=attached.get(agent.id, []),
+                    skill_pieces=pieces,
+                )
+                for row, agent in rows
+            ],
+        }
 
-        def _wire_skills(agent_id: str) -> list[dict[str, Any]]:
+    async def _attached_wire_skills(
+        self, session: AsyncSession, controller: AgentController, agent_ids: list[str]
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Each agent's attached Library skills as the assignment sends them
+        (`{name, content, files?}`, rendered), for a controller that takes
+        them with the `skills` flag on; empty otherwise. An unrenderable skill
+        is logged and left out, so it can't stall the others."""
+        if not (
+            supports_isolated_skills(controller)
+            and skills_enabled(getattr(self.settings, "feature_flags", None) or {})
+        ):
+            return {}
+        store = SkillStore()
+        bundles = await store.list_bundles_for_agents(
+            session, agent_ids, sharing_on=await store.sharing_on(session)
+        )
+        wire_by_agent: dict[str, list[dict[str, Any]]] = {}
+        for agent_id, agent_bundles in bundles.items():
             wire: list[dict[str, Any]] = []
-            for bundle in attached_by_agent.get(agent_id, ()):
+            for bundle in agent_bundles:
                 try:
                     rendered = render_skill_markdown_cached(
                         bundle.skill.slug, bundle.skill.description, bundle.content
@@ -1023,24 +1053,37 @@ class ManagementService:
                 if bundle.files:
                     entry["files"] = dict(bundle.files)
                 wire.append(entry)
-            return wire
+            wire_by_agent[agent_id] = wire
+        return wire_by_agent
 
-        room_settings = await self.rooms.agent_settings_by_room(
-            session, [agent.id for _row, agent in rows]
+    async def skill_piece(
+        self,
+        session: AsyncSession,
+        principal: ControllerPrincipal,
+        agent_id: str,
+        digest: str,
+    ) -> SkillPiece | None:
+        """The piece named ``digest`` that ``agent_id`` is delivered now, for
+        the controller it is placed on, or None.
+
+        Only an agent placed on the calling controller, in its tenant, and only
+        a digest in that agent's current set, rebuilt as the assignment builds
+        it: so a controller fetches nothing its assignment doesn't name."""
+        controller = await self._principal_controller(session, principal)
+        rows = await self.definitions.list_for_controller(
+            session, principal.tenant_id, controller.id
         )
-        return {
-            "revision": controller.assignment_revision,
-            "agents": [
-                assignment_entry(
-                    row,
-                    agent,
-                    workspace_archived=archived,
-                    room_settings=room_settings.get(agent.id, {}),
-                    attached_skills=_wire_skills(agent.id),
-                )
-                for row, agent in rows
-            ],
-        }
+        row = next((row for row, agent in rows if agent.id == agent_id), None)
+        if row is None:
+            return None
+        attached = await self._attached_wire_skills(session, controller, [agent_id])
+        delivered = resolve_own_skills(
+            list(row.definition.get("skills") or []), attached.get(agent_id, [])
+        ).delivered
+        return next(
+            (piece for piece in skill_pieces(delivered) if piece.digest == digest),
+            None,
+        )
 
     async def assignment_revision(
         self, session: AsyncSession, principal: ControllerPrincipal
