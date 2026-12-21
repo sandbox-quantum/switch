@@ -28,13 +28,13 @@ import type {
   UserInputAnswers,
   UserInputQuestion,
 } from '../events';
+import { withinDirectory } from '../host/device-policy';
 import {
   JsonRpcError,
   noopLogger,
   type ProviderLogger,
   StdioJsonRpcClient,
 } from '../transport/stdio-json-rpc';
-import { withinDirectory } from '../host/device-policy';
 import { mergeUsage } from '../usage';
 import { mapMuseApprovalRequest, mapMuseItem, pickMuseApprovalChoice } from './item-mapping';
 import {

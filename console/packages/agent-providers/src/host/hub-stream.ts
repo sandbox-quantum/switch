@@ -413,7 +413,7 @@ class HubEventStream implements AgentEventStream {
           this.deps.log.error('Dropped a message from the agent controller hub that is not JSON');
           return;
         }
-        if (!parsed || typeof parsed !== 'object') {
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           if (!proven) return refuse('with a first message that is not JSON', false);
           this.deps.log.error('Dropped a message from the agent controller hub that is not JSON');
           return;

@@ -29,9 +29,7 @@ def can_read_skill(skill: Skill, user_id: str, *, sharing_on: bool) -> bool:
     """
     if skill.owner_id != user_id:
         return (
-            sharing_on
-            and skill.read_visibility == "public"
-            and not skill.is_kept_copy
+            sharing_on and skill.read_visibility == "public" and not skill.is_kept_copy
         )
     return sharing_on or not skill.is_kept_copy
 

@@ -971,7 +971,7 @@ export class SwitchEventStream {
         heard();
         return;
       }
-      if (!parsed || typeof parsed !== 'object') {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         heard();
         return;
       }
