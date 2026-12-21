@@ -1,8 +1,9 @@
 import { LIST_PAGE_WIDTH } from '@switch-console/chat-ui/components/list-toolbar';
 import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
 import {
-  OVER_COUNT_BANNER,
+  OVER_COUNT_TEXT,
   agentRoomSkillDetailLine,
+  agentRoomSkillOwnerLabel,
   agentRoomSkillStatusPill,
   isRoomOverCount,
 } from '@switch-console/chat-ui/model/agent-room-skills';
@@ -37,6 +38,7 @@ import {
 } from '@renderer/features/library/skill-sharing-parts';
 import { openRoom } from '@renderer/features/switch-rooms/open-room';
 import { roomTabStore } from '@renderer/features/switch-rooms/room-tab-store';
+import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
@@ -92,15 +94,14 @@ export function AgentSkillsTab({
     queryFn: () => rpc.workspaces.listAgentSkills({ workspaceId, agentId }),
   });
 
-  const hasRoomSkillsRpc = typeof rpc.workspaces.listAgentRoomSkills === 'function';
   const roomSkills = useQuery({
     queryKey: agentRoomSkillsKey(workspaceId, agentId),
     queryFn: () => rpc.workspaces.listAgentRoomSkills({ workspaceId, agentId }),
-    enabled: hasRoomSkillsRpc,
     retry: false,
   });
-  const roomSkillsUnsupported =
-    !hasRoomSkillsRpc || (roomSkills.isError && isSkillNotFound(roomSkills.error));
+  const showRoomSkills =
+    roomSkills.isSuccess || (roomSkills.isError && !isSkillNotFound(roomSkills.error));
+  const viewerId = switchServersStore.statusFor(serverId)?.user?.id ?? null;
   const roomsWithSkills = (roomSkills.data ?? []).filter((room) => room.skills.length > 0);
 
   // A server that can't share is not asked for a scope: it lists the caller's own.
@@ -224,7 +225,7 @@ export function AgentSkillsTab({
           )
         )}
 
-        {!roomSkillsUnsupported && (
+        {showRoomSkills && (
           <h2 className="text-sm font-semibold text-foreground">Attached to this agent</h2>
         )}
 
@@ -430,7 +431,7 @@ export function AgentSkillsTab({
           </div>
         )}
 
-        {!roomSkillsUnsupported && (
+        {showRoomSkills && (
           <section aria-label="From rooms" className="mt-4 flex flex-col gap-3">
             <div>
               <h2 className="text-sm font-semibold text-foreground">From rooms</h2>
@@ -491,7 +492,7 @@ export function AgentSkillsTab({
                           role="status"
                           className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-900 emdark:text-amber-200"
                         >
-                          {OVER_COUNT_BANNER}
+                          {OVER_COUNT_TEXT}
                         </div>
                       )}
 
@@ -554,7 +555,7 @@ export function AgentSkillsTab({
                                   </span>
                                 </div>
                                 <p className="text-muted-foreground mt-0.5 text-xs">
-                                  {skill.owner.name ? `By ${skill.owner.name}` : 'Unknown owner'}
+                                  {agentRoomSkillOwnerLabel(skill.owner, viewerId)}
                                   {skill.hasScripts ? ' · includes scripts' : ''}
                                   {skill.description ? ` · ${skill.description}` : ''}
                                 </p>

@@ -1,6 +1,7 @@
 import {
-  OVER_COUNT_BANNER,
+  OVER_COUNT_TEXT,
   agentRoomSkillDetailLine,
+  agentRoomSkillOwnerLabel,
   agentRoomSkillStatusPill,
   isRoomOverCount,
 } from "@switch-console/chat-ui/model/agent-room-skills";
@@ -23,6 +24,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import type { AgentRoomSkills, SkillSummary } from "@switch-console/switch-client/contracts/skills";
+import { useAuth } from "../../data/AuthContext";
 import { skillsClient } from "../../data/clients";
 import { MONO_SX } from "../../theme/format";
 import { statusEdge, statusTone } from "../../theme/theme";
@@ -89,9 +91,12 @@ function SkillOption(skill: SkillSummary, taken: ReadonlySet<string>) {
 export default function AgentSkillsSection({ agentId, agentName, managedAgent }: Props) {
   const navigate = useNavigate();
   const location = useLocation();
+  const { user } = useAuth();
+  const viewerId = user?.id ?? null;
   const [attached, setAttached] = useState<SkillSummary[] | null>(null);
   const [library, setLibrary] = useState<SkillSummary[]>([]);
   const [roomSkills, setRoomSkills] = useState<AgentRoomSkills[] | null>(null);
+  const [roomSkillsSettled, setRoomSkillsSettled] = useState(false);
   const [roomSkillsUnsupported, setRoomSkillsUnsupported] = useState(false);
   const [roomSkillsLoading, setRoomSkillsLoading] = useState(false);
   const [roomSkillsError, setRoomSkillsError] = useState<string | null>(null);
@@ -111,13 +116,6 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
   const listedOnce = useRef(false);
 
   const refreshRoomSkills = useCallback(async () => {
-    if (typeof skillsClient.agentRoomSkills !== "function") {
-      setRoomSkillsUnsupported(true);
-      setRoomSkills(null);
-      setRoomSkillsError(null);
-      setRoomSkillsLoading(false);
-      return;
-    }
     const seq = ++roomSeqRef.current;
     setRoomSkillsLoading(true);
     setRoomSkillsError(null);
@@ -126,6 +124,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
       const rooms = await skillsClient.agentRoomSkills(agentId);
       if (seq !== roomSeqRef.current) return;
       setRoomSkills(rooms);
+      setRoomSkillsSettled(true);
     } catch (err) {
       if (seq !== roomSeqRef.current) return;
       if (isSkillGone(err)) {
@@ -134,6 +133,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
       } else {
         setRoomSkillsError(formatSkillApiError(err, "Could not load skills from rooms."));
       }
+      setRoomSkillsSettled(true);
     } finally {
       if (seq === roomSeqRef.current) {
         setRoomSkillsLoading(false);
@@ -169,6 +169,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
     setSelectedId("");
     setAttached(null);
     setRoomSkills(null);
+    setRoomSkillsSettled(false);
     void refresh();
     void refreshRoomSkills();
   }, [refresh, refreshRoomSkills]);
@@ -293,7 +294,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
         </Box>
       ) : !loaded ? null : (
         <>
-          {!roomSkillsUnsupported && (
+          {roomSkillsSettled && !roomSkillsUnsupported && (
             <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
               Attached to this agent
             </Typography>
@@ -495,8 +496,8 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
             </Stack>
           )}
 
-          {!roomSkillsUnsupported && (
-            <Stack spacing={1.5} sx={{ pt: 1 }} aria-label="From rooms">
+          {roomSkillsSettled && !roomSkillsUnsupported && (
+            <Stack component="section" spacing={1.5} sx={{ pt: 1 }} aria-label="From rooms">
               <Box>
                 <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
                   From rooms
@@ -594,7 +595,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
                               severity="warning"
                               sx={{ borderRadius: 0, borderBottom: 1, borderColor: "divider" }}
                             >
-                              {OVER_COUNT_BANNER}
+                              {OVER_COUNT_TEXT}
                             </Alert>
                           )}
 
@@ -671,7 +672,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
                                       variant="caption"
                                       sx={{ color: "text.secondary", display: "block", mt: 0.25 }}
                                     >
-                                      {skill.owner.name ? `By ${skill.owner.name}` : "Unknown owner"}
+                                      {agentRoomSkillOwnerLabel(skill.owner, viewerId)}
                                       {skill.has_scripts ? " · includes scripts" : ""}
                                       {skill.description ? ` · ${skill.description}` : ""}
                                     </Typography>

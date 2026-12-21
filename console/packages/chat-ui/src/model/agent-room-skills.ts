@@ -1,4 +1,7 @@
 import type { RoomSkillStatus } from '@switch-console/switch-client/contracts/skills';
+import { OVER_COUNT_TEXT } from './room-skills';
+
+export { OVER_COUNT_TEXT };
 
 export type HostVocabularyWord = 'machine' | 'device';
 
@@ -8,15 +11,13 @@ export interface AgentRoomSkillPill {
   strikeTitle: boolean;
 }
 
-export const OVER_COUNT_BANNER =
-  'Not sent: this agent is in more than 1,000 rooms with skills, and this is one of the least recently used.';
-
 export const SKILL_UNAVAILABLE_LINE =
   "Not sent: this skill couldn't be loaded. Its owner can open it to fix it.";
 
 /**
  * Exact pill label and tone for each room-skill status on the agent's Skills
- * page. Always says "sent" / "not sent", never "active".
+ * page. Always says "sent" / "not sent", never "active". Unknown statuses from
+ * a newer server fall back to a neutral "Not sent" pill instead of throwing.
  */
 export function agentRoomSkillStatusPill(
   status: RoomSkillStatus,
@@ -45,7 +46,18 @@ export function agentRoomSkillStatusPill(
       return { label: 'Available via read_skill', tone: 'neutral', strikeTitle: false };
     case 'owner_cannot_use':
       return { label: 'Not sent · owner can’t access', tone: 'neutral', strikeTitle: false };
+    default:
+      return { label: 'Not sent', tone: 'neutral', strikeTitle: false };
   }
+}
+
+/** Meta-line owner label: "Yours" for the signed-in user, else "By <name>" or "By a former member". */
+export function agentRoomSkillOwnerLabel(
+  owner: { id: string; name: string | null },
+  viewerId: string | null
+): string {
+  if (viewerId !== null && owner.id === viewerId) return 'Yours';
+  return `By ${owner.name || 'a former member'}`;
 }
 
 /** Whether every skill in a room card is `over_count` (shown as one card banner). */
@@ -56,7 +68,7 @@ export function isRoomOverCount(skills: readonly { status: RoomSkillStatus }[]):
 /**
  * Optional explanatory third line under a room-skill row on the agent's Skills
  * page. Pass `roomBannerShown` true when the room card already displays the
- * whole-room `OVER_COUNT_BANNER`.
+ * whole-room `OVER_COUNT_TEXT` banner.
  */
 export function agentRoomSkillDetailLine(params: {
   status: RoomSkillStatus;
@@ -73,7 +85,7 @@ export function agentRoomSkillDetailLine(params: {
     case 'skill_unavailable':
       return SKILL_UNAVAILABLE_LINE;
     case 'over_count':
-      return params.roomBannerShown ? null : OVER_COUNT_BANNER;
+      return params.roomBannerShown ? null : OVER_COUNT_TEXT;
     default:
       return null;
   }

@@ -6,8 +6,8 @@ export const ROOM_SKILL_LIMIT = 16;
 
 export const ROOM_SKILL_LIMIT_TEXT = `This room has ${ROOM_SKILL_LIMIT} skills, the most it can have; remove one first.`;
 
-const OVER_COUNT_TEXT =
-  'Not sent: this agent is in more than 1,000 rooms with skills, and this is one of the least recently used.';
+export const OVER_COUNT_TEXT =
+  'Not sent · past this agent’s room-skill limit; its most recently used rooms come first';
 
 const nameOf = (reach: RoomSkillReach) => reach.display_name || reach.agent_name;
 
