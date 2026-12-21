@@ -726,7 +726,6 @@ export async function runController(
   const configTooLarge = new Map<string, ConfigPart>();
   const collector = new StatusCollector({
     skillsProblems: (agentId) => skills.problemsOf(agentId),
-    skillsIndexed: (agentId) => skills.indexed(agentId),
     configTooLarge: (agentId) => configTooLarge.get(agentId),
     store,
     runtime,

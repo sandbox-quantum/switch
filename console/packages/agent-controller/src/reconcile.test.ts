@@ -1191,6 +1191,16 @@ describe('a skill that can’t be got holds back nothing else', () => {
     expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
   });
 
+  it('after a restart, writes again an index that was deleted', async () => {
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: delivery() });
+    runtime.observation('agent-1').alive = true;
+    // The index beside its config is gone while the controller was down.
+    runtime.skillStore = () => ({ ...localPieceStore(storeDir()), written: async () => null });
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: delivery() });
+    expect(runtime.launches('agent-1')).toHaveLength(2);
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
+  });
+
   it('forgets the retry of an agent removed from this machine', async () => {
     const skills = delivery();
     const withSkills = { ...deps(), skills };

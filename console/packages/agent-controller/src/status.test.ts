@@ -26,6 +26,7 @@ import {
   statusReportSchema,
 } from './schemas';
 import { type GivenLogin, SealedLogins } from './sealed-logins';
+import { localPieceStore } from './skill-delivery';
 import {
   awakeSessions,
   loginRejected,
@@ -2658,6 +2659,56 @@ describe('StatusCollector', () => {
         { code: 'unreadable', names: [] },
       ],
     });
+  });
+
+  it('says an agent with skills runs without them when its index is missing, from disk alone', async () => {
+    const runtime = new FakeRuntime();
+    runtime.skillStore = () => localPieceStore(join(dir, 'pieces'));
+    const providers = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: false,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    // A controller that has just started: it knows nothing it wrote.
+    const collector = new StatusCollector({
+      box: false,
+      store,
+      runtime,
+      providers,
+      tools: async () => [],
+      attached: () => true,
+      dataDir: dir,
+      workspacesDir: join(dir, 'workspaces'),
+      context: () => ({ dataDir: dir, workspaces: join(dir, 'workspaces'), policy: null }),
+      deviceId: 'd'.repeat(64),
+      version: '0.1.0',
+      updatedBy: 'self',
+      supervised: false,
+      deliversSecrets: false,
+      now: () => NOW,
+    });
+    const withSkills = entry({
+      definition: {
+        ...entry().definition,
+        skill_index: { skills: [{ name: 'runbook', digest: 'a'.repeat(64), bytes: 9 }], own: [0] },
+      },
+    });
+    store.recordApplied('agent-1', withSkills.revision, '2026-01-01T11:00:00Z');
+    runtime.agents.set(
+      'agent-1',
+      observed({ alive: true, health: health('connected'), skillIndex: 'missing' })
+    );
+    const problems = async (assigned: AgentAssignment) =>
+      (await collector.collect({ revision: 7, agents: [assigned] })).agents[0]!.skills_problem;
+    expect(await problems(withSkills)).toEqual([{ code: 'unreadable', names: [] }]);
+    // With no skills assigned, no index is what it should have.
+    expect(await problems(entry())).toBeUndefined();
   });
 
   it('in box mode, builds a report the protocol accepts, with what only a box reports', async () => {

@@ -174,11 +174,6 @@ export class SkillDelivery {
     );
   }
 
-  /** Whether this controller wrote the agent's config with a skill index. */
-  indexed(agentId: string): boolean {
-    return this.written.has(agentId);
-  }
-
   /** Whether the agent's pieces are still to be checked since this controller started. */
   unchecked(agentId: string): boolean {
     return !this.checked.has(agentId);

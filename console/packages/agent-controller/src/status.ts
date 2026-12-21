@@ -1676,8 +1676,6 @@ export class StatusCollector {
       runtime: AgentRuntime;
       /** Skills that didn't reach an agent, by name (`SkillDelivery.problemsOf`). */
       skillsProblems?: (agentId: string) => SkillsProblem[];
-      /** Whether this controller wrote the agent a skill index (`SkillDelivery.indexed`). */
-      skillsIndexed?: (agentId: string) => boolean;
       /** The largest part of an agent's config too large to write (`ReconcileDeps.configTooLarge`). */
       configTooLarge?: (agentId: string) => ConfigPart | undefined;
       providers: ProviderStatuses;
@@ -1847,10 +1845,17 @@ export class StatusCollector {
         ...(detail ? { detail: truncate(detail) } : {}),
         ...skillsProblemField([
           ...(this.deps.skillsProblems?.(entry.agent_id) ?? []),
-          // An index it can't read (or that went missing, where one was
-          // written) leaves the agent without its skills.
+          // An index it can't read, or none at all for a running agent this
+          // runtime gives pieces to and that has skills assigned, leaves it
+          // without its skills. Read from disk and the assignment, so a
+          // controller that restarted says it too.
           ...(observation.skillIndex === 'damaged' ||
-          (observation.skillIndex === 'missing' && this.deps.skillsIndexed?.(entry.agent_id))
+          (observation.skillIndex === 'missing' &&
+            observation.alive &&
+            !observation.outdated &&
+            (row?.appliedRevision ?? null) === entry.revision &&
+            assignedSkills(entry) &&
+            Boolean(this.deps.runtime.skillStore?.(entry.agent_id)))
             ? [{ code: 'unreadable' as const, names: [] }]
             : []),
         ]),
@@ -2081,6 +2086,11 @@ function gatewayCountsOf(counts: GatewayCounts | null): {
 }
 
 /** What an agent's status says about skills that didn't reach it: absent when nothing. */
+/** Whether the agent is assigned any skill, by index or inline. */
+function assignedSkills(entry: AgentAssignment): boolean {
+  return (entry.definition.skill_index?.skills.length ?? entry.definition.skills?.length ?? 0) > 0;
+}
+
 function skillsProblemField(problems: SkillsProblem[]): { skills_problem?: SkillsProblem[] } {
   return problems.length > 0
     ? {
