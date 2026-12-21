@@ -346,7 +346,7 @@ export class WorkspaceClient {
     service: string,
     setting: OrganizationServiceSetting
   ): Promise<{ warning: string | null }> {
-    return this.json(`/organizations/current/services/${service}`, {
+    return this.json(`/organizations/current/services/${encodeURIComponent(service)}`, {
       method: 'PUT',
       body: setting,
     });
@@ -354,7 +354,9 @@ export class WorkspaceClient {
 
   /** Give up the organization's say in a service. */
   async clearOrganizationService(service: string): Promise<{ warning: string | null }> {
-    return this.json(`/organizations/current/services/${service}`, { method: 'DELETE' });
+    return this.json(`/organizations/current/services/${encodeURIComponent(service)}`, {
+      method: 'DELETE',
+    });
   }
 
   async organizationMembers(): Promise<OrganizationMemberEntry[]> {
@@ -566,22 +568,28 @@ export class WorkspaceClient {
       since: since.toISOString(),
       until: until.toISOString(),
     });
-    return this.json<UsageTotal[]>(`/tenants/${tenantId}/usage?${params}`);
+    return this.json<UsageTotal[]>(`/tenants/${encodeURIComponent(tenantId)}/usage?${params}`);
   }
 
   async budgets(tenantId: string): Promise<Budget[] | null> {
-    return this.json<Budget[]>(`/tenants/${tenantId}/budgets`);
+    return this.json<Budget[]>(`/tenants/${encodeURIComponent(tenantId)}/budgets`);
   }
 
   async createBudget(tenantId: string, body: BudgetCreate): Promise<Budget> {
-    return this.json<Budget>(`/tenants/${tenantId}/budgets`, { method: 'POST', body: body });
+    return this.json<Budget>(`/tenants/${encodeURIComponent(tenantId)}/budgets`, {
+      method: 'POST',
+      body: body,
+    });
   }
 
   async updateBudget(tenantId: string, budgetId: string, body: BudgetUpdate): Promise<Budget> {
-    return this.json<Budget>(`/tenants/${tenantId}/budgets/${budgetId}`, {
-      method: 'PUT',
-      body: body,
-    });
+    return this.json<Budget>(
+      `/tenants/${encodeURIComponent(tenantId)}/budgets/${encodeURIComponent(budgetId)}`,
+      {
+        method: 'PUT',
+        body: body,
+      }
+    );
   }
 
   async deleteBudget(tenantId: string, budgetId: string): Promise<void> {
