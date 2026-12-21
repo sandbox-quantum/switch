@@ -176,7 +176,9 @@ async def attach_skill_to_room(
 
 @gated_operation(SKILL_LIBRARY_OPERATIONS)
 async def detach_skill_from_room(
-    name: str, room_id: str | None = None
+    name: str | None = None,
+    skill_id: str | None = None,
+    room_id: str | None = None,
 ) -> dict[str, Any]:
     """Take a skill off a room.
 
@@ -184,15 +186,26 @@ async def detach_skill_from_room(
     owner or one of its room admins, or own the skill and be in the room.
 
     Args:
-        name: The skill's short name (slug), as the room lists it.
+        name: The skill's short name (slug), as the room lists it. Mutually
+            exclusive with `skill_id`.
+        skill_id: The skill's ID, as attach takes it. Mutually exclusive with
+            `name`.
         room_id: The room to take it off. Defaults to the room you are
             connected to.
 
     Returns:
-        `{name, room_id, detached}`; `detached` is false when no skill of that
-        name your owner can see was on the room.
+        `{name, room_id, detached}`; `detached` is false when no such skill
+        your owner can see was on the room.
     """
-    slug = validate_skill_name(name)
+    has_name = bool(name and name.strip())
+    has_id = bool(skill_id and skill_id.strip())
+    if has_name == has_id:
+        raise ValueError(
+            "Pass either 'name' or 'skill_id' of the skill on the room, not both "
+            "or neither."
+        )
+    slug = validate_skill_name(name) if has_name and name is not None else None
+    wanted_id = skill_id.strip() if has_id and skill_id is not None else None
     protocol = get_protocol()
     _require_skills_enabled(protocol)
     async with tenant_session(protocol.session_factory, require_tenant_id()) as session:
@@ -204,7 +217,11 @@ async def detach_skill_from_room(
             (
                 a.skill
                 for a in await _STORE.list_room_attachments(session, [room_id])
-                if a.skill.slug == slug
+                if (
+                    a.skill.slug == slug
+                    if slug is not None
+                    else a.skill.id == wanted_id
+                )
                 and can_read_skill(a.skill, owner_id, sharing_on=sharing_on)
             ),
             None,
@@ -241,7 +258,8 @@ async def detach_skill_from_room(
             private=private,
             for_whom=for_whom,
         )
-    return {"name": slug, "room_id": room.id, "detached": bool(removed)}
+    shown = found.slug if found is not None else (slug or wanted_id)
+    return {"name": shown, "room_id": room.id, "detached": bool(removed)}
 
 
 async def _told_as(

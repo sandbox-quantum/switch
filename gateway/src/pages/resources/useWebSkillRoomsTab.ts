@@ -4,7 +4,7 @@ import type { SkillDetail } from "@switch-console/switch-client/contracts/skills
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { skillsClient } from "../../data/clients";
-import { webFailures } from "../chats/webChatClient";
+import { formatSkillApiError } from "./skillFiles";
 
 /**
  * The skill page's Rooms tab for `skill` (null while it loads), through the
@@ -25,7 +25,7 @@ export function useWebSkillRoomsTab(skill: SkillDetail | null, onChanged: () => 
     rooms: skill?.rooms,
     host: {
       scope: session?.tenant?.id ?? "",
-      describe: (cause, fallback) => webFailures.describe(cause, fallback).headline,
+      describe: formatSkillApiError,
       candidates: () => skillsClient.roomCandidates(id),
       attach: async (roomId) => {
         await skillsClient.attachToRoom(roomId, id);

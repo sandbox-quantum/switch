@@ -575,8 +575,8 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
                               component={RouterLink}
                               to={`/chats/rooms/${encodeURIComponent(room.room_id)}?tab=resources`}
                               underline="hover"
-                              color="text.secondary"
                               sx={{
+                                color: "text.secondary",
                                 display: "inline-flex",
                                 alignItems: "center",
                                 gap: 0.25,

@@ -169,7 +169,7 @@
       }
     },
     {
-      "description": "Attach a skill your owner may use to a room, so every agent there whose owner may use it gets it.\n\nOwner-only: only your owner may ask you to. Your owner must be the room's\nowner or one of its room admins. Pass `name` for a skill in your owner's\nown Library, or `skill_id` for any skill they may use, a workspace-shared\none included (`list_skills(scope=\"shared\")`). A shared skill reaches every\nagent in the room whose owner may use it; a private one only your owner's\nagents. Switch tells the room (a private skill is not named). An agent's\nown skill of the same name wins over the room's for that agent.\n\nArgs:\n    name: Short name (slug) of a skill in your owner's Library. Mutually\n        exclusive with `skill_id`.\n    skill_id: ID of a skill your owner may use. Mutually exclusive with\n        `name`.\n    room_id: The room to attach it to. Defaults to the room you are\n        connected to.\n\nReturns:\n    `{name, room_id, attached: true}`, plus `already_attached: true` when\n    it was on the room already and `needs_update` naming agents in the\n    room whose machine must be updated before they can use room skills.",
+      "description": "Attach a skill your owner may use to a room, so every agent there whose owner may use it gets it.\n\nOwner-only: only your owner may ask you to. Your owner must be the room's\nowner or one of its room admins. Pass `name` for a skill in your owner's\nown Library, or `skill_id` for any skill they may use, a workspace-shared\none included (`list_skills(scope=\"shared\")`). A shared skill reaches every\nagent in the room whose owner may use it; a private one only your owner's\nagents. Switch tells the room (a private skill is not named). An agent's\nown skill of the same name wins over the room's for that agent.\n\nArgs:\n    name: Short name (slug) of a skill in your owner's Library. Mutually\n        exclusive with `skill_id`.\n    skill_id: ID of a skill your owner may use. Mutually exclusive with\n        `name`.\n    room_id: The room to attach it to. Defaults to the room you are\n        connected to.\n\nReturns:\n    `{name, room_id, attached: true}`, plus `already_attached: true` when\n    it was on the room already. `needs_update` names your owner's agents\n    in the room whose machine must be updated before they can use room\n    skills, and `others_needing_update` counts anyone else's (never\n    named).",
       "name": "attach_skill_to_room",
       "parameters": {
         "additionalProperties": false,
@@ -968,14 +968,22 @@
       }
     },
     {
-      "description": "Take a skill off a room.\n\nOwner-only: only your owner may ask you to. Your owner must be the room's\nowner or one of its room admins, or own the skill and be in the room.\n\nArgs:\n    name: The skill's short name (slug), as the room lists it.\n    room_id: The room to take it off. Defaults to the room you are\n        connected to.\n\nReturns:\n    `{name, room_id, detached}`; `detached` is false when no skill of that\n    name your owner can see was on the room.",
+      "description": "Take a skill off a room.\n\nOwner-only: only your owner may ask you to. Your owner must be the room's\nowner or one of its room admins, or own the skill and be in the room.\n\nArgs:\n    name: The skill's short name (slug), as the room lists it. Mutually\n        exclusive with `skill_id`.\n    skill_id: The skill's ID, as attach takes it. Mutually exclusive with\n        `name`.\n    room_id: The room to take it off. Defaults to the room you are\n        connected to.\n\nReturns:\n    `{name, room_id, detached}`; `detached` is false when no such skill\n    your owner can see was on the room.",
       "name": "detach_skill_from_room",
       "parameters": {
         "additionalProperties": false,
         "properties": {
           "name": {
-            "title": "Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
           },
           "room_id": {
             "anyOf": [
@@ -988,11 +996,20 @@
             ],
             "default": null,
             "title": "Room Id"
+          },
+          "skill_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Skill Id"
           }
         },
-        "required": [
-          "name"
-        ],
         "type": "object"
       }
     },

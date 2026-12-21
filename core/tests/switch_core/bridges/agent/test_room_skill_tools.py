@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core import skills_service
 from switch_core.addressing import owner_only_policy
 from switch_core.bridges.agent.operations.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.context import init_operations_protocol
@@ -47,6 +48,13 @@ from tests.switch_core.bridges.agent.skill_tools_harness import (
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 
 _STORE = SkillStore()
+
+
+@pytest.fixture(autouse=True)
+def _devices_report_room_skills(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover what an old device is told, which is on once
+    controllers send `skills.rooms` (`DEVICE_UPDATE_HINTS`)."""
+    monkeypatch.setattr(skills_service, "DEVICE_UPDATE_HINTS", True)
 
 
 class _Admin:
@@ -166,9 +174,15 @@ async def test_an_agent_puts_its_owners_skill_on_their_room_and_the_room_is_told
     notifier = RecordingNotifier()
     set_skills_change_notifier(notifier)  # type: ignore[arg-type]
     try:
-        await _skill(
-            session_factory, w["ada"], "release", shared=True, title="Release checklist"
-        )
+        again_id = (
+            await _skill(
+                session_factory,
+                w["ada"],
+                "release",
+                shared=True,
+                title="Release checklist",
+            )
+        ).id
         with _as(w["ada_bot"]):
             done = await attach_skill_to_room("release", room_id=w["room"].id)
         assert done == {"name": "release", "room_id": w["room"].id, "attached": True}
@@ -194,6 +208,13 @@ async def test_an_agent_puts_its_owners_skill_on_their_room_and_the_room_is_told
             protocol.admin.sent[-1][1]
             == "🧩 ada-bot removed skill “Release checklist” from this room."
         )
+        # By id too, as attach takes it.
+        with _as(w["ada_bot"]):
+            await attach_skill_to_room("release", room_id=w["room"].id)
+            by_id = await detach_skill_from_room(
+                skill_id=again_id, room_id=w["room"].id
+            )
+        assert by_id == {"name": "release", "room_id": w["room"].id, "detached": True}
     finally:
         set_skills_change_notifier(None)
 

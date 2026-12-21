@@ -285,3 +285,20 @@ async def test_connecting_records_the_room_used_before_reading_its_skills(
     await _connect_as("session-one")
 
     assert order == ["recorded the room used", "read the room's skills"]
+
+
+@pytest.mark.asyncio
+async def test_a_failure_recording_the_room_used_doesnt_fail_the_connect(
+    harness: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def fails(*_: object) -> None:
+        raise RuntimeError("database away")
+
+    protocol = definitions.get_protocol()
+    monkeypatch.setattr(protocol, "note_rooms_used", fails, raising=False)
+    _open(harness.registry, "session-one")
+
+    result = await _connect_as("session-one")
+
+    assert result["room_id"] == ROOM
+    assert "Could not record that agent" in caplog.text

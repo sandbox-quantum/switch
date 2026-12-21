@@ -316,3 +316,55 @@ async def test_a_connect_reads_no_skill_content(
     finally:
         set_skill_limits(DEFAULT_SKILL_LIMITS)
         set_skills_change_notifier(None)
+
+
+async def test_a_device_without_room_skills_gets_them_by_index_and_asks_no_update(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """No released controller sends `skills.rooms` yet: a managed agent on a
+    device without it gets its rooms' skills through the index and
+    read_skill, and nobody is told to update a device that has no update."""
+    from switch_core.bridges.agent.operations.room_skills import _needs_update
+    from switch_core.skills_service import agents_needing_device_update
+    from tests.switch_core.gateway.test_room_skills_routes import _on_an_old_device
+
+    async with session_factory() as session:
+        ada = await add_user(session, name="ada")
+        bot = await add_agent(session, name="ada-bot", owner_id=ada.id)
+        room_id, skill_id = await _room_with_skill(session, ada, bot.id, _T0, "alpha")
+        await session.commit()
+    await _on_an_old_device(session_factory, bot.id, ada)
+    async with session_factory() as session:
+        got = (await resolve_agents_room_skills(session, [bot.id]))[bot.id]
+        assert got.status[(room_id, skill_id)] == "index_only"
+        assert await agents_needing_device_update(session, [bot.id]) == set()
+        assert await _needs_update(session, room_id, ada.id) == ([], 0)
+
+
+async def test_the_index_reads_no_content_and_read_skill_reads_it_once(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from switch_core.feature_flags import SKILLS
+    from switch_core.skills_service import room_skill_content, room_skill_index
+
+    async with session_factory() as session:
+        ada = await add_user(session, name="ada")
+        bot = await add_agent(session, name="ada-bot", owner_id=ada.id)
+        room_id, _ = await _room_with_skill(session, ada, bot.id, _T0, "alpha")
+        await session.commit()
+    reads: list[object] = []
+    real = SkillStore._bundles_as_delivered
+
+    async def counted(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        reads.append(args)
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(SkillStore, "_bundles_as_delivered", counted)
+    async with session_factory() as session:
+        index = await room_skill_index(session, bot.id, room_id, flags={SKILLS: True})
+        assert [entry["name"] for entry in index or []] == ["alpha"]
+        assert reads == []
+        got = await room_skill_content(session, bot.id, room_id, "alpha")
+        assert got is not None and got["name"] == "alpha"
+        assert len(reads) == 1

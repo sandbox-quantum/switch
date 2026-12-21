@@ -43,6 +43,8 @@ export const RoomResourcesPanel = observer(function RoomResourcesPanel({
   const serverId = workspacesStore.serverIdFor(workspaceId);
   return (
     <RoomResources
+      // A room of its own each time: no pick, error or dialog carries over.
+      key={roomId}
       roomId={roomId}
       permissions={permissions}
       viewer={{

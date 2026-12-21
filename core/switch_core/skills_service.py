@@ -712,12 +712,21 @@ async def _managed_definitions(
     return {agent_id: (definition, features) for agent_id, definition, features in rows}
 
 
+# No released controller sends `skills.rooms` yet, so no device can be
+# updated to take room skills: telling a person to update one would send them
+# looking for an update that doesn't exist. Until a device advertises it, a
+# managed agent without it gets its rooms' skills as an unmanaged agent does,
+# through the room index and `read_skill` (`index_only`), and nobody is told
+# its device needs an update. Turned on when controllers send the feature.
+DEVICE_UPDATE_HINTS = False
+
+
 def _delivery_of(managed: bool, features: list[str] | None) -> Delivery:
     if not managed:
         return "unmanaged"
     if ROOM_SKILLS_FEATURE in (features or []):
         return "current"
-    return "needs_update"
+    return "needs_update" if DEVICE_UPDATE_HINTS else "unmanaged"
 
 
 async def agents_needing_device_update(
@@ -764,10 +773,13 @@ async def room_skill_index(
     """The room's skills as the calling agent is told of them: name and
     description of each it gets, and of each it has its own skill of that
     name for (`yours_instead`). None with skills off, so the payload leaves
-    the key out. A skill its owner may not use is never named."""
+    the key out. A skill its owner may not use is never named. Reads no
+    skill's content: one the server can't load is listed, and `read_skill`
+    says so when asked for it."""
     if not skills_enabled(flags):
         return None
-    resolution = (await resolve_agents_room_skills(session, [agent_id])).get(agent_id)
+    inputs = await load_room_skill_inputs(session, [agent_id], with_content=False)
+    resolution = inputs.resolve().get(agent_id)
     if resolution is None:
         return []
     index: list[dict[str, Any]] = []
@@ -788,15 +800,14 @@ async def room_skill_content(
     session: AsyncSession, agent_id: str, room_id: str, slug: str
 ) -> dict[str, Any] | None:
     """The skill named `slug` that the agent gets in the room, as it gets it
-    (`name`, `content`, `files`), or None."""
-    sharing_on = await _SKILL_STORE.sharing_on(session)
-    rooms = await _SKILL_STORE.room_bundles_for_agents(
-        session, [agent_id], sharing_on=sharing_on
-    )
-    resolution = (await resolve_agents_room_skills(session, [agent_id])).get(agent_id)
-    if resolution is None:
+    (`name`, `content`, `files`), or None. Reads the agent's room skills
+    once, for what it gets and what is in them."""
+    inputs = await load_room_skill_inputs(session, [agent_id])
+    resolution = inputs.resolve().get(agent_id)
+    agent = inputs.agents.get(agent_id)
+    if resolution is None or agent is None:
         return None
-    for room in rooms.get(agent_id, []):
+    for room in agent.rooms:
         if room.room_id != room_id:
             continue
         for skill in room.skills:

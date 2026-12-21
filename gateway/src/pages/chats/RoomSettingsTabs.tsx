@@ -43,6 +43,7 @@ import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { agentDirectory } from "../../data/clients";
 import { roomsClient, skillsClient } from "../../data/clients";
+import { formatSkillApiError } from "../resources/skillFiles";
 import { skillOwnerName, skillPath } from "../resources/skillSharing";
 import { ROOM_SKILL_LIMIT } from "@switch-console/chat-ui/model/room-skills";
 import { ROOMS_LIST_PATH } from "../rooms/roomsListPath";
@@ -159,6 +160,8 @@ function useWebRoomSettingsHost(
           })),
       openSkill: (skillId) => navigate(skillPath(skillId)),
       vocabulary: "device",
+      // The skill routes' refusals carry the reason in `detail`.
+      describe: formatSkillApiError,
       maxSkillsPerRoom: async () => (await skillsClient.limits()).max_skills_per_room ?? ROOM_SKILL_LIMIT,
     },
   };

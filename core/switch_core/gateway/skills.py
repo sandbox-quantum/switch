@@ -26,6 +26,7 @@ from switch_core.db.models import (
     Agent,
     AgentController,
     AgentDefinition,
+    Room,
     Skill,
     User,
     require_tenant_id,
@@ -51,9 +52,15 @@ from switch_core.gateway.auth import get_current_user, require_tenant_admin
 from switch_core.gateway.dependencies import (
     current_telemetry,
     get_agent_store,
+    get_client_lifecycle,
     get_session,
 )
 from switch_core.gateway.room_skills import SkillRoom, skill_rooms
+from switch_core.room_skill_notices import (
+    post_room_notice,
+    skill_deleted_notice,
+    skill_made_private_notice,
+)
 from switch_core.skill_access import can_edit_skill, can_read_skill, can_view_skill
 from switch_core.skill_import import (
     ImportedSkillBundle,
@@ -1823,6 +1830,7 @@ async def unshare_skill(
     it as it is now, which gets no further changes, and their agents carry on.
     """
     revisions: dict[str, int] = {}
+    told: list[Room] = []
     try:
         bundle = await _require_owned_bundle(
             session, store, skill_id, user, for_update=True
@@ -1831,6 +1839,10 @@ async def unshare_skill(
             # Someone else's content, never the holder's to share or not.
             raise await _kept_copy_refused(session, store)
         if bundle.skill.read_visibility == "public":
+            # The rooms it was named in, while sharing is on, are told it
+            # now reaches only its owner's agents there.
+            if await store.sharing_on(session):
+                told = await _active_rooms_of(session, store, bundle.skill.id)
             kept = await store.keep_copies_for_others(session, bundle.skill, "unshared")
             await store.set_read_visibility(session, bundle.skill, "private")
             # Attached agents, nobody unless a copy had to take another short
@@ -1859,7 +1871,35 @@ async def unshare_skill(
             ) from exc
         raise
     _nudge_after_commit(revisions)
+    for room in told:
+        await post_room_notice(
+            get_client_lifecycle(),
+            room,
+            skill_made_private_notice(actor=user.name, skill=bundle.skill),
+        )
     return await _detail_for(session, store, bundle, user)
+
+
+async def _active_rooms_of(
+    session: AsyncSession, store: SkillStore, skill_id: str
+) -> list[Room]:
+    """The active rooms `skill_id` is on, to tell them it changed."""
+    room_ids = await store.room_ids_of_skill(session, skill_id)
+    if not room_ids:
+        return []
+    return list(
+        (
+            await session.execute(
+                select(Room).where(
+                    Room.tenant_id == require_tenant_id(),
+                    Room.id.in_(room_ids),
+                    Room.archived_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
 
 
 @router.post(
@@ -2282,6 +2322,11 @@ async def delete_skill(
         was_shared = skill.read_visibility == "public"
         kept_copy = skill.is_kept_copy
         created_at = skill.created_at
+        # The rooms it is on are told it went; named only where it was.
+        told = await _active_rooms_of(session, store, skill.id)
+        deleted_notice = skill_deleted_notice(
+            skill=skill, private=not was_shared or not await store.sharing_on(session)
+        )
         # Read before the delete takes the attachments, room ones included.
         receiving = await store.agents_receiving(session, [skill.id])
         affected_agent_ids = await store.delete(session, skill.id)
@@ -2314,6 +2359,8 @@ async def delete_skill(
             ) from exc
         raise
     _nudge_after_commit(revisions)
+    for room in told:
+        await post_room_notice(get_client_lifecycle(), room, deleted_notice)
     return Response(status_code=204)
 
 

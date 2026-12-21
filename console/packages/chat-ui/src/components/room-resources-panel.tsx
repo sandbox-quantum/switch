@@ -89,7 +89,7 @@ export function RoomResources({
             readOnly={skills.readOnly}
             viewerId={viewer.id}
             skills={host.roomSkills}
-            describe={host.describe}
+            describe={host.roomSkills.describe ?? host.describe}
           />
         )}
         {(['references', 'documents', 'packages'] as const).map((kind) => (

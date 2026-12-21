@@ -30,6 +30,7 @@ from switch_core.db.models import OrganizationMember, RoomAdmin, Tenant, TenantM
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.workspace_access import (
@@ -292,6 +293,8 @@ async def _hand_over_to_heir(
     # could change one. Other people's agents that use one keep a copy.
     restart = await SkillStore().stop_sharing_for_owner(session, user_id, "owner_left")
     await restart_agents_on_commit(session, tenant_id, restart)
+    # Now private, their skills reach nobody in the rooms they were put on.
+    await RoomStore().drop_room_skills_of_owner(session, user_id)
     return heir, handed
 
 

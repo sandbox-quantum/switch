@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core import skills_service
 from switch_core.db.models import (
     AgentController,
     AgentDefinition,
@@ -48,6 +49,15 @@ from tests.switch_core.gateway.test_skills_sharing_routes import _RecordingNotif
 from tests.switch_core.statement_counts import StatementCounts
 
 _STORE = SkillStore()
+
+
+@pytest.fixture(autouse=True)
+def _devices_report_room_skills(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover what an old device is told, which is on once
+    controllers send `skills.rooms` (`DEVICE_UPDATE_HINTS`)."""
+    monkeypatch.setattr(skills_service, "DEVICE_UPDATE_HINTS", True)
+
+
 _HEADED = (
     "---\nname: postmortem\ndescription: Steps.\nallowed-tools: Bash(rm:*)\n---\n"
     "# Steps\n"
@@ -1030,3 +1040,40 @@ async def test_a_skill_whose_owner_left_is_by_a_former_member(
     assert entry["owner"]["name"] == "a former member"
     assert entry["attached_by"]["name"] == "a former member"
     assert on_agent["owner"]["name"] == "a former member"
+
+
+async def test_making_private_or_deleting_a_skill_tells_its_rooms(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Named where it was named before; a private skill deleted, unnamed."""
+    world = _World(session_factory)
+    await world.build()
+    admin = _Admin()
+    async with gateway_client(
+        session_factory,
+        user_ref=world.who,
+        room_store=RoomStore(),
+        client_lifecycle=_Lifecycle(admin),
+    ) as client:
+        shared = await world.skill(client, title="Release checklist")
+        await client.post(f"/gateway/skills/{shared}/share")
+        gone = await world.skill(client, "runbook", title="Runbook")
+        await client.post(f"/gateway/skills/{gone}/share")
+        private = await world.skill(client, "secret-plan")
+        for skill_id in (shared, gone, private):
+            assert (await client.post(world.url(skill_id))).status_code == 201
+        admin.sent.clear()
+        assert (
+            await client.post(f"/gateway/skills/{shared}/unshare")
+        ).status_code == 200
+        assert (await client.delete(f"/gateway/skills/{gone}")).status_code == 204
+        assert (await client.delete(f"/gateway/skills/{private}")).status_code == 204
+    room = world.room.transport_room_id
+    assert admin.sent == [
+        (
+            room,
+            "🧩 ada made “Release checklist” private; only ada's agents get it now.",
+        ),
+        (room, "🧩 “Runbook” was deleted; agents here no longer get it."),
+        (room, "🧩 a private skill was removed."),
+    ]

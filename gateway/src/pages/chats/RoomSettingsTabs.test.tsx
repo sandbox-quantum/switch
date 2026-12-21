@@ -423,4 +423,45 @@ describe("the room's Resources tab", () => {
     fireEvent.change(dialog.getByRole("textbox"), { target: { value: "mallory" } });
     expect(await dialog.findByText("No skills match “mallory”.")).toBeTruthy();
   });
+
+  it.each([
+    "This room has 16 skills, the most it can have; remove one first.",
+    "This room already has a skill named 'handover'.",
+    "Room 'r1' is archived: it is read-only, and nothing new can be posted in it. Do not retry. Its owner or a room admin can unarchive it.",
+  ])("shows the server's own reason when an attach is refused: %s", async (detail) => {
+    answerFetch({
+      ...QUIET,
+      "GET /rooms/r1": [200, roomJson({ can_attach_skills: true })],
+      "GET /rooms/r1/references": [200, []],
+      "GET /rooms/r1/documents": [200, []],
+      "GET /rooms/r1/packages": [200, []],
+      "GET /rooms/r1/linked-rooms": [200, []],
+      "GET /rooms/r1/skills": [200, []],
+      "GET /skills": [
+        200,
+        [
+          {
+            id: "sk-1",
+            slug: "handover",
+            title: "Handover",
+            description: "",
+            owner_id: "me",
+            owner_name: "Me",
+            read_visibility: "public",
+            file_count: 1,
+            created_at: "2026-12-01T00:00:00Z",
+            updated_at: "2026-12-01T00:00:00Z",
+          },
+        ],
+      ],
+      "POST /rooms/r1/skills/sk-1": [409, { detail }],
+    });
+    renderTab("resources");
+    fireEvent.click(await screen.findByRole("button", { name: /Attach skill/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.click(await dialog.findByRole("checkbox"));
+    fireEvent.click(dialog.getByRole("button", { name: "Attach (1)" }));
+    expect(await dialog.findByText(detail)).toBeTruthy();
+    cleanup();
+  });
 });

@@ -388,4 +388,24 @@ describe('the Resources tab', () => {
     expect(dialog.textContent).toContain('By a former member');
     expect(dialog.textContent).not.toContain('Mallory');
   });
+
+  it('starts each room afresh: a failure in one is not shown in the next', async () => {
+    setRoomResourceAttached.mockRejectedValue(new Error('Could not detach it, said the server.'));
+    const el = await renderPanel();
+    await act(async () =>
+      el.querySelector<HTMLButtonElement>('[aria-label="Detach Guide"]')!.click()
+    );
+    for (let i = 0; i < 4; i++) await act(async () => await Promise.resolve());
+    expect(el.textContent).toContain('Could not detach it, said the server.');
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    await act(async () =>
+      root!.render(
+        <QueryClientProvider client={client}>
+          <RoomResourcesPanel roomId="room-2" />
+        </QueryClientProvider>
+      )
+    );
+    for (let i = 0; i < 8; i++) await act(async () => await Promise.resolve());
+    expect(el.textContent).not.toContain('Could not detach it, said the server.');
+  });
 });

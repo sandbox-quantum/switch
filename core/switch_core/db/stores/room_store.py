@@ -1,7 +1,7 @@
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from sqlalchemy import (
     ColumnElement,
@@ -40,6 +40,7 @@ from switch_core.db.models import (
     Room,
     RoomAdmin,
     RoomGroup,
+    Skill,
     TenantMember,
     User,
     require_tenant_id,
@@ -852,6 +853,109 @@ class RoomStore:
         if has_skills.first() is not None:
             await restart_agents_on_commit(session, tenant_id, agent_ids)
 
+    async def drop_private_skills_of_absent_owners(
+        self, session: AsyncSession, room_ids: list[str]
+    ) -> int:
+        """Take off `room_ids` each private skill whose owner no longer takes
+        part in the room (`involves`): it reaches only its owner's agents, so
+        it reaches nobody there, nobody else may see it, and it would still
+        count toward the room's limit. The room is told, unnamed, once this
+        commits. Returns how many came off."""
+        if not room_ids:
+            return 0
+        tenant_id = require_tenant_id()
+        orphaned = (
+            await session.execute(
+                select(room_user_skills.c.room_id, room_user_skills.c.skill_id)
+                .join(
+                    Skill,
+                    (Skill.id == room_user_skills.c.skill_id)
+                    & (Skill.tenant_id == room_user_skills.c.tenant_id),
+                )
+                .join(
+                    Room,
+                    (Room.id == room_user_skills.c.room_id)
+                    & (Room.tenant_id == room_user_skills.c.tenant_id),
+                )
+                .where(
+                    room_user_skills.c.tenant_id == tenant_id,
+                    room_user_skills.c.room_id.in_(room_ids),
+                    Skill.read_visibility != "public",
+                    ~involves(Skill.owner_id),
+                )
+            )
+        ).all()
+        return await self._drop_room_skills(session, tenant_id, orphaned)
+
+    async def drop_room_skills_of_owner(
+        self, session: AsyncSession, owner_id: str
+    ) -> int:
+        """Take every skill of `owner_id`'s off every room of this workspace,
+        for someone leaving it: their skills stop being shared, so none
+        reaches anyone there any more. Each room is told, unnamed, once this
+        commits."""
+        tenant_id = require_tenant_id()
+        rows = (
+            await session.execute(
+                select(room_user_skills.c.room_id, room_user_skills.c.skill_id)
+                .join(
+                    Skill,
+                    (Skill.id == room_user_skills.c.skill_id)
+                    & (Skill.tenant_id == room_user_skills.c.tenant_id),
+                )
+                .where(
+                    room_user_skills.c.tenant_id == tenant_id,
+                    Skill.owner_id == owner_id,
+                )
+            )
+        ).all()
+        return await self._drop_room_skills(session, tenant_id, rows)
+
+    async def _drop_room_skills(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        pairs: Sequence[Any],
+    ) -> int:
+        from switch_core.room_skill_notices import (
+            PRIVATE_SKILL_REMOVED,
+            tell_rooms_on_commit,
+        )
+
+        if not pairs:
+            return 0
+        for room_id, skill_id in pairs:
+            await session.execute(
+                delete(room_user_skills).where(
+                    room_user_skills.c.tenant_id == tenant_id,
+                    room_user_skills.c.room_id == room_id,
+                    room_user_skills.c.skill_id == skill_id,
+                )
+            )
+        rooms = {
+            room.id: room
+            for room in (
+                await session.execute(
+                    select(Room).where(
+                        Room.tenant_id == tenant_id,
+                        Room.id.in_({room_id for room_id, _ in pairs}),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        }
+        affected: set[str] = set()
+        for room_id, _skill_id in pairs:
+            room = rooms.get(room_id)
+            if room is not None and room.archived_at is None:
+                tell_rooms_on_commit(session, [room], PRIVATE_SKILL_REMOVED)
+            affected.update(await self.get_agent_ids(session, room_id))
+        # Any of the owner's agents still in those rooms lose it at their next
+        # sync.
+        await restart_agents_on_commit(session, tenant_id, sorted(affected))
+        return len(pairs)
+
     async def set_receives_join_events(
         self, session: AsyncSession, room_id: str, agent_id: str, value: bool
     ) -> None:
@@ -921,6 +1025,8 @@ class RoomStore:
         # Someone who took part only through an agent has left with it.
         await self.prune_admins(session, room_id)
         await self._resync_room_skills(session, room_id, removed_ids)
+        if removed_ids:
+            await self.drop_private_skills_of_absent_owners(session, [room_id])
         return len(removed_ids)
 
     async def get_rooms_for_agent(
@@ -1248,6 +1354,7 @@ class RoomStore:
             await self._record_membership(
                 session, client_id, room_id, AuditAction.ROOM_MEMBER_REMOVED
             )
+            await self.drop_private_skills_of_absent_owners(session, [room_id])
         return removed is not None
 
     async def _record_membership(

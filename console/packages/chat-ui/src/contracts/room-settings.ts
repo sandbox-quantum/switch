@@ -30,6 +30,8 @@ export type RoomSkillsHost = {
   vocabulary: SkillAttachVocabulary;
   /** The most skills a room may hold, as the server says; 16 where it doesn't. */
   maxSkillsPerRoom?: () => Promise<number>;
+  /** A refusal in the server's words; the room host's `describe` where unset. */
+  describe?: (cause: unknown, fallback: string) => string;
 };
 
 /**

@@ -15,8 +15,14 @@ go in, and can't mention anyone or carry a link. Edits to a skill post nothing.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from types import SimpleNamespace
 from typing import Any
+
+from sqlalchemy import event as sa_event
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session, SessionTransaction
 
 from switch_core.agent_display_name import defuse_label_markup
 from switch_core.clients.admin_messages import AdminMessageType
@@ -58,9 +64,36 @@ async def tell_room_skill_change(
     """Post the notice in `room` as Switch (`room_skill_notice`). The change
     has committed and stands either way, so a notice that can't be posted is
     logged, not raised."""
-    body = room_skill_notice(
-        actor=actor, skill=skill, added=added, private=private, for_whom=for_whom
+    await post_room_notice(
+        client_lifecycle,
+        room,
+        room_skill_notice(
+            actor=actor, skill=skill, added=added, private=private, for_whom=for_whom
+        ),
     )
+
+
+def skill_made_private_notice(*, actor: str, skill: Skill) -> str:
+    """What a room is told when a shared skill on it is made private: it was
+    named there before, so it is named once more."""
+    who = defuse_label_markup(actor)
+    title = defuse_label_markup(skill.title or skill.slug)
+    return f"🧩 {who} made “{title}” private; only {who}'s agents get it now."
+
+
+def skill_deleted_notice(*, skill: Skill, private: bool) -> str:
+    """What a room is told when a skill on it is deleted; a private one is
+    never named."""
+    if private:
+        return "🧩 a private skill was removed."
+    title = defuse_label_markup(skill.title or skill.slug)
+    return f"🧩 “{title}” was deleted; agents here no longer get it."
+
+
+async def post_room_notice(client_lifecycle: Any, room: Room, body: str) -> None:
+    """Post `body` in `room` as Switch. Whatever it says of has committed and
+    stands either way, so a notice that can't be posted is logged, not
+    raised."""
     admin = next(
         (
             client
@@ -89,3 +122,72 @@ async def tell_room_skill_change(
         logger.warning(
             "Could not tell room %s of a skill change", room.id, exc_info=True
         )
+
+
+PRIVATE_SKILL_REMOVED = "🧩 a private skill was removed."
+
+_PENDING = "room_skill_notices_pending"
+_posting: set[asyncio.Task[None]] = set()
+
+
+def tell_rooms_on_commit(session: AsyncSession, rooms: list[Room], body: str) -> None:
+    """Post `body` in each of `rooms` once `session` commits, for a change
+    made where no client lifecycle is at hand (a store). Nothing is posted if
+    the transaction rolls back."""
+    if not rooms:
+        return
+    sync = session.sync_session
+    if _PENDING not in sync.info:
+        sa_event.listen(sync, "after_commit", _on_commit)
+        sa_event.listen(sync, "after_soft_rollback", _on_rollback)
+    sync.info.setdefault(_PENDING, []).extend(
+        (
+            SimpleNamespace(
+                id=room.id,
+                tenant_id=room.tenant_id,
+                transport_room_id=room.transport_room_id,
+            ),
+            body,
+        )
+        for room in rooms
+    )
+
+
+def _on_commit(session: Session) -> None:
+    # A savepoint's release fires this too; only the outermost commit counts.
+    if session.in_nested_transaction():
+        return
+    pending = session.info.get(_PENDING)
+    if not pending:
+        return
+    session.info[_PENDING] = []
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = loop.create_task(_post_all(list(pending)))
+    _posting.add(task)
+    task.add_done_callback(_posting.discard)
+
+
+def _on_rollback(session: Session, previous_transaction: SessionTransaction) -> None:
+    if previous_transaction.parent is None and session.info.get(_PENDING):
+        session.info[_PENDING] = []
+
+
+async def _post_all(pending: list[tuple[Any, str]]) -> None:
+    try:
+        from switch_core.gateway.dependencies import get_client_lifecycle
+
+        lifecycle = get_client_lifecycle()
+    except Exception:
+        logger.warning("No client lifecycle to tell rooms of a skill change")
+        return
+    for room, body in pending:
+        await post_room_notice(lifecycle, room, body)
+
+
+async def settle_room_notices() -> None:
+    """Wait for the notices already being posted (tests)."""
+    while _posting:
+        await asyncio.gather(*list(_posting))
