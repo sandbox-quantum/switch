@@ -1,6 +1,6 @@
 import { inviteTokenFrom } from "@switch-console/chat-ui/model/invite-link";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Session, TenantMembership } from "./api";
+import type { Session, TenantMembership } from "@switch-console/switch-client/contracts/workspace";
 import {
   HAND_OFF_WINDOW_MS,
   appView,

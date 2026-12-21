@@ -1,3 +1,6 @@
+import type { FeatureFlagState } from "@switch-console/switch-client/contracts/account";
+import { accountClient } from "./clients";
+
 /** The deployment's feature flags the dashboard acts on. The server sends
  * every flag it knows (`GET /gateway/feature-flags`); the dashboard keeps its
  * own list, and a key it does not know, or one the server did not send, is
@@ -18,6 +21,8 @@ export const CUSTOM_CONNECTORS = "custom_connectors";
 export const SKILLS = "skills";
 /** People give their own agents secrets, sealed to the machine that runs each. */
 export const AGENT_SECRETS = "agent_secrets";
+/** Plug-ins a workspace installs on top of Switch (Settings → Plug-ins). */
+export const PLUGINS = "plugins";
 
 const KNOWN = [
   AGENT_MANAGEMENT,
@@ -27,16 +32,13 @@ const KNOWN = [
   CUSTOM_CONNECTORS,
   SKILLS,
   AGENT_SECRETS,
+  PLUGINS,
 ] as const;
 
 export type FeatureFlagKey = (typeof KNOWN)[number];
 
 export type FeatureFlags = Readonly<Record<FeatureFlagKey, boolean>>;
 
-export interface FeatureFlagState {
-  key: string;
-  enabled: boolean;
-}
 
 export const ALL_OFF: FeatureFlags = Object.fromEntries(
   KNOWN.map((key) => [key, false]),
@@ -52,4 +54,9 @@ export function featureFlagsFrom(states: FeatureFlagState[]): FeatureFlags {
 /** What an operator adds to the deployment to turn `key` on. */
 export function howToTurnOn(key: FeatureFlagKey): string {
   return `An operator turns it on by adding ${key} to FEATURE_FLAGS_ENABLED.`;
+}
+
+/** The deployment's flags the dashboard acts on, read from the server. */
+export async function fetchFeatureFlags(): Promise<FeatureFlags> {
+  return featureFlagsFrom(await accountClient.featureFlags());
 }

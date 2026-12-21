@@ -1,4 +1,4 @@
-import type { ChatSendInput } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatSendInput } from '@switch-console/switch-client/contracts/chats';
 import { GatewayError } from '@main/core/switch-servers/gateway-client';
 import { serverKindOf } from '@main/core/switch-servers/servers-store';
 import type {

@@ -16,7 +16,7 @@ async function getFreePort(): Promise<number> {
     srv.listen(0, '127.0.0.1', () => {
       const addr = srv.address();
       const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close(() => resolvePort(port));
+      srv.close((err) => (err ? reject(err) : resolvePort(port)));
     });
   });
 }
@@ -48,6 +48,13 @@ describe('gateway-stub', () => {
       const malformedBody = (await malformed.json()) as { error?: { type?: string } };
       expect(malformedBody.error?.type).toBe('bad_request');
 
+      const badPost = await fetch(`${base}/messages/%C0%AF`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'claude-sonnet-5' }),
+      });
+      expect(badPost.status).toBe(400);
+
       const models = await fetch(`${base}/v1/models`);
       expect(models.status).toBe(200);
 
@@ -62,6 +69,7 @@ describe('gateway-stub', () => {
       expect(converse.status).toBe(200);
     } finally {
       child.kill('SIGTERM');
+      await new Promise((resolveExit) => child.once('exit', resolveExit));
     }
   });
 });

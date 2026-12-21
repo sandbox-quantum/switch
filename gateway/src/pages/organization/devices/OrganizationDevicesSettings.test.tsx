@@ -2,11 +2,11 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../../data/AuthContext";
 import type {
-  CloudMachine,
   OrganizationDevices,
   WorkspaceDevice,
   WorkspaceManagedAgent,
-} from "../../../data/management";
+} from "@switch-console/switch-client/contracts/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
 import { answerFetch } from "../../../test/answerFetch";
 import { providersQueryClient } from "../../ai-providers/DeviceProviders";
 import OrganizationDevicesSettings from "./OrganizationDevicesSettings";

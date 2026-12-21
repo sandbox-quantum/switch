@@ -1,10 +1,10 @@
+import { describeFailure } from '@switch-console/switch-client/model/failures';
 import { CheckIcon, CopyIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { useChatHost } from '../host';
 import { cn } from '../model/cn';
-import { describeFailure } from '../model/failures';
 import { Button } from '../primitives/button';
 
 const COPIED_RESET_MS = 1600;

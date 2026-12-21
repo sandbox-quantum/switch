@@ -94,6 +94,7 @@ from switch_core.gateway.dependencies import (
     current_telemetry,
     get_agent_store,
     get_api_key_store,
+    get_app_urls,
     get_bridge_store,
     get_client_lifecycle,
     get_collab_lifecycle,
@@ -161,6 +162,7 @@ from switch_core.observability.catalogue import AUTH_SIGN_IN_FAILURES
 from switch_core.observability.metrics import metrics
 from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.organization_directory import OrganizationDirectory
+from switch_core.plugins.urls import InstalledAppUrls
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.room_service import RoomService
 from switch_core.telemetry import emit_safely
@@ -753,6 +755,7 @@ async def _end_identity_sessions_before_deleting(
 @router.get("/auth/config")
 async def auth_config(
     config: Annotated[SwitchConfig, Depends(get_config)],
+    app_urls: Annotated[InstalledAppUrls, Depends(get_app_urls)],
 ) -> AuthConfigResponse:
     # Unauthenticated on purpose: the login page reads this before any session
     # exists to decide which login methods to offer.
@@ -776,6 +779,7 @@ async def auth_config(
         signup_mode=config.gateway_signup_mode,
         telemetry_enabled=_telemetry_enabled(),
         deployment_kind=config.deployment_kind,
+        client_app_urls=list(await app_urls.urls()),
     )
 
 

@@ -15,7 +15,8 @@ import {
 } from "@mui/material";
 import { useEffect, useState } from "react";
 import { useAuth } from "../data/AuthContext";
-import { type Member, type OwnershipKind, fetchMembers, transferOwnership } from "../data/api";
+import type { Member, OwnershipKind } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../data/clients";
 
 interface Props {
   kind: OwnershipKind;
@@ -123,7 +124,7 @@ export function TransferOwnershipDialog({
   useEffect(() => {
     if (!tenantId) return;
     let cancelled = false;
-    fetchMembers(tenantId)
+    workspaceClient.members(tenantId)
       .then((found) => {
         if (!cancelled) setMembers(found);
       })
@@ -144,7 +145,7 @@ export function TransferOwnershipDialog({
     setSubmitting(true);
     setError(null);
     try {
-      await transferOwnership(kind, resourceId, recipient);
+      await workspaceClient.transferOwnership(kind, resourceId, recipient);
       onTransferred();
     } catch (e) {
       setError(e instanceof Error ? e.message : "The transfer failed");

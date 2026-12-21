@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Me } from "../../data/api";
+import type { Me } from "@switch-console/switch-client/contracts/account";
 import { useAuth } from "../../data/AuthContext";
 import AccountPage from "./AccountPage";
 import { WAIT_LIMIT_MS, WAIT_POLL_MS, WAIT_SLOW_MS } from "./DeleteAccountDialog";

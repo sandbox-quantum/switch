@@ -42,7 +42,7 @@
     "steers_mid_turn": true
   },
   "opencode": {
-    "login_kinds": ["api-key", "auth-json"],
+    "login_kinds": ["api-key", "auth-json", "model-key"],
     "browser_sign_in": {
       "account": "ChatGPT"
     },
@@ -50,8 +50,8 @@
       "login": "gateway",
       "login_modes": {},
       "browser_sign_in": false,
-      "login_kinds": ["api-key"],
-      "model_providers": [],
+      "login_kinds": ["api-key", "model-key"],
+      "model_providers": ["anthropic", "openrouter", "amazon-bedrock", "vertex"],
       "sign_in_proxy_host": "auth.openai.com"
     },
     "local_sign_in": true,
@@ -59,7 +59,11 @@
     "new_agent_auto_mode": false,
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": false,
-    "model_key": null,
+    "model_key": {
+      "providers": ["anthropic", "openrouter", "amazon-bedrock"],
+      "model": "optional",
+      "base_url": false
+    },
     "steers_mid_turn": true
   },
   "antigravity": {
@@ -70,10 +74,11 @@
     "cloud": {
       "login": "kept",
       "login_modes": {
-        "vertex": "gateway"
+        "vertex": "gateway",
+        "api-key": "gateway"
       },
       "browser_sign_in": true,
-      "login_kinds": ["vertex"],
+      "login_kinds": ["vertex", "api-key"],
       "model_providers": ["vertex"],
       "sign_in_proxy_host": "oauth2.googleapis.com"
     },
@@ -94,7 +99,7 @@
       "login": "kept",
       "login_modes": {},
       "browser_sign_in": true,
-      "login_kinds": [],
+      "login_kinds": ["api-key"],
       "model_providers": [],
       "sign_in_proxy_host": "api2.cursor.sh"
     },
@@ -109,7 +114,14 @@
   "deepseek-harness": {
     "login_kinds": ["api-key", "model-key"],
     "browser_sign_in": null,
-    "cloud": null,
+    "cloud": {
+      "login": "gateway",
+      "login_modes": {},
+      "browser_sign_in": false,
+      "login_kinds": ["api-key", "model-key"],
+      "model_providers": ["anthropic", "openai", "amazon-bedrock"],
+      "sign_in_proxy_host": null
+    },
     "local_sign_in": false,
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
@@ -123,13 +135,16 @@
     "steers_mid_turn": false
   },
   "pi": {
-    "login_kinds": ["model-key"],
-    "browser_sign_in": null,
+    "login_kinds": ["model-key", "api-key"],
+    "browser_sign_in": {
+      "account": "ChatGPT",
+      "cloud_only": true
+    },
     "cloud": {
       "login": "gateway",
       "login_modes": {},
-      "browser_sign_in": false,
-      "login_kinds": ["model-key"],
+      "browser_sign_in": true,
+      "login_kinds": ["model-key", "api-key"],
       "model_providers": [
         "anthropic",
         "openai",
@@ -140,7 +155,7 @@
         "openrouter",
         "groq"
       ],
-      "sign_in_proxy_host": null
+      "sign_in_proxy_host": "auth.openai.com"
     },
     "local_sign_in": false,
     "supports_auto_mode": false,
@@ -148,7 +163,7 @@
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": true,
     "model_key": {
-      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
+      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock", "xai", "groq"],
       "model": "optional",
       "base_url": true
     },
@@ -162,10 +177,10 @@
     "cloud": {
       "login": "kept",
       "login_modes": {},
-      "browser_sign_in": false,
+      "browser_sign_in": true,
       "login_kinds": ["api-key"],
       "model_providers": [],
-      "sign_in_proxy_host": null
+      "sign_in_proxy_host": "github.com"
     },
     "local_sign_in": false,
     "supports_auto_mode": true,
@@ -190,15 +205,28 @@
     "steers_mid_turn": false
   },
   "mistral-vibe": {
-    "login_kinds": ["api-key"],
+    "login_kinds": ["api-key", "model-key"],
     "browser_sign_in": null,
-    "cloud": null,
+    "cloud": {
+      "login": "kept",
+      "login_modes": {
+        "model-key": "gateway"
+      },
+      "browser_sign_in": false,
+      "login_kinds": ["api-key", "model-key"],
+      "model_providers": ["anthropic", "openai", "amazon-bedrock"],
+      "sign_in_proxy_host": null
+    },
     "local_sign_in": false,
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": false,
-    "model_key": null,
+    "model_key": {
+      "providers": ["anthropic", "openai", "amazon-bedrock"],
+      "model": "optional",
+      "base_url": true
+    },
     "steers_mid_turn": false
   },
   "goose": {
@@ -226,7 +254,7 @@
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": false,
     "model_key": {
-      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
+      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock", "xai", "groq"],
       "model": "required",
       "base_url": true
     },
@@ -236,9 +264,11 @@
     "login_kinds": ["model-key"],
     "browser_sign_in": null,
     "cloud": {
-      "login": "gateway",
-      "login_modes": {},
-      "browser_sign_in": false,
+      "login": "kept",
+      "login_modes": {
+        "model-key": "gateway"
+      },
+      "browser_sign_in": true,
       "login_kinds": ["model-key"],
       "model_providers": [
         "anthropic",
@@ -249,7 +279,7 @@
         "openrouter",
         "groq"
       ],
-      "sign_in_proxy_host": null
+      "sign_in_proxy_host": "auth.qwen.ai"
     },
     "local_sign_in": false,
     "supports_auto_mode": true,
@@ -284,13 +314,16 @@
   },
   "cline": {
     "login_kinds": ["api-key", "model-key"],
-    "browser_sign_in": null,
+    "browser_sign_in": {
+      "account": "ChatGPT",
+      "cloud_only": true
+    },
     "cloud": {
-      "login": "kept",
+      "login": "gateway",
       "login_modes": {
-        "model-key": "gateway"
+        "api-key": "kept"
       },
-      "browser_sign_in": false,
+      "browser_sign_in": true,
       "login_kinds": ["api-key", "model-key"],
       "model_providers": [
         "anthropic",
@@ -301,7 +334,7 @@
         "openrouter",
         "groq"
       ],
-      "sign_in_proxy_host": null
+      "sign_in_proxy_host": "auth.openai.com"
     },
     "local_sign_in": false,
     "supports_auto_mode": false,
@@ -309,9 +342,9 @@
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": false,
     "model_key": {
-      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
+      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock", "xai", "groq"],
       "model": "optional",
-      "base_url": false
+      "base_url": true
     },
     "steers_mid_turn": false
   },
@@ -343,22 +376,33 @@
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": false,
     "model_key": {
-      "providers": ["anthropic", "openai", "google", "openrouter"],
+      "providers": ["anthropic", "openai", "google", "openrouter", "xai"],
       "model": "optional",
       "base_url": false
     },
     "steers_mid_turn": true
   },
   "hermes": {
-    "login_kinds": [],
+    "login_kinds": ["model-key"],
     "browser_sign_in": null,
-    "cloud": null,
+    "cloud": {
+      "login": "gateway",
+      "login_modes": {},
+      "browser_sign_in": false,
+      "login_kinds": ["model-key"],
+      "model_providers": ["anthropic", "openai", "amazon-bedrock"],
+      "sign_in_proxy_host": null
+    },
     "local_sign_in": false,
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": false,
-    "model_key": null,
+    "model_key": {
+      "providers": ["anthropic", "openai", "amazon-bedrock"],
+      "model": "optional",
+      "base_url": false
+    },
     "steers_mid_turn": false
   },
   "muse": {

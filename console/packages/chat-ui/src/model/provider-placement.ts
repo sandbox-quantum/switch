@@ -13,6 +13,11 @@ export type ProviderReadiness = { usable: boolean; tone: PlacementTone; line: st
  * report them: Console's words, then the web dashboard's (`providerReport`).
  */
 const SIGNED_OUT = new Set(['not logged in', 'not signed in']);
+
+/** Whether a machine's report of a provider says only that it was never signed in there. */
+export function neverSignedIn(problem: string | null): boolean {
+  return problem !== null && SIGNED_OUT.has(problem);
+}
 const EXPIRED = new Set(['login expired', 'sign-in expired']);
 const MISSING = new Set(['not installed', 'not available']);
 

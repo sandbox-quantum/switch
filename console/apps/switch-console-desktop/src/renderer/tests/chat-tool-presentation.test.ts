@@ -1,6 +1,6 @@
-import type { ToolDetail } from '@switch-console/chat-ui/contracts/reasoning';
-import { presentTool, shortPath } from '@switch-console/chat-ui/model/tool-presentation';
 import type { Item } from '@switch-console/shared/session-v1';
+import type { ToolDetail } from '@switch-console/switch-client/contracts/reasoning';
+import { presentTool, shortPath } from '@switch-console/switch-client/model/tool-presentation';
 import { describe, expect, it } from 'vitest';
 
 function item(title: string, status: Item['status'] = 'completed'): Item {

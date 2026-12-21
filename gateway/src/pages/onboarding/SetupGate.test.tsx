@@ -13,17 +13,24 @@ async function acceptLicenseButton(): Promise<HTMLElement> {
 // Before each test, since some unstub every global after theirs.
 beforeEach(() => preferReducedMotion());
 
-const api = vi.hoisted(() => ({
-  fetchTeamSurvey: vi.fn(),
+const account = vi.hoisted(() => ({
+  teamSurvey: vi.fn(),
   answerTeamSurvey: vi.fn(),
-  fetchLicenseAcceptance: vi.fn(),
-  fetchLicense: vi.fn(),
+  licenseAcceptance: vi.fn(),
+  license: vi.fn(),
   acceptLicense: vi.fn(),
 }));
-vi.mock("../../data/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../data/api")>()),
-  ...api,
-}));
+vi.mock("../../data/clients", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../data/clients")>();
+  Object.assign(actual.accountClient, {
+    teamSurvey: account.teamSurvey,
+    answerTeamSurvey: account.answerTeamSurvey,
+    licenseAcceptance: account.licenseAcceptance,
+    license: account.license,
+    acceptLicense: account.acceptLicense,
+  });
+  return actual;
+});
 
 const auth = vi.hoisted(() => ({
   capabilities: { features: { hosted_agents: true } as Record<string, boolean> },
@@ -57,11 +64,11 @@ function server({
   accepted: string | null;
   asked?: boolean;
 }) {
-  api.fetchTeamSurvey.mockResolvedValue({ choices, answers: answered ? answers : null, answered_at: null, asked });
-  api.answerTeamSurvey.mockImplementation(async (given) => ({ choices, answers: given, answered_at: "now", asked }));
-  api.fetchLicenseAcceptance.mockResolvedValue({ version: "v2", accepted_version: accepted, accepted_at: null });
-  api.fetchLicense.mockResolvedValue({ version: "v2", text: "Software: Agent Switch\nThe terms." });
-  api.acceptLicense.mockImplementation(async (version) => ({
+  account.teamSurvey.mockResolvedValue({ choices, answers: answered ? answers : null, answered_at: null, asked });
+  account.answerTeamSurvey.mockImplementation(async (given) => ({ choices, answers: given, answered_at: "now", asked }));
+  account.licenseAcceptance.mockResolvedValue({ version: "v2", accepted_version: accepted, accepted_at: null });
+  account.license.mockResolvedValue({ version: "v2", text: "Software: Agent Switch\nThe terms." });
+  account.acceptLicense.mockImplementation(async (version) => ({
     version: "v2",
     accepted_version: version,
     accepted_at: "now",
@@ -90,8 +97,8 @@ describe("SetupGate", () => {
     server({ answered: false, accepted: null });
     renderGate();
     expect(screen.getByText("The dashboard")).toBeTruthy();
-    expect(api.fetchTeamSurvey).not.toHaveBeenCalled();
-    expect(api.fetchLicenseAcceptance).not.toHaveBeenCalled();
+    expect(account.teamSurvey).not.toHaveBeenCalled();
+    expect(account.licenseAcceptance).not.toHaveBeenCalled();
   });
 
   it("asks for the license where the dashboard keeps organizations in WorkOS but does not onboard people, then shows the dashboard", async () => {
@@ -101,9 +108,9 @@ describe("SetupGate", () => {
     renderGate();
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
     fireEvent.click(await acceptLicenseButton());
-    await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
+    await waitFor(() => expect(account.acceptLicense).toHaveBeenCalledWith("v2"));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
-    expect(api.fetchTeamSurvey).not.toHaveBeenCalled();
+    expect(account.teamSurvey).not.toHaveBeenCalled();
   });
 
   it("asks nothing about the team where the dashboard keeps organizations in WorkOS but does not onboard people", async () => {
@@ -113,7 +120,7 @@ describe("SetupGate", () => {
     renderGate();
     expect(await screen.findByText("The dashboard")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Tell us about your team" })).toBeNull();
-    expect(api.fetchTeamSurvey).not.toHaveBeenCalled();
+    expect(account.teamSurvey).not.toHaveBeenCalled();
   });
 
   it("tells someone who accepted an older license that it has changed, where the dashboard keeps organizations in WorkOS but does not onboard people", async () => {
@@ -152,9 +159,9 @@ describe("SetupGate", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Coding agents for my team" }));
     expect(submit.disabled).toBe(false);
     fireEvent.click(submit);
-    await waitFor(() => expect(api.answerTeamSurvey).toHaveBeenCalledWith(answers));
+    await waitFor(() => expect(account.answerTeamSurvey).toHaveBeenCalledWith(answers));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
-    expect(api.acceptLicense).not.toHaveBeenCalled();
+    expect(account.acceptLicense).not.toHaveBeenCalled();
   });
 
   it("asks someone who joined an organization only for the license, and nothing about the team", async () => {
@@ -165,7 +172,7 @@ describe("SetupGate", () => {
     expect(screen.queryByRole("list", { name: "Sign-up steps" })).toBeNull();
     expect(await screen.findByText(/The terms\./)).toBeTruthy();
     fireEvent.click(await acceptLicenseButton());
-    await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
+    await waitFor(() => expect(account.acceptLicense).toHaveBeenCalledWith("v2"));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Tell us about your team" })).toBeNull();
   });
@@ -186,7 +193,7 @@ describe("SetupGate", () => {
     expect(screen.queryByRole("list", { name: "Sign-up steps" })).toBeNull();
     fireEvent.click(await acceptLicenseButton());
     expect(await screen.findByText("The dashboard")).toBeTruthy();
-    expect(api.answerTeamSurvey).not.toHaveBeenCalled();
+    expect(account.answerTeamSurvey).not.toHaveBeenCalled();
   });
 
   it("never tells someone who has not accepted any license yet that it has changed", async () => {
@@ -199,18 +206,18 @@ describe("SetupGate", () => {
     ).toBeTruthy();
     expect(screen.queryByText(/has changed/)).toBeNull();
     fireEvent.click(await acceptLicenseButton());
-    await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
+    await waitFor(() => expect(account.acceptLicense).toHaveBeenCalledWith("v2"));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
   });
 
   it("never sends a press again on its own: it says the acceptance didn't arrive and asks again", async () => {
     server({ answered: true, accepted: null });
     // The first press never got an answer: the page loaded again under it.
-    api.acceptLicense.mockImplementationOnce(() => new Promise(() => {}));
+    account.acceptLicense.mockImplementationOnce(() => new Promise(() => {}));
     renderGate();
     await screen.findByText(/The terms\./);
     fireEvent.click(await acceptLicenseButton());
-    await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(account.acceptLicense).toHaveBeenCalledTimes(1));
     // The page goes away and loads again; the console says so both times,
     // with nothing of the person.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -220,7 +227,7 @@ describe("SetupGate", () => {
       await screen.findByText("We didn’t get your acceptance, please press Accept again."),
     ).toBeTruthy();
     // Consent comes only from a press the person sees go through.
-    expect(api.acceptLicense).toHaveBeenCalledTimes(1);
+    expect(account.acceptLicense).toHaveBeenCalledTimes(1);
     expect(window.sessionStorage.getItem("switch.license.accepting:u1")).toBeNull();
     const logged = warn.mock.calls.map((call) => JSON.stringify(call)).join("\n");
     expect(logged).toContain("License accept pending when the license page loaded again");
@@ -230,12 +237,12 @@ describe("SetupGate", () => {
     warn.mockRestore();
     fireEvent.click(await acceptLicenseButton());
     expect(await screen.findByText("The dashboard")).toBeTruthy();
-    expect(api.acceptLicense).toHaveBeenCalledTimes(2);
+    expect(account.acceptLicense).toHaveBeenCalledTimes(2);
   });
 
   it("says when a click couldn't be recorded, and never resends it on its own after that", async () => {
     server({ answered: true, accepted: null });
-    api.acceptLicense.mockRejectedValueOnce(new Error("Not signed in"));
+    account.acceptLicense.mockRejectedValueOnce(new Error("Not signed in"));
     renderGate();
     await screen.findByText(/The terms\./);
     fireEvent.click(await acceptLicenseButton());
@@ -248,7 +255,7 @@ describe("SetupGate", () => {
     cleanup();
     renderGate();
     await screen.findByText(/The terms\./);
-    expect(api.acceptLicense).toHaveBeenCalledTimes(1);
+    expect(account.acceptLicense).toHaveBeenCalledTimes(1);
   });
 
   it("asks nothing again of someone whose click the server recorded before the page loaded again", async () => {
@@ -256,13 +263,13 @@ describe("SetupGate", () => {
     server({ answered: true, accepted: "v2" });
     renderGate();
     expect(await screen.findByText("The dashboard")).toBeTruthy();
-    expect(api.acceptLicense).not.toHaveBeenCalled();
+    expect(account.acceptLicense).not.toHaveBeenCalled();
     await waitFor(() => expect(window.sessionStorage.getItem("switch.license.accepting:u1")).toBeNull());
   });
 
   it("shows why the license can't be shown, and offers nothing to accept", async () => {
     server({ answered: true, accepted: "v1" });
-    api.fetchLicense.mockRejectedValue(new Error("This server can't read the license it is offered under"));
+    account.license.mockRejectedValue(new Error("This server can't read the license it is offered under"));
     renderGate();
     expect(
       await screen.findByText("Couldn't load the license: This server can't read the license it is offered under"),
@@ -274,7 +281,7 @@ describe("SetupGate", () => {
 
   it("says so when the answers cannot be saved, and stays on the questions", async () => {
     server({ answered: false, accepted: "v2" });
-    api.answerTeamSurvey.mockRejectedValue(new Error("company_size: must be one of: 1-10"));
+    account.answerTeamSurvey.mockRejectedValue(new Error("company_size: must be one of: 1-10"));
     renderGate();
     await screen.findByRole("heading", { name: "Tell us about your team" });
     for (const [group, choice] of [
@@ -293,7 +300,7 @@ describe("SetupGate", () => {
 
   it("says so when it cannot tell whether the account is set up, and tries again", async () => {
     server({ answered: true, accepted: "v2" });
-    api.fetchLicenseAcceptance.mockRejectedValueOnce(new Error("database unavailable"));
+    account.licenseAcceptance.mockRejectedValueOnce(new Error("database unavailable"));
     renderGate();
     expect(await screen.findByText("database unavailable")).toBeTruthy();
     expect(screen.queryByText("The dashboard")).toBeNull();
@@ -314,7 +321,7 @@ describe("SetupGate", () => {
     pick("How did you hear about Switch? (optional)", "A colleague or friend");
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() =>
-      expect(api.answerTeamSurvey).toHaveBeenCalledWith(
+      expect(account.answerTeamSurvey).toHaveBeenCalledWith(
         expect.objectContaining({ heard_from: "A colleague or friend" }),
       ),
     );

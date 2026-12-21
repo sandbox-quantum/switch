@@ -28,7 +28,8 @@ import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { useAuth } from "../../data/AuthContext";
-import { type TemplateSummary, deleteTemplate } from "../../data/api";
+import type { TemplateSummary } from "@switch-console/switch-client/contracts/templates";
+import { templateLibrary } from "../../data/clients";
 import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { useTemplates } from "../../data/hooks";
 import { WEB_SERVER_ID } from "../chats/webServer";
@@ -321,7 +322,7 @@ export default function TemplatesPage() {
           confirmLabel="Delete"
           tone="destructive"
           onConfirm={async () => {
-            await deleteTemplate(dialog.template.id);
+            await templateLibrary.delete(dialog.template.id);
             refetch();
           }}
           onClose={() => setDialog(null)}

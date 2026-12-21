@@ -16,12 +16,8 @@ import {
   Typography,
 } from "@mui/material";
 import { useId, useState } from "react";
-import {
-  type OrganizationMemberEntry,
-  type TenantRole,
-  addToOrganizationWorkspace,
-  changeOrganizationWorkspaceRole,
-} from "../../../data/api";
+import type { OrganizationMemberEntry, TenantRole } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../../data/clients";
 import { WORKSPACE_ROLES, workspaceRoleLabel } from "../../workspace/roles";
 
 interface Props {
@@ -63,10 +59,10 @@ export default function WorkspaceRoleDialog({ mode, member, workspaces, onDone, 
     setError(null);
     try {
       if (mode === "add") {
-        await addToOrganizationWorkspace(workspace.id, member.user_id, role);
+        await workspaceClient.addToOrganizationWorkspace(workspace.id, member.user_id, role);
         await onDone(`Added ${member.name} to ${workspace.name} as ${workspaceRoleLabel(role)}.`);
       } else {
-        await changeOrganizationWorkspaceRole(workspace.id, member.user_id, role);
+        await workspaceClient.changeOrganizationWorkspaceRole(workspace.id, member.user_id, role);
         await onDone(`${member.name} is now ${workspaceRoleLabel(role)} of ${workspace.name}.`);
       }
     } catch (err) {

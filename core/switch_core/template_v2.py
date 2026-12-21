@@ -111,6 +111,8 @@ def holds(expression: Any, values: dict[str, Any]) -> bool:
     name, op, literal = match.groups()
     value = values.get(name)
     if op is None:
+        if isinstance(value, list):
+            return bool(value)
         return value not in (None, "", False, 0)
     equal = value is not None and str(value) == str(literal).strip().strip("'\"")
     return equal if op == "==" else not equal
@@ -156,7 +158,9 @@ def _known_values(
         spec = ParamSpec.model_validate({k: v for k, v in raw.items() if k != "if"})
         if inputs.get(name) not in (None, ""):
             values[name] = coerce_param(inputs[name], spec, name)
-        elif spec.default is not None and not isinstance(spec.default, list):
+        elif spec.default is not None and (
+            spec.multiple or not isinstance(spec.default, list)
+        ):
             values[name] = coerce_param(spec.default, spec, name)
     return values
 
@@ -343,6 +347,11 @@ def compile_v2(text: str, inputs: dict[str, Any], builtins: dict[str, str]) -> C
         if isinstance(room.get("aliases"), dict):
             room["aliases"] = {
                 agent_name(k, key): v for k, v in room["aliases"].items()
+            }
+        if isinstance(room.get("routing"), dict) and "agent" in room["routing"]:
+            room["routing"] = {
+                **room["routing"],
+                "agent": agent_name(room["routing"]["agent"], key),
             }
         return room
 

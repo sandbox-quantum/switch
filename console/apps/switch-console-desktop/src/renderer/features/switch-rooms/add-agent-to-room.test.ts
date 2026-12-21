@@ -1,4 +1,4 @@
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { describe, expect, it, vi } from 'vitest';
 import { rememberBuddyChat, rememberedBuddy } from '@renderer/features/switch-buddy/buddy-chat';
 import { addAgentToRoom, mayAddToRoom } from './add-agent-to-room';

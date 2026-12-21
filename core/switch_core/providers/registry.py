@@ -100,6 +100,11 @@ class BrowserSignIn:
     """Whose account the person signs in with, as the forms name it:
     "ChatGPT" for Codex, "Google" for Antigravity."""
 
+    cloud_only: bool = False
+    """Whether only a Switch Cloud box signs it in this way (with
+    `CloudSupport.browser_sign_in`), as only its provider gateway can use the
+    login the sign-in ends with: Pi's and Cline's ChatGPT sign-in."""
+
 
 @dataclass(frozen=True)
 class CloudSupport:
@@ -146,6 +151,20 @@ class CloudSupport:
     """Where a kind of login is held when it isn't where `login` says: Cline's
     and Junie's model provider key is fronted by the gateway, while their
     vendor's own key is kept in their agents' environment."""
+
+    browser_sign_in_login: LoginKind | None = None
+    """For a `kept` provider whose browser sign-in ends in a login given
+    through Switch, as a pasted one is, rather than in files the box keeps:
+    that login's kind (Copilot's device sign-in ends in its token, kept as
+    its `api-key`). Removing it withdraws it like any given login. Switch
+    Console's `box.browserSignInLogin` is the same."""
+
+    flagged_login_kinds: tuple[LoginKind, ...] = ()
+    """Kinds of `login_kinds` a box takes only where the provider's
+    `flagged_logins` flag is on: a login new on Switch Cloud for a provider
+    every deployment offers (Cursor's API key), which a machine of the
+    person's own takes either way. Switch Console's
+    `FLAGGED_LOGIN_KINDS` (its `boxOnly`) is the same."""
 
 
 @dataclass(frozen=True)
@@ -269,7 +288,8 @@ class AgentProvider:
 
     flagged_logins: str | None = None
     """For a provider every deployment offers, the flag that offers what is
-    marked flagged on it: `flagged_login_kinds` and its box model logins
+    marked flagged on it: `flagged_login_kinds`, its box's
+    `cloud.flagged_login_kinds` and its box model logins
     (`cloud.model_providers`). Off, `provider_with_flags` leaves them out, so
     the provider is offered exactly as before them."""
 
@@ -369,16 +389,37 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="OpenCode",
         sign_in_command="opencode auth login",
         flag=None,
-        login_kinds=("api-key", "auth-json"),
+        login_kinds=("api-key", "auth-json", "model-key"),
         browser_sign_in=BrowserSignIn(account="ChatGPT"),
-        # On a box it signs in with an OpenCode Go API key only; a ChatGPT
-        # sign-in given before is still fronted, hence its OpenAI hosts.
+        # On a box it signs in with an OpenCode Go API key, or a model
+        # provider's key the gateway fronts; a ChatGPT sign-in given before is
+        # still fronted, hence its OpenAI hosts. Bedrock's and Vertex AI's
+        # regional hosts are on the same `ai-providers` part.
         cloud=CloudSupport(
             login="gateway",
             browser_sign_in=False,
-            login_kinds=("api-key",),
-            egress_hosts=("opencode.ai", "chatgpt.com", "auth.openai.com"),
+            login_kinds=("api-key", "model-key"),
+            egress_hosts=(
+                "opencode.ai",
+                "chatgpt.com",
+                "auth.openai.com",
+                "api.anthropic.com",
+                "openrouter.ai",
+                "aiplatform.googleapis.com",
+                "oauth2.googleapis.com",
+            ),
+            # Vertex AI: OpenCode's Gemini models, through its express mode.
+            model_providers=("anthropic", "openrouter", "amazon-bedrock", "vertex"),
         ),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openrouter", "amazon-bedrock"),
+            model="optional",
+            base_url=False,
+        ),
+        # Its model provider keys and box model logins are new on a GA
+        # provider: only where `additional_agent_providers` is on.
+        flagged_logins=ADDITIONAL_AGENT_PROVIDERS,
+        flagged_login_kinds=("model-key",),
         local_sign_in=True,
         connector_type="OpenCode CLI",
         advanced_fields=OPENCODE_FIELDS,
@@ -409,20 +450,23 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             login="kept",
             browser_sign_in=True,
             # Its Google sign-in is kept in the agents' home; a Vertex AI
-            # login is fronted by the gateway, which calls Vertex at global.
-            login_kinds=("vertex",),
+            # login is fronted by the gateway, which calls Vertex at global,
+            # and a Gemini API key too, which it calls the Gemini API with.
+            login_kinds=("vertex", "api-key"),
             egress_hosts=(
                 "oauth2.googleapis.com",
                 "www.googleapis.com",
                 "cloudcode-pa.googleapis.com",
                 "aiplatform.googleapis.com",
+                "generativelanguage.googleapis.com",
             ),
             model_providers=("vertex",),
-            login_modes=(("vertex", "gateway"),),
+            login_modes=(("vertex", "gateway"), ("api-key", "gateway")),
         ),
-        # Its box model login is new on a GA provider: only where
-        # `additional_agent_providers` is on.
+        # Its box model login and its Gemini API key are new on a GA
+        # provider: only where `additional_agent_providers` is on.
         flagged_logins=ADDITIONAL_AGENT_PROVIDERS,
+        flagged_login_kinds=("api-key",),
         local_sign_in=True,
         connector_type="Antigravity CLI",
         tools=(
@@ -465,7 +509,11 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         cloud=CloudSupport(
             login="kept",
             browser_sign_in=True,
-            login_kinds=(),
+            # Its browser sign-in is kept in the agents' home; an API key (a
+            # person's own, or a team's service account's) in their
+            # environment, new on Switch Cloud and so only with the flag on.
+            login_kinds=("api-key",),
+            flagged_login_kinds=("api-key",),
             egress_hosts=(
                 "api2.cursor.sh",
                 "api5.cursor.sh",
@@ -477,6 +525,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "agentn.global.api5.cursor.sh",
             ),
         ),
+        flagged_logins=ADDITIONAL_AGENT_PROVIDERS,
         tools=(
             ToolSpec(name="shell", description="Executes shell commands"),
             ToolSpec(name="read_file", description="Reads file contents"),
@@ -495,14 +544,24 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         # gate asks before every tool that does more than read.
         supports_auto_mode=False,
         # A DeepSeek API key, or a model provider's key of one's own, routed
-        # through the pi-ai adapter dsh ships. Kept off Switch Cloud (no
-        # `cloud`) while it is a 0.x preview: its SAFETY.md says it is not
-        # production-ready.
+        # through the pi-ai adapter dsh ships.
         login_kinds=("api-key", "model-key"),
         model_key=ModelKeySupport(
             providers=("anthropic", "openai", "amazon-bedrock"),
             model="required",
             base_url=True,
+        ),
+        # On a box the gateway holds either: a DeepSeek key, dsh pointed at
+        # the gateway as DeepSeek's Anthropic-shaped API, or a model
+        # provider's key, the gateway as that provider's endpoint.
+        cloud=CloudSupport(
+            login="gateway",
+            browser_sign_in=False,
+            login_kinds=("api-key", "model-key"),
+            # DeepSeek's API and the model providers the gateway calls for
+            # it. Bedrock's regional hosts are on the same `ai-providers` part.
+            egress_hosts=("api.deepseek.com", "api.anthropic.com", "api.openai.com"),
+            model_providers=("anthropic", "openai", "amazon-bedrock"),
         ),
         tools=(
             ToolSpec(name="bash", description="Executes shell commands"),
@@ -531,17 +590,29 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         # too much on a Switch Cloud box, where it works in the box's own
         # workspace; on a person's own computer it keeps asking.
         new_agent_auto_approve_on_cloud=True,
-        # A model provider's key only: never a Claude Free, Pro or Max login.
-        login_kinds=("model-key",),
+        # A model provider's key, or an OpenCode Go key (`api-key`): never a
+        # Claude Free, Pro or Max login.
+        login_kinds=("model-key", "api-key"),
         model_key=ModelKeySupport(
-            providers=("anthropic", "openai", "google", "openrouter", "amazon-bedrock"),
+            providers=(
+                "anthropic",
+                "openai",
+                "google",
+                "openrouter",
+                "amazon-bedrock",
+                "xai",
+                "groq",
+            ),
             model="optional",
             base_url=True,
         ),
+        # On a box also a ChatGPT subscription, signed in with Codex's sign-in
+        # and renewed by the gateway as Codex's is.
+        browser_sign_in=BrowserSignIn(account="ChatGPT", cloud_only=True),
         cloud=CloudSupport(
             login="gateway",
-            browser_sign_in=False,
-            login_kinds=("model-key",),
+            browser_sign_in=True,
+            login_kinds=("model-key", "api-key"),
             # The gateway holds the person's model provider key, and Pi gets
             # the gateway as that provider's base URL (through the Switch
             # extension its sessions load) and an opaque token. Bedrock's and
@@ -555,6 +626,9 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "api.x.ai",
                 "openrouter.ai",
                 "api.groq.com",
+                "opencode.ai",
+                "chatgpt.com",
+                "auth.openai.com",
             ),
             model_providers=(
                 "anthropic",
@@ -593,11 +667,18 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         browser_sign_in=BrowserSignIn(account="GitHub"),
         cloud=CloudSupport(
             login="kept",
-            browser_sign_in=False,
+            # Its device sign-in runs in the box's controller and ends in the
+            # token, given and kept in the agents' environment as a pasted
+            # one is.
+            browser_sign_in=True,
+            browser_sign_in_login="api-key",
             login_kinds=("api-key",),
-            # GitHub's Copilot allowlist, less its browser sign-in: its API,
-            # each plan's API host, and GitHub's API for the token's user.
+            # GitHub's Copilot allowlist: its API, each plan's API host, and
+            # GitHub's API for the token's user; and github.com for the device
+            # sign-in, which only the controller's login reaches on a split
+            # box (the hosted egress lists' `provider-copilot-sign-in`).
             egress_hosts=(
+                "github.com",
                 "api.github.com",
                 "api.githubcopilot.com",
                 "api.individual.githubcopilot.com",
@@ -650,7 +731,35 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Mistral Vibe",
         sign_in_command="vibe-acp --setup",
         flag=ADDITIONAL_AGENT_PROVIDERS,
-        login_kinds=("api-key",),
+        # A Mistral API key, or a model provider's key of one's own, as a
+        # provider of Vibe's config pointed at that model provider.
+        login_kinds=("api-key", "model-key"),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openai", "amazon-bedrock"),
+            model="optional",
+            base_url=True,
+        ),
+        # On a box its Mistral API key is kept in its agents' environment, and
+        # a model provider's key is fronted by the gateway, which Vibe's
+        # provider is pointed at.
+        cloud=CloudSupport(
+            login="kept",
+            browser_sign_in=False,
+            login_kinds=("api-key", "model-key"),
+            login_modes=(("model-key", "gateway"),),
+            # Mistral's API and the hosts Vibe 3.2.2 reaches with a Mistral
+            # key and its sign-in, and the model providers the gateway calls
+            # for it. Bedrock's regional hosts are on the `ai-providers` part.
+            egress_hosts=(
+                "api.mistral.ai",
+                "chat.mistral.ai",
+                "console.mistral.ai",
+                "auth.mistral.ai",
+                "api.anthropic.com",
+                "api.openai.com",
+            ),
+            model_providers=("anthropic", "openai", "amazon-bedrock"),
+        ),
         tools=(
             ToolSpec(name="bash", description="Executes shell commands"),
             ToolSpec(name="read_file", description="Reads file contents"),
@@ -669,7 +778,15 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         flag=ADDITIONAL_AGENT_PROVIDERS,
         login_kinds=("model-key",),
         model_key=ModelKeySupport(
-            providers=("anthropic", "openai", "google", "openrouter", "amazon-bedrock"),
+            providers=(
+                "anthropic",
+                "openai",
+                "google",
+                "openrouter",
+                "amazon-bedrock",
+                "xai",
+                "groq",
+            ),
             model="required",
             base_url=True,
         ),
@@ -717,13 +834,21 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             providers=("openai", "anthropic"), model="optional", base_url=True
         ),
         cloud=CloudSupport(
-            login="gateway",
-            browser_sign_in=False,
+            # Its subscription sign-in (Qwen OAuth for a Plus or Pro plan,
+            # through `qwen serve` in the box's controller) is kept in the
+            # agents' home, where its CLI renews it itself; a model provider's
+            # key is fronted by the gateway. Box only: a machine of the
+            # person's own signs in in Qwen itself.
+            login="kept",
+            browser_sign_in=True,
             login_kinds=("model-key",),
+            login_modes=(("model-key", "gateway"),),
             # The gateway holds the person's model provider key, and the CLI
             # gets the gateway as that provider's endpoint and an opaque
             # token. Not Vertex AI (see Pi's). Bedrock's regional hosts are on
-            # the same `ai-providers` part.
+            # the same `ai-providers` part. On the kept subscription the
+            # agents' CLI calls Qwen itself: its sign-in and renewal host and
+            # its API (the hosted egress lists' `provider-qwen`).
             egress_hosts=(
                 "api.anthropic.com",
                 "api.openai.com",
@@ -731,6 +856,8 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "api.x.ai",
                 "openrouter.ai",
                 "api.groq.com",
+                "auth.qwen.ai",
+                "api.qwen.ai",
             ),
             model_providers=(
                 "anthropic",
@@ -766,13 +893,16 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             login="kept",
             browser_sign_in=False,
             login_kinds=("api-key",),
-            # Factory's app and API, in the US and the EU, as droid 1.30.0
-            # names them.
+            # Factory's app and API, and the run host droid 1.30.0 marks as
+            # required (session sync, organization policy, and model calls
+            # for organizations placed there), in the US and the EU.
             egress_hosts=(
                 "app.factory.ai",
                 "api.factory.ai",
+                "prem.factory.ai",
                 "app.eu.factory.ai",
                 "api.eu.factory.ai",
+                "prem.eu.factory.ai",
             ),
         ),
         # Auto mode is Droid's medium autonomy level: edits, installs, builds,
@@ -786,23 +916,36 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         sign_in_command="cline auth",
         flag=ADDITIONAL_AGENT_PROVIDERS,
         # A Cline API key (`CLINE_API_KEY`), or a model provider's key with
-        # `CLINE_PROVIDER` and `CLINE_MODEL`. Cline's own account sign-in has
+        # `CLINE_PROVIDER` and `CLINE_MODEL`, and an Anthropic or OpenAI
+        # endpoint in a settings file each launch writes. Cline's own account sign-in has
         # no headless flow, and its terms limit automation: not offered.
         login_kinds=("api-key", "model-key"),
         model_key=ModelKeySupport(
-            providers=("anthropic", "openai", "google", "openrouter", "amazon-bedrock"),
+            providers=(
+                "anthropic",
+                "openai",
+                "google",
+                "openrouter",
+                "amazon-bedrock",
+                "xai",
+                "groq",
+            ),
             model="optional",
-            base_url=False,
+            base_url=True,
         ),
+        # On a box also a ChatGPT subscription, signed in with Codex's sign-in
+        # and renewed by the gateway as Codex's is.
+        browser_sign_in=BrowserSignIn(account="ChatGPT", cloud_only=True),
         # On a box its Cline API key is kept in its agents' environment, and
-        # a model provider's key is fronted by the gateway, Cline pointed at
-        # it by a provider settings file. Not Vertex AI: Claude on Vertex
-        # would need the gateway to answer a token exchange.
+        # a model provider's key and a ChatGPT sign-in are fronted by the
+        # gateway, Cline pointed at it by a provider settings file. Not
+        # Vertex AI: Claude on Vertex would need the gateway to answer a
+        # token exchange.
         cloud=CloudSupport(
-            login="kept",
-            browser_sign_in=False,
+            login="gateway",
+            browser_sign_in=True,
             login_kinds=("api-key", "model-key"),
-            login_modes=(("model-key", "gateway"),),
+            login_modes=(("api-key", "kept"),),
             # Cline's API and app, as cline 3.0.76 names them, and the model
             # providers the gateway calls for it.
             egress_hosts=(
@@ -814,6 +957,8 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "api.x.ai",
                 "openrouter.ai",
                 "api.groq.com",
+                "chatgpt.com",
+                "auth.openai.com",
             ),
             model_providers=(
                 "anthropic",
@@ -845,7 +990,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         flag=ADDITIONAL_AGENT_PROVIDERS,
         login_kinds=("api-key", "model-key"),
         model_key=ModelKeySupport(
-            providers=("anthropic", "openai", "google", "openrouter"),
+            providers=("anthropic", "openai", "google", "openrouter", "xai"),
             model="optional",
             base_url=False,
         ),
@@ -911,6 +1056,26 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         # any other command unasked in every mode. No ACP mode changes that,
         # so auto mode has no review to turn on.
         supports_auto_mode=False,
+        # A model provider's key, kept in a Hermes profile of the agent's own,
+        # so neither the person's own `.env` nor a daemon started on another
+        # setup takes its place.
+        login_kinds=("model-key",),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openai", "amazon-bedrock"),
+            model="optional",
+            base_url=False,
+        ),
+        # On a box the gateway holds that key, and the agent's profile names
+        # the gateway as the model provider's endpoint.
+        cloud=CloudSupport(
+            login="gateway",
+            browser_sign_in=False,
+            login_kinds=("model-key",),
+            # The model providers the gateway calls for it. Bedrock's regional
+            # hosts are on the same `ai-providers` part.
+            egress_hosts=("api.anthropic.com", "api.openai.com"),
+            model_providers=("anthropic", "openai", "amazon-bedrock"),
+        ),
         tools=(
             ToolSpec(name="terminal", description="Executes shell commands"),
             ToolSpec(name="execute_code", description="Runs code"),
@@ -977,7 +1142,7 @@ def provider_with_flags(
         label=variant.label,
         sign_in_command=variant.sign_in_command,
         browser_sign_in=(
-            BrowserSignIn(account=variant.browser_sign_in_account)
+            replace(provider.browser_sign_in, account=variant.browser_sign_in_account)
             if provider.browser_sign_in is not None
             else None
         ),
@@ -998,12 +1163,17 @@ def _with_flagged_logins(
     return replace(
         provider,
         login_kinds=tuple(k for k in provider.login_kinds if k not in kinds),
+        model_key=None if "model-key" in kinds else provider.model_key,
         cloud=(
             None
             if cloud is None
             else replace(
                 cloud,
-                login_kinds=tuple(k for k in cloud.login_kinds if k not in kinds),
+                login_kinds=tuple(
+                    k
+                    for k in cloud.login_kinds
+                    if k not in kinds and k not in cloud.flagged_login_kinds
+                ),
                 model_providers=(),
             )
         ),
@@ -1080,20 +1250,24 @@ def browser_sign_in_offered(provider_id: str, cloud: bool) -> bool:
     provider = agent_provider(provider_id)
     if cloud:
         return provider.cloud is not None and provider.cloud.browser_sign_in
-    return provider.browser_sign_in is not None
+    return (
+        provider.browser_sign_in is not None and not provider.browser_sign_in.cloud_only
+    )
 
 
 def kept_on_box(provider_id: str) -> bool:
     """Whether a box keeps `provider_id`'s browser sign-in itself, in its
     agents' home, rather than being given it through Switch: a `kept`
-    provider a box signs in through a browser. A kept provider signed in only
-    with a given key is withdrawn like any given login. Raises UnknownProvider
+    provider a box signs in through a browser that keeps files. A kept
+    provider signed in with a given key, typed or from its browser sign-in
+    (`browser_sign_in_login`), is withdrawn like any given login. Raises UnknownProvider
     for a provider Switch does not run."""
     provider = agent_provider(provider_id)
     return (
         provider.cloud is not None
         and provider.cloud.login == "kept"
         and provider.cloud.browser_sign_in
+        and provider.cloud.browser_sign_in_login is None
     )
 
 

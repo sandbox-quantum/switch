@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { type BrowserSignInProvider, type SignInPage, startBrowserSignIn } from './browser-sign-in';
+import {
+  browserSignInCli,
+  type BrowserSignInProvider,
+  kiroLoginArgs,
+  type SignInPage,
+  startBrowserSignIn,
+} from './browser-sign-in';
 
 const TOKEN = `sk-ant-oat01-${'a'.repeat(40)}AA`;
 
@@ -49,8 +55,9 @@ sleep 0.2
 if [ "$FAKE_WRITE" = 1 ]; then
   [ "$AGENT_CLI_CREDENTIAL_STORE" = file ] || { echo "would use a keyring"; exit 2; }
   [ -z "$XDG_CONFIG_HOME" ] || { echo "an XDG folder of the machine's"; exit 2; }
-  mkdir -p "$HOME/.config/cursor"
+  mkdir -p "$HOME/.config/cursor" "$HOME/.cursor"
   printf '{"accessToken":"at","refreshToken":"rt"}' > "$HOME/.config/cursor/auth.json"
+  [ "$FAKE_TEAM" = 1 ] && printf '{"version":1,"permissions":{"allow":[]},"authInfo":{"teamId":42,"activeTeamId":42}}' > "$HOME/.cursor/cli-config.json"
 fi
 echo "Login successful!"
 `;
@@ -100,6 +107,19 @@ printf '\\033[?25l Logging in...'
 sleep 0.2
 [ "$FAKE_FAIL" = 1 ] && { printf '\\nerror: the device code expired\\n'; exit 1; }
 printf '\\nLogged in successfully\\n'
+`;
+
+/**
+ * Stands in for Kiro 3.10.0's social device sign-in, `kiro-cli login --social
+ * google --use-device-flow`, in the words its binary holds for it; the code's
+ * shape is not one a device code usually has. It writes the arguments it got.
+ */
+const FAKE_KIRO_SOCIAL = `#!/bin/sh
+printf '%s\\n' "$*" > "$(dirname "$0")/kiro-args"
+printf 'Starting social device flow login for Google\\n'
+printf 'To sign in with Google, visit:\\nhttps://app.kiro.dev/signin/device\\nAnd confirm the code: K7Q2M9\\n'
+sleep 0.2
+printf 'Signed in with Google\\n'
 `;
 
 /**
@@ -216,6 +236,21 @@ describe.runIf(unix)('startBrowserSignIn', { timeout: 30_000 }, () => {
     ]);
   });
 
+  it("signs Pi and Cline in to ChatGPT with Codex's sign-in, ending with its auth.json", async () => {
+    for (const provider of ['pi', 'cline'] as const) {
+      expect(browserSignInCli(provider)).toBe('codex');
+      const { signIn, pages } = start(provider, await fake('codex', FAKE_CODEX));
+      await expect(signIn.done).resolves.toEqual({
+        kind: 'auth-json',
+        credential: '{"tokens":{"id_token":"x"}}',
+      });
+      expect(pages).toEqual([
+        { url: 'https://auth.openai.com/codex/device', userCode: 'ABCD-EFGHI', needsCode: false },
+      ]);
+    }
+    expect(browserSignInCli('claude')).toBe('claude');
+  });
+
   it('fails when Codex ends without signing in', async () => {
     process.env.FAKE_CODEX_FAIL = '1';
     const { signIn } = start('codex', await fake('codex', FAKE_CODEX));
@@ -267,6 +302,16 @@ exit 1
     }
   });
 
+  it('ends in the token on a Switch Cloud box too, where nothing of it is kept in files', async () => {
+    const { signIn } = start('copilot', await fake('copilot', FAKE_COPILOT), 20_000, {
+      keepLoginFiles: true,
+    });
+    await expect(signIn.done).resolves.toEqual({
+      kind: 'api-key',
+      credential: 'token-placeholder',
+    });
+  });
+
   it('asks GitHub for a device code once more when it refuses the first request', async () => {
     process.env.FAKE_REFUSE_ONCE = join(dir, 'refused-once');
     const { signIn, pages } = start('copilot', await fake('copilot', FAKE_COPILOT));
@@ -289,6 +334,21 @@ exit 1
     await expect(signIn.done).rejects.toThrow(/signed in but kept no token[\s\S]*not saved/);
   });
 
+  it('says in short when Meta turns a Muse sign-in down for want of a payment method', async () => {
+    // As `muse login` 1.4.28 was seen to end on an account with none: signed in, then logged out.
+    const fakeMuse = `#!/bin/sh
+[ "$*" = "login" ] || { echo "bad args: $*"; exit 2; }
+echo "Open https://www.meta.ai/device and enter code ABCD-1234"
+sleep 0.2
+echo "Muse Code requires a payment method — subscribe at https://accountscenter.meta.com/muse_code/?ep=no_payg, then log in again"
+exit 1
+`;
+    const { signIn } = start('muse', await fake('muse', fakeMuse));
+    await expect(signIn.done).rejects.toThrow(
+      'Meta needs a payment method on this account for Muse Code. Add one at https://accountscenter.meta.com/muse_code/?ep=no_payg, then sign in again.'
+    );
+  });
+
   it('signs Cursor in on the machine itself: its page, then the CLI keeps the login', async () => {
     const { signIn, pages } = start('cursor', await fake('agent', FAKE_CURSOR));
     await expect(signIn.done).resolves.toEqual({ kind: 'kept-on-machine' });
@@ -309,6 +369,20 @@ exit 1
     await expect(signIn.done).resolves.toEqual({
       kind: 'login-files',
       files: { '.config/cursor/auth.json': '{"accessToken":"at","refreshToken":"rt"}' },
+    });
+  });
+
+  it('keeps the account and team the Cursor sign-in chose, and none of its other settings', async () => {
+    const { signIn } = start('cursor', await fake('agent', FAKE_CURSOR), 20_000, {
+      keepLoginFiles: true,
+      env: { FAKE_WRITE: '1', FAKE_TEAM: '1' },
+    });
+    await expect(signIn.done).resolves.toEqual({
+      kind: 'login-files',
+      files: {
+        '.config/cursor/auth.json': '{"accessToken":"at","refreshToken":"rt"}',
+        '.cursor/cli-config.json': '{"authInfo":{"teamId":42,"activeTeamId":42}}',
+      },
     });
   });
 
@@ -389,6 +463,83 @@ exit 1
       if (before === undefined) delete process.env.KIRO_API_KEY;
       else process.env.KIRO_API_KEY = before;
     }
+  });
+
+  it('signs Kiro in with the account chosen: Google by its social device flow', async () => {
+    const binary = await fake('kiro-cli', FAKE_KIRO_SOCIAL);
+    const pages: SignInPage[] = [];
+    const signIn = startBrowserSignIn({
+      provider: 'kiro',
+      binaryPath: binary,
+      timeoutMs: 20_000,
+      signal: new AbortController().signal,
+      onPage: (page) => pages.push(page),
+      kiro: { via: 'google' },
+    });
+    await expect(signIn.done).resolves.toEqual({ kind: 'kept-on-machine' });
+    expect(pages.at(-1)).toEqual({
+      url: 'https://app.kiro.dev/signin/device',
+      userCode: 'K7Q2M9',
+      needsCode: false,
+    });
+    expect(execFileSync('cat', [join(binary, '..', 'kiro-args')], { encoding: 'utf8' })).toBe(
+      'login --social google --use-device-flow\n'
+    );
+  });
+
+  it('gives kiro-cli login the flags of each account it offers, by device flow', () => {
+    expect(kiroLoginArgs(undefined)).toEqual(['login', '--use-device-flow']);
+    expect(kiroLoginArgs({ via: 'builder-id' })).toEqual([
+      'login',
+      '--license',
+      'free',
+      '--use-device-flow',
+    ]);
+    expect(kiroLoginArgs({ via: 'github' })).toEqual([
+      'login',
+      '--social',
+      'github',
+      '--use-device-flow',
+    ]);
+    expect(
+      kiroLoginArgs({
+        via: 'identity-center',
+        startUrl: ' https://example-org.awsapps.com/start ',
+        region: 'eu-west-1',
+      })
+    ).toEqual([
+      'login',
+      '--license',
+      'pro',
+      '--identity-provider',
+      'https://example-org.awsapps.com/start',
+      '--region',
+      'eu-west-1',
+      '--use-device-flow',
+    ]);
+    const idc = (startUrl: string, region: string) => () =>
+      kiroLoginArgs({ via: 'identity-center', startUrl, region });
+    expect(idc('http://example-org.awsapps.com/start', 'eu-west-1')).toThrow(/https/);
+    expect(idc('not a url', 'eu-west-1')).toThrow(/not a web address/);
+    expect(idc('https://example-org.awsapps.com/start', '')).toThrow(/region/);
+    expect(idc('https://example-org.awsapps.com/start', 'eu-west-1; rm')).toThrow(/region/);
+  });
+
+  it('refuses a Kiro Identity Center sign-in it would start with a bad region, running nothing', async () => {
+    const binary = await fake('kiro-cli', FAKE_KIRO_SOCIAL);
+    const signIn = startBrowserSignIn({
+      provider: 'kiro',
+      binaryPath: binary,
+      timeoutMs: 20_000,
+      signal: new AbortController().signal,
+      onPage: () => {},
+      kiro: {
+        via: 'identity-center',
+        startUrl: 'https://example-org.awsapps.com/start',
+        region: 'x',
+      },
+    });
+    await expect(signIn.done).rejects.toThrow(/not an AWS region/);
   });
 
   it('fails when Kiro ends without signing in', async () => {

@@ -1,4 +1,5 @@
-import type { RoomRole, RoomSettingsHost } from '@switch-console/chat-ui/contracts/room-settings';
+import type { RoomSettingsHost } from '@switch-console/chat-ui/contracts/room-settings';
+import type { RoomRole } from '@switch-console/switch-client/contracts/room-settings';
 import { useQueryClient } from '@tanstack/react-query';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree-data';

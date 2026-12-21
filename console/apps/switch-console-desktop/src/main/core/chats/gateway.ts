@@ -2,8 +2,8 @@ import {
   ChatsClient,
   type ChatsRequest,
   parseChatRows as parseRows,
-} from '@switch-console/chat-ui/client/chats-client';
-import { chatErrorBodySchema } from '@switch-console/chat-ui/contracts/chats';
+} from '@switch-console/switch-client/client/chats-client';
+import { chatErrorBodySchema } from '@switch-console/switch-client/contracts/chats';
 import { GatewayError, gatewayFetch } from '@main/core/switch-servers/gateway-client';
 import { log } from '@main/lib/logger';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
@@ -56,6 +56,7 @@ function client(server: SwitchServer): ChatsClient {
   return new ChatsClient({
     call: (path, request) => call(server, path, request),
     warn: (message, context) => log.warn(message, context),
+    roomKind: null,
   });
 }
 

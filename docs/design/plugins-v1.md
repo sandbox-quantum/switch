@@ -1,0 +1,265 @@
+# Plug-ins v1
+
+A **plug-in** is everything installed together in a workspace from one
+manifest (`plugins/bundle.py`). Every part after its slug and name is
+optional:
+
+```json
+{"slug": "playground", "name": "Design playground", "description": "...",
+ "items": {"baseUrl": "https://designs.example.com",
+           "types": [{"name": "design", "instructions": "...",
+                      "accesses": ["read", "write"]}],
+           "relayUrl": "http://store.ns.svc.cluster.local:8300",
+           "openPaths": ["/publish.py"], "selfCheckedPaths": ["/v/"]},
+ "screens": {"urls": ["https://switch.example.com/playground/"]},
+ "rooms": {"kinds": ["design"],
+           "actions": [{"name": "new-design", "title": "New design",
+                        "agentsMayRun": true, "template": {"version": 2, ...}}]},
+ "agents": [{"key": "designer", "description": "...", "instructions": "..."}],
+ "settings": {"designerAgent": "designer"}}
+```
+
+- `items`: an outside store keeping items in rooms, below. Some content a room
+  works on is too large, or too much another service's, for Switch to keep: a
+  design, a dataset, a molecule. Switch keeps a pointer to each item placed in
+  a room, vouches for the people and agents in the room when they open it, and
+  tells the room's clients when it changes. Nothing in Core knows what any
+  type of item is; a new plug-in needs no change to Core.
+- `screens`: where its web app is served. Single sign-on started with `next`
+  under one of them lands back there, and their origins pass the gateway's
+  Origin check (`plugins/urls.py`).
+- `rooms`: the kinds of room it owns (`rooms.metadata.room_kind`), which only
+  its actions make, and the actions, each a version 2 template run with the
+  caller's inputs (`plugins/actions.py`). An action's rooms may hold items of
+  the plug-in's own store.
+- `agents`: the agents it needs, each with the instructions it brings. v1
+  lists them; the workspace points `settings` at an agent of its own (the
+  playground's `designerAgent`).
+- `settings`: the plug-in's own configuration, stored and shown.
+
+The design playground is one, kept outside this repository; core's tests
+carry a small copy of its manifest (`core/tests/switch_core/plugins/playground.json`).
+
+The code is in `core/switch_core/plugins/` (`service.Plugins` installs and
+changes them, `items.RoomItems` keeps items), the routes in
+`gateway/plugins.py`, `gateway/room_items.py` and `plugins/notices.py`.
+
+## What Switch keeps
+
+- `plugins` (per workspace): a slug (unique in the workspace, a lowercase
+  slug of at most 40 characters), a name and description; for a plug-in with
+  a store, its base URL, the secret shared with it (encrypted at rest under
+  the server's keys, like every stored credential, and re-encrypted when
+  `SECRET_KEYS` rotates) and the item types: for each, a slug `name`,
+  `instructions` an agent reads before working with an item of it, and the
+  `accesses` a pass for it can grant, `read` and `write` among them; and its
+  screens' URLs, room kinds, actions, agents and settings. A plug-in with no
+  store has neither address nor secret.
+- `room_items` (per workspace): the room, the plugin, the item's type, `ref`
+  (the plugin's own id for it, unique per plugin and type), a title, a
+  `summary` (a JSON object of at most 4 KiB), the `revision` the plugin last
+  reported (0 when placed) and who placed it. An item goes with its room and
+  with its plugin.
+
+## Who may do what
+
+- **Installing, changing, rotating the secret, removing a plug-in:**
+  workspace admins, under Settings → Plug-ins or the routes below. The secret
+  is shown once, when it is made: on installing a plug-in with a store, on
+  giving one a store, and on rotating it. Changing a plug-in keeps its id, its
+  secret and its items. Removing one removes every item it keeps from every
+  room. A plug-in declared in the server's configuration (below) is none of
+  theirs: installing its slug, changing it, rotating its secret or removing it
+  is refused (409 `PLUGIN_DECLARED`).
+- **Listing a workspace's plug-ins, and running an action:** anyone in the
+  workspace; never a secret. An agent runs an action only where it says
+  `agentsMayRun`.
+- **Placing, listing and removing a room's items, and a pass to one:** whoever
+  is in the room, a person who is a member of it or an agent assigned to it.
+  Read and write are alike: being in the room is what a pass takes, for any
+  access the item's type lists.
+
+## Routes
+
+People, signed in (`/gateway`, cookie session):
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `POST /plugins` | the manifest | 201 `{plugin, secret}` |
+| `GET /plugins` | | `{plugins: [plugin]}` |
+| `GET /plugins/{slug}` | | `plugin` |
+| `GET /plugins/{slug}/manifest` | | the manifest |
+| `PUT /plugins/{slug}` | the manifest | `{plugin, secret}` |
+| `POST /plugins/{slug}/secret` | | `{plugin, secret}` |
+| `DELETE /plugins/{slug}` | | 204 |
+| `POST /plugins/{slug}/actions/{name}` | `{params}` | 201 `{rooms: [chat]}` |
+| `GET /chats/{roomId}/items` | | `{items: [item]}` |
+| `POST /chats/{roomId}/items` | `{plugin, type, ref?, title, summary?}` | `{item}` |
+| `DELETE /chats/{roomId}/items/{itemId}` | | 204 |
+| `POST /chats/{roomId}/items/{itemId}/pass` | `{access}` | `{pass, url, expiresAt}` |
+
+`plugin` is `{pluginId, slug, name, description, store: {baseUrl, itemTypes} |
+null, urls, roomKinds, actions: [{name, title, agentsMayRun, params}], agents,
+settings, declared, createdAt}`; `secret` is null where the write made none;
+`item` is
+`{itemId, roomId, plugin: {slug, name, baseUrl}, type, ref, title, summary,
+revision, updatedAt}`. A refusal is `{"detail": {"code", "message"}}`.
+
+Agents: `list_room_items(room_id?)`, `get_item_pass(item_id, access)` and
+`add_room_item`; `list_plugins` and `run_plugin_action(plugin, action,
+params)`; `connect_to_room` and `get_room_detail` carry `items`,
+`item_types`, `room_kind`, `plugin` and `plugin_actions`.
+
+## The pass
+
+Each plugin checks passes itself, so the format is fixed:
+
+```
+pass      = "v1." + b64url(payload) + "." + b64url(signature)
+payload   = compact UTF-8 JSON:
+            {"v": 1, "plugin", "plugin_slug", "tenant", "room", "item",
+             "ref", "type", "access", "sub", "sub_kind": "user" | "agent",
+             "iat", "exp"}
+signature = HMAC-SHA256(key = the shared secret as UTF-8 bytes,
+                        message = "v1." + b64url(payload))
+```
+
+base64url has no padding. `iat` and `exp` are Unix seconds; a pass lasts 300
+seconds. `sub` is the person's user id or the agent's id. `plugin` is the
+plugin's id in the item's workspace and `plugin_slug` its slug; a declared
+plugin, the same in every workspace, checks the slug.
+
+## Agents reach the store through Switch
+
+A store may be reachable only inside the network Switch runs in, while agents
+run anywhere Switch is reachable from. So `get_item_pass` answers an agent the
+address `<the address its call reached Switch at>/plugins/v1/stores/<plugin
+id>`, and Switch forwards what is sent there to the store
+(`plugins/relay.py`); people are answered the store's `baseUrl`. The manifest
+says how (`items`): `relayUrl`, where Switch reaches the store when not at
+`baseUrl`; `openPaths`, exact GET paths served with no pass (a publish
+script); `selfCheckedPaths`, GET path prefixes the store checks a token of
+its own on (view pages it redirects to).
+
+- A request goes through with a pass Switch signed for that plug-in, as
+  `Authorization: Bearer <pass>` or as a segment of its path, or as a GET the
+  manifest lets through. The store checks the pass too.
+- Forwarded: method, path, query, body and a short list of headers.
+  Answered: status, body and a short list of headers; a redirect into the
+  store, whole address or `/`-path, points at the relay instead. A body
+  either way is at most `PLUGIN_RELAY_MAX_BYTES` (50 MiB).
+- Every answer carries `Content-Security-Policy: sandbox`, nosniff and
+  no-referrer, and never the store's cookies, framing or CORS headers, since
+  it is served from Switch's own address; a request with the dashboard's
+  session cookie is refused.
+- Forwarding goes through the outbound policy, so a store at a private
+  address must be listed in `OUTBOUND_ALLOWED_PRIVATE_HOSTS`.
+- The address is https on a host listed in `TLS_TERMINATED_HOSTS`, or the
+  host of an https `GATEWAY_PUBLIC_URL`: where TLS ends in front of Switch
+  with no forwarded header it trusts, the agent's request looks like http
+  here.
+- Links inside a page that start with `/` are not rewritten; pages link
+  relatively.
+
+## Change notices
+
+A plugin tells Switch an item changed with `POST /plugins/v1/items/changed`,
+on the public side of Switch, beside the messaging webhooks:
+
+```
+X-Switch-Plugin:    <plugin id, or plugin slug>
+X-Switch-Timestamp: <Unix seconds>
+X-Switch-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + raw body)>
+
+{"item": <room item id>, "revision": <int>, "summary": {...}?, "title": "..."?}
+```
+
+`X-Switch-Plugin` may name the plugin by slug, which is how a declared plugin
+serving every workspace names itself: a value that is no plugin's id is taken
+as a slug, the workspace is the item's (found from its id across workspaces,
+`tenant_of_room_item`), and the notice must be signed with the secret of the
+plugin with that slug there.
+
+A missing or wrong signature, or a timestamp more than 300 seconds from
+Switch's clock, is a 401; an unknown plugin a 404, and so is an item the
+plugin does not keep. A notice whose revision is not newer than the one held
+changes nothing and is answered `{"applied": false}`; otherwise
+`{"applied": true}`. The two rules together are the replay protection: a
+captured notice is refused once its timestamp is old, and while it is fresh,
+playing it again changes nothing. A frozen or archived room takes no change
+(409 `ROOM_READ_ONLY`).
+
+## Telling clients
+
+Every change to a room's items (placed, changed, removed) is written, in the
+transaction that makes it, as a row of its own in the room's history:
+`com.switch.item`, from the workspace's system client, carrying the item id
+and revision. That row is what wakes the room's chat streams and gives the
+change a place clients resume from. `GET /chats/events` sends it as
+
+- `item`: `{roomId, seq, item}`, the item as it is now, or
+- `item.removed`: `{roomId, seq, itemId}`, once it is gone from the room,
+
+and nothing else shows it: it is not a message on the messages page or the
+stream, not unread, not a last message, not handed to any agent, not relayed
+to a messaging platform, and not in an agent's `read_context` or the lookback
+that decides follow-ups (`messages/recorded_types.py`, `ROOM_STATE_TYPES`).
+
+## Plug-ins declared in configuration
+
+A deployment whose database is rebuilt on each release, or that runs a plug-in
+beside Switch, declares it instead of having an admin install it: a list of
+manifests, each with `secretEnv` where it has items:
+
+```
+SWITCH_PLUGINS='[{"slug": "playground", "name": "Design playground",
+                  "items": {"baseUrl": "https://designs.example.com",
+                            "types": [...]},
+                  "screens": {"urls": ["https://switch.example.com/playground/"]},
+                  "rooms": {"kinds": ["design"], "actions": [...]},
+                  "secretEnv": "SWITCH_PLUGIN_SECRET_PLAYGROUND"}]'
+SWITCH_PLUGIN_SECRET_PLAYGROUND=<the shared secret>
+```
+
+`secretEnv` names the environment variable holding the secret, so it comes
+from wherever the deployment keeps secrets. The declaration is checked at
+start by the rules installing follows, with no slug twice, no room kind owned
+twice, and the secret variable set and not empty; a bad one stops the
+server. At start, under the
+boot lock, every workspace gets each declared plugin (created where missing,
+brought up to the declaration where it differs, in one upsert on the
+workspace and slug), and a workspace created later gets them as it is made
+(`ClientLifecycleService.create_tenant`). A plug-in an admin had installed
+under a declared slug becomes the declared one, with the declared secret,
+and a warning is logged. `GET /plugins` lists a declared plug-in with
+`declared: true`. The Helm chart declares plug-ins that run outside it this
+way (`plugins.declared`, each one's secret from a Secret of its own).
+
+## Installing a plug-in locally
+
+```
+just plugin-register path/to/plugin.json            # prints PLUGIN_ID, PLUGIN_SLUG and, for a store, PLUGIN_SECRET
+just plugin-register path/to/plugin.json --replace  # change it to the file: id, secret and items stay
+```
+
+The script lets an agent name `instructionsFile`, a file beside the manifest,
+in place of `instructions`.
+
+## Moving from apps
+
+Apps were plug-ins' screens, rooms and settings, kept apart. Migration
+`a8f3c6d1e2b7` folds each app that named exactly one plug-in into it (the
+plug-in keeps its id, so its store, passes and items carry on, and takes the
+app's slug and name where free) and copies any other as a plug-in with no
+store; `apps` is dropped.
+
+## Not done in v1
+
+- Passes are HMAC with the shared secret; a plugin can mint its own. Signing
+  with a key only Switch holds is the next step.
+- Removing a plug-in removes its items without an `item.removed` frame.
+- A plug-in's agents are listed, not created or bound: the workspace names
+  its own agent in the plug-in's settings.
+- Item changes are kept as rows in the room's history, so a workspace's
+  retention window deletes them with its messages (the items themselves stay);
+  the retention preview counts them as messages.

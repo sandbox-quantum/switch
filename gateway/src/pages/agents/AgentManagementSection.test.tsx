@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentDetail } from "../../data/api";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
 import { useAuth } from "../../data/AuthContext";
 import AgentManagementSection from "./AgentManagementSection";
 

@@ -13,14 +13,13 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import {
   type Budget,
-  type UsageMetric,
   MAX_BUDGET_AMOUNT,
   MAX_BUDGET_PERIOD_HOURS,
   PER_MODEL_METRICS,
   USAGE_METRICS,
-  createBudget,
-  updateBudget,
-} from "../../data/api";
+  type UsageMetric,
+} from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import { useAgents } from "../../data/hooks";
 import { formatAmount, metricLabel, parseBound } from "./usageFormat";
 
@@ -67,12 +66,12 @@ export default function BudgetDialog({ tenantId, budget, open, onClose, onSaved 
     setError(null);
     try {
       if (budget) {
-        await updateBudget(tenantId, budget.id, {
+        await workspaceClient.updateBudget(tenantId, budget.id, {
           amount_limit: limitValue,
           period_hours: periodValue,
         });
       } else {
-        await createBudget(tenantId, {
+        await workspaceClient.createBudget(tenantId, {
           agent_id: agentId === WHOLE_WORKSPACE ? null : agentId,
           metric,
           model: perModel ? model.trim() : "",

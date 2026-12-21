@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { type TemplateValidation, validateTemplate } from "../../data/api";
+import type { TemplateValidation } from "@switch-console/switch-client/contracts/templates";
+import { templateLibrary } from "../../data/clients";
 
 /**
  * Check a document as it is edited, debounced.
@@ -33,7 +34,7 @@ export function useTemplateValidation(
     setResult(null);
     setChecking(true);
     const timer = setTimeout(() => {
-      validateTemplate(content)
+      templateLibrary.validate(content)
         .then((r) => {
           if (token === latest.current) setResult(r);
         })

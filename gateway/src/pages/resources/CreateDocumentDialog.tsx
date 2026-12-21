@@ -10,7 +10,7 @@ import {
   TextField,
 } from "@mui/material";
 import { useState } from "react";
-import { createDocument } from "../../data/api";
+import { resourcesClient } from "../../data/clients";
 import { AccessSelect } from "../../components/AccessControls";
 import { type AccessLevel, LISTED_RESOURCE_HELPERS, fromAccessLevel } from "../../data/visibility";
 
@@ -48,7 +48,7 @@ export default function CreateDocumentDialog({ open, onClose, onCreated }: Props
     setSubmitting(true);
     setError(null);
     try {
-      const created = await createDocument({
+      const created = await resourcesClient.createDocument({
         name,
         description,
         instructions,

@@ -47,14 +47,18 @@ from switch_core.gateway.auth import (
 from switch_core.gateway.authkit_sign_in import (
     authkit_identity,
     authkit_login,
+    authkit_of,
     authorize_provider,
     forwarded_from,
+    record_switch_user_id,
     take_authkit_sign_in,
     with_invited_organization,
 )
 from switch_core.gateway.browser_handoff import checked_next
+from switch_core.gateway.client_apps import client_app_location
 from switch_core.gateway.dependencies import (
     current_telemetry,
+    get_app_urls,
     get_client_lifecycle,
     get_config,
     get_organization_directory,
@@ -192,6 +196,9 @@ def _callback_host_hop(request: Request, redirect_url: str | None) -> str | None
 # couple of minutes, so a code seen by anything else on the way is useless.
 # A sign-in that does not finish goes back there too, with the reason in
 # place of the code (`_sign_in_failed`), so the app stops waiting and says why.
+# An app installed in a workspace and served on its own address signs in the
+# same way, with the code handed back to one of its pages, which trades it
+# through its own forwarder to Switch and so gets the cookie on its address.
 
 _HANDOFF_SESSION_KEY = "oidc_handoff"
 _HANDOFF_PATH = "/switch-sign-in"
@@ -411,22 +418,46 @@ async def _ensure_workspace(
 # ── Where a sign-in lands ────────────────────────────────────────────────────
 
 
-def _dashboard_location(value: str | None) -> str | None:
-    """`value` as a page of the dashboard to land on after signing in, query
-    kept and fragment dropped, or None to land on its home: the one-time
-    link's rule (`browser_handoff.checked_next`), with a place it refuses
-    dropped rather than refused, since the dashboard asks for wherever it
-    was when the session ended and a stray address must not stop anyone
-    signing in."""
+async def _landing(value: str | None) -> str | None:
+    """`value` as where to land after signing in, query kept and fragment
+    dropped, or None to land on the dashboard's home.
+
+    A path is a page of the dashboard, under the one-time link's rule
+    (`browser_handoff.checked_next`). An absolute URL is an address under a
+    URL a plug-in installed in any workspace is served at (`plugins/urls.py`,
+    `client_apps.client_app_location`). A place either refuses is dropped
+    rather than refused, since the dashboard asks for wherever it was when
+    the session ended and a stray address must not stop anyone signing in."""
     if not value:
         return None
+    if value.startswith("/"):
+        try:
+            checked = checked_next(value)
+        except HTTPException as refused:
+            logger.info("Sign-in lands on the dashboard's home: %s", refused.detail)
+            return None
+        parts = urlsplit(checked)
+        return urlunsplit(("", "", parts.path, parts.query, ""))
     try:
-        checked = checked_next(value)
-    except HTTPException as refused:
-        logger.info("Sign-in lands on the dashboard's home: %s", refused.detail)
+        return client_app_location(value, list(await get_app_urls().urls()))
+    except ValueError as refused:
+        logger.warning(
+            "Sign-in lands on the dashboard's home rather than in a client app "
+            "(is an app served there installed?): %s",
+            refused,
+        )
         return None
-    parts = urlsplit(checked)
-    return urlunsplit(("", "", parts.path, parts.query, ""))
+
+
+async def _signed_in_location(config: SwitchConfig, value: str | None) -> str:
+    """Where the browser goes once signed in: the client app's address
+    `value` names, or else its page on the dashboard (`_on_dashboard`)."""
+    landing = await _landing(value)
+    if landing is None:
+        return _on_dashboard(config, "/")
+    if landing.startswith("/"):
+        return _on_dashboard(config, landing)
+    return landing
 
 
 def _on_dashboard(config: SwitchConfig, location: str) -> str:
@@ -462,7 +493,9 @@ def _sign_in_failed(
     with the reason and its state, so Console stops waiting and says why.
     Any other goes to the dashboard's sign-in page, with where it was to land
     (`pending.next`, when it got far enough to know), so the page can go back
-    there. The page then waits to be asked rather than handing off again."""
+    there; the page ignores a client app's address, and signing in from it
+    lands on the dashboard's home. The page then waits to be asked rather
+    than handing off again."""
     if pending.handoff is not None:
         query = urlencode({"error": error.code, "state": pending.handoff["state"]})
         return RedirectResponse(
@@ -480,7 +513,34 @@ def _sign_in_failed(
 # ── Starting a sign-in ───────────────────────────────────────────────────────
 
 
-def _handoff_from(
+async def _handoff_return_to(value: str) -> str:
+    """`value` if the code may go there, else a refusal: Switch Console's
+    listener on this computer (`_loopback_return_to`), or a page of an app
+    installed in a workspace, under one of its `urls` (`plugins/urls.py`), which
+    trades the code through its own forwarder to Switch and so gets its
+    session cookie on its own address. Nowhere else, so a code never goes to
+    an address someone else chose."""
+    try:
+        return _loopback_return_to(value)
+    except HTTPException:
+        pass
+    try:
+        located = client_app_location(value, list(await get_app_urls().urls()))
+    except ValueError as refused:
+        logger.info("Sign-in hand-back refused: %s", refused)
+        located = None
+    if located is None or located != value or "?" in value or "#" in value:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"return_to must be http://127.0.0.1:<port>{_HANDOFF_PATH}, or a "
+                "page of an installed app with no query"
+            ),
+        )
+    return value
+
+
+async def _handoff_from(
     return_to: str | None, state: str | None, challenge: str | None
 ) -> dict[str, str] | None:
     handoff = (return_to, state, challenge)
@@ -494,7 +554,7 @@ def _handoff_from(
     if not _TOKEN.match(state) or not _CHALLENGE.match(challenge):
         raise HTTPException(status_code=400, detail="Malformed state or challenge")
     return {
-        "return_to": _loopback_return_to(return_to),
+        "return_to": await _handoff_return_to(return_to),
         "state": state,
         "challenge": challenge,
     }
@@ -535,8 +595,10 @@ async def oidc_login(
 ):
     """Start a sign-in. `provider` picks one of the configured login options;
     `return_to`, `state` and `challenge` together hand the result back to an
-    app on this computer rather than setting a cookie in this browser; `next`
-    is where on the dashboard to land; `referral`, where the link that brought
+    app (Switch Console on this computer, or a page of an installed app on its
+    own address) rather than setting a cookie here (`_handoff_return_to`); `next`
+    is where to land, a page of the dashboard or an address in a configured
+    client app (`_landing`); `referral`, where the link that brought
     the person here came from, for product telemetry if this makes an account.
 
     `authkit_provider`, under WorkOS AuthKit only, sends the sign-in straight
@@ -561,7 +623,7 @@ async def oidc_login(
         return RedirectResponse(url=hop, status_code=302)
     params = _login_option_params(config, provider)
     pending = Pending(
-        _handoff_from(return_to, state, challenge), _dashboard_location(next)
+        await _handoff_from(return_to, state, challenge), await _landing(next)
     )
     if referral is not None and referral in HEARD_FROM.values:
         request.session[_REFERRAL_SESSION_KEY] = referral
@@ -670,10 +732,11 @@ async def _oidc_identity(request: Request, config: SwitchConfig) -> Identity:
         match_legacy=True,
         provider_session=None,
         workos_organization_id=None,
+        switch_user_id=None,
     )
 
 
-def _oidc_pending(request: Request) -> Pending:
+async def _oidc_pending(request: Request) -> Pending:
     """Where the sign-in coming back was to go, taken out of the browser's
     session only when it is the one this browser started last (its state
     matches). Any other callback has nothing kept for it, so it neither
@@ -686,7 +749,7 @@ def _oidc_pending(request: Request) -> Pending:
     handoff = request.session.pop(_HANDOFF_SESSION_KEY, None)
     return Pending(
         handoff if isinstance(handoff, dict) else None,
-        _dashboard_location(request.session.pop(_NEXT_SESSION_KEY, None)),
+        await _landing(request.session.pop(_NEXT_SESSION_KEY, None)),
     )
 
 
@@ -835,7 +898,7 @@ async def oidc_callback(
         if config.gateway_workos_sign_in
         else None
     )
-    pending = _oidc_pending(request) if kept is None else kept.pending
+    pending = await _oidc_pending(request) if kept is None else kept.pending
     try:
         if kept is None:
             identity = await _oidc_identity(request, config)
@@ -858,6 +921,10 @@ async def oidc_callback(
             tenant_id=None,
         )
         return _sign_in_failed(config, error, pending)
+    if kept is not None and identity.switch_user_id != user.id:
+        background.add_task(
+            record_switch_user_id, authkit_of(request), identity.sub, user.id
+        )
     referral = request.session.pop(_REFERRAL_SESSION_KEY, None)
     # A sign-in Switch Console started is Console's, though the provider sent
     # it back through the browser.
@@ -922,13 +989,14 @@ async def oidc_callback(
         return RedirectResponse(
             url=f"{pending.handoff['return_to']}?{query}", status_code=303
         )
-    # Land the browser back on the SPA with our own session cookie set: on this
+    # Land the browser back with our own session cookie set: in the client app
+    # the sign-in started from (`_landing`), or else on the dashboard, on this
     # host, where the cookie is, unless FRONTEND_BASE_URL names the dashboard's
     # origin. Not `dashboard_base_url`, whose default is the server's public
     # origin, which on a split deployment is not the host the provider
     # returned to.
     response = RedirectResponse(
-        url=_on_dashboard(config, pending.next or "/"), status_code=303
+        url=await _signed_in_location(config, pending.next), status_code=303
     )
     tenant_id = await signed_in_tenant_claim(
         session_factory, user_store, user, identity.workos_organization_id

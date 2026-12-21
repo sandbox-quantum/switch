@@ -134,12 +134,29 @@ export function sessionSkills(
 export function isSafeSkillFilePath(relPath: string): boolean {
   if (
     !relPath ||
+    relPath.startsWith('/') ||
     relPath.endsWith('/') ||
     relPath.includes('\\') ||
     relPath.includes('\0') ||
     relPath.includes(':') ||
-    /[\p{Cc}\p{Cf}\u007f\u00a0\u2028\u2029\u3164]/u.test(relPath) ||
+    /[<>:"|?*\p{Cc}\p{Cf}\u007f\u00a0\u2028\u2029\u3164]/u.test(relPath) ||
     isAbsolute(relPath)
+  ) {
+    return false;
+  }
+  const segments = relPath.split('/');
+  if (
+    segments.some(
+      (seg) =>
+        !seg ||
+        seg === '.' ||
+        seg === '..' ||
+        seg.endsWith('.') ||
+        seg.endsWith(' ') ||
+        /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:\..*)?$/i.test(
+          seg
+        )
+    )
   ) {
     return false;
   }

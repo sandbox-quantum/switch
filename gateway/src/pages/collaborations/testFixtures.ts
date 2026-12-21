@@ -1,4 +1,8 @@
-import type { BridgeDetail, LinkedIdentity, PendingIdentity } from "../../data/api";
+import type {
+  BridgeDetail,
+  LinkedIdentity,
+  PendingIdentity,
+} from "@switch-console/switch-client/contracts/messaging";
 
 /** A messaging app as `GET /collaborations` describes it, for tests. */
 export function bridgeDetail(overrides: Partial<BridgeDetail> = {}): BridgeDetail {

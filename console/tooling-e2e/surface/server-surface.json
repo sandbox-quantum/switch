@@ -1,6 +1,7 @@
 {
   "_generated": "by scripts/e2e_surface.py; do not edit. Run `just e2e-surface`.",
   "operations": [
+    "add_room_item",
     "add_users_to_room",
     "archive_room",
     "assume_role",
@@ -23,6 +24,7 @@
     "edit_role",
     "get_advanced_config",
     "get_agent_detail",
+    "get_item_pass",
     "get_my_context",
     "get_role_detail",
     "get_room_detail",
@@ -42,10 +44,12 @@
     "list_managed_agents",
     "list_my_secrets",
     "list_participants",
+    "list_plugins",
     "list_reference_types",
     "list_references",
     "list_roles",
     "list_room_groups",
+    "list_room_items",
     "list_room_schedules",
     "list_rooms",
     "list_service_resources",
@@ -66,6 +70,7 @@
     "request_own_settings",
     "request_room_settings",
     "request_secret",
+    "run_plugin_action",
     "run_template",
     "save_skill",
     "save_template",
@@ -137,6 +142,13 @@
       "route": "DELETE /gateway/chats/{room_id}/hidden",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "DELETE /gateway/chats/{room_id}/items/{item_id}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "DELETE /gateway/chats/{room_id}/members/{member_user_id}",
@@ -265,6 +277,13 @@
       "route": "DELETE /gateway/packages/{package_id}/references/{reference_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "DELETE /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "DELETE /gateway/provider-connections/github",
@@ -577,6 +596,13 @@
       "route": "GET /gateway/chats/{room_id}/commands",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/chats/{room_id}/items",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "GET /gateway/chats/{room_id}/media",
@@ -930,6 +956,27 @@
       "route": "GET /gateway/packages/{package_id}/rooms",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/plugins",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "GET /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "GET /gateway/plugins/{slug}/manifest",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "GET /gateway/provider-connections/catalog",
@@ -1576,6 +1623,20 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/chats/{room_id}/items",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "POST /gateway/chats/{room_id}/items/{item_id}/pass",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "POST /gateway/chats/{room_id}/members",
       "auth": "session",
       "flags": []
@@ -1820,6 +1881,13 @@
       ]
     },
     {
+      "route": "POST /gateway/hosted-provisioner/rollout/health",
+      "auth": "none",
+      "flags": [
+        "box_cluster"
+      ]
+    },
+    {
       "route": "POST /gateway/invitations/accept",
       "auth": "session",
       "flags": []
@@ -1980,6 +2048,27 @@
       "route": "POST /gateway/packages/{package_id}/references/{reference_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "POST /gateway/plugins",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "POST /gateway/plugins/{slug}/actions/{name}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "POST /gateway/plugins/{slug}/secret",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "POST /gateway/provider-connections/github/flows",
@@ -2447,6 +2536,13 @@
       "route": "PUT /gateway/organizations/current/workspaces/{workspace_id}/admins",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PUT /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "PUT /gateway/room-groups/{group_id}/rooms",

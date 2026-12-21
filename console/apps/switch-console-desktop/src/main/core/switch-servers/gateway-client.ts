@@ -8,13 +8,6 @@ import {
   defaultRoutingFromJson,
   type DefaultRoutingJson,
 } from '@switch-console/chat-ui/client/decision-routing-wire';
-import {
-  roomRouting,
-  type RoomAutoRouteJson,
-  type RoomRoutingJson,
-  roomRoutingState,
-  roomTriageState,
-} from '@switch-console/chat-ui/client/room-settings-client';
 import type {
   AgentSecret,
   AgentSecretDelivery,
@@ -30,12 +23,7 @@ import type {
   DecisionTestOutcome,
   DefaultRouting,
 } from '@switch-console/chat-ui/contracts/decision-routing';
-import type {
-  DefaultRoutingMode,
-  RoomRoutingChange,
-  RoomRoutingState,
-  RoomTriageState,
-} from '@switch-console/chat-ui/contracts/room-settings';
+import type { BrowserSignInOptions } from '@switch-console/chat-ui/contracts/machine-logins';
 import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
   type CloudUpdateOutcome,
@@ -57,11 +45,24 @@ import type {
 } from '@switch-console/chat-ui/model/custom-connectors';
 import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
 import { roomAccessForChannel } from '@switch-console/chat-ui/model/room-access';
+import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
+import {
+  roomRouting,
+  type RoomAutoRouteJson,
+  type RoomRoutingJson,
+  roomRoutingState,
+  roomTriageState,
+} from '@switch-console/switch-client/client/room-settings-client';
+import type {
+  DefaultRoutingMode,
+  RoomRoutingChange,
+  RoomRoutingState,
+  RoomTriageState,
+} from '@switch-console/switch-client/contracts/room-settings';
 import type {
   RoomAgentSettings,
   RoomSettingField,
-} from '@switch-console/chat-ui/model/room-agent-settings';
-import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
+} from '@switch-console/switch-client/contracts/room-settings';
 import { z } from 'zod';
 import type { KnownAgentType } from '@main/core/agents/known-agent-type';
 import {
@@ -6810,12 +6811,18 @@ export async function fetchMachineOperation(
 export async function startMachineBrowserSignIn(
   server: SwitchServer,
   controllerId: string,
-  provider: string
+  provider: string,
+  options: BrowserSignInOptions = {}
 ): Promise<{ operationId: string }> {
   const res = await managementFetch(
     server,
     `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}/browser`,
-    { method: 'POST', authenticated: true }
+    {
+      method: 'POST',
+      authenticated: true,
+      // Kiro's account choice; a body only where there is one, as before it.
+      ...(options.kiro ? { body: { kiro: options.kiro } } : {}),
+    }
   );
   const body = z.object({ operation: z.object({ id: z.string() }) }).parse(await res.json());
   return { operationId: body.operation.id };

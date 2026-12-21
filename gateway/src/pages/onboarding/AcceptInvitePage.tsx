@@ -2,12 +2,8 @@ import { useEffect, useState } from "react";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import {
-  type InvitationPreview,
-  acceptInvitation,
-  emailUnverified,
-  previewInvitation,
-} from "../../data/api";
+import { type InvitationPreview, emailUnverified } from "@switch-console/switch-client/contracts/account";
+import { accountClient } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import { clearPendingInvite } from "../../data/sessionState";
 import { workspaceRoleLabel } from "../workspace/roles";
@@ -46,7 +42,7 @@ export default function AcceptInvitePage({ token }: { token: string }) {
 
   useEffect(() => {
     let current = true;
-    previewInvitation(token).then(
+    accountClient.previewInvitation(token).then(
       (found) => {
         if (!current) return;
         reportDone("invite_opened");
@@ -73,7 +69,7 @@ export default function AcceptInvitePage({ token }: { token: string }) {
     setSubmitting(true);
     setError(null);
     try {
-      const joined = await acceptInvitation(token);
+      const joined = await accountClient.acceptInvitation(token);
       reportDone("invitation_accepted");
       clearPendingInvite();
       if (joined.already_member) {

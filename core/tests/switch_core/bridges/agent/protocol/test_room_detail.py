@@ -226,6 +226,11 @@ def _build_service(
 
     svc.list_room_roles = _fake_roles  # type: ignore[assignment]
 
+    async def _no_items(agent_id: str, room_id: str) -> dict[str, Any]:
+        return {"items": [], "item_types": []}
+
+    svc.list_room_items = _no_items  # type: ignore[assignment]
+
     # Archiving goes through RoomService rather than straight at the store, so
     # that an agent's archive is reported like any other. This stand-in keeps
     # the fake store as the thing under test.

@@ -30,6 +30,7 @@ describe('the GA five, as before provider capabilities became data', () => {
       'deepseek-harness',
       'droid',
       'goose',
+      'hermes',
       'junie',
       'kiro',
       'mistral-vibe',
@@ -71,6 +72,8 @@ describe('the GA five, as before provider capabilities became data', () => {
     const vertexFile = join('/root', 'provider-home', 'google-credentials.json');
     expect(env('claude', 'setup-token')).toEqual({
       ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: 'given-credential',
       CLAUDE_CODE_USE_VERTEX: '',
       CLAUDE_CODE_USE_BEDROCK: '',
@@ -78,6 +81,8 @@ describe('the GA five, as before provider capabilities became data', () => {
     });
     expect(env('claude', 'api-key')).toEqual({
       ANTHROPIC_API_KEY: 'given-credential',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_VERTEX: '',
       CLAUDE_CODE_USE_BEDROCK: '',
@@ -85,6 +90,8 @@ describe('the GA five, as before provider capabilities became data', () => {
     });
     expect(env('claude', 'vertex', vertex)).toEqual({
       ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_BEDROCK: '',
       AWS_BEARER_TOKEN_BEDROCK: '',
@@ -97,14 +104,24 @@ describe('the GA five, as before provider capabilities became data', () => {
       expect(env('cursor', kind)).toEqual({ CURSOR_API_KEY: 'given-credential' });
     for (const kind of ['api-key', 'setup-token', 'auth-json']) {
       expect(env('codex', kind)).toEqual({ CODEX_HOME: join('/root', 'provider-home') });
-      expect(env('opencode', kind)).toEqual({ XDG_DATA_HOME: join('/root', 'provider-data') });
+      expect(env('opencode', kind)).toEqual({
+        XDG_DATA_HOME: join('/root', 'provider-data'),
+        OPENCODE_API_KEY: '',
+      });
     }
-    expect(env('antigravity', 'api-key')).toEqual({
-      GEMINI_API_KEY: 'given-credential',
-      GEMINI_HOME: join('/root', 'provider-home'),
-    });
     for (const kind of ['setup-token', 'auth-json'])
       expect(env('antigravity', kind)).toEqual({ GEMINI_HOME: join('/root', 'provider-home') });
+    // New since, offered only with `additional_agent_providers` on: a Gemini API key.
+    expect(env('antigravity', 'api-key')).toEqual({
+      AGY_ADC_AUTH: '',
+      GOOGLE_CLOUD_PROJECT: '',
+      GOOGLE_CLOUD_QUOTA_PROJECT: '',
+      GOOGLE_CLOUD_LOCATION: '',
+      GOOGLE_APPLICATION_CREDENTIALS: '',
+      AGY_LLM_GATEWAY_URL: '',
+      AGY_LLM_GATEWAY_API_KEY: '',
+      GEMINI_API_KEY: 'given-credential',
+    });
     expect(env('antigravity', 'vertex', vertex)).toEqual({
       GEMINI_API_KEY: '',
       AGY_ADC_AUTH: 'true',

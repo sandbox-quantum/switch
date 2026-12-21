@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DocumentDetail } from "../../data/api";
+import type { DocumentDetail } from "@switch-console/switch-client/contracts/resources";
 import { useAuth } from "../../data/AuthContext";
 import DocumentDetailPage from "./DocumentDetailPage";
 

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PackageDetail } from "../../data/api";
+import type { PackageDetail } from "@switch-console/switch-client/contracts/resources";
 import { useAuth } from "../../data/AuthContext";
 import { answerFetch } from "../../test/answerFetch";
 import PackageDetailPage from "./PackageDetailPage";

@@ -38,7 +38,11 @@ from switch_core.bridges.agent.operations import (
     declared_operations,
     get_operation,
 )
-from switch_core.bridges.agent.operations.callctx import CallContext, call_context
+from switch_core.bridges.agent.operations.callctx import (
+    CallContext,
+    call_context,
+    switch_url_of,
+)
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 
 if TYPE_CHECKING:
@@ -91,6 +95,7 @@ class CallContextMiddleware(Middleware):
                 # host lease behind it, so it has no fenced room binding of its
                 # own and resolves its room from the transport as it always has.
                 session=None,
+                switch_url=switch_url_of(request.url.scheme, request.url.netloc),
             )
         ):
             return await call_next(context)

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { type ConnectLevel, startWebSignIn } from "../../data/api";
+import type { ConnectLevel } from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 
 /** Where Back on a connector's page leads, when the page that opened it
  * said. */
@@ -26,7 +27,7 @@ export async function leaveToSignIn(
   choices: Record<string, string>,
   level: ConnectLevel | null,
 ): Promise<void> {
-  const { url } = await startWebSignIn(service, choices, level);
+  const { url } = await connectorsClient.startWebSignIn(service, choices, level);
   if (back === null) window.sessionStorage.removeItem(BACK_KEY);
   else window.sessionStorage.setItem(BACK_KEY, JSON.stringify({ service, back, at: Date.now() }));
   window.location.assign(url);

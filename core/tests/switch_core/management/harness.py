@@ -175,7 +175,9 @@ def protocol_service(
     svc.client_lifecycle = _FakeClientLifecycle(session_factory)  # type: ignore[assignment]
     svc.collab_lifecycle = _NoBridges()  # type: ignore[assignment]
     svc.config = SimpleNamespace(  # type: ignore[assignment]
-        keyring=TEST_KEYRING, third_party_avatars_enabled=True
+        keyring=TEST_KEYRING,
+        third_party_avatars_enabled=True,
+        https_hosts=frozenset(),
     )
     svc.telemetry = None
     svc.event_buffer = db_buffer_on(session_factory)

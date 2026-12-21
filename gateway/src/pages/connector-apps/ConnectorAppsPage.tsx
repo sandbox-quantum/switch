@@ -1,6 +1,10 @@
 import { Alert, Box, CircularProgress, Snackbar, Stack, Typography } from "@mui/material";
 import { type ReactNode, useEffect, useState } from "react";
-import type { ConnectorApp, ConnectorAppCheck, ConnectorAppScope } from "../../data/api";
+import type {
+  ConnectorApp,
+  ConnectorAppCheck,
+  ConnectorAppScope,
+} from "@switch-console/switch-client/contracts/connectors";
 import { useConnectorApps } from "../../data/hooks";
 import { formatDate } from "../../theme/format";
 import { AppGroupList, AppPanel, type RowAction } from "./AppList";

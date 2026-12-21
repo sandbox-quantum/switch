@@ -91,13 +91,13 @@ describe('machineConnection', () => {
 
 describe('machineNotices', () => {
   it('says a sleeping cloud device is asleep, not that its agents are down', () => {
-    expect(machineNotices(device({ ...cloud, rest: 'asleep' }))).toEqual([
+    expect(machineNotices(device({ ...cloud, rest: 'asleep' }), null)).toEqual([
       { key: 'connection', tone: 'idle', title: 'Asleep', body: 'Wakes on the next message.' },
     ]);
   });
 
   it('warns that an offline computer’s agents do not run', () => {
-    const [notice] = machineNotices(device({}));
+    const [notice] = machineNotices(device({}), null);
     expect(notice).toMatchObject({ key: 'connection', tone: 'problem', title: 'Offline' });
   });
 });

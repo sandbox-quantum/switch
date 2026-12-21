@@ -76,6 +76,8 @@ def delete(
 
 
 G = "/gateway"
+# A plug-in's manifest, as `POST /gateway/plugins` takes one.
+PLUGIN = {"slug": "no-such-plugin", "name": "Matrix"}
 FLOW = {"port": 39231, "state": "{flow_state}", "completion_secret": "{flow_secret}"}
 W = f"{G}/tenants/{{tenant}}"
 CC_PATH = f"{G}/custom-connectors/custom-00000000"
@@ -1793,6 +1795,46 @@ ROUTES: dict[str, Case] = {
     ),
     # ── Overview ─────────────────────────────────────────────────────────
     "GET /gateway/ecosystem/graph": get(f"{G}/ecosystem/graph", anyone()),
+    # ── Plug-ins ─────────────────────────────────────────────────────────
+    "GET /gateway/plugins": get(f"{G}/plugins", anyone()),
+    "GET /gateway/plugins/{slug}": get(
+        f"{G}/plugins/no-such-plugin",
+        anyone(ok=404),
+        why="Anyone in the workspace reads one; there is no such plug-in here.",
+    ),
+    "GET /gateway/plugins/{slug}/manifest": get(
+        f"{G}/plugins/no-such-plugin/manifest",
+        admins(ok=404),
+        why="Only an admin reads a plug-in's manifest; there is no such plug-in here.",
+    ),
+    "POST /gateway/plugins": post(
+        f"{G}/plugins",
+        admins(ok=422),
+        json={**PLUGIN, "slug": "Not A Slug"},
+        why="Only an admin installs one; refused then, the slug being no slug.",
+    ),
+    "PUT /gateway/plugins/{slug}": put(
+        f"{G}/plugins/no-such-plugin",
+        admins(ok=404),
+        json=PLUGIN,
+        why="Only an admin changes one; there is no such plug-in here.",
+    ),
+    "POST /gateway/plugins/{slug}/secret": post(
+        f"{G}/plugins/no-such-plugin/secret",
+        admins(ok=404),
+        why="Only an admin makes a new secret; there is no such plug-in here.",
+    ),
+    "DELETE /gateway/plugins/{slug}": delete(
+        f"{G}/plugins/no-such-plugin",
+        admins(ok=404),
+        why="Only an admin removes one; there is no such plug-in here.",
+    ),
+    "POST /gateway/plugins/{slug}/actions/{name}": post(
+        f"{G}/plugins/no-such-plugin/actions/start",
+        anyone(ok=404),
+        json={"params": {}},
+        why="Anyone in the workspace runs an action; there is no such plug-in here.",
+    ),
 }
 
 # Chats: a Switch Console chat is a room only the people in it may open, so
@@ -1826,6 +1868,24 @@ ROUTES.update(
             uri="mxc://switch.test/no-such-file",
         ),
         "GET /gateway/chats/{room_id}/members": get(f"{CHAT}/members", MEMBERS_OF_IT),
+        "GET /gateway/chats/{room_id}/items": get(f"{CHAT}/items", MEMBERS_OF_IT),
+        "POST /gateway/chats/{room_id}/items": post(
+            f"{CHAT}/items",
+            hidden(owner(ok=404, refused=403)),
+            json={"plugin": "no-such-plugin", "type": "design", "title": "Matrix"},
+            why="The people in it; there is no such plugin.",
+        ),
+        "DELETE /gateway/chats/{room_id}/items/{item_id}": delete(
+            f"{CHAT}/items/no-such-item",
+            hidden(owner(ok=404, refused=403)),
+            why="The people in it; there is no such item.",
+        ),
+        "POST /gateway/chats/{room_id}/items/{item_id}/pass": post(
+            f"{CHAT}/items/no-such-item/pass",
+            hidden(owner(ok=404, refused=403)),
+            json={"access": "read"},
+            why="The people in it; there is no such item.",
+        ),
         "GET /gateway/chats/{room_id}/commands": get(f"{CHAT}/commands", MEMBERS_OF_IT),
         "POST /gateway/chats/{room_id}/messages": post(
             f"{CHAT}/messages",
@@ -2092,5 +2152,8 @@ UNAUTHENTICATED: dict[str, str] = {
     ),
     "POST /gateway/hosted-provisioner/removals/listed": (
         "Box removal's remover's, with its own token; no session reaches it."
+    ),
+    "POST /gateway/hosted-provisioner/rollout/health": (
+        "The box provisioner's, with its own token; no session reaches it."
     ),
 }

@@ -193,6 +193,19 @@ _ALLOWED_MODULES = {
     # the tenant it produced, so a wrong answer here is a miss rather than a
     # cross-tenant read.
     "switch_core.bridges.collaboration.install_service",
+    # A plugin's change notice: signed with the secret it shares with Switch,
+    # and naming the plugin by id, or by the slug a declared plugin has in
+    # every workspace, with the item it is about. Which workspace holds the
+    # plugin (or the item) is read before its secret can be, and the plugin
+    # is then re-read scoped to that workspace, so a wrong answer is a miss.
+    "switch_core.plugins.items",
+    # Keeping the declared plug-ins in every workspace at boot: a boot
+    # enumeration, each workspace then written in a session scoped to it.
+    "switch_core.plugins.service",
+    # The URLs installed plug-ins' screens are served at, read before any
+    # workspace is known (the Origin check, single sign-on's landing): every
+    # workspace listed, each read scoped to it, only URLs kept.
+    "switch_core.plugins.urls",
     # A sign-in's browser steps (leaving for the vendor, coming back,
     # continuing to Switch Console) carry no Switch session, only the flow's
     # state, and may reach any process. The state is the one thing that names
@@ -507,6 +520,15 @@ _RAW_SESSION_FACTORY_MODULES = {
     # tenant and no policy (`GLOBAL_TABLES`). The box's turns are read and
     # interrupted on a session with its workspace bound (`tenant_session`).
     "switch_core.visibility.box_update_now",
+    # Holding and releasing the wake of a box behind on a critical update:
+    # unbound sessions on `cloud_machines` (the held wake), `box_update_targets`
+    # (the updates seen) and `server_audit_events` (its alert), all global.
+    "switch_core.visibility.critical_wake",
+    # The automatic rollback of stuck boxes and Core's no-room retries: unbound
+    # sessions on `cloud_machines` (its marks and retry schedule),
+    # `box_update_targets` (the updates seen) and `server_audit_events` (its
+    # alerts), all global, each machine read again under its lock.
+    "switch_core.visibility.box_rollback",
     #
     # ── Factories handed in as `factory`. The check below only
     # saw calls named `session_factory` until it was widened to bare

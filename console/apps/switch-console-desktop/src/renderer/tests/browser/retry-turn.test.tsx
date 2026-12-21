@@ -3,13 +3,13 @@ import {
   RETRY_UNANSWERED_MS,
   RETRY_UNSUPPORTED_TEXT,
 } from '@switch-console/chat-ui/components/chat-activity-block';
-import type { ChatActivityItem } from '@switch-console/chat-ui/contracts/activity';
 import { ChatHostProvider } from '@switch-console/chat-ui/host';
+import { stubChatHost } from '@switch-console/chat-ui/testing';
+import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
 import {
   type ActivityApi,
   AgentActivities,
-} from '@switch-console/chat-ui/stores/chat-activity-store';
-import { stubChatHost } from '@switch-console/chat-ui/testing';
+} from '@switch-console/switch-client/stores/chat-activity-store';
 /**
  * Retry on a failed turn: offered when the agent's session says it can, in its
  * place a plain reason when it cannot, held while it is being posted, the

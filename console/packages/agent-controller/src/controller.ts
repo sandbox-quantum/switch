@@ -1042,9 +1042,10 @@ export async function runController(
           takeUpLogin: (provider) => takeUpLogin(provider, { verify: true }),
           offered: (provider) => offered().includes(provider),
           modelLogins: modelLoginOperations(),
-          signInWithBrowser: async (operationId, provider) =>
+          signInWithBrowser: async (operationId, provider, options) =>
             boxed?.browserSignInRefusal(provider) ??
             signInWithBrowser(operationId, provider, {
+              ...options,
               client,
               keys,
               controllerId: identity.controllerId,

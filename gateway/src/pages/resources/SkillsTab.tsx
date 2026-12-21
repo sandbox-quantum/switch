@@ -15,7 +15,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate } from "react-router";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import DataTable, { type FilterOption, type TableColumn, TableEmptyState } from "../../components/DataTable";
-import { type SkillSummary, loadSkills } from "../../data/api";
+import type { SkillSummary } from "@switch-console/switch-client/contracts/skills";
+import { skillsClient } from "../../data/clients";
 import { MONO_SX, formatDateTime } from "../../theme/format";
 import { useLoad } from "../workspace/useLoad";
 import { ListBody, descriptionColumn, useRefetchOnRefresh } from "./resourceList";
@@ -71,7 +72,7 @@ const SELECT_FILTERS = [
 ];
 
 /** The viewer's own skills, the copies they keep, and every skill someone shares with the workspace. */
-const loadAll = () => loadSkills("all", { includeKept: true });
+const loadAll = () => skillsClient.list("all", true);
 
 /** Whose skill a row files under: a kept copy under its original owner, as
  * its "From …" says, and everything else under its owner. */
@@ -222,7 +223,7 @@ function SkillRows({ rows, onImport }: { rows: SkillSummary[]; onImport?: () => 
   );
 }
 
-const loadHidden = () => loadSkills("hidden");
+const loadHidden = () => skillsClient.list("hidden", false);
 
 /** For a workspace admin while sharing is off: the skills other people share
  * that the switch hides, view-only, each leading to its page to remove it. */

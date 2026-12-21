@@ -4,11 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConfirmDialog from "../../../components/ConfirmDialog";
 import DataTable, { type TableColumn, TableEmptyState } from "../../../components/DataTable";
 import RowActionsMenu from "../../../components/RowActionsMenu";
-import {
-  type OrganizationInviteLink,
-  fetchOrganizationInviteLinks,
-  revokeOrganizationInviteLink,
-} from "../../../data/api";
+import type { OrganizationInviteLink } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../../data/clients";
 import { formatDate, formatDateTime } from "../../../theme/format";
 import { RECENTLY_EXPIRED_MS } from "../../workspace/InviteLinksSection";
 
@@ -43,7 +40,7 @@ export default function OrganizationInviteLinks({ version }: { version: number }
   const reload = useCallback(async () => {
     const mine = ++latest.current;
     try {
-      const read = await fetchOrganizationInviteLinks();
+      const read = await workspaceClient.organizationInviteLinks();
       if (mine !== latest.current) return;
       setLinks(read);
       setLoadError(null);
@@ -70,7 +67,7 @@ export default function OrganizationInviteLinks({ version }: { version: number }
     async (link: OrganizationInviteLink) => {
       setError(null);
       setNotice(null);
-      await revokeOrganizationInviteLink(link.id);
+      await workspaceClient.revokeOrganizationInviteLink(link.id);
       setNotice("Invite link revoked. It no longer lets anyone join.");
       await reload();
     },

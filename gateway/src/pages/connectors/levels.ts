@@ -1,5 +1,5 @@
 import type { ConnectLevel } from "@switch-console/chat-ui/components/connect-level-choice";
-import type { ServiceConnection } from "../../data/api";
+import type { ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
 import { isConnected } from "./connectorProfile";
 
 /** The levels a person picks between before connecting `connection`, lowest

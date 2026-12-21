@@ -242,10 +242,6 @@ class TurnActivity:
     # without this a status reads as running the very thing it is waiting to
     # be allowed to run.
     awaiting: Literal["approval", "answer"] | None = None
-    # The turn's settled calls in the order they finished, by item id, for a
-    # card that lists what is done. Empty where nobody tracked it, and the
-    # items' own order stands.
-    finished_order: tuple[str, ...] = ()
     # How long each tool call has run, or ran, by item id, measured when this
     # was drawn. Empty where nobody measured.
     step_seconds: dict[str, float] = field(default_factory=dict)
@@ -793,12 +789,6 @@ class PlatformAdapter(ABC):
     #: failed keeps its status, since somebody has to act on it. The adapter
     #: implements `remove_publication` and the two marks.
     removes_finished_status: ClassVar[bool] = False
-
-    #: The least time between two redraws of a turn's status on an agent's
-    #: post, or None for no spacing. A redraw that would come sooner waits,
-    #: unless more is at work than at the last one (`at_work`). Only where
-    #: `draws_status_on_posts`.
-    status_spacing_seconds: ClassVar[float | None] = None
 
     #: Where `removes_finished_status`, whether a turn that was stopped keeps
     #: its status, as a failed one does, rather than coming down with a
@@ -2074,11 +2064,6 @@ class PlatformAdapter(ABC):
             f"{self.platform_name} does not draw a turn's status on an agent's post"
         )
 
-    def at_work(self, activity: TurnActivity) -> tuple[int, bool]:
-        """How many tasks a turn has at work, and whether one of them is in
-        the foreground, for `status_spacing_seconds`."""
-        return (0, False)
-
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None
     ) -> None:
@@ -2983,6 +2968,19 @@ class PlatformAdapter(ABC):
         creates as this bridge's, so clean-up never touches a group another
         Switch installation made in the same workspace.
         """
+        return None
+
+    def set_tenant_bridges_reader(
+        self, read: Callable[[], Awaitable[frozenset[str]]]
+    ) -> None:
+        """How the adapter reads the ids of every connection its tenant has
+        stored, this one included. A no-op by default; Slack uses it to tell
+        which connections are gone."""
+        return None
+
+    def tenant_bridge_removed(self) -> None:
+        """Another of the tenant's connections was removed. A no-op by
+        default; Slack switches off the user groups it left behind."""
         return None
 
     def set_tenant_id(self, tenant_id: str) -> None:

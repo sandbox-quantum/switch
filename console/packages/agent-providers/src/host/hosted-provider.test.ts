@@ -2,6 +2,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   rm,
@@ -14,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { prepareCodexSessionHome } from '../codex/home';
+import { modelKeyLoginCredential } from '../model-key-login';
 import {
   AUTHORIZED_USER_FIXTURE,
   SERVICE_ACCOUNT_KEY_FIXTURE,
@@ -106,6 +108,24 @@ it('keeps the different providers in their native authentication locations', asy
   }
 });
 
+it('writes a Muse sign-in under its own folder, leaving XDG_CONFIG_HOME to the agent’s other tools', async () => {
+  const env: Record<string, string> = { XDG_CONFIG_HOME: '/home/u/.config', META_API_KEY: 'own' };
+  await materializeHostedProvider(
+    root,
+    env,
+    { ...credential('{"schema_version":1,"providers":{"meta":{}}}'), provider: 'muse' },
+    'muse'
+  );
+  expect(env).toEqual({
+    XDG_CONFIG_HOME: '/home/u/.config',
+    META_API_KEY: '',
+    SWITCH_MUSE_CONFIG_HOME: join(root, 'provider-config'),
+  });
+  const path = join(root, 'provider-config', 'muse', 'auth.json');
+  expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ schema_version: 1 });
+  expect(await clearHostedProvider(root, null)).toContain(path);
+});
+
 it("writes an OpenCode Go key as OpenCode's own login, in no variable", async () => {
   const env: Record<string, string> = { OPENAI_API_KEY: 'inherited' };
   await materializeHostedProvider(
@@ -178,8 +198,29 @@ it('refuses a given key for a provider Switch gives none to', async () => {
   ).rejects.toThrow(/native authentication file/);
 });
 
-it('gives Antigravity a Gemini API key in its environment', async () => {
+it("gives OpenCode a model provider's key inline, writing no sign-in file", async () => {
   const env: Record<string, string> = {};
+  await materializeHostedProvider(
+    root,
+    env,
+    {
+      ...credential(modelKeyLoginCredential({ provider: 'anthropic', key: 'fixture-key' })),
+      provider: 'opencode',
+      kind: 'model-key',
+    },
+    'opencode'
+  );
+  expect(JSON.parse(env.OPENCODE_AUTH_CONTENT!)).toEqual({
+    anthropic: { type: 'api', key: 'fixture-key' },
+  });
+  expect(env.XDG_DATA_HOME).toBe(join(root, 'provider-data'));
+  await expect(stat(join(root, 'provider-data', 'opencode', 'auth.json'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+});
+
+it('gives Antigravity a Gemini API key in GEMINI_API_KEY, writing no file', async () => {
+  const env: Record<string, string> = { GOOGLE_CLOUD_PROJECT: 'inherited', GEMINI_API_KEY: 'x' };
   await materializeHostedProvider(
     root,
     env,
@@ -187,7 +228,9 @@ it('gives Antigravity a Gemini API key in its environment', async () => {
     'agy'
   );
   expect(env.GEMINI_API_KEY).toBe('fixture-key');
-  expect(env.GEMINI_HOME).toBe(join(root, 'provider-home'));
+  expect(env.GOOGLE_CLOUD_PROJECT).toBe('');
+  expect(env.GEMINI_HOME).toBeUndefined();
+  await expect(stat(join(root, 'provider-home'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('refuses an Antigravity ACP token for agy, which would never read it', async () => {
@@ -205,7 +248,7 @@ it('refuses an Antigravity ACP token for agy, which would never read it', async 
   await expect(stat(join(root, 'provider-home'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
-it('keeps the prepared Codex home and refreshes its auth before provider startup', async () => {
+it('keeps a renewal sessions wrote through to a given Codex login until another login is given', async () => {
   const env: Record<string, string> = {};
   const original = credential('{"fixture":"original"}');
   await materializeHostedProvider(root, env, original, 'fixture-cli');
@@ -220,10 +263,15 @@ it('keeps the prepared Codex home and refreshes its auth before provider startup
   });
   expect(keyringLogin).toBe(false);
   env.CODEX_HOME = home;
-  await writeFile(join(home, 'auth.json'), '{"fixture":"native-refresh"}');
+  // Codex renews the login in place, through the session's link.
+  const file = await open(join(home, 'auth.json'), 'w');
+  await file.writeFile('{"fixture":"native-refresh"}');
+  await file.close();
+  expect(await readFile(join(sourceHome, 'auth.json'), 'utf8')).toContain('native-refresh');
   await materializeHostedProvider(root, env, original, 'fixture-cli');
   expect(env.CODEX_HOME).toBe(home);
   expect(await readFile(join(home, 'auth.json'), 'utf8')).toContain('native-refresh');
+  expect(await readFile(join(sourceHome, 'auth.json'), 'utf8')).toContain('native-refresh');
   await materializeHostedProvider(
     root,
     env,
@@ -291,7 +339,28 @@ it('writes a Vertex AI login’s Google credential, and signs agy in with applic
     GOOGLE_CLOUD_LOCATION: 'global',
     GOOGLE_APPLICATION_CREDENTIALS: path,
   });
-  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(AUTHORIZED_USER_FIXTURE);
+  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({
+    ...AUTHORIZED_USER_FIXTURE,
+    quota_project_id: 'acme-ai',
+  });
+});
+
+it('bills the form’s project, not the one a Google sign-in names, for agy only', async () => {
+  const signIn = { ...AUTHORIZED_USER_FIXTURE, quota_project_id: 'someone-elses-project' };
+  const path = join(root, 'provider-home', 'google-credentials.json');
+  await materializeHostedProvider(
+    root,
+    {},
+    { ...vertex(signIn), provider: 'antigravity' },
+    '/home/u/.local/bin/agy'
+  );
+  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({
+    ...signIn,
+    quota_project_id: 'acme-ai',
+  });
+  // Claude Code names its project itself: its copy is the credential as given.
+  await materializeHostedProvider(root, {}, vertex(signIn), 'fixture-cli');
+  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(signIn);
 });
 
 it('refuses a Vertex AI login for the retired antigravity-acp runtime, which cannot use it', async () => {
@@ -409,7 +478,7 @@ it.skipIf(process.platform === 'win32')(
   }
 );
 
-it('removes the copies the agent’s Codex sessions made of a login it wrote, and only then', async () => {
+it('removes the links and copies the agent’s Codex sessions made of a login it wrote, and only then', async () => {
   const sessions = join(root, 'sessions-base');
   const copy = join(sessions, 'session-a', 'provider-home', 'home-a', 'auth.json');
   await mkdir(dirname(copy), { recursive: true });
@@ -424,7 +493,62 @@ it('removes the copies the agent’s Codex sessions made of a login it wrote, an
     'fixture-cli'
   );
   await writeFile(copy, 'a copy of the given login');
+  const link = join(sessions, 'session-b', 'provider-home', 'home-b', 'auth.json');
+  await mkdir(dirname(link), { recursive: true });
+  const elsewhere = join(root, 'elsewhere.json');
+  await writeFile(elsewhere, 'not a login Switch gave');
+  await symlink(elsewhere, link);
   const removed = await clearHostedProvider(root, sessions);
   expect(removed).toContain(copy);
+  expect(removed).toContain(link);
   expect(await readdir(dirname(copy))).toEqual([]);
+  expect(await readdir(dirname(link))).toEqual([]);
+  expect(await readFile(elsewhere, 'utf8')).toBe('not a login Switch gave');
+});
+
+it('never follows a symbolic link in the sessions directory or login root when clearing logins', async () => {
+  const outside = join(root, 'outside');
+  const victim = join(outside, 'app', 'auth.json');
+  await mkdir(dirname(victim), { recursive: true });
+  await writeFile(victim, 'victim-auth');
+
+  const sessions = join(root, 'sessions-base');
+  const copy = join(sessions, 'session-real', 'provider-home', 'home-a', 'auth.json');
+  await mkdir(dirname(copy), { recursive: true });
+  await writeFile(copy, 'session-copy');
+
+  // Symlink at <session>/provider-home pointing to outside (which has app/auth.json).
+  await mkdir(join(sessions, 'session-link-home'), { recursive: true });
+  await symlink(outside, join(sessions, 'session-link-home', 'provider-home'));
+  // Symlink at <session>/provider-home/<home> pointing to dirname(victim).
+  await symlink(dirname(victim), join(sessions, 'session-real', 'provider-home', 'linked-home'));
+  // Symlink at <session> itself.
+  await symlink(outside, join(sessions, 'linked-session'));
+
+  await materializeHostedProvider(
+    root,
+    {},
+    credential('{"tokens":{"access_token":"fixture-original"}}'),
+    'fixture-cli'
+  );
+  const removed = await clearHostedProvider(root, sessions);
+  expect(removed).toContain(copy);
+  expect(await readFile(victim, 'utf8')).toBe('victim-auth');
+
+  // Symlink at sessionsBase itself.
+  await materializeHostedProvider(
+    root,
+    {},
+    credential('{"tokens":{"access_token":"fixture-original"}}'),
+    'fixture-cli'
+  );
+  const linkedSessions = join(root, 'linked-sessions');
+  await symlink(outside, linkedSessions);
+  await clearHostedProvider(root, linkedSessions);
+  expect(await readFile(victim, 'utf8')).toBe('victim-auth');
+
+  // Symlink at a login directory under root itself.
+  await symlink(dirname(victim), join(root, 'provider-data'));
+  await clearHostedProvider(root, null);
+  expect(await readFile(victim, 'utf8')).toBe('victim-auth');
 });

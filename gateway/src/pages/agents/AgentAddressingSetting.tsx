@@ -6,7 +6,8 @@ import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { type AgentDetail, updateAgentAddressingPolicy } from "../../data/api";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
 import { useAddressingChoices } from "./addressingChoices";
 
 const SUGGESTION_KEYS = Object.values(RULE_SUGGESTION_PARAMS);
@@ -58,7 +59,7 @@ export default function AgentAddressingSetting({
           canWiden: agent.can_widen_addressing,
           onOpenMessagingApps: () => navigate("/settings/messaging-apps"),
           save: async (policy) => {
-            await updateAgentAddressingPolicy(agent.id, policy);
+            await agentDirectory.setAddressingPolicy(agent.id, policy);
             setWritten({ policy, over: agent });
             onUpdated();
           },

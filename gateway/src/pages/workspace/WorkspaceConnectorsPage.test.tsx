@@ -1,7 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WorkspaceService, WorkspaceServices } from "../../data/api";
+import type {
+  WorkspaceService,
+  WorkspaceServices,
+} from "@switch-console/switch-client/contracts/connectors";
 import { useAuth } from "../../data/AuthContext";
 import { UNAVAILABLE } from "../connectors/connectorProfile";
 import WorkspaceConnectorsPage, { blockedText, metaText } from "./WorkspaceConnectorsPage";
