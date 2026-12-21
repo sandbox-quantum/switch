@@ -6609,6 +6609,8 @@ export type ManagedAgent = {
   revision: number;
   canEdit?: boolean;
   controllerSupportsSkills?: boolean;
+  /** What its machine says of its skills as a whole (`skills_note`); absent when nothing. */
+  skillsNote?: string;
   /**
    * The template that created it, as the server's record of that run has it:
    * null for an agent no template run the server vouches for created, and

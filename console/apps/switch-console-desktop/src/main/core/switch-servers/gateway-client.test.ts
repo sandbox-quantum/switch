@@ -5654,6 +5654,29 @@ describe('agent management calls', () => {
     expect(older!.machine).toBeUndefined();
   });
 
+  it("carries what an agent's machine says of its skills to Console's screens, and nothing from an older server", async () => {
+    const { managedAgentView } = await import('@main/core/managed-agents/managed-agent-view');
+    const listed = (extra: object) => ({
+      agent_id: 'agent-1',
+      name: 'scout',
+      display_name: null,
+      controller_id: null,
+      desired_state: 'running',
+      definition: { provider: 'claude' },
+      status: null,
+      ...extra,
+    });
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        listed({ skills_note: 'config_too_large_rooms' }),
+        listed({ agent_id: 'agent-2' }),
+      ])
+    );
+    const [noted, older] = await fetchManagedAgents(SERVER);
+    expect(managedAgentView('srv', 'ws', noted!, null).skillsNote).toBe('config_too_large_rooms');
+    expect(managedAgentView('srv', 'ws', older!, null)).not.toHaveProperty('skillsNote');
+  });
+
   it('refuses an advanced configuration of a shape no field takes rather than dropping it', async () => {
     fetchMock.mockImplementation(async () =>
       respond(200, {
