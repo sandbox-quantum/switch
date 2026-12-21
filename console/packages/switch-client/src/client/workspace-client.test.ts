@@ -55,7 +55,7 @@ describe('WorkspaceClient path encoding', () => {
     const since = new Date('2026-01-01T00:00:00.000Z');
     const until = new Date('2026-01-02T00:00:00.000Z');
     await workspace.usage('t1', since, until);
-    await workspace.usage('../other', since, until);
+    await workspace.usage('../../other-endpoint', since, until);
     await workspace.budgets('../other');
     await workspace.createBudget('../other', {
       agent_id: null,
@@ -68,11 +68,13 @@ describe('WorkspaceClient path encoding', () => {
       amount_limit: 200,
       period_hours: 24,
     });
+    await workspace.deleteBudget('../other', '../budget');
     expect(calls.map((c) => c.path)).toEqual([
       '/tenants/t1/usage?since=2026-01-01T00%3A00%3A00.000Z&until=2026-01-02T00%3A00%3A00.000Z',
-      '/tenants/..%2Fother/usage?since=2026-01-01T00%3A00%3A00.000Z&until=2026-01-02T00%3A00%3A00.000Z',
+      '/tenants/..%2F..%2Fother-endpoint/usage?since=2026-01-01T00%3A00%3A00.000Z&until=2026-01-02T00%3A00%3A00.000Z',
       '/tenants/..%2Fother/budgets',
       '/tenants/..%2Fother/budgets',
+      '/tenants/..%2Fother/budgets/..%2Fbudget',
       '/tenants/..%2Fother/budgets/..%2Fbudget',
     ]);
   });
