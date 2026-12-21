@@ -158,6 +158,10 @@ SLACK_APP_SIGNING_SECRET: {{ required "secrets.slackAppSigningSecret is required
 DISCORD_APP_CLIENT_SECRET: {{ required "secrets.discordAppClientSecret is required when switchCore.discordApp.enabled" .Values.secrets.discordAppClientSecret | b64enc | quote }}
 DISCORD_APP_BOT_TOKEN: {{ required "secrets.discordAppBotToken is required when switchCore.discordApp.enabled" .Values.secrets.discordAppBotToken | b64enc | quote }}
 {{- end }}
+{{- if .Values.switchCore.googleChatApp.enabled }}
+GOOGLE_CHAT_APP_CLIENT_SECRET: {{ required "secrets.googleChatAppClientSecret is required when switchCore.googleChatApp.enabled" .Values.secrets.googleChatAppClientSecret | b64enc | quote }}
+GOOGLE_CHAT_APP_SERVICE_ACCOUNT_JSON: {{ required "secrets.googleChatAppServiceAccountJson is required when switchCore.googleChatApp.enabled" .Values.secrets.googleChatAppServiceAccountJson | b64enc | quote }}
+{{- end }}
 {{- if .Values.switchCore.teamsApp.enabled }}
 {{- if eq .Values.switchCore.teamsApp.credential "secret" }}
 TEAMS_APP_CLIENT_SECRET: {{ required "secrets.teamsAppClientSecret is required when switchCore.teamsApp.credential is secret" .Values.secrets.teamsAppClientSecret | b64enc | quote }}
@@ -1249,7 +1253,7 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: GATEWAY_UI_DIR
   value: ""
 {{- end }}
-{{- if or .Values.switchCore.slackApp.enabled .Values.switchCore.discordApp.enabled .Values.switchCore.teamsApp.enabled .Values.switchCore.telegramApp.enabled }}
+{{- if or .Values.switchCore.slackApp.enabled .Values.switchCore.discordApp.enabled .Values.switchCore.googleChatApp.enabled .Values.switchCore.teamsApp.enabled .Values.switchCore.telegramApp.enabled }}
 - name: MESSAGING_PUBLIC_URL
   value: {{ required "switchCore.messagingPublicUrl is required when a distributed messaging app is enabled" (include "switch.messagingPublicUrl" .) | quote }}
 {{- end }}
@@ -1290,6 +1294,28 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: DISCORD_APP_MEMBERS
   value: "true"
 {{- end }}
+{{- end }}
+{{- if .Values.switchCore.googleChatApp.enabled }}
+- name: GOOGLE_CHAT_APP_CLIENT_ID
+  value: {{ required "switchCore.googleChatApp.clientId is required when switchCore.googleChatApp.enabled" .Values.switchCore.googleChatApp.clientId | quote }}
+- name: GOOGLE_CHAT_APP_PROJECT_ID
+  value: {{ required "switchCore.googleChatApp.projectId is required when switchCore.googleChatApp.enabled" .Values.switchCore.googleChatApp.projectId | quote }}
+- name: GOOGLE_CHAT_APP_SUBSCRIPTION_ID
+  value: {{ required "switchCore.googleChatApp.subscriptionId is required when switchCore.googleChatApp.enabled" .Values.switchCore.googleChatApp.subscriptionId | quote }}
+{{- if .Values.switchCore.googleChatApp.topicId }}
+- name: GOOGLE_CHAT_APP_TOPIC_ID
+  value: {{ .Values.switchCore.googleChatApp.topicId | quote }}
+{{- end }}
+- name: GOOGLE_CHAT_APP_CLIENT_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "switch.secretName" . }}
+      key: GOOGLE_CHAT_APP_CLIENT_SECRET
+- name: GOOGLE_CHAT_APP_SERVICE_ACCOUNT_JSON
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "switch.secretName" . }}
+      key: GOOGLE_CHAT_APP_SERVICE_ACCOUNT_JSON
 {{- end }}
 {{- if and .Values.switchCore.teamsApp.enabled (not .omitTeamsApp) }}
 - name: TEAMS_APP_CLIENT_ID

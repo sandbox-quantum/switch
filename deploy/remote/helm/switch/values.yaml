@@ -253,6 +253,13 @@ secrets:
   # it lives here and is never stored against an install or revoked on disconnect.
   discordAppClientSecret: ""
   discordAppBotToken: ""
+  # Shared Google Chat app (required when switchCore.googleChatApp.enabled).
+  # The client secret belongs to the OAuth client an organisation's admin signs
+  # in through. The service account JSON is the Chat app's own key, which signs
+  # in for every organisation that installed the app: deployment config, never
+  # stored against an install.
+  googleChatAppClientSecret: ""
+  googleChatAppServiceAccountJson: ""
   # Distributed Teams app (when switchCore.teamsApp.enabled). One credential,
   # matching switchCore.teamsApp.credential: a client secret, or a certificate
   # and its private key; a federated credential needs neither. The
@@ -973,6 +980,29 @@ switchCore:
     # mention-only operation; leave both false unless the app is verified.
     messageContent: false
     members: false
+  # The shared Google Chat app: the one Chat app you register with Google and
+  # publish to the Google Workspace Marketplace, which an organisation's admin
+  # installs and then connects from Switch by signing in with Google. Not a
+  # Chat app a workspace registers for itself and pastes a service account for.
+  # Off unless you have registered and published such an app.
+  #
+  # There is no inbound webhook: Google delivers the app's events to a Cloud
+  # Pub/Sub subscription that Switch pulls, so the only public route is the
+  # sign-in's redirect under /messaging. Enabling it still commits the
+  # deployment to being reachable at messagingPublicUrl (the redirect's origin):
+  # add /messaging to ingress.agentApiPaths as well. The client secret and the
+  # service account key are supplied through secrets.googleChatAppClientSecret
+  # and secrets.googleChatAppServiceAccountJson.
+  googleChatApp:
+    enabled: false
+    # The OAuth client an organisation's admin signs in through.
+    clientId: ""
+    # The Chat app's Google Cloud project and the Pub/Sub pull subscription
+    # every organisation's events arrive in.
+    projectId: ""
+    subscriptionId: ""
+    # Optional: the Pub/Sub topic Workspace Events subscriptions deliver to.
+    topicId: ""
   # The distributed Teams app (TEAMS_DISTRIBUTED_APP.md): one multi-tenant Entra
   # app backing a SingleTenant Azure Bot in your own directory, which a
   # customer's Microsoft admin approves for their organisation from Switch. Off

@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import re
@@ -1200,6 +1201,30 @@ class SwitchConfig(BaseSettings):
     # (once verified), the bot fills its member cache. Its own flag rather than
     # riding message content's, because the two are approved independently.
     discord_app_members: bool = False
+
+    # The shared Google Chat app: the one Chat app we register with Google and
+    # publish to the Google Workspace Marketplace, which an organisation
+    # installs rather than building its own. Distinct from a Chat app a
+    # workspace registers for itself, whose service account an operator pastes
+    # into a bridge.
+    #
+    # Like Discord and Teams, Google grants no per-install credential: the
+    # app's one service account signs in for every organisation that installed
+    # it, and every organisation's events arrive in its one Pub/Sub
+    # subscription, so both live here and never in a bridge row. The client id
+    # and secret are the OAuth client an organisation's admin signs in through
+    # to connect it. Setting all five enables it (registration is the feature
+    # flag) and setting some is a startup error.
+    google_chat_app_client_id: str | None = None
+    google_chat_app_client_secret: str | None = None
+    google_chat_app_service_account_json: str | None = None
+    google_chat_app_project_id: str | None = None
+    google_chat_app_subscription_id: str | None = None
+    # The Pub/Sub topic the Workspace Events subscriptions of every
+    # organisation deliver to: its name, or its full `projects/…/topics/…`
+    # path. Optional: without it the app hears only what Google hands a Chat
+    # app itself (mentions of it, commands and button presses).
+    google_chat_app_topic_id: str | None = None
 
     # The distributed Microsoft Teams app (`TEAMS_DISTRIBUTED_APP.md`): one
     # multi-tenant Entra app registration, backing a SingleTenant Azure Bot in
@@ -2681,6 +2706,60 @@ class SwitchConfig(BaseSettings):
                 "is not. The install redirect is built from it, and Discord "
                 "rejects a redirect that does not match the one registered with "
                 "the app."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_google_chat_app(self) -> "SwitchConfig":
+        required = {
+            "GOOGLE_CHAT_APP_CLIENT_ID": self.google_chat_app_client_id,
+            "GOOGLE_CHAT_APP_CLIENT_SECRET": self.google_chat_app_client_secret,
+            "GOOGLE_CHAT_APP_SERVICE_ACCOUNT_JSON": (
+                self.google_chat_app_service_account_json
+            ),
+            "GOOGLE_CHAT_APP_PROJECT_ID": self.google_chat_app_project_id,
+            "GOOGLE_CHAT_APP_SUBSCRIPTION_ID": self.google_chat_app_subscription_id,
+        }
+        given = [name for name, value in required.items() if value]
+        if not given:
+            if self.google_chat_app_topic_id:
+                raise ValueError(
+                    "GOOGLE_CHAT_APP_TOPIC_ID is set but the shared Google Chat "
+                    "app is not: set " + " / ".join(required) + " too, or unset it."
+                )
+            return self
+        if len(given) < len(required):
+            raise ValueError(
+                "Partial shared Google Chat app config: set all of "
+                + " / ".join(required)
+                + ", or none of them."
+            )
+        assert self.google_chat_app_service_account_json is not None
+        try:
+            key = json.loads(self.google_chat_app_service_account_json)
+        except ValueError as exc:
+            raise ValueError(
+                "GOOGLE_CHAT_APP_SERVICE_ACCOUNT_JSON is not valid JSON."
+            ) from exc
+        if (
+            not isinstance(key, dict)
+            or key.get("type") != "service_account"
+            or not key.get("client_email")
+            or not key.get("private_key")
+        ):
+            raise ValueError(
+                "GOOGLE_CHAT_APP_SERVICE_ACCOUNT_JSON must be a Google service "
+                "account key: a JSON object whose type is service_account, with "
+                "a client_email and a private_key."
+            )
+        # The sign-in's redirect is built from the public origin, and Google
+        # checks it matches one registered with the OAuth client exactly.
+        if not self.messaging_public_url:
+            raise ValueError(
+                "A shared Google Chat app is configured but MESSAGING_PUBLIC_URL "
+                "is not. The sign-in redirect is built from it, and Google "
+                "rejects a redirect that does not match one registered with "
+                "the OAuth client."
             )
         return self
 
