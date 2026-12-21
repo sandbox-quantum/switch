@@ -520,6 +520,15 @@ _RAW_SESSION_FACTORY_MODULES = {
     # tenant and no policy (`GLOBAL_TABLES`). The box's turns are read and
     # interrupted on a session with its workspace bound (`tenant_session`).
     "switch_core.visibility.box_update_now",
+    # Holding and releasing the wake of a box behind on a critical update:
+    # unbound sessions on `cloud_machines` (the held wake), `box_update_targets`
+    # (the updates seen) and `server_audit_events` (its alert), all global.
+    "switch_core.visibility.critical_wake",
+    # The automatic rollback of stuck boxes and Core's no-room retries: unbound
+    # sessions on `cloud_machines` (its marks and retry schedule),
+    # `box_update_targets` (the updates seen) and `server_audit_events` (its
+    # alerts), all global, each machine read again under its lock.
+    "switch_core.visibility.box_rollback",
     #
     # ── Factories handed in as `factory`. The check below only
     # saw calls named `session_factory` until it was widened to bare
