@@ -847,70 +847,48 @@ def status_shown_to(
     viewer_can_read: Callable[[RoomSkill], bool],
 ) -> RoomSkillStatus | None:
     """The status a viewer is shown for whether `agent_id` gets `skill_id` in
-    `room_id`. The agent's owner sees the real one. Anyone else never sees a
-    status that depends on a skill they can't check: not `own_skill_same_name`
-    (the agent's own skill may be a template's, or attached, and saying so
-    says what the agent has), and not `room_skill_same_name` when the earlier
-    skill of that name is one they can't read. They see what the agent would
-    have without the blocking skill: sent (as its device takes it), or
-    `over_count`."""
+    `room_id`. The agent's owner sees the real one.
+
+    Anyone else is shown what the agent gets once everything they can't
+    check is taken out, resolved once: the agent's own claim on the skill's
+    name and id (a template's skill, or one attached, says what the agent
+    has), and every skill of that name in the room they can't read. So
+    nothing they are shown depends on a skill they can't see: a
+    `room_skill_same_name` left standing is caused by a skill they can read
+    and the agent's owner can use."""
     status = (resolved.get(agent_id) or RoomSkillsResolution()).status.get(
         (room_id, skill_id)
     )
     agent = inputs.agents.get(agent_id)
     if viewer_owns_agent or agent is None or status is None:
         return status
-    if status == "own_skill_same_name":
-        named = next(
-            (
-                s
-                for r in agent.rooms
-                if r.room_id == room_id
-                for s in r.skills
-                if s.skill_id == skill_id
-            ),
-            None,
-        )
-        if named is None:
-            return status
-        unblocked = dataclasses.replace(
-            agent,
-            own_names=agent.own_names - {named.name},
-            own_ids=agent.own_ids - {skill_id},
-        )
-    elif status == "room_skill_same_name":
-        room = next((r for r in agent.rooms if r.room_id == room_id), None)
-        this = (
-            next((s for s in room.skills if s.skill_id == skill_id), None)
-            if room
-            else None
-        )
-        if room is None or this is None:
-            return status
-        earlier = [
-            s
-            for s in room.skills
-            if s.name == this.name
-            and s.skill_id != skill_id
-            and (s.attached_at, s.skill_id) < (this.attached_at, this.skill_id)
-        ]
-        if not earlier or any(viewer_can_read(s) for s in earlier):
-            return status
-        hidden = {s.skill_id for s in earlier}
-        unblocked = dataclasses.replace(
-            agent,
-            rooms=[
-                dataclasses.replace(
-                    r, skills=[s for s in r.skills if s.skill_id not in hidden]
-                )
-                if r.room_id == room_id
-                else r
-                for r in agent.rooms
-            ],
-        )
-    else:
+    room = next((r for r in agent.rooms if r.room_id == room_id), None)
+    this = (
+        next((s for s in room.skills if s.skill_id == skill_id), None)
+        if room is not None
+        else None
+    )
+    if this is None:
         return status
+    unchecked = {
+        s.skill_id
+        for s in room.skills  # type: ignore[union-attr]
+        if s.name == this.name and s.skill_id != skill_id and not viewer_can_read(s)
+    }
+    checked = dataclasses.replace(
+        agent,
+        own_names=agent.own_names - {this.name},
+        own_ids=agent.own_ids - {skill_id},
+        rooms=[
+            dataclasses.replace(
+                r, skills=[s for s in r.skills if s.skill_id not in unchecked]
+            )
+            if r.room_id == room_id
+            else r
+            for r in agent.rooms
+        ],
+    )
     again = RoomSkillInputs(
-        sharing_on=inputs.sharing_on, agents={agent_id: unblocked}
+        sharing_on=inputs.sharing_on, agents={agent_id: checked}
     ).resolve()[agent_id]
     return again.status.get((room_id, skill_id), status)

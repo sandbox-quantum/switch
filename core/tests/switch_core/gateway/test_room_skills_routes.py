@@ -654,3 +654,91 @@ async def test_a_same_name_skill_the_viewer_can_read_keeps_its_reason(
         await client.post(f"/gateway/skills/{adas}/share")
         listed = {e["id"]: e for e in (await client.get(world.url())).json()}
         assert _reach(listed[adas])["grace-bot"] == "room_skill_same_name"
+
+
+async def _what_ada_sees_of_graces_agent(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    hidden: bool,
+    graces_agent_has_its_own: bool,
+    adas_private_renamed: bool,
+) -> dict[str, Any]:
+    """A room where Ada puts Bob's shared acme-merger and a control skill on,
+    and what she is shown of Grace's agent (on an old device) for each, in
+    the attach answers and the list. `hidden`: Grace's private acme-merger
+    is on the room first. `graces_agent_has_its_own`: her agent has one of
+    its own attached. `adas_private_renamed`: Ada's own private skill, on
+    the room before the others, is renamed acme-merger afterwards."""
+    world = _World(session_factory)
+    await world.build()
+    async with session_factory() as session:
+        bob = await _member(session, "bob")
+        await session.commit()
+    await _on_an_old_device(session_factory, world.grace_bot.id, world.grace)
+    async with world.client() as client:
+        adas = None
+        if adas_private_renamed:
+            adas = await world.skill(client, "x")
+            assert (await client.post(world.url(adas))).status_code == 201
+        world.who[0] = world.grace
+        graces = None
+        if graces_agent_has_its_own or hidden:
+            graces = await world.skill(client, "acme-merger")
+        if graces_agent_has_its_own:
+            await client.post(f"/gateway/agents/{world.grace_bot.id}/skills/{graces}")
+        if hidden:
+            assert graces is not None
+            async with session_factory() as session:
+                await _STORE.attach_to_room(
+                    session, world.room.id, graces, world.grace.id
+                )
+                await session.commit()
+        world.who[0] = bob
+        probe = await world.skill(client, "acme-merger")
+        await client.post(f"/gateway/skills/{probe}/share")
+        world.who[0] = world.ada
+        control = await world.skill(client, "control")
+        await client.post(f"/gateway/skills/{control}/share")
+        answers = [
+            _reach((await client.post(world.url(s))).json())["grace-bot"]
+            for s in (probe, control)
+        ]
+        if adas is not None:
+            renamed = await client.patch(
+                f"/gateway/skills/{adas}", json={"slug": "acme-merger"}
+            )
+            assert renamed.status_code == 200, renamed.text
+        listed = {e["id"]: e for e in (await client.get(world.url())).json()}
+        return {
+            "answers": answers,
+            "probe": _reach(listed[probe])["grace-bot"],
+            "control": _reach(listed[control])["grace-bot"],
+        }
+
+
+@pytest.mark.parametrize("hidden", [True, False], ids=["hidden", "not-hidden"])
+@pytest.mark.parametrize(
+    ("graces_agent_has_its_own", "adas_private_renamed"),
+    [(False, True), (True, False), (False, False), (True, True)],
+    ids=["readable-same-name-that-blocks-nobody", "own", "plain", "both"],
+)
+async def test_a_hidden_skill_changes_nothing_ada_sees_of_graces_agent(
+    session_factory: async_sessionmaker[AsyncSession],
+    hidden: bool,
+    graces_agent_has_its_own: bool,
+    adas_private_renamed: bool,
+) -> None:
+    """fable's probes: with and without Grace's hidden acme-merger on the
+    room (and her agent's own), Ada is shown the same of Grace's agent, for
+    the probe as for the control: what its old device makes of any skill."""
+    seen = await _what_ada_sees_of_graces_agent(
+        session_factory,
+        hidden=hidden,
+        graces_agent_has_its_own=graces_agent_has_its_own,
+        adas_private_renamed=adas_private_renamed,
+    )
+    assert seen == {
+        "answers": ["device_needs_update", "device_needs_update"],
+        "probe": "device_needs_update",
+        "control": "device_needs_update",
+    }
