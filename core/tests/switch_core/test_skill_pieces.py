@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from switch_core.skill_delivery import (
+    SkillDeviceCode,
     build_skill_index,
     is_safe_piece_path,
     piece_digest,
@@ -169,3 +171,17 @@ def test_a_skill_a_device_couldnt_write_is_left_out_not_raised() -> None:
         {"name": "bad-text", "content": "lone \udc00 surrogate"},
     ]
     assert [piece.name for piece in skill_pieces(delivered)] == ["fine"]
+
+
+def test_the_device_codes_are_the_ones_a_controller_reports() -> None:
+    """A controller's `skills_problem` codes (its status schema) are Core's."""
+    schemas = (
+        Path(__file__).resolve().parents[3]
+        / "console/packages/agent-controller/src/schemas.ts"
+    ).read_text(encoding="utf-8")
+    block = re.search(
+        r"skills_problem: z[\s\S]*?code: z\.enum\(\[([\s\S]*?)\]\)", schemas
+    )
+    assert block is not None
+    reported = set(re.findall(r"'([a-z_]+)'", block.group(1)))
+    assert reported == set(get_args(SkillDeviceCode))

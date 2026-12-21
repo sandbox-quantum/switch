@@ -121,7 +121,12 @@ SkillDeliveryStatus = Literal[
 agent's own skills and its room skills)."""
 
 SkillDeviceCode = Literal[
-    "too_large", "unreadable", "fetch_failed", "write_failed", "launcher_outdated"
+    "too_large",
+    "unreadable",
+    "fetch_failed",
+    "write_failed",
+    "launcher_outdated",
+    "host_outdated",
 ]
 """Why a device couldn't load a skill (`device_problem`, `device_needs_update`)."""
 

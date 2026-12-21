@@ -11,6 +11,7 @@ import {
   type SkillPiece,
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { LaunchOutcomeUnknown } from './errors';
 import { silentLogger } from './log';
 import { BOX_PROVIDERS } from './providers';
 import { definitionProblem, planReconcile, reconcile, type ReconcileDeps } from './reconcile';
@@ -1167,4 +1168,47 @@ it('names an older host on this machine, not a launcher, when inline skills had 
     { ...deps(), skills }
   );
   expect(skills.problemsOf('agent-1').map((p) => p.code)).toEqual(['host_outdated']);
+});
+
+it('counts an unanswered launch as unknown: nothing failed, nothing pruned, and the retry lands', async () => {
+  const pieceA = pieceOf({ name: 'a', content: '# A\n' });
+  const pieceB = pieceOf({ name: 'b', content: '# B\n' });
+  const byDigest = new Map([pieceA, pieceB].map((p) => [p.digest, p]));
+  const withPiece = (revision: number, piece: SkillPiece) =>
+    agent(
+      { revision },
+      {
+        skill_index: {
+          skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+          own: [0],
+        },
+      }
+    );
+  const storeDir = join(dir, 'pieces', 'agent-1');
+  runtime.skillStore = () => localPieceStore(storeDir);
+  const skills = new SkillDelivery({
+    fetch: async (_agentId, ref) => byDigest.get(ref.digest)!,
+    classify: () => 'fetch_failed',
+    assignmentSerial: () => 1,
+    refreshAssignment: () => {},
+    now: () => clock,
+    log: silentLogger,
+  });
+  const withSkills = { ...deps(), skills };
+  await reconcile(assignment(withPiece(1, pieceA)), withSkills);
+  await reconcile(assignment(withPiece(2, pieceA)), withSkills);
+  // B's launch goes unanswered: it may still land.
+  runtime.failNextLaunch = new LaunchOutcomeUnknown('timed_out');
+  await reconcile(assignment(withPiece(3, pieceB)), withSkills);
+  expect(store.agent('agent-1')).toMatchObject({ appliedRevision: 2, failure: null });
+  expect(existsSync(join(storeDir, pieceA.digest))).toBe(true);
+  expect(existsSync(join(storeDir, pieceB.digest))).toBe(true);
+  // The next pass launches again, and lands, every piece there.
+  clock += LAUNCH_GRACE_MS;
+  await reconcile(assignment(withPiece(3, pieceB)), withSkills);
+  expect(store.agent('agent-1')).toMatchObject({ appliedRevision: 3, failure: null });
+  expect(runtime.launches('agent-1').at(-1)!.template.execution!.skillIndex!.skills[0]!.name).toBe(
+    'b'
+  );
+  expect(existsSync(join(storeDir, pieceB.digest))).toBe(true);
 });

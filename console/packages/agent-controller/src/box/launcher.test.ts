@@ -9,6 +9,7 @@ import {
   type SkillPiece,
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LaunchOutcomeUnknown } from '../errors';
 import { HostTickets } from '../host-tickets';
 import type { AgentRunner, LaunchOptions } from '../runtime';
 import { buildWatcherTemplate } from '../template';
@@ -878,5 +879,83 @@ describe('a launch held up and overtaken', () => {
     release();
     await answered(1, 2);
     expect(events).toEqual(['start 1', 'end 1', 'start 2', 'end 2']);
+  });
+});
+
+describe('a launch the controller stopped waiting for', () => {
+  it('lands late, then the retry, with a newer id, waits for it and lands over it', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const landed: string[] = [];
+    let entered = 0;
+    const l = launcher({
+      runner: ((_markers: unknown, recorder: SpawnRecorder) => ({
+        observe: async () => ({
+          alive: true,
+          configured: null,
+          flags: null,
+          health: null,
+          failure: null,
+          takenOver: null,
+          outdated: false,
+        }),
+        launch: async (agentId: string, template: { start: { input: { cwd: string } } }) => {
+          entered += 1;
+          if (template.start.input.cwd.endsWith('slow')) await held;
+          landed.push(template.start.input.cwd.split('/').at(-1)!);
+          recorder(agentId, 99, Buffer.alloc(32, landed.length));
+        },
+        stop: async () => {},
+        close: async () => {},
+      })) as unknown as LauncherDeps['runner'],
+    });
+    let next = 200;
+    const runner = new LauncherRunner({
+      link: {
+        order: async (order) => {
+          const id = next++;
+          l.feed(Buffer.from(encodeLine({ ...order, id } as never)));
+          // The first launch: the controller stops waiting before the launcher is done.
+          if (order.kind === 'launch' && id === 200)
+            return { kind: 'reply', id, ok: false, code: 'timed_out' } as never;
+          await answered(id);
+          return sent.find((r) => r.kind === 'reply' && r.id === id) as never;
+        },
+      },
+      tickets: new HostTickets(),
+      markers: new OwnerMarkers(Buffer.alloc(32, 7)),
+      credentials: () => ({
+        endpoint: 'http://127.0.0.1:1',
+        token: 'swlr_x',
+        hub: 'ws://127.0.0.1:1/hub',
+        providerLogin: null,
+      }),
+      now: () => 1,
+    });
+    const template = () =>
+      launchOrder(X, MX, 1).template as unknown as Parameters<typeof runner.launch>[1] & {
+        start: { input: { cwd: string } };
+      };
+    const slow = structuredClone(template());
+    slow.start.input.cwd = join(dir, 'workspaces', 'slow');
+    const retry = structuredClone(template());
+    retry.start.input.cwd = join(dir, 'workspaces', 'retry');
+    const options = {
+      isolation: 'isolated' as const,
+      restart: false,
+      replaceIdentity: false,
+      clearTakenOver: false,
+    };
+    // Counted as unknown at the controller, not failed.
+    await expect(runner.launch(X, slow, options)).rejects.toBeInstanceOf(LaunchOutcomeUnknown);
+    // Past every check, it is writing when the retry comes.
+    await eventually(() => expect(entered).toBe(1));
+    const again = runner.launch(X, retry, options);
+    await settle();
+    // The retry waits for the slow one; once that lands, the retry lands over it.
+    expect(landed).toEqual([]);
+    release();
+    await again;
+    expect(landed).toEqual(['slow', 'retry']);
   });
 });

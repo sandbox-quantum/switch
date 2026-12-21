@@ -113,7 +113,11 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
     anything else is `404 not_found`. `503` (retryable) when the skill's stored files can't be
     read right now.
 - `PUT  /v1/management/controllers/{id}/status`
-  - Body: a `StatusReport`.
+  - Body: a `StatusReport`. An agent's entry may carry `skills_problem: [{code, names}]`, the
+    skills that didn't reach it and why: `too_large`, `unreadable`, `fetch_failed`,
+    `write_failed`, `launcher_outdated` (a split box's launcher too old for pieces) or
+    `host_outdated` (an agent host on an older bundle, until it is restarted onto the
+    controller's). Absent when every skill did.
   - Returns `{assignment_revision, report_within_s, controller_release, offered_providers}`: `offered_providers` is the providers the deployment's feature flags offer, and a box offers a flagged provider only once it names it.
     `controller_release` is `{version, url, sha256}`, the controller package the
     deployment names (`CONTROLLER_RELEASE_*`), or null when it names none, for a

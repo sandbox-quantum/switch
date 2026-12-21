@@ -5,6 +5,7 @@ import {
   watcherHealthFileSchema,
 } from '@switch-console/agent-providers';
 import { z } from 'zod';
+import { LaunchOutcomeUnknown } from '../errors';
 import type { HostTickets } from '../host-tickets';
 import type { AgentObservation, AgentRunner, LaunchOptions, RelayCredentials } from '../runtime';
 import type { PieceStore } from '../skill-delivery';
@@ -260,6 +261,10 @@ export class LauncherRunner implements AgentRunner {
       clearTakenOver: options.clearTakenOver,
     });
     if (this.pending.get(agentId) === launchId) this.pending.delete(agentId);
+    // Not answered: the launcher may still finish it. Its outcome is unknown,
+    // not failed: the next launch, with a newer id, waits for it and lands.
+    if (!reply.ok && (reply.code === 'timed_out' || reply.code === 'launcher_lost'))
+      throw new LaunchOutcomeUnknown(reply.code);
     if (!reply.ok) {
       this.deps.tickets.forget(agentId);
       throw new Error(`The launcher did not start the agent host (${reply.code ?? 'failed'}).`);

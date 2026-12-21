@@ -15,7 +15,7 @@ import {
   howToAllow,
   unallowedDirectory,
 } from './device-policy';
-import { ReasonedError } from './errors';
+import { LaunchOutcomeUnknown, ReasonedError } from './errors';
 import { errorCode, errorMessage, type Logger } from './log';
 import { MODEL_LOGIN_FIELD } from './model-logins';
 import { expandHome, insideDataDir } from './paths';
@@ -678,6 +678,16 @@ export async function startAgent(
     deps.log.info('Started agent', { agentId, revision: entry.revision, why: action.why });
     return null;
   } catch (error) {
+    if (error instanceof LaunchOutcomeUnknown) {
+      // Maybe done, maybe not: nothing recorded either way. The revision stays
+      // unapplied, so the next pass launches again, with a newer id, over it.
+      deps.log.warn('A launch went unanswered; trying again on the next pass', {
+        agentId,
+        revision: entry.revision,
+        code: error.code,
+      });
+      return null;
+    }
     const reason = reasonFor(error);
     const detail = errorMessage(error);
     deps.store.recordFailure(agentId, { revision: entry.revision, reason, detail }, now);
