@@ -1301,7 +1301,7 @@ async def hold_skill_attach(
     if warning is not None:
         summary.append(warning)
     summary.append(
-        f"later changes {shown_owner} saves, scripts included, reach "
+        f"later changes {shown_owner} or their agents save, scripts included, reach "
         f"{_code(agent.name)} automatically"
     )
     return await _hold(

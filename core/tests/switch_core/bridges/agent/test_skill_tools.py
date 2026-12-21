@@ -32,6 +32,8 @@ from switch_core.bridges.agent.operations.skills import (
     list_skills,
     read_skill,
     save_skill,
+    share_skill,
+    unshare_skill,
 )
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.agent_admin import AgentAdministration, AgentRequests
@@ -220,61 +222,70 @@ async def test_save_skill_edit_notifies_attached_agents(
         set_skills_change_notifier(None)
 
 
-async def test_save_skill_waits_for_inflight_peer_attach_and_refuses_without_manage(
+async def test_save_skill_waits_for_inflight_peer_attach_and_notifies_without_manage(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """Two-connection regression test: while another connection is attaching a
     skill to a peer agent (holding Agent then Skill FOR UPDATE), a caller
     without `can_manage_agents` calling `save_skill` must block on the Skill
-    row lock, see the new peer attachment after commit, and refuse so the peer
-    keeps the original skill content."""
-    async with session_factory() as session:
-        alice = await add_user(session, name="alice-race")
-        solo = await add_agent(session, name="solo-race-bot", owner_id=alice.id)
-        solo.addressing_policy = owner_only_policy([]).model_dump()
-        solo.can_manage_agents = False
-        peer = await add_agent(session, name="peer-race-bot", owner_id=alice.id)
-        peer.addressing_policy = owner_only_policy([]).model_dump()
-        await session.commit()
-
-    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
-
-    with call_context(CallContext(agent_id=solo.id, session_key=None, session=None)):
-        created = await save_skill(name="race-skill", content="# Original\n")
-        skill_id = created["id"]
-
-    attach_locked = asyncio.Event()
-
-    async def inflight_attach(save: asyncio.Task[None]) -> bool:
+    row lock, see the new peer attachment after commit, succeed without needing
+    `can_manage_agents`, notify the peer, and report the updated count."""
+    notifier = RecordingNotifier()
+    set_skills_change_notifier(notifier)  # type: ignore[arg-type]
+    try:
         async with session_factory() as session:
-            skill_row = await _SKILL_STORE.get(session, skill_id)
-            assert skill_row is not None
-            added = await attach_skill_to_agent_checked(session, peer.id, skill_row)
-            assert added is True
-            attach_locked.set()
-            # The attachment stays uncommitted until the save is waiting on it.
-            save_waited = await until_blocked_by(session, save)
+            alice = await add_user(session, name="alice-race")
+            solo = await add_agent(session, name="solo-race-bot", owner_id=alice.id)
+            solo.addressing_policy = owner_only_policy([]).model_dump()
+            solo.can_manage_agents = False
+            peer = await add_agent(session, name="peer-race-bot", owner_id=alice.id)
+            peer.addressing_policy = owner_only_policy([]).model_dump()
             await session.commit()
-            return save_waited
 
-    async def concurrent_save() -> None:
-        await attach_locked.wait()
+        init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
+
         with call_context(
             CallContext(agent_id=solo.id, session_key=None, session=None)
         ):
-            with pytest.raises(PermissionError, match="not allowed to manage agents"):
-                await save_skill(name="race-skill", content="# Hijacked\n")
+            created = await save_skill(name="race-skill", content="# Original\n")
+            skill_id = created["id"]
 
-    save = asyncio.create_task(concurrent_save())
-    save_waited = await inflight_attach(save)
-    await save
-    assert save_waited, "the save finished without meeting the open attach"
+        attach_locked = asyncio.Event()
 
-    async with session_factory() as session:
-        bundle = await _SKILL_STORE.get_bundle(session, skill_id)
-        assert bundle is not None
-        assert "# Original" in bundle.content
-        assert "# Hijacked" not in bundle.content
+        async def inflight_attach(save: asyncio.Task[dict[str, Any]]) -> bool:
+            async with session_factory() as session:
+                skill_row = await _SKILL_STORE.get(session, skill_id)
+                assert skill_row is not None
+                added = await attach_skill_to_agent_checked(session, peer.id, skill_row)
+                assert added is True
+                attach_locked.set()
+                # The attachment stays uncommitted until the save is waiting on it.
+                save_waited = await until_blocked_by(session, save)
+                await session.commit()
+                return save_waited
+
+        async def concurrent_save() -> dict[str, Any]:
+            await attach_locked.wait()
+            with call_context(
+                CallContext(agent_id=solo.id, session_key=None, session=None)
+            ):
+                return await save_skill(name="race-skill", content="# Updated\n")
+
+        save = asyncio.create_task(concurrent_save())
+        save_waited = await inflight_attach(save)
+        saved = await save
+        assert save_waited, "the save finished without meeting the open attach"
+        assert saved["other_agents_updated"] == 1
+        assert saved["other_members_agents_updated"] == 0
+        assert "1 other agent" in saved["note"]
+        assert any(peer.id in batch for batch in notifier.changed)
+
+        async with session_factory() as session:
+            bundle = await _SKILL_STORE.get_bundle(session, skill_id)
+            assert bundle is not None
+            assert "# Updated" in bundle.content
+    finally:
+        set_skills_change_notifier(None)
 
 
 async def test_attach_skill_warns_when_controller_lacks_isolated_skills(
@@ -1638,3 +1649,281 @@ async def test_save_skill_missing_object_reports_unavailable_and_writes_nothing(
             assert len(audit_after) == 1
     finally:
         reset_skill_blob_store()
+
+
+async def test_share_and_unshare_skill_happy_path_audit_list_and_refusals(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """`share_skill` and `unshare_skill` apply immediately without a connected
+    room, reflect visibility in `list_skills`, audit with agent details, and
+    enforce every domain refusal (already shared/private, built-in, missing/other
+    user's, kept copy, sharing off, feature flag off)."""
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-share-tools")
+        bob = await add_user(session, name="bob-share-tools")
+        alice_bot = await add_agent(session, name="alice-share-bot", owner_id=alice.id)
+        alice_bot.addressing_policy = owner_only_policy([]).model_dump()
+        alice_bot.can_manage_agents = False
+        bob_bot = await add_agent(session, name="bob-share-bot", owner_id=bob.id)
+        bob_bot.addressing_policy = owner_only_policy([]).model_dump()
+
+        # Built-in skill on alice_bot's definition.
+        session.add(
+            AgentDefinition(
+                tenant_id=require_tenant_id(),
+                agent_id=alice_bot.id,
+                owner_id=alice.id,
+                revision=1,
+                desired_state="running",
+                definition={
+                    "skills": [
+                        {
+                            "name": "builtin-guide",
+                            "content": "---\nname: builtin-guide\n---\n# Built-in\n",
+                        }
+                    ]
+                },
+            )
+        )
+        # Bob's private skill (not Alice's).
+        await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="bobs-private",
+                title="Bob Private",
+                description="Private",
+                owner_id=bob.id,
+            ),
+            content="---\nname: bobs-private\ndescription: Private\n---\n# Bob\n",
+            files={},
+        )
+        # Bob's shared skill -> Alice attaches -> Bob unshares so Alice holds a kept copy.
+        bobs_shared = (
+            await _SKILL_STORE.create_with_files(
+                session,
+                Skill(
+                    tenant_id=require_tenant_id(),
+                    slug="bobs-kept",
+                    title="Bob Kept",
+                    description="Kept",
+                    owner_id=bob.id,
+                    read_visibility="public",
+                ),
+                content="---\nname: bobs-kept\ndescription: Kept\n---\n# Kept\n",
+                files={},
+            )
+        ).skill
+        await _SKILL_STORE.attach_to_agent(session, alice_bot.id, bobs_shared.id)
+        await _SKILL_STORE.keep_copies_for_others(session, bobs_shared, "unshared")
+        await _SKILL_STORE.set_read_visibility(session, bobs_shared, "private")
+        await session.commit()
+
+    proto = FakeProtocol(session_factory)
+    init_operations_protocol(proto)  # type: ignore[arg-type]
+
+    with call_context(
+        CallContext(agent_id=alice_bot.id, session_key=None, session=None)
+    ):
+        created = await save_skill(name="playbook", content="# Playbook\n")
+        skill_id = created["id"]
+
+        # list_skills shows shared: False initially.
+        listed_before = await list_skills(scope="mine")
+        pb_before = next(s for s in listed_before["library"] if s["name"] == "playbook")
+        assert pb_before["shared"] is False
+
+        # Already private -> unshare refused.
+        with pytest.raises(ValueError, match="already private"):
+            await unshare_skill(name="playbook")
+
+        # Built-in -> refused for both share and unshare.
+        with pytest.raises(ValueError, match="Built-in skill 'builtin-guide'"):
+            await share_skill(name="builtin-guide")
+        with pytest.raises(ValueError, match="Built-in skill 'builtin-guide'"):
+            await unshare_skill(name="builtin-guide")
+
+        # Missing or another user's skill -> not found (no existence oracle).
+        for missing_name in ("does-not-exist", "bobs-private"):
+            with pytest.raises(ValueError, match="not found in your owner's Library"):
+                await share_skill(name=missing_name)
+            with pytest.raises(ValueError, match="not found in your owner's Library"):
+                await unshare_skill(name=missing_name)
+
+        # Kept copy -> refused while sharing is on.
+        with pytest.raises(ValueError, match="kept copy can't be shared"):
+            await share_skill(name="bobs-kept")
+        with pytest.raises(ValueError, match="kept copy can't be unshared"):
+            await unshare_skill(name="bobs-kept")
+
+        # Share succeeds immediately (no connected room required).
+        shared = await share_skill(name="playbook")
+        assert shared["skill_id"] == skill_id
+        assert shared["name"] == "playbook"
+        assert shared["shared"] is True
+        assert shared["rejoined_agent_count"] == 0
+        assert "visible to everyone in the workspace" in shared["note"]
+        assert "Tell your owner" in shared["note"]
+
+        # list_skills shows shared: True now.
+        listed_after = await list_skills(scope="mine")
+        pb_after = next(s for s in listed_after["library"] if s["name"] == "playbook")
+        assert pb_after["shared"] is True
+
+        # Already shared -> refused.
+        with pytest.raises(ValueError, match="already shared"):
+            await share_skill(name="playbook")
+
+        # Turn workspace sharing off: unshare is STILL allowed, kept copy is hidden.
+        async with session_factory() as session:
+            await _SKILL_STORE.set_sharing_on(session, False)
+            await session.commit()
+
+        with pytest.raises(ValueError, match="not found in your owner's Library"):
+            await unshare_skill(name="bobs-kept")
+
+        unshared = await unshare_skill(name="playbook")
+        assert unshared["skill_id"] == skill_id
+        assert unshared["shared"] is False
+        assert unshared["kept_copy_count"] == 0
+        assert "Tell your owner" in unshared["note"]
+
+        # While sharing is off, share_skill is refused with SHARING_OFF_DETAIL.
+        with pytest.raises(ValueError, match="turned off skill sharing"):
+            await share_skill(name="playbook")
+
+    # Verify audit events recorded for share and unshare with actor_user_id=None.
+    async with session_factory() as session:
+        audits = (
+            (
+                await session.execute(
+                    select(AuditEvent)
+                    .where(
+                        AuditEvent.target_id == skill_id,
+                        AuditEvent.action.in_(
+                            (
+                                AuditAction.SKILL_SHARED_BY_AGENT,
+                                AuditAction.SKILL_UNSHARED_BY_AGENT,
+                            )
+                        ),
+                    )
+                    .order_by(AuditEvent.occurred_at.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert [a.action for a in audits] == [
+            AuditAction.SKILL_SHARED_BY_AGENT,
+            AuditAction.SKILL_UNSHARED_BY_AGENT,
+        ]
+        for a in audits:
+            assert a.actor_user_id is None
+            assert a.details["actor_agent_id"] == alice_bot.id
+            assert a.details["slug"] == "playbook"
+
+    # Skills feature flag off refuses both tools.
+    init_operations_protocol(
+        FakeProtocol(session_factory, skills_on=False)  # type: ignore[arg-type]
+    )
+    with call_context(
+        CallContext(agent_id=alice_bot.id, session_key=None, session=None)
+    ):
+        with pytest.raises(ValueError, match="Skills are not enabled"):
+            await share_skill(name="playbook")
+        with pytest.raises(ValueError, match="Skills are not enabled"):
+            await unshare_skill(name="playbook")
+
+
+async def test_unshare_save_share_chain_rejoins_other_members_agent_without_manage(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Full chain without `can_manage_agents`: save on a shared skill updates
+    and reports other members' agents; unshare freezes them into kept copies;
+    save edits the private skill; re-sharing brings kept copies back onto the
+    current version and nudges their controllers."""
+    notifier = RecordingNotifier()
+    set_skills_change_notifier(notifier)  # type: ignore[arg-type]
+    try:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-chain")
+            bob = await add_user(session, name="bob-chain")
+            alice_bot = await add_agent(
+                session, name="alice-chain-bot", owner_id=alice.id
+            )
+            alice_bot.addressing_policy = owner_only_policy([]).model_dump()
+            alice_bot.can_manage_agents = False
+            bob_bot = await add_agent(session, name="bob-chain-bot", owner_id=bob.id)
+            bob_bot.addressing_policy = owner_only_policy([]).model_dump()
+            await session.commit()
+
+        init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+        with call_context(
+            CallContext(agent_id=alice_bot.id, session_key=None, session=None)
+        ):
+            created = await save_skill(name="team-guide", content="# v1\n")
+            skill_id = created["id"]
+            await share_skill(name="team-guide")
+
+        # Bob attaches Alice's shared skill to bob_bot.
+        with call_context(
+            CallContext(agent_id=bob_bot.id, session_key=None, session=None)
+        ):
+            attached = await attach_skill(skill_id=skill_id)
+            assert attached["attached"] is True
+
+        # Alice's agent (without can_manage_agents) edits the shared skill ->
+        # succeeds, reports 1 other agent (1 belonging to other workspace members).
+        with call_context(
+            CallContext(agent_id=alice_bot.id, session_key=None, session=None)
+        ):
+            edited = await save_skill(name="team-guide", content="# v2\n")
+            assert edited["other_agents_updated"] == 1
+            assert edited["other_members_agents_updated"] == 1
+            assert (
+                "1 other agent (1 belonging to other workspace members)"
+                in edited["note"]
+            )
+
+            # Unshare freezes Bob's agent onto a kept copy of v2.
+            unshared = await unshare_skill(name="team-guide")
+            assert unshared["shared"] is False
+            assert unshared["kept_copy_count"] == 1
+            assert "1 frozen kept copy" in unshared["note"]
+
+            # Edit while private -> v3 + script.
+            edited_private = await save_skill(
+                name="team-guide",
+                content="# v3\n",
+                files={"scripts/run.sh": "#!/bin/sh\necho v3\n"},
+            )
+            assert edited_private["other_agents_updated"] == 0
+
+        # Bob's agent still reads frozen v2 (no script).
+        with call_context(
+            CallContext(agent_id=bob_bot.id, session_key=None, session=None)
+        ):
+            bob_v2 = await read_skill(name="team-guide")
+            assert "# v2" in bob_v2["content"]
+            assert bob_v2["files"] == []
+
+        # Re-sharing without can_manage_agents rejoins Bob's agent onto v3 and nudges it.
+        notifier.changed.clear()
+        with call_context(
+            CallContext(agent_id=alice_bot.id, session_key=None, session=None)
+        ):
+            reshared = await share_skill(name="team-guide")
+            assert reshared["shared"] is True
+            assert reshared["rejoined_agent_count"] == 1
+            assert "Rejoined 1 agent" in reshared["note"]
+        assert any(bob_bot.id in batch for batch in notifier.changed)
+
+        with call_context(
+            CallContext(agent_id=bob_bot.id, session_key=None, session=None)
+        ):
+            bob_v3 = await read_skill(name="team-guide")
+            assert "# v3" in bob_v3["content"]
+            assert bob_v3["files"] == ["scripts/run.sh"]
+    finally:
+        set_skills_change_notifier(None)

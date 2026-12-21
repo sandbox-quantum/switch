@@ -1,7 +1,7 @@
 """Who asked an agent to make an owner-only tool call.
 
 Shared by `invite_to_workspace` and the agent skill tools (`list_skills`,
-`save_skill`, `attach_skill`, `detach_skill`). Every message the agent's turns
+`save_skill`, `attach_skill`, `detach_skill`, `share_skill`, `unshare_skill`). Every message the agent's turns
 under way answer (`session_activity_items`; the calling session's, or every one
 in the calling room for an agent its controller runs) must be the owner's own.
 When that can't be told (no session or room named, no turn reported yet, or one

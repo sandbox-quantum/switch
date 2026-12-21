@@ -86,7 +86,11 @@ _WORN_BY = {
     "loose": None,
     "peer-kept": "peer",
     "peer-worn": "peer",
+    "to-share": None,
+    "to-unshare": None,
+    "bobs-worn": "bobs-bot",
 }
+_ALICES_SHARED = frozenset({"to-unshare", "bobs-worn"})
 # bob's skills, each under the id a call names it by: its name, whether it is
 # shared, and whether it is in the calling agent's workspace. The two he
 # shares differ only in the workspace they are in. No agent wears any of them.
@@ -121,6 +125,7 @@ class _Held:
     # The same, as the checks below ask of it.
     worn: frozenset[tuple[str, str]]
     texts: dict[str, str]
+    shared: frozenset[str]
 
 
 async def _held(
@@ -143,11 +148,15 @@ async def _held(
             .join(SkillFile, SkillFile.skill_id == Skill.id)
             .where(SkillFile.path == "SKILL.md")
         )
+        shared = await session.scalars(
+            select(Skill.slug).where(Skill.read_visibility == "public")
+        )
         return _Held(
             rows=rows,
             told=[list(agents) for agents in notifier.changed],
             worn=frozenset((agent, skill) for agent, skill in worn),
             texts={skill: text for skill, text in texts},
+            shared=frozenset(shared),
         )
 
 
@@ -203,6 +212,18 @@ def _puts_on(agent: str, skill: str) -> Shown:
 
 def _takes_off(agent: str, skill: str) -> Shown:
     return lambda answer, was, now: was.worn - now.worn == {(agent, skill)}
+
+
+def _shares(skill: str) -> Shown:
+    return lambda answer, was, now: (
+        answer["shared"] is True and skill not in was.shared and skill in now.shared
+    )
+
+
+def _unshares(skill: str) -> Shown:
+    return lambda answer, was, now: (
+        answer["shared"] is False and skill in was.shared and skill not in now.shared
+    )
 
 
 # What a call is told when what it names is not there for it to act on.
@@ -280,8 +301,17 @@ _CALLS = (
         {"name": "peer-kept", "content": "# Edited\n"},
         "save",
         _edits("peer-kept"),
-        reaches_another=True,
     ),
+    # A shared skill worn by another member's agent: editing it needs only the
+    # owner's turn, never "can manage agents".
+    _Call(
+        "save_skill",
+        {"name": "bobs-worn", "content": "# Edited for bob\n"},
+        "save",
+        _edits("bobs-worn"),
+    ),
+    _Call("share_skill", {"name": "to-share"}, "share", _shares("to-share")),
+    _Call("unshare_skill", {"name": "to-unshare"}, "unshare", _unshares("to-unshare")),
     _on_another("attach_skill", "loose", "peer", _puts_on("peer", "loose")),
     _on_another("detach_skill", "peer-worn", "peer", _takes_off("peer", "peer-worn")),
     _on_another("attach_skill", "loose", "bobs-bot", None),
@@ -330,7 +360,14 @@ def test_every_skill_tool_is_in_the_table() -> None:
     finally:
         if found == without:
             disable_operation_group(SKILL_LIBRARY_OPERATIONS)
-    assert in_the_group >= {"list_skills", "save_skill", "attach_skill", "detach_skill"}
+    assert in_the_group >= {
+        "list_skills",
+        "save_skill",
+        "attach_skill",
+        "detach_skill",
+        "share_skill",
+        "unshare_skill",
+    }
     tools = in_the_group | {
         name
         for name, tool in declared_operations().items()
@@ -463,6 +500,20 @@ _SITUATIONS = (
     ),
     # A message Switch itself posts is whose it says it is for.
     _Situation("a turn Switch started for the owner", turn="Switch's, for the owner"),
+    # Turns initiated by the owner that carry text authored elsewhere (accepted
+    # today; pinned here so any attribution change shows up).
+    _Situation(
+        "a template kickoff the owner ran",
+        turn="Switch's, for the owner",
+    ),
+    _Situation(
+        "the owner pressing a button on an agent's card",
+        turn="the owner's",
+    ),
+    _Situation(
+        "a schedule the owner last edited",
+        turn="Switch's, for the owner",
+    ),
     _Situation(
         "a turn Switch started for someone else",
         turn="Switch's, for someone else",
@@ -670,12 +721,12 @@ async def _seed_here(
     if situation.open_door:
         open_door = await add_agent(session, name="open-door", owner_id=alice.id)
         open_door.addressing_policy = None
-    await add_agent(session, name="bobs-bot", owner_id=bob.id)
+    bobs_bot = await add_agent(session, name="bobs-bot", owner_id=bob.id)
     other_workspace = Tenant(slug="elsewhere", name="Elsewhere")
     session.add(other_workspace)
     await session.flush()
 
-    wearers = {"helper": helper.id, "peer": peer.id}
+    wearers = {"helper": helper.id, "peer": peer.id, "bobs-bot": bobs_bot.id}
     for slug, wearer in _WORN_BY.items():
         skill = Skill(
             tenant_id=require_tenant_id(),
@@ -683,6 +734,7 @@ async def _seed_here(
             title=slug,
             description="A skill.",
             owner_id=alice.id,
+            read_visibility="public" if slug in _ALICES_SHARED else "private",
         )
         await _add_skill(session, skill)
         if wearer is not None:
