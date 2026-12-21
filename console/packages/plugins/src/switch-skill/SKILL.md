@@ -1938,6 +1938,10 @@ Failed or unknown controls do not queue a success announcement.
 
 ## Local apps on your owner's machine (Unreal Editor, Blender)
 
+Only on a server with local apps (`local_apps`) turned on: elsewhere Switch
+Console does not run the Local Tool Broker, Settings → Local apps is not
+offered, and no `unreal_*` or `blender_*` tools are attached.
+
 Your owner may run the Unreal Editor or Blender locally. When a local app is
 connected, you get `unreal_*` or `blender_*` tools through Switch Console's
 Local Tool Broker, from MCP servers attached when your session started. Your

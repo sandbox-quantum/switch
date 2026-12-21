@@ -46,6 +46,7 @@ import { agentLaunchConfig } from '@main/core/agents/agent-launch-config';
 import { getAgentById } from '@main/core/agents/getAgentById';
 import { agentSettingsRelativePath } from '@main/core/agents/switch-settings-paths';
 import { hostDependencyStore } from '@main/core/dependencies/host-dependency-store';
+import { featureFlagsService } from '@main/core/feature-flags/feature-flags';
 import { localAppsService } from '@main/core/local-apps/service';
 import type { LocationTransport } from '@main/core/locations/location-transport';
 import { ensureServerSessionReady } from '@main/core/managed-switch-server/session-readiness';
@@ -482,8 +483,12 @@ export async function buildSharedHostConfig(
     },
   });
   const persistedRoom = await getPersistedRoomConnection(session.id);
+  const localAppsEnabled =
+    agent.serverId !== null
+      ? featureFlagsService.get(agent.serverId).flags.local_apps
+      : featureFlagsService.anyEnabled('local_apps');
   const localAppMcp =
-    transport.kind === 'local'
+    transport.kind === 'local' && localAppsEnabled
       ? await localAppsService.provisionSessionMcpServers({
           sessionId: session.id,
           agentId: agent.switchAgentId,

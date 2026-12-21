@@ -116,6 +116,7 @@ export const SettingsPage = observer(function SettingsPage({
   // Only offered while some server runs agent management: elsewhere there is
   // nothing to move to managed and nothing managed to look after.
   const agentManagement = useAnyServerFeatureFlag('agent_management');
+  const localApps = useAnyServerFeatureFlag('local_apps');
   const { server, user } = settingsServer();
   const showConfirm = useShowModal('confirmActionModal');
   // Workspace settings are the gateway's, open to every member there. A
@@ -135,6 +136,7 @@ export const SettingsPage = observer(function SettingsPage({
   const sections = settingsSections({
     hasServer: server !== null,
     agentManagement,
+    localApps,
     workspaceSettings,
     organizationSettings,
     workspaceAdmin: server !== null && user !== null && administersWorkspaceInScope(server.id),

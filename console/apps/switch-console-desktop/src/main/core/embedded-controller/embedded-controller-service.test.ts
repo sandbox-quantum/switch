@@ -110,6 +110,7 @@ function service(overrides: Partial<EmbeddedControllerDeps> = {}): EmbeddedContr
     movedAgents: async () => moved,
     providerSeed: () => null,
     sealsGivenLogins: async () => true,
+    localAppsEnabled: async () => true,
     ...overrides,
   });
   services.push(created);
@@ -198,6 +199,12 @@ describe('EmbeddedControllerService', () => {
     expect(
       args.slice(args.indexOf('--provider-seed'), args.indexOf('--provider-seed') + 2)
     ).toEqual(['--provider-seed', '/data/provider-precheck.json']);
+  });
+
+  it('without local_apps, omits SWITCH_LOCAL_APPS_MCP_FILE from the controller environment', async () => {
+    await enabled({ localAppsEnabled: async () => false });
+    const call = calls[0]!;
+    expect(call.env).not.toHaveProperty('SWITCH_LOCAL_APPS_MCP_FILE');
   });
 
   it('without additional_agent_providers, launches as before given logins: no keypair made or handed over', async () => {

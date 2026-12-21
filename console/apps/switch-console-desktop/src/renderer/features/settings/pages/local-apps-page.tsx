@@ -78,7 +78,11 @@ export function LocalAppsSettingsPage() {
   const setGlobalModeMutation = useMutation({
     mutationFn: (params: { safetyClass: SafetyClassKey; mode: ApprovalMode }) =>
       rpc.localApps.setGlobalMode(params),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      if (!res.success) {
+        toast.error(res.error);
+        return;
+      }
       void queryClient.invalidateQueries({ queryKey: ['local-apps', 'policy'] });
     },
     onError: (error) => {
@@ -93,7 +97,11 @@ export function LocalAppsSettingsPage() {
         safetyClass: params.safetyClass,
         mode: null,
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      if (!res.success) {
+        toast.error(res.error);
+        return;
+      }
       void queryClient.invalidateQueries({ queryKey: ['local-apps', 'policy'] });
     },
     onError: (error) => {
@@ -108,7 +116,11 @@ export function LocalAppsSettingsPage() {
         executablePath: params.executablePath,
         enableInPreferences: true,
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      if (!res.success) {
+        toast.error(res.error);
+        return;
+      }
       toast.success('Switch Blender Bridge installed and enabled.');
       void queryClient.invalidateQueries({ queryKey: ['local-apps', 'blender-installs'] });
     },
@@ -119,7 +131,11 @@ export function LocalAppsSettingsPage() {
 
   const uninstallBlenderMutation = useMutation({
     mutationFn: (addonsDir: string) => rpc.localApps.uninstallBlenderBridge(addonsDir),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      if (!res.success) {
+        toast.error(res.error);
+        return;
+      }
       toast.success('Switch Blender Bridge removed.');
       void queryClient.invalidateQueries({ queryKey: ['local-apps', 'blender-installs'] });
     },
@@ -130,8 +146,8 @@ export function LocalAppsSettingsPage() {
 
   const brokerStatus = statusQuery.data?.data;
   const instances = instancesQuery.data?.data ?? [];
-  const blenderInstalls = blenderQuery.data?.data ?? [];
-  const unrealEngines = unrealEnginesQuery.data?.data ?? [];
+  const blenderInstalls = blenderQuery.data?.success ? blenderQuery.data.data : [];
+  const unrealEngines = unrealEnginesQuery.data?.success ? unrealEnginesQuery.data.data : [];
   const globalPolicy = policyQuery.data?.data.global;
   const agentOverrides = Object.entries(policyQuery.data?.data.byAgent ?? {});
 

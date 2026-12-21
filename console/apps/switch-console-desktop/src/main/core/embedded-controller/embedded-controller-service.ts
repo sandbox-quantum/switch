@@ -144,6 +144,12 @@ export type EmbeddedControllerDeps = {
    * sealed for this computer.
    */
   sealsGivenLogins: (serverId: string) => Promise<boolean>;
+  /**
+   * Whether the server turns on `local_apps`, so its embedded controller gets
+   * `SWITCH_LOCAL_APPS_MCP_FILE` to attach local-app broker MCP servers to
+   * managed sessions on this machine.
+   */
+  localAppsEnabled: (serverId: string) => Promise<boolean>;
 };
 
 const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'linux', 'win32'];
@@ -825,6 +831,7 @@ export class EmbeddedControllerService {
         'The credential for this computer is missing. Turn it off and on again to enroll afresh.'
       );
     const sealingKey = await this.launchSealingKey(serverId);
+    const localApps = await this.deps.localAppsEnabled(serverId).catch(() => false);
     return {
       executable: this.deps.execPath,
       args: [
@@ -852,12 +859,16 @@ export class EmbeddedControllerService {
         SWITCH_CONTROLLER_LOG_LEVEL: 'info',
         // Where Console publishes the local-apps broker's MCP servers for
         // managed sessions on this machine (see LocalAppsService).
-        SWITCH_LOCAL_APPS_MCP_FILE: join(
-          this.deps.files.dataDir(serverId),
-          '..',
-          '..',
-          'local-apps-mcp.json'
-        ),
+        ...(localApps
+          ? {
+              SWITCH_LOCAL_APPS_MCP_FILE: join(
+                this.deps.files.dataDir(serverId),
+                '..',
+                '..',
+                'local-apps-mcp.json'
+              ),
+            }
+          : {}),
       },
       // With the keypair given logins are sealed to (`--sealing-key-stdin`).
       credential: sealingKey ? JSON.stringify({ credential, sealingKey }) : credential,

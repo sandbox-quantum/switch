@@ -100,7 +100,7 @@ async function promptLocalAppApproval(req: {
   return response.response === 0;
 }
 
-class LocalAppsService {
+export class LocalAppsService {
   private broker: LocalAppBroker | null = null;
   private policyStore = new LocalAppsPolicyStore();
   private policyPath: string | null = null;
@@ -114,6 +114,40 @@ class LocalAppsService {
   >();
   private readonly allManagedBundles = new Set<AgentMcpBundle>();
   private managedRefreshTail: Promise<void> = Promise.resolve();
+  private desiredEnabled = false;
+  private lifecycleTail: Promise<void> = Promise.resolve();
+
+  /**
+   * Remove discovery files left behind by a previous run (for example a crash
+   * or forced quit) while the broker is not running.
+   */
+  async cleanupStaleDiscovery(): Promise<void> {
+    if (this.broker) return;
+    const userData = app.getPath('userData');
+    await Promise.all([
+      rm(join(userData, 'local-broker.json'), { force: true }).catch(() => undefined),
+      rm(join(userData, MANAGED_MCP_DISCOVERY_DIRNAME, MANAGED_MCP_DISCOVERY_FILENAME), {
+        force: true,
+      }).catch(() => undefined),
+    ]);
+  }
+
+  /**
+   * Reconcile the LocalAppBroker lifecycle with the `local_apps` feature flag,
+   * serialized so rapid flag flips cannot race start and stop.
+   */
+  setEnabled(enabled: boolean): Promise<void> {
+    this.desiredEnabled = enabled;
+    const next = this.lifecycleTail.then(async () => {
+      if (this.desiredEnabled && !this.broker) {
+        await this.start();
+      } else if (!this.desiredEnabled && this.broker) {
+        await this.stopInternal();
+      }
+    });
+    this.lifecycleTail = next.catch(() => undefined);
+    return next;
+  }
 
   async start(): Promise<void> {
     if (this.broker) return;
@@ -154,6 +188,13 @@ class LocalAppsService {
   }
 
   async stop(): Promise<void> {
+    this.desiredEnabled = false;
+    const next = this.lifecycleTail.then(() => this.stopInternal());
+    this.lifecycleTail = next.catch(() => undefined);
+    await next;
+  }
+
+  private async stopInternal(): Promise<void> {
     for (const bundle of this.sessionBundles.values()) {
       await bundle.close().catch(() => undefined);
     }

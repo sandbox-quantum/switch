@@ -232,8 +232,8 @@ void app.whenReady().then(async () => {
   );
 
   void reconcileResourceSampler();
-  void localAppsService.start().catch((error: unknown) => {
-    log.error('Failed to start LocalAppBroker:', error);
+  void localAppsService.cleanupStaleDiscovery().catch((error: unknown) => {
+    log.error('Failed to clean up stale LocalAppBroker discovery files:', error);
   });
 
   // Reflect a managed local Switch stack that is still running (a Console that

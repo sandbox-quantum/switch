@@ -17,6 +17,7 @@ from switch_core.feature_flags import (
     GATEWAY_ONBOARDING,
     HOSTED_AGENTS,
     KNOWN_FEATURE_FLAGS,
+    LOCAL_APPS,
     ORGANIZATION_CONNECTOR_APPS,
     SERVICE_CONNECTIONS,
     SWITCH_BUDDY,
@@ -77,6 +78,15 @@ def test_retired_flags_are_always_on() -> None:
         ORGANIZATION_CONNECTOR_APPS,
         GATEWAY_CHATS,
     } <= ALWAYS_ON_FEATURE_FLAGS
+
+
+def test_local_apps_is_off_by_default_and_turns_on_when_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("FEATURE_FLAGS_ENABLED", raising=False)
+    assert SwitchConfig(**_BASE_KWARGS).feature_flags[LOCAL_APPS] is False  # type: ignore[arg-type]
+    monkeypatch.setenv("FEATURE_FLAGS_ENABLED", LOCAL_APPS)
+    assert SwitchConfig(**_BASE_KWARGS).feature_flags[LOCAL_APPS] is True  # type: ignore[arg-type]
 
 
 def test_an_unknown_flag_is_a_startup_error(monkeypatch: pytest.MonkeyPatch) -> None:

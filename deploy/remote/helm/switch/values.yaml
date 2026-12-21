@@ -782,8 +782,9 @@ switchCore:
   # skills to agents), custom_connectors (people add their own remote MCP
   # servers as connectors), agent_secrets (people give their agents secrets
   # sealed in Switch Console), plugins (what a workspace installs on top of
-  # Switch: Settings → Plug-ins, their agent tools, and plugins.declared) and
-  # hosted_awake_budgets (hosted agents v2).
+  # Switch: Settings → Plug-ins, their agent tools, and plugins.declared),
+  # local_apps (Local App Connectors for Blender and Unreal Engine in Switch
+  # Console) and hosted_awake_budgets (hosted agents v2).
   # agent_chats, group_chats, agent_management, service_connections,
   # follow_the_conversation, decision_routing, switch_buddy,
   # buddy_slack_handoff, organization_connector_apps and gateway_chats are

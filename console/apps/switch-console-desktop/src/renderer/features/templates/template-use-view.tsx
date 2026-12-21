@@ -1462,7 +1462,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
           // policy failure does not create a second agent.
           setSlot(i, { createdName: result.agent.name, createdSwitchAgentId: switchAgentId });
         }
-        if (switchAgentId && slot.entry.localApps.length > 0) {
+        if (serverFlags.local_apps && switchAgentId && slot.entry.localApps.length > 0) {
           await rpc.localApps.configureAgentLocalApps({
             agentId: switchAgentId,
             entries: slot.entry.localApps,

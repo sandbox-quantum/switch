@@ -18,6 +18,7 @@ import { type SwitchApiKey } from '@shared/core/switch-servers/switch-servers';
 const everyone: SettingsAudience = {
   hasServer: true,
   agentManagement: true,
+  localApps: false,
   workspaceSettings: true,
   organizationSettings: false,
   workspaceAdmin: false,
@@ -29,6 +30,7 @@ const everyone: SettingsAudience = {
 const nobody: SettingsAudience = {
   hasServer: false,
   agentManagement: false,
+  localApps: false,
   workspaceSettings: false,
   organizationSettings: false,
   workspaceAdmin: false,
@@ -47,7 +49,6 @@ describe('Settings sections', () => {
         'preferences',
         'messaging-apps',
         'clis-models',
-        'local-apps',
         'api-keys',
         'devices',
         'remote-hosts',
@@ -61,9 +62,21 @@ describe('Settings sections', () => {
 
   it('keeps only what stands without a server when there is none', () => {
     expect(ids(nobody)).toEqual([
-      ['preferences', 'clis-models', 'local-apps', 'remote-hosts', 'status'],
+      ['preferences', 'clis-models', 'remote-hosts', 'status'],
       [],
       ['docs'],
+    ]);
+  });
+
+  it('offers local apps only when local_apps is enabled', () => {
+    expect(ids(everyone)[0]).not.toContain('local-apps');
+    expect(shownSettingsTab('local-apps', settingsSections(everyone))).toBe('preferences');
+    const withLocalApps = ids({ ...everyone, localApps: true })[0]!;
+    expect(withLocalApps.slice(0, 4)).toEqual([
+      'preferences',
+      'messaging-apps',
+      'clis-models',
+      'local-apps',
     ]);
   });
 
@@ -72,7 +85,6 @@ describe('Settings sections', () => {
       'preferences',
       'messaging-apps',
       'clis-models',
-      'local-apps',
       'connectors',
       'decision-routing',
       'guardrails',
@@ -101,7 +113,7 @@ describe('Settings sections', () => {
   it('gives connector apps only to whoever runs a Switch with no gateway', () => {
     const admin = { ...everyone, workspaceAdmin: true };
     expect(ids(admin)[0]).not.toContain('connector-apps');
-    expect(ids({ ...admin, operatesGatewaylessServer: true })[0].slice(4, 8)).toEqual([
+    expect(ids({ ...admin, operatesGatewaylessServer: true })[0].slice(3, 7)).toEqual([
       'connectors',
       'decision-routing',
       'guardrails',
