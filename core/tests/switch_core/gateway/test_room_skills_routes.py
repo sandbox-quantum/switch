@@ -663,7 +663,7 @@ async def _what_ada_sees_of_graces_agent(
 ) -> dict[str, Any]:
     """A room where Ada puts Bob's shared acme-merger and a control skill on,
     and what she is shown of Grace's agent (on an old device) for each, in
-    the attach answers and the list. `hidden`: Grace's private acme-merger
+    the attach answers, the room's list and each skill's Rooms tab. `hidden`: Grace's private acme-merger
     is on the room first. `graces_agent_has_its_own`: her agent has one of
     its own attached. `adas_private_renamed`: Ada's own private skill, on
     the room before the others, is renamed acme-merger afterwards."""
@@ -707,10 +707,15 @@ async def _what_ada_sees_of_graces_agent(
             )
             assert renamed.status_code == 200, renamed.text
         listed = {e["id"]: e for e in (await client.get(world.url())).json()}
+        rooms_tab = [
+            (await client.get(f"/gateway/skills/{s}")).json()["rooms"]
+            for s in (probe, control)
+        ]
         return {
             "answers": answers,
             "probe": _seen(listed[probe], "grace-bot"),
             "control": _seen(listed[control], "grace-bot"),
+            "rooms_tab": [[r["needs_update"] for r in rooms] for rooms in rooms_tab],
         }
 
 
@@ -739,6 +744,8 @@ async def test_a_hidden_skill_changes_nothing_ada_sees_of_graces_agent(
         "answers": [_GRACES_AGENT_TO_OTHERS, _GRACES_AGENT_TO_OTHERS],
         "probe": _GRACES_AGENT_TO_OTHERS,
         "control": _GRACES_AGENT_TO_OTHERS,
+        # One room each, flagged for Grace's agent's device, whatever it gets.
+        "rooms_tab": [[True], [True]],
     }
 
 
