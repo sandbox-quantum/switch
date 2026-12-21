@@ -494,28 +494,40 @@ export class ControllerClient {
    */
   async skillPiece(agentId: string, ref: SkillRef & { bytes: number }): Promise<SkillPiece> {
     if (!isPieceDigest(ref.digest) || ref.bytes > SKILL_PIECE_MAX_BYTES)
-      throw new SkillPieceError(`The skill ${ref.name} is larger than this machine takes.`);
+      throw new SkillPieceError(
+        'too_large',
+        `The skill ${ref.name} is larger than this machine takes.`
+      );
     const response = await this.request(
       `${this.controllerPath}/agents/${encodeURIComponent(agentId)}/skills/${ref.digest}`,
       { method: 'GET' }
     );
     // Base64 is 4/3 of the bytes; the paths and framing fit well inside the rest.
     const most = Math.ceil(ref.bytes / 3) * 4 + 64 * 1024;
-    const declared = Number(response.headers.get('content-length') ?? '0');
-    if (declared > most) {
+    const tooLarge = () =>
+      new SkillPieceError('too_large', `The skill ${ref.name} is larger than its index says.`);
+    if (Number(response.headers.get('content-length') ?? '0') > most) {
       await response.body?.cancel();
-      throw new SkillPieceError(`The skill ${ref.name} is larger than its index says.`);
+      throw tooLarge();
     }
-    const text = await response.text();
-    if (Buffer.byteLength(text) > most)
-      throw new SkillPieceError(`The skill ${ref.name} is larger than its index says.`);
-    const body = skillPieceResponseSchema.safeParse(JSON.parse(text));
-    if (!body.success) throw new SkillPieceError(`The skill ${ref.name} came back malformed.`);
+    const text = await readCapped(response, most, tooLarge);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new SkillPieceError('fetch_failed', `The skill ${ref.name} came back malformed.`);
+    }
+    const body = skillPieceResponseSchema.safeParse(parsed);
+    if (!body.success)
+      throw new SkillPieceError('fetch_failed', `The skill ${ref.name} came back malformed.`);
     const files = new Map<string, Buffer>();
     for (const file of body.data.files) files.set(file.path, Buffer.from(file.bytes, 'base64'));
     const piece = { name: ref.name, digest: ref.digest, files };
     if (pieceDigest(ref.name, files) !== ref.digest)
-      throw new SkillPieceError(`The skill ${ref.name} came back as something else.`);
+      throw new SkillPieceError(
+        'fetch_failed',
+        `The skill ${ref.name} came back as something else.`
+      );
     return piece;
   }
 
@@ -733,10 +745,39 @@ const skillPieceResponseSchema = z.object({
   files: z.array(z.object({ path: z.string().min(1), bytes: z.string() })).max(1024),
 });
 
-/** A downloaded skill piece that isn't the one asked for, or larger than its index said. */
+/**
+ * A downloaded skill piece larger than its index said (`too_large`), or not
+ * the one asked for (`fetch_failed`: malformed, or another digest).
+ */
 export class SkillPieceError extends Error {
-  constructor(message: string) {
+  constructor(
+    readonly code: 'too_large' | 'fetch_failed',
+    message: string
+  ) {
     super(message);
     this.name = 'SkillPieceError';
   }
+}
+
+/** A response's body as text, refused once it passes `most` bytes, never read whole first. */
+async function readCapped(
+  response: Response,
+  most: number,
+  tooLarge: () => Error
+): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > most) {
+      await reader.cancel();
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }

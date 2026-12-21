@@ -84,6 +84,8 @@ export class SkillDelivery {
   private readonly backoff = new Map<string, { at: number; step: number }>();
   /** Per agent, what its status reports. */
   private readonly problems = new Map<string, SkillsProblem[]>();
+  /** Per agent running without a waived skill, when its next try is due. */
+  private readonly waivedRetry = new Map<string, { at: number; step: number }>();
   /** Per agent, the digests of the set published before this one, kept for a host still copying them. */
   private readonly previous = new Map<string, Set<string>>();
 
@@ -100,8 +102,17 @@ export class SkillDelivery {
     return wait === undefined || this.deps.now() >= wait.at;
   }
 
+  /** Agents running without a waived skill whose next try is due. */
+  retryDue(): Set<string> {
+    const now = this.deps.now();
+    return new Set(
+      [...this.waivedRetry].filter(([, retry]) => now >= retry.at).map(([agentId]) => agentId)
+    );
+  }
+
   /** The agent is gone from this machine. */
   forget(agentId: string): void {
+    this.waivedRetry.delete(agentId);
     this.failing.delete(agentId);
     this.backoff.delete(agentId);
     this.problems.delete(agentId);
@@ -196,6 +207,14 @@ export class SkillDelivery {
       return { kind: 'wait', problem };
     }
     this.backoff.delete(agentId);
+    if (waived.size > 0) {
+      // Out without them: tried again, with backoff, until they come back.
+      const step = Math.min(
+        (this.waivedRetry.get(agentId)?.step ?? -1) + 1,
+        SKILL_RETRY_DELAYS_MS.length - 1
+      );
+      this.waivedRetry.set(agentId, { at: now + SKILL_RETRY_DELAYS_MS[step]!, step });
+    } else this.waivedRetry.delete(agentId);
     this.problems.set(
       agentId,
       waived.size > 0 ? [problemOf([...waived].map((digest) => failing.get(digest)!))] : []

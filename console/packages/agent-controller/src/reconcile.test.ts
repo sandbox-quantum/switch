@@ -16,7 +16,7 @@ import { definitionProblem, planReconcile, reconcile, type ReconcileDeps } from 
 import { emptyObservation } from './runtime';
 import { type AgentAssignment, type Assignment, PROVIDERS } from './schemas';
 import type { GivenLogin } from './sealed-logins';
-import { SkillDelivery } from './skill-delivery';
+import { SkillDelivery, WAY_OUT_MS } from './skill-delivery';
 import { LAUNCH_GRACE_MS, mapAgentProcess } from './status';
 import { ControllerStore } from './store';
 import { FakeRuntime, type RuntimeCall } from './testing/fake-runtime';
@@ -914,15 +914,97 @@ describe("an agent's skills as pieces", () => {
   });
 });
 
-it('rewrites a live agent stuck on a config too large to read, without stopping it or replacing its identity', async () => {
+it('rewrites a live agent stuck on a config too large to read, at the revision it has, without stopping it or replacing its identity', async () => {
   await reconcile(assignment(agent()), deps());
   const stuck = runtime.observation('agent-1');
   stuck.alive = true;
   stuck.configured = null;
   stuck.configProblem = 'too_large';
-  await reconcile(assignment(agent({ revision: 2 })), deps());
+  // An upgrade changes no revision: the agent's is already applied.
+  await reconcile(assignment(agent()), deps());
   const launches = runtime.launches('agent-1');
   expect(launches).toHaveLength(2);
   expect(launches[1]!.options).toMatchObject({ restart: false, replaceIdentity: false });
   expect(runtime.calls.filter((call) => call.kind === 'stop')).toEqual([]);
+});
+
+it('tries again a skill an agent went out without, once its retry is due, without restarting it', async () => {
+  const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
+  const indexed = agent(
+    {},
+    {
+      skill_index: {
+        skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+        own: [0],
+      },
+    }
+  );
+  runtime.skillStore = (agentId) => join(dir, 'pieces', agentId);
+  let fails = true;
+  let serial = 1;
+  const skills = new SkillDelivery({
+    fetch: async () => {
+      if (fails) throw new Error('down');
+      return piece;
+    },
+    classify: () => 'fetch_failed',
+    assignmentSerial: () => serial,
+    refreshAssignment: () => {
+      serial += 1;
+    },
+    now: () => clock,
+    log: silentLogger,
+  });
+  const withSkills = { ...deps(), skills };
+  await reconcile(assignment(indexed), withSkills);
+  expect(runtime.launches('agent-1')).toHaveLength(0);
+  // Past the way out: it goes without the skill.
+  clock += WAY_OUT_MS;
+  await reconcile(assignment(indexed), withSkills);
+  expect(runtime.launches('agent-1').at(-1)!.template.execution!.skillIndex!.skills).toEqual([]);
+
+  // The server heals; once the retry is due, the skill comes back.
+  fails = false;
+  await reconcile(assignment(indexed), withSkills);
+  expect(runtime.launches('agent-1')).toHaveLength(1);
+  clock += 30_000;
+  await reconcile(assignment(indexed), withSkills);
+  const last = runtime.launches('agent-1').at(-1)!;
+  expect(last.template.execution!.skillIndex!.skills.map((s) => s.name)).toEqual(['runbook']);
+  expect(last.options.restart).toBe(false);
+});
+
+it('forgets the retry of an agent removed from this machine', async () => {
+  const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
+  const indexed = agent(
+    {},
+    {
+      skill_index: {
+        skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+        own: [0],
+      },
+    }
+  );
+  runtime.skillStore = (agentId) => join(dir, 'pieces', agentId);
+  let serial = 1;
+  const skills = new SkillDelivery({
+    fetch: async () => {
+      throw new Error('down');
+    },
+    classify: () => 'fetch_failed',
+    assignmentSerial: () => serial,
+    refreshAssignment: () => {
+      serial += 1;
+    },
+    now: () => clock,
+    log: silentLogger,
+  });
+  const withSkills = { ...deps(), skills };
+  await reconcile(assignment(indexed), withSkills);
+  clock += WAY_OUT_MS;
+  await reconcile(assignment(indexed), withSkills);
+  clock += 30_000;
+  expect(skills.retryDue()).toEqual(new Set(['agent-1']));
+  await reconcile(assignment(), withSkills);
+  expect(skills.retryDue()).toEqual(new Set());
 });

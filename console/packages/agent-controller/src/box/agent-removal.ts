@@ -203,19 +203,28 @@ async function readSessionOwner(
 ): Promise<z.infer<typeof ownerMarkerSchema> | 'too_large' | null> {
   const marker = await readCapped(join(folder, SESSION_OWNER_FILE), OWNER_MARKER_LIMIT_BYTES);
   if (marker !== null && marker !== 'too_large') {
-    const parsed = ownerMarkerSchema.safeParse(JSON.parse(marker));
+    const parsed = ownerMarkerSchema.safeParse(parseOrNull(marker));
     if (parsed.success) return parsed.data;
   }
   // No marker: a session from before them, known by its configuration.
   const config = await readCapped(join(folder, 'config.json'), SESSION_CONFIG_LIMIT_BYTES);
   if (config === null || config === 'too_large') return config;
-  const parsed = sessionOwnerSchema.safeParse(JSON.parse(config));
+  const parsed = sessionOwnerSchema.safeParse(parseOrNull(config));
   return parsed.success
     ? {
         agentId: parsed.data.session.agentId,
         credentialsPath: parsed.data.execution.credentialsPath,
       }
     : null;
+}
+
+/** JSON text's value, or null for text that isn't JSON (a corrupt or half-written file). */
+function parseOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 /** A regular file's text, never through a link; `too_large` past `limit`, null when absent. */

@@ -59,6 +59,17 @@ describe('which session folders are a removed agent’s', () => {
     expect(existsSync(layout().watcherRoot('agent-1'))).toBe(false);
   });
 
+  it('falls back to the config when the marker is corrupt', async () => {
+    const torn = session('torn');
+    writeFileSync(join(torn, 'owner.json'), '{"agentId": "agent-1", "cred');
+    writeFileSync(
+      join(torn, 'config.json'),
+      JSON.stringify({ session: { agentId: 'agent-1' }, execution: owner('agent-1') })
+    );
+    await deleteAgentFolders(removal(), 'agent-1');
+    expect(existsSync(torn)).toBe(false);
+  });
+
   it('removes an unmarked session whose config from before is over 8 MiB', async () => {
     const legacy = session('legacy');
     legacyConfig(legacy, 'agent-1', 9 * 1024 * 1024);

@@ -737,7 +737,7 @@ export async function runController(
   let assignmentsPulled = 0;
   const skills = new SkillDelivery({
     fetch: (agentId, ref) => client.skillPiece(agentId, ref),
-    classify: (error) => (error instanceof SkillPieceError ? 'too_large' : 'fetch_failed'),
+    classify: (error) => (error instanceof SkillPieceError ? error.code : 'fetch_failed'),
     assignmentSerial: () => assignmentsPulled,
     refreshAssignment: () => {
       etag = null;

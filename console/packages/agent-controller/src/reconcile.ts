@@ -203,6 +203,11 @@ export function planReconcile(input: {
   /** Box mode (`ControllerDeps.box`). */
   box?: boolean;
   /**
+   * Agents running without a skill that kept failing (`SkillDelivery`),
+   * whose next try is due: started again, not restarted, to fetch it.
+   */
+  skillsRetryDue?: Set<string>;
+  /**
    * Agents whose agent host is stopped on purpose until their next message
    * (resting until their next message; `AgentRest`). Not started for
    * being down, nor restarted for new credentials, which their next start
@@ -335,7 +340,25 @@ export function planReconcile(input: {
                 ? 'its relay endpoint or token changed; a session was still mid-turn after the wait'
                 : 'its relay endpoint or token changed',
           });
-      } else if (
+      } else if (observation.configProblem === 'too_large')
+        // Written before skills moved out of its config: rewritten, keeping
+        // its identity, without stopping it.
+        actions.push({
+          ...base,
+          restart: false,
+          replaceIdentity: false,
+          clearTakenOver: false,
+          why: 'its config is too large to read; rewriting it without skills inline',
+        });
+      else if (input.skillsRetryDue?.has(agentId))
+        actions.push({
+          ...base,
+          restart: false,
+          replaceIdentity: false,
+          clearTakenOver: false,
+          why: 'a skill it went out without is due another try',
+        });
+      else if (
         observation.configured !== null &&
         !devicePolicyApplied(observation.configured, entry, input.context)
       )
@@ -709,6 +732,7 @@ export async function executeAction(action: Action, deps: ReconcileDeps): Promis
         }
       }
       deps.forgetAgent(action.agentId);
+      deps.skills?.forget(action.agentId);
       deps.store.deleteAgent(action.agentId);
       deps.log.info(
         deps.box
@@ -900,6 +924,7 @@ export async function reconcile(
     observations,
     credentialsChanged,
     nowMs: deps.now(),
+    ...(deps.skills ? { skillsRetryDue: deps.skills.retryDue() } : {}),
     ...(deps.box ? { box: true } : hostCapOf(deps.maxAgentHosts ?? agentHostCap(deps.log))),
     ...(owedRestarts ? { credentialsOwedSince: owedRestarts.owed() } : {}),
     ...(deps.rest
