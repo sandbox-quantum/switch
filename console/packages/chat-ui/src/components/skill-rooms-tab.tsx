@@ -344,13 +344,13 @@ function AttachSkillToRoomsDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Attach “{skill.title}” to rooms</DialogTitle>
+        </DialogHeader>
+        <DialogContentArea className="flex flex-col gap-2.5 pt-0">
           <DialogDescription>
             {skill.shared
               ? `${skill.hasScripts ? 'Includes scripts. ' : ''}Sent to agents in the chosen rooms when their session is idle.`
               : 'Private skill — sent only to your own agents in the chosen rooms.'}
           </DialogDescription>
-        </DialogHeader>
-        <DialogContentArea className="flex flex-col gap-2.5 pt-0">
           <div className="flex items-baseline justify-between gap-2">
             <label htmlFor="skill-room-search" className="text-xs font-medium text-foreground">
               Rooms

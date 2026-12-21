@@ -411,11 +411,11 @@ function AttachRoomSkillsDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Attach skills to #{roomName.replace(/^#/, '')}</DialogTitle>
+        </DialogHeader>
+        <DialogContentArea className="flex flex-col gap-2.5 pt-0">
           <DialogDescription>
             Skills are sent to agents in this room when their session is idle.
           </DialogDescription>
-        </DialogHeader>
-        <DialogContentArea className="flex flex-col gap-2.5 pt-0">
           <div className="flex items-baseline justify-between gap-2">
             <label htmlFor="room-skill-search" className="text-xs font-medium text-foreground">
               Skills
