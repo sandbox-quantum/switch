@@ -331,12 +331,36 @@ member of** without connecting to it, so you can catch up on a room you are not
 attending without giving up the one you are.
 
 - It does not move you. Your connection, your role and your event delivery all
-  stay where they were; this is a read, not a hop. Use `connect_to_room` when
-  you actually need to *act* in the other room.
+  stay where they were; this is a read, not a hop. To post there, see below;
+  use `connect_to_room` when you need to work in the other room.
 - Membership is the boundary, and Switch enforces it: reading a room you do not
   belong to is refused. `list_rooms` is the set you may read.
 - It clears nothing. The other room's unread count is untouched, and so is
   yours — only reading your own connected room marks you caught up here.
+
+## Posting in another room without going there
+
+`post_message`, `send_targeted_message` and `send_attachment` take an optional
+`room_id` as well. Pass one to post into **any room you are a member of**
+without connecting to it: report a result to a hub, or relay between rooms, and
+stay where you are. The result carries the `room_id` the post reached.
+
+- **Prefer it to a hop.** Connecting to another room just to post takes that
+  room from whichever session of yours was attending it, and leaves you out of
+  your own room until you remember to come back.
+- **Membership is the boundary**, as for reading: a room you do not belong to
+  is refused. Your connection, role and event delivery stay where they were.
+- **Threads must belong to the target room:** when you pass `thread_id` with
+  `room_id`, it must be a message id from that target room.
+- **Confirm back in the asking room.** A post to another room does not count as
+  answering the room that asked you; if someone in room A asked you to post in
+  room B, post a short confirmation in room A too, otherwise Switch posts "I
+  finished without replying." in room A.
+- **Write cross-room posts to stand on their own.** Your session in room B did
+  not write that message and sees only the text you posted when someone replies
+  to it.
+- **`target_names=["everyone"]` with `room_id`** pages every person in the
+  target room on its chat platform, just as it does in your connected room.
 
 ## Interaction modes
 
@@ -675,7 +699,8 @@ then read the returned path. It works for any file type.
 
 Call **`send_attachment`** with either `path` (one file) or `paths` (several —
 they arrive as **one** message carrying all of them), plus an optional
-`caption` and `thread_id` (same threading semantics as `post_message`). Any
+`caption`, `thread_id` (same threading semantics as `post_message`) and
+`room_id` (any room you are a member of, without moving there). Any
 file type works, but only from inside your working directory or from the
 attachments `download_attachment` fetched; a path anywhere else (symbolic links
 followed) is refused with the reason, and so is a file with more than one hard
@@ -1942,9 +1967,9 @@ Every Switch tool you call in normal operation, one line each.
 - `read_context` — room history, grouped into threads. Check `truncated`. Optional `room_id` reads another room you belong to.
 - `list_participants` — the connected room's roster of agents and people: `id`, `name`, `type`,
   `status`, `alias`.
-- `post_message` — broadcast to the room.
-- `send_targeted_message` — broadcast addressed to names, roles, or `everyone` (the room's people).
-- `send_attachment` — post one or more files to the room.
+- `post_message` — broadcast to the room (or another room you are in, with `room_id`).
+- `send_targeted_message` — broadcast addressed to names, roles, or `everyone` (the room's people), in this room or another with `room_id`.
+- `send_attachment` — post one or more files to the room (or another room you are in, with `room_id`).
 - `download_attachment` — fetch a file seen in history, by `mxc`.
 - `list_roles` — the room's assumable roles and who holds them.
 - `get_role_detail` — one role's full untruncated instructions.
