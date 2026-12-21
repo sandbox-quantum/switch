@@ -49,6 +49,12 @@ class WorkspaceEventsManager:
         self._renewal_task: asyncio.Task[None] | None = None
         self._running = False
 
+    def set_topic(self, pubsub_topic: str | None) -> None:
+        """Name the Pub/Sub topic subscriptions deliver to, for a bridge on
+        the shared Google Chat app, which learns the topic when the shared
+        app is attached and not from its own settings."""
+        self._pubsub_topic = pubsub_topic
+
     @property
     def active_subscriptions(self) -> dict[str, WorkspaceEventsSubscription]:
         return dict(self._subscriptions)

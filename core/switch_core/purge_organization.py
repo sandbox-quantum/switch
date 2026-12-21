@@ -84,6 +84,9 @@ from switch_core.accounts.workos_offboarding import (
 )
 from switch_core.announcer import Announcer
 from switch_core.bridges.collaboration.discord.install import DiscordAppInstaller
+from switch_core.bridges.collaboration.google_chat.install import (
+    GoogleChatAppInstaller,
+)
 from switch_core.bridges.collaboration.install import (
     MessagingInstallerRegistry,
     events_path,
@@ -160,6 +163,15 @@ async def messaging_installers(config: SwitchConfig) -> MessagingInstallerRegist
                 client_id=config.discord_app_client_id,
                 client_secret=config.discord_app_client_secret,
                 application_id=config.discord_app_application_id,
+            )
+        )
+    if config.google_chat_app_client_id:
+        assert config.google_chat_app_client_secret is not None
+        installers.register(
+            GoogleChatAppInstaller(
+                client_id=config.google_chat_app_client_id,
+                client_secret=config.google_chat_app_client_secret,
+                outbound_policy=config.outbound_policy,
             )
         )
     if config.teams_app_client_id:

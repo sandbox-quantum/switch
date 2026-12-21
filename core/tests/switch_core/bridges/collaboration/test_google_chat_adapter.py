@@ -1079,11 +1079,13 @@ class TestGoogleChatPubSubAckAndLeaseSafety:
     async def test_whole_batch_deadline_extended_on_pull(self) -> None:
         adapter = GoogleChatAdapter(_make_config())
         consumer = adapter.consumer
+        puller = consumer.puller
+        assert puller is not None
         extended: list[list[str]] = []
         seen_inflight: list[set[str]] = []
 
         async def pull(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
-            consumer._running = False
+            puller._running = False
             return [
                 {"ackId": "a1", "message": {}},
                 {"ackId": "a2", "message": {}},
@@ -1096,19 +1098,19 @@ class TestGoogleChatPubSubAckAndLeaseSafety:
             extended.append(list(ack_ids))
 
         async def process(ack_id: str, message: dict[str, Any]) -> None:
-            seen_inflight.append(set(consumer._inflight_ack_ids))
+            seen_inflight.append(set(puller._inflight_ack_ids))
 
         adapter.client.pull_pubsub_messages = AsyncMock(side_effect=pull)
         adapter.client.modify_ack_deadline = AsyncMock(side_effect=modify)
         consumer._process_single_pubsub_message = process  # type: ignore[method-assign]
-        consumer._running = True
-        await consumer._pull_loop()
+        puller._running = True
+        await puller._pull_loop()
 
         assert extended == [["a1", "a2", "a3"]]
         # Messages still waiting their turn stay under the extender.
         assert seen_inflight[0] == {"a1", "a2", "a3"}
         assert seen_inflight[2] == {"a3"}
-        assert consumer._inflight_ack_ids == set()
+        assert puller._inflight_ack_ids == set()
 
     @pytest.mark.asyncio
     async def test_keeps_quiet_unless_listening_lease_safety(self) -> None:

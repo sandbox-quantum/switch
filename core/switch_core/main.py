@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import hashlib
+import json
 import logging
 import os
 import signal
@@ -73,6 +74,13 @@ from switch_core.bridges.collaboration.discord.adapter import (
 from switch_core.bridges.collaboration.discord.connection import DiscordConnection
 from switch_core.bridges.collaboration.discord.gateway import DiscordGatewayClient
 from switch_core.bridges.collaboration.discord.install import DiscordAppInstaller
+from switch_core.bridges.collaboration.google_chat.adapter import GoogleChatAdapter
+from switch_core.bridges.collaboration.google_chat.install import (
+    GoogleChatAppInstaller,
+)
+from switch_core.bridges.collaboration.google_chat.shared_app import (
+    GoogleChatSharedApp,
+)
 from switch_core.bridges.collaboration.install import (
     MessagingInstallerRegistry,
     events_path,
@@ -1462,6 +1470,16 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             )
         )
 
+    if config.google_chat_app_client_id:
+        assert config.google_chat_app_client_secret is not None
+        installers.register(
+            GoogleChatAppInstaller(
+                client_id=config.google_chat_app_client_id,
+                client_secret=config.google_chat_app_client_secret,
+                outbound_policy=config.outbound_policy,
+            )
+        )
+
     teams_app = _distributed_teams_app(config, installers, collab_lifecycle)
 
     async def _attach_shared_telegram_bridges(client: TelegramAppClient) -> None:
@@ -1518,6 +1536,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             public_origin=config.messaging_public_url,
             keyring=config.keyring,
         )
+
+    google_chat_app = _shared_google_chat_app(config, install_service, collab_lifecycle)
 
     chat_service = ChatService(
         session_factory=session_factory,
@@ -2188,6 +2208,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         collab_lifecycle.add_bridge_starting_listener(discord_gateway.attach_if_live)
         discord_gateway.own(ownership)
 
+    # The shared Google Chat app's Pub/Sub pull, as owned work: it runs in the
+    # one process that holds it, beside the bridges on the shared app.
+    if google_chat_app is not None:
+        google_chat_app.own(ownership)
+
     # The shared Telegram bot: `getMe`, then `setWebhook`. In the background
     # for the reason the Discord connection is — an unreachable Telegram must
     # not hold up a boot serving everything else.
@@ -2255,6 +2280,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             teams_app,
             telegram_app,
             telegram_app_task,
+            google_chat_app,
         )
     )
 
@@ -2876,6 +2902,49 @@ def build_service_broker(
     )
 
 
+def _shared_google_chat_app(
+    config: SwitchConfig,
+    install_service: MessagingInstallService | None,
+    collab_lifecycle: CollaborationBridgeLifecycleService,
+) -> GoogleChatSharedApp | None:
+    """The shared Google Chat app, when this deployment has one: the one
+    sign-in every bridge on it borrows, and the one Pub/Sub pull that hands
+    each organisation's bridge its events.
+
+    Built before any bridge starts, so that its listener hands each starting
+    bridge the sign-in: there is no connection to wait for, so a bridge on
+    the shared app never starts without it.
+    """
+    if not config.google_chat_app_client_id:
+        return None
+    # Config validation required all five values together, and the installer
+    # is registered whenever they are set, so the install service exists.
+    assert install_service is not None
+    assert config.google_chat_app_service_account_json is not None
+    assert config.google_chat_app_project_id is not None
+    assert config.google_chat_app_subscription_id is not None
+    app = GoogleChatSharedApp(
+        service_account_info=json.loads(config.google_chat_app_service_account_json),
+        project_id=config.google_chat_app_project_id,
+        subscription_id=config.google_chat_app_subscription_id,
+        topic_id=config.google_chat_app_topic_id,
+        install_service=install_service,
+        outbound_policy=config.outbound_policy,
+    )
+    collab_lifecycle.add_bridge_starting_listener(app.attach_if_google_chat)
+    # A bridge on a workspace's own Chat app that named the shared app's
+    # subscription would take some of every organisation's events.
+    shared_subscription = GoogleChatAdapter.exclusive_resource(
+        {
+            "project_id": config.google_chat_app_project_id,
+            "subscription_id": config.google_chat_app_subscription_id,
+        }
+    )
+    assert shared_subscription is not None
+    collab_lifecycle.reserve_resource(shared_subscription, "the shared Google Chat app")
+    return app
+
+
 def _distributed_teams_app(
     config: SwitchConfig,
     installers: MessagingInstallerRegistry,
@@ -2926,6 +2995,7 @@ async def _shutdown(
     # are, need not name it; `run` always passes both.
     telegram_app: TelegramAppClient | None = None,
     telegram_app_task: asyncio.Task[None] | None = None,
+    google_chat_app: GoogleChatSharedApp | None = None,
 ) -> None:
     logger.info("Shutting down...")
     begin_draining()
@@ -2955,6 +3025,10 @@ async def _shutdown(
     # After the bridges, which borrow its HTTP client until they stop.
     if teams_app is not None:
         await teams_app.aclose()
+    # After the bridges, which borrow its sign-in until they stop. Its pull
+    # was stopped with the rest of the owned work in `release`.
+    if google_chat_app is not None:
+        await google_chat_app.stop()
 
     if telegram_app_task is not None:
         telegram_app_task.cancel()

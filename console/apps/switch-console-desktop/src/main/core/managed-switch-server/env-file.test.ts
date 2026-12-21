@@ -172,6 +172,16 @@ describe('buildEnvFile', () => {
       'DISCORD_APP_CLIENT_SECRET',
       'DISCORD_APP_BOT_TOKEN',
       'DISCORD_APP_APPLICATION_ID',
+      // The shared Google Chat app's sign-in client, service account and
+      // Pub/Sub subscription are deployment config as well, and its sign-in
+      // redirects to MESSAGING_PUBLIC_URL, which a loopback stack cannot
+      // offer (see above).
+      'GOOGLE_CHAT_APP_CLIENT_ID',
+      'GOOGLE_CHAT_APP_CLIENT_SECRET',
+      'GOOGLE_CHAT_APP_SERVICE_ACCOUNT_JSON',
+      'GOOGLE_CHAT_APP_PROJECT_ID',
+      'GOOGLE_CHAT_APP_SUBSCRIPTION_ID',
+      'GOOGLE_CHAT_APP_TOPIC_ID',
       // Telegram's distributed bot is deployment config too, and Telegram
       // delivers its updates to a webhook on MESSAGING_PUBLIC_URL, which a
       // loopback stack cannot offer (see above).

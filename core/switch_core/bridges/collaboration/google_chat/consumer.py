@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import base64
-import json
 import logging
 import re
 import time
@@ -24,6 +21,11 @@ from switch_core.bridges.collaboration.google_chat.formatting import (
     slash_command_args,
     space_of_message,
     strip_bot_mention,
+)
+from switch_core.bridges.collaboration.google_chat.pubsub import (
+    PubSubPuller,
+    PulledEvent,
+    decode_pubsub_message,
 )
 from switch_core.bridges.collaboration.google_chat.subscriptions import (
     WorkspaceEventsManager,
@@ -53,11 +55,6 @@ logger = logging.getLogger(__name__)
 
 # How long the in-memory dedupe (used only without a database) remembers a key.
 DEDUPE_TTL_SECONDS = 600
-# Every pulled message has its deadline pushed out to this as soon as the batch
-# arrives, and again every ACK_EXTENSION_INTERVAL while it waits or is handled,
-# so the subscription's own ack deadline (10s by default) never decides it.
-ACK_DEADLINE_EXTENSION_SECONDS = 60
-ACK_EXTENSION_INTERVAL = 20
 # How many people's names, and how many messages' words, are remembered.
 NAMES_REMEMBERED = 5000
 WORDS_REMEMBERED = 2000
@@ -273,8 +270,8 @@ class InboundConsumer:
 
     def __init__(
         self,
-        project_id: str,
-        subscription_id: str,
+        project_id: str | None,
+        subscription_id: str | None,
         client: GoogleChatClient,
         workspace_events_mgr: WorkspaceEventsManager,
         *,
@@ -336,10 +333,22 @@ class InboundConsumer:
             Callable[[str, str, str, str | None, str], Awaitable[None]] | None
         ) = None
 
-        self._running = False
-        self._pull_task: asyncio.Task[None] | None = None
-        self._extender_task: asyncio.Task[None] | None = None
-        self._inflight_ack_ids: set[str] = set()
+        # What pulls this bridge's own subscription. None for a bridge on the
+        # shared Google Chat app, which pulls nothing: the shared app pulls
+        # the one subscription every organisation's events arrive in and
+        # hands this consumer the ones for its organisation (`handle_event`).
+        self.puller: PubSubPuller | None = None
+        if project_id and subscription_id:
+            self.puller = PubSubPuller(
+                client,
+                project_id,
+                subscription_id,
+                # Looked up on each call, so a test that replaces the method
+                # on the instance is the one that runs.
+                lambda ack_id, message: self._process_single_pubsub_message(
+                    ack_id, message
+                ),
+            )
 
         # Deduplication cache: key -> timestamp (used as fallback when no session_factory)
         self._seen_events: dict[str, float] = {}
@@ -494,36 +503,18 @@ class InboundConsumer:
         return await self._name_of({"name": user_name}, space_name)
 
     def start(self) -> None:
-        """Start the background pull loop and ack extension."""
-        self._running = True
-        self._pull_task = asyncio.create_task(
-            self._pull_loop(), name="google-chat-pubsub-pull"
-        )
-        self._extender_task = asyncio.create_task(
-            self._ack_extender_loop(),
-            name="google-chat-pubsub-ack-extender",
-        )
+        """Start pulling this bridge's own subscription."""
+        if self.puller is None:
+            raise RuntimeError(
+                "A Google Chat bridge on the shared app has no subscription of "
+                "its own to pull."
+            )
+        self.puller.start()
 
     async def stop(self) -> None:
-        """Stop consumer loop. In-flight uncommitted deliveries are left unacked."""
-        self._running = False
-        if self._pull_task:
-            self._pull_task.cancel()
-            try:
-                await self._pull_task
-            except asyncio.CancelledError:
-                pass
-            self._pull_task = None
-
-        if self._extender_task:
-            self._extender_task.cancel()
-            try:
-                await self._extender_task
-            except asyncio.CancelledError:
-                pass
-            self._extender_task = None
-
-        self._inflight_ack_ids.clear()
+        """Stop pulling. In-flight uncommitted deliveries are left unacked."""
+        if self.puller is not None:
+            await self.puller.stop()
 
     def _is_duplicate_and_mark(self, dedupe_key: str) -> bool:
         """Check if dedupe_key was already processed; mark it if new."""
@@ -685,127 +676,39 @@ class InboundConsumer:
             )
         return False
 
-    async def _ack_extender_loop(self) -> None:
-        """Periodically extend ack deadline for in-flight slow turn messages."""
-        while self._running:
-            try:
-                await asyncio.sleep(ACK_EXTENSION_INTERVAL)
-                ack_ids = list(self._inflight_ack_ids)
-                if ack_ids:
-                    await self.client.modify_ack_deadline(
-                        self.project_id,
-                        self.subscription_id,
-                        ack_ids,
-                        ack_deadline_seconds=ACK_DEADLINE_EXTENSION_SECONDS,
-                    )
-            except asyncio.CancelledError:
-                break
-            except Exception as exc:
-                logger.warning("Error extending Pub/Sub ack deadlines: %s", exc)
-
-    async def _pull_loop(self) -> None:
-        """Background pull loop."""
-        while self._running:
-            try:
-                messages = await self.client.pull_pubsub_messages(
-                    self.project_id,
-                    self.subscription_id,
-                    max_messages=10,
-                )
-            except asyncio.CancelledError:
-                break
-            except Exception as exc:
-                logger.warning("Error pulling messages from Pub/Sub: %s", exc)
-                try:
-                    await asyncio.sleep(5.0)
-                except asyncio.CancelledError:
-                    break
-                continue
-
-            if not messages:
-                try:
-                    await asyncio.sleep(1.0)
-                except asyncio.CancelledError:
-                    break
-                continue
-
-            batch = [m for m in messages if m.get("ackId")]
-            batch_ack_ids = [m["ackId"] for m in batch]
-            self._inflight_ack_ids.update(batch_ack_ids)
-            try:
-                await self.client.modify_ack_deadline(
-                    self.project_id,
-                    self.subscription_id,
-                    batch_ack_ids,
-                    ack_deadline_seconds=ACK_DEADLINE_EXTENSION_SECONDS,
-                )
-            except asyncio.CancelledError:
-                break
-            except Exception as exc:
-                logger.warning(
-                    "Could not extend the ack deadline of a pulled batch; some "
-                    "messages may be redelivered: %s",
-                    exc,
-                )
-
-            for msg_item in batch:
-                ack_id = msg_item["ackId"]
-                try:
-                    await self._process_single_pubsub_message(
-                        ack_id, msg_item.get("message", {})
-                    )
-                except asyncio.CancelledError:
-                    # Inflight uncommitted deliveries remain unacked on shutdown/lease loss
-                    raise
-                except Exception as exc:
-                    logger.error(
-                        "Failed processing Pub/Sub message %s: %s", ack_id, exc
-                    )
-                finally:
-                    self._inflight_ack_ids.discard(ack_id)
-
     async def _process_single_pubsub_message(
         self, ack_id: str, message_data: dict[str, Any]
     ) -> None:
         """Process one Pub/Sub envelope; ack it unless it should be redelivered."""
-        raw_b64 = message_data.get("data", "")
-        attributes = message_data.get("attributes", {})
-        message_id = message_data.get("messageId", "")
-
-        try:
-            raw_bytes = base64.b64decode(raw_b64)
-            payload = json.loads(raw_bytes.decode("utf-8"))
-            if not isinstance(payload, dict):
-                raise ValueError("the data is not a JSON object")
-        except Exception as exc:
-            logger.warning(
-                "Pub/Sub message data is not valid JSON (%s): %s", message_id, exc
-            )
+        assert self.puller is not None
+        event = decode_pubsub_message(message_data)
+        if event is None:
             # Malformed data cannot be processed, ack it so it does not block the queue
-            await self.client.acknowledge_pubsub_messages(
-                self.project_id, self.subscription_id, [ack_id]
-            )
+            await self.puller.acknowledge(ack_id)
             return
+        if await self.handle_event(event):
+            await self.puller.acknowledge(ack_id)
 
-        cloud_event = cloud_event_of(payload, attributes)
+    async def handle_event(self, event: PulledEvent) -> bool:
+        """Handle one decoded event. True when the Pub/Sub message that
+        carried it is done with and can be acknowledged, False when it has to
+        be delivered again.
 
-        success = False
+        Called for every message this bridge's own subscription delivers, and
+        by the shared Google Chat app for the events of this bridge's
+        organisation.
+        """
+        cloud_event = cloud_event_of(event.payload, event.attributes)
         try:
             if cloud_event is not None:
                 ce_type, ce_id, data = cloud_event
-                success = await self._handle_cloud_event(
-                    ce_type, ce_id or message_id, data
+                return await self._handle_cloud_event(
+                    ce_type, ce_id or event.message_id, data
                 )
-            else:
-                success = await self._handle_interaction_event(payload, message_id)
+            return await self._handle_interaction_event(event.payload, event.message_id)
         except Exception as exc:
             logger.error("Error dispatching Pub/Sub event: %s", exc, exc_info=True)
-            success = False
-
-        if success:
-            await self.client.acknowledge_pubsub_messages(
-                self.project_id, self.subscription_id, [ack_id]
-            )
+            return False
 
     # ── Chat App Interaction Events ──────────────────────────────────────────────
 

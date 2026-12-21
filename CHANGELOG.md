@@ -53,6 +53,20 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **One Google Chat app can serve every organisation.** Beside the Chat app
+  a workspace registers for itself, a deployment can now run one shared Chat
+  app, the kind published on the Google Workspace Marketplace: one service
+  account and one Pub/Sub subscription for every organisation that installed
+  it, set with `GOOGLE_CHAT_APP_*` (all five or none, with
+  `MESSAGING_PUBLIC_URL`). A workspace admin connects their Google Workspace
+  organisation by signing in with Google, and only an administrator of that
+  organisation can: Switch asks Google which organisation the person
+  administers and connects that one. Each event is handed to the bridge of the
+  organisation that owns the space it happened in, and an organisation that
+  has not connected is dropped. A connection on the shared app holds no
+  credential. It hears messages that mention the app, commands and button
+  presses; reading every message in a space is not built for it yet. A
+  connection on a workspace's own Chat app is unchanged.
 - **Gmail connector (beta).** Agents can read and search a person's mail and,
   at Read and write, send, reply and forward as them. No level deletes,
   archives or relabels mail, saves a draft, or changes a filter or forwarding
