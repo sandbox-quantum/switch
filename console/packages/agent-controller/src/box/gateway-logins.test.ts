@@ -903,6 +903,14 @@ describe('a model provider key on a box, for every CLI and model provider it fro
       provider: 'vertex',
       vertex: { project: 'example-project', region: 'europe-west1' },
     });
+    // Junie re-picks its tools after a steer: Bedrock drops a thinking block
+    // bound to the old list rather than refusing the rest of the conversation.
+    expect(route('junie', 'amazon-bedrock')).toMatchObject({
+      provider: 'bedrock',
+      upstream: 'https://bedrock-runtime.eu-west-1.amazonaws.com',
+      bedrock: { region: 'eu-west-1', dropMismatchedThinking: true },
+    });
+    expect(route('pi', 'amazon-bedrock').bedrock).not.toHaveProperty('dropMismatchedThinking');
     expect(route('junie', 'vertex')).toMatchObject({
       provider: 'vertex',
       upstream: 'https://europe-west1-aiplatform.googleapis.com',

@@ -303,6 +303,14 @@ function vertexRoute(
 const BEDROCK_THROUGH_MANTLE: readonly string[] = ['qwen'];
 
 /**
+ * The providers whose CLI changes its tool list within a conversation (Junie
+ * re-picks its tools after a steer), on whose Bedrock route the gateway has
+ * Bedrock drop a thinking block bound to the old list rather than refuse
+ * every later call (`GatewayRoute.bedrock.dropMismatchedThinking`).
+ */
+const DROPS_MISMATCHED_THINKING: readonly string[] = ['junie'];
+
+/**
  * A Bedrock route's binding: the login's region, and its model where that is
  * an application inference profile ARN there, the one ARN the gateway lets
  * its CLI name. Null for a model the box can't call (`bedrockModelBoxRefusal`).
@@ -376,7 +384,11 @@ function modelKeyRoute(
         ? 'bedrock-mantle'
         : 'bedrock';
       const host = upstream(provider, { region });
-      const bedrock = provider === 'bedrock' ? bedrockBinding(region, key.model) : { region };
+      const binding = provider === 'bedrock' ? bedrockBinding(region, key.model) : { region };
+      const bedrock =
+        binding && provider === 'bedrock' && DROPS_MISMATCHED_THINKING.includes(login.provider)
+          ? { ...binding, dropMismatchedThinking: true as const }
+          : binding;
       return host && bedrock
         ? { provider, upstream: host, credential: () => bareKey(key.key), bedrock }
         : null;

@@ -110,8 +110,12 @@ export type GatewayRoute = {
    * Bedrock and Bedrock Mantle only: the one region this login may call, and
    * for Bedrock the one application inference profile ARN it may name as a
    * model (the login's own model, in that region), which no other ARN may.
+   * `dropMismatchedThinking`: Bedrock is asked to drop an earlier thinking
+   * block bound to another conversation instead of refusing the call (see
+   * `withMismatchedThinkingDropped`), for a CLI whose tool list changes
+   * within a conversation (Junie, after a steer).
    */
-  bedrock?: { region: string; profileArn?: string };
+  bedrock?: { region: string; profileArn?: string; dropMismatchedThinking?: true };
   /**
    * Anthropic only: `anthropic-beta` flags the login needs, added to those
    * the CLI sends. A Claude setup token is an OAuth token, which Anthropic
@@ -1034,15 +1038,23 @@ export class ProviderGateway {
         },
       });
       const credential = await credentialFor(async () => {});
+      const rewrite =
+        route.bedrock?.dropMismatchedThinking &&
+        allowed.name === 'bedrock_runtime' &&
+        (match[2] === 'invoke' || match[2] === 'invoke-with-response-stream')
+          ? withMismatchedThinkingDropped
+          : null;
       let status: number;
-      if (!route.rejected) {
+      if (!route.rejected && !rewrite) {
         status = await this.forward(req, res, target(credential), keepAlive ? started : null);
       } else {
-        if (keepAlive) throw new Error('A kept-alive route is never one whose credential renews.');
-        // A renewable credential: the body is held, so a refused call can be sent again.
-        const body = await readBody(req, this.limits.maxBodyBytes);
+        if (keepAlive) throw new Error('A kept-alive route never has its body held.');
+        // The body is held: to be changed, or, for a renewable credential,
+        // so that a refused call can be sent again.
+        const held = await readBody(req, this.limits.maxBodyBytes);
+        const body = rewrite ? rewrite(held) : held;
         let response = await this.send1(res, target(credential), body);
-        if (response.statusCode === 401) {
+        if (response.statusCode === 401 && route.rejected) {
           response.resume();
           const renewed = await credentialFor(() => route.rejected!(credential.value));
           response = await this.send1(res, target(renewed), body);
@@ -1301,6 +1313,50 @@ async function readCapped(stream: IncomingMessage, max: number): Promise<Buffer 
 }
 
 /** The whole request body, refused (413) past `max` bytes. */
+/** The beta Bedrock takes `thinking.block_binding` under. */
+const THINKING_BINDING_BETA = 'thinking-binding-controls-2026-08-01';
+
+/**
+ * An InvokeModel body with adaptive thinking, asking Bedrock to drop an
+ * earlier thinking block bound to another conversation rather than refuse
+ * the whole call. Claude 5.5 models bind each thinking block to the request
+ * it was made in, tool list included: when a CLI's tools change within a
+ * conversation (Junie re-picks them after a steer), every later call in it is
+ * refused ("Invalid `signature` in `thinking` block … The `tools` list
+ * differs"), and the conversation can't go on. Checked on Bedrock in
+ * eu-west-1 (Opus, Sonnet and Haiku 5.5; Sonnet 5 takes it too): the beta goes
+ * in the body's `anthropic_beta`, as InvokeModel takes it, not as a header.
+ * Any other body, one that isn't JSON included, goes as it came.
+ */
+function withMismatchedThinkingDropped(body: Buffer): Buffer {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body.toString('utf8'));
+  } catch {
+    return body;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return body;
+  const request = parsed as Record<string, unknown>;
+  const thinking = request.thinking as Record<string, unknown> | undefined;
+  if (!thinking || typeof thinking !== 'object' || thinking.type !== 'adaptive') return body;
+  const betas = Array.isArray(request.anthropic_beta) ? request.anthropic_beta : [];
+  return Buffer.from(
+    JSON.stringify({
+      ...request,
+      anthropic_beta: betas.includes(THINKING_BINDING_BETA)
+        ? betas
+        : [...betas, THINKING_BINDING_BETA],
+      thinking: {
+        ...thinking,
+        block_binding: {
+          prefix_mismatch_behavior: 'drop_block',
+          ...(thinking.block_binding as Record<string, unknown> | undefined),
+        },
+      },
+    })
+  );
+}
+
 async function readBody(req: IncomingMessage, max: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let seen = 0;

@@ -1139,6 +1139,74 @@ describe('Amazon Bedrock on a Bedrock API key', () => {
     }
   );
 
+  describe('a route that drops a thinking block bound to another tool list (Junie’s)', () => {
+    const OPUS = 'eu.anthropic.claude-opus-5-5';
+    const BETA = 'thinking-binding-controls-2026-08-01';
+    const junieRoute = (): GatewayRoute => ({
+      ...bareKey('bedrock', KEY, EU),
+      bedrock: { region: 'eu-central-1', dropMismatchedThinking: true },
+    });
+
+    it.each(['invoke', 'invoke-with-response-stream'])(
+      'has Bedrock drop such a block on %s, rather than refuse the call',
+      async (operation) => {
+        const token = gateway.mint('agent-j', junieRoute());
+        const answer = await call(gateway.endpoint, `/model/${OPUS}/${operation}`, {
+          headers: { authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            anthropic_version: 'bedrock-2023-05-31',
+            anthropic_beta: ['context-1m-2025-08-07'],
+            thinking: { type: 'adaptive' },
+            messages: [{ role: 'user', content: 'hello' }],
+          }),
+        });
+        expect(answer.status).toBe(200);
+        const sent = JSON.parse(upstream.seen[0]!.body) as Record<string, unknown>;
+        expect(sent.thinking).toEqual({
+          type: 'adaptive',
+          block_binding: { prefix_mismatch_behavior: 'drop_block' },
+        });
+        expect(sent.anthropic_beta).toEqual(['context-1m-2025-08-07', BETA]);
+        expect(sent.messages).toEqual([{ role: 'user', content: 'hello' }]);
+        expect(Number(upstream.seen[0]!.headers['content-length'])).toBe(
+          Buffer.byteLength(upstream.seen[0]!.body)
+        );
+      }
+    );
+
+    it('leaves a call without adaptive thinking, or on another operation, as it came', async () => {
+      const token = gateway.mint('agent-j', junieRoute());
+      const bodies = [
+        JSON.stringify({ messages: [], thinking: { type: 'enabled', budget_tokens: 1024 } }),
+        JSON.stringify({ messages: [] }),
+        'not json',
+      ];
+      for (const body of bodies)
+        await call(gateway.endpoint, `/model/${OPUS}/invoke`, {
+          headers: { authorization: `Bearer ${token}` },
+          body,
+        });
+      await call(gateway.endpoint, `/model/${OPUS}/converse`, {
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ messages: [], thinking: { type: 'adaptive' } }),
+      });
+      expect(upstream.seen.map((seen) => seen.body)).toEqual([
+        ...bodies,
+        JSON.stringify({ messages: [], thinking: { type: 'adaptive' } }),
+      ]);
+    });
+
+    it('changes nothing on a route that does not ask for it', async () => {
+      const token = gateway.mint('agent-b', bedrockRoute());
+      const body = JSON.stringify({ messages: [], thinking: { type: 'adaptive' } });
+      await call(gateway.endpoint, `/model/${OPUS}/invoke`, {
+        headers: { authorization: `Bearer ${token}` },
+        body,
+      });
+      expect(upstream.seen[0]!.body).toBe(body);
+    });
+  });
+
   it('serves Claude Code with its own Bedrock auth skipped, through a token in the base URL', async () => {
     const token = gateway.mint('agent-b', bedrockRoute());
     const answer = await call(
