@@ -9,6 +9,7 @@ import { ensurePrivateDirectory } from './host-permissions';
 import { replaceOwner, withOwnershipLock } from './ownership-lock';
 import { commandLineNames, killProcessTree, processCommandLine } from './process-fence';
 import type { SessionLinks } from './session-channel';
+import { writeSessionOwner } from './session-owner';
 import { recordSessionStart, type HostStartSource } from './session-start';
 import { sharedConfigSchema, type SharedHostConfig } from './shared-config';
 import { requestStop } from './stop-request';
@@ -212,6 +213,7 @@ export async function ensureSharedProcess(input: LaunchInput): Promise<{ created
 
 async function launch(input: LaunchInput): Promise<{ created: boolean }> {
   await ensurePrivateDirectory(input.root);
+  if (!input.watcher) await writeSessionOwner(input.root, input.config);
   const path = join(input.root, 'config.json');
   let created = false;
   try {

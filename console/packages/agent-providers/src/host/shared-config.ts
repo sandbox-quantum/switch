@@ -30,6 +30,7 @@ import {
   machineGitHubHelpers,
   writeGitHubWrapper,
 } from './service-github';
+import { loadSessionSkills, skillIndexSchema, skillRefSchema } from './skill-pieces';
 import { applySkillPrecedence, skillFolders, skillPrecedenceContext } from './skill-precedence';
 
 /**
@@ -105,6 +106,19 @@ export const sharedConfigSchema = z.strictObject({
       skill: z.string(),
       /** Switch-managed skills (system & attached Library skills) installed only for this session. */
       skills: z.array(managedSkillSchema).optional(),
+      /**
+       * An agent's skills named by digest (`skill-pieces.ts`), in a watcher
+       * template written by a controller that keeps them as pieces beside its
+       * `config.json`, never with `skills`. Written only to a host new enough
+       * to read it. Never part of a session's own config: a session takes its
+       * room's `skillRefs` when it starts.
+       */
+      skillIndex: skillIndexSchema.optional(),
+      /**
+       * A session's skills by digest, read from its own folder's pieces
+       * (`loadSessionSkills`). Written by the host, from `skillIndex`.
+       */
+      skillRefs: z.array(skillRefSchema).optional(),
       context: z.string(),
       /**
        * The agent's own instructions, alone (they are also part of
@@ -212,7 +226,15 @@ export async function prepareSharedConfig(
   let nativeSkillsDir = false;
   if (config.execution) {
     const execution = config.execution;
-    const agentSkills = execution.skills ?? [];
+    let agentSkills = execution.skills ?? [];
+    if (execution.skillRefs) {
+      const loaded = await loadSessionSkills(root, execution.skillRefs);
+      agentSkills = loaded.skills;
+      if (loaded.missing.length > 0)
+        notices.push(
+          `These skills couldn't be read on this device, so this session started without them: ${loaded.missing.join(', ')}. Switch sends them again.`
+        );
+    }
     const provider = config.start.provider;
     if (execution.agentDefinition) {
       try {

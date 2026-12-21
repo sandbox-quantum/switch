@@ -191,6 +191,29 @@ it('refreshes renamed agent configuration without changing the saved session', a
   expect(saved.roomConnection).toEqual({ connectionId: 'new-connection' });
 });
 
+it("marks a session folder with whose it is, so removing the agent needn't read its config", async () => {
+  const input = await fixture();
+  input.restart = false;
+  input.config.execution = {
+    credentialsPath: '/data/agents/agent/credentials.json',
+    inheritEnv: [],
+    codexConfig: '',
+    skill: '',
+    context: '',
+  };
+  await writeFile(join(input.root, 'config.json'), JSON.stringify(input.config));
+  await mkdir(join(input.root, 'supervisor'));
+  await writeFile(
+    join(input.root, 'supervisor', 'owner.json'),
+    JSON.stringify({ pid: process.pid, build: input.supervision.build })
+  );
+  await ensureSharedProcess(input);
+  expect(JSON.parse(await readFile(join(input.root, 'owner.json'), 'utf8'))).toEqual({
+    agentId: 'agent',
+    credentialsPath: '/data/agents/agent/credentials.json',
+  });
+});
+
 it('gives a controller the connection it was asked for rather than the one on disk', async () => {
   const input = await fixture();
   input.restart = false;

@@ -207,6 +207,24 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     });
   });
 
+  it('rewrites a running agent host’s config from before skills moved out of it, keeping its identity', async () => {
+    await start('agent-1');
+    const path = join(config.agentsDir, '01', 'watcher', 'config.json');
+    const legacy = JSON.parse(readFileSync(path, 'utf8'));
+    // Inline skills past the 1 MiB it reads: what main wrote.
+    legacy.execution.skills = [{ name: 'big', content: 'x\n'.repeat(800 * 1024) }];
+    writeFileSync(path, JSON.stringify(legacy));
+    expect(statSync(path).size).toBeGreaterThan(1024 * 1024);
+    systemctl.calls.length = 0;
+    const cwd = await runtime.workingDirectory('agent-1', 'agent-1', null);
+    await runtime.launch('agent-1', template('agent-1', cwd), LAUNCH);
+    expect(systemctl.verbs()).toEqual([]);
+    const after = JSON.parse(readFileSync(path, 'utf8'));
+    expect(after.session.hostId).toBe(legacy.session.hostId);
+    expect(after.execution.skills).toBeUndefined();
+    expect(statSync(path).size).toBeLessThan(1024 * 1024);
+  });
+
   it('hands a running agent host its new configuration without restarting it', async () => {
     await start('agent-1');
     const before = JSON.parse(

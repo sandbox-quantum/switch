@@ -6,6 +6,8 @@ import {
   type DevicePolicy,
   disallowInPolicy,
   emptyDevicePolicy,
+  pieceOf,
+  pieceSize,
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { silentLogger } from './log';
@@ -14,6 +16,7 @@ import { definitionProblem, planReconcile, reconcile, type ReconcileDeps } from 
 import { emptyObservation } from './runtime';
 import { type AgentAssignment, type Assignment, PROVIDERS } from './schemas';
 import type { GivenLogin } from './sealed-logins';
+import { SkillDelivery } from './skill-delivery';
 import { LAUNCH_GRACE_MS, mapAgentProcess } from './status';
 import { ControllerStore } from './store';
 import { FakeRuntime, type RuntimeCall } from './testing/fake-runtime';
@@ -844,4 +847,82 @@ describe('syncDefinitionSkills', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+});
+
+describe("an agent's skills as pieces", () => {
+  const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
+  const indexed = (revision = 1) =>
+    agent(
+      { revision },
+      {
+        skill_index: {
+          skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+          own: [0],
+        },
+      }
+    );
+  let fails: boolean;
+  const withSkills = (): ReconcileDeps => ({
+    ...deps(),
+    skills: new SkillDelivery({
+      fetch: async () => {
+        if (fails) throw new Error('down');
+        return piece;
+      },
+      classify: () => 'fetch_failed',
+      assignmentSerial: () => 1,
+      refreshAssignment: () => {},
+      now: () => clock,
+      log: silentLogger,
+    }),
+  });
+
+  beforeEach(() => {
+    fails = false;
+    runtime.skillStore = (agentId) => join(dir, 'pieces', agentId);
+  });
+
+  it('names them by digest in the config where the host reads pieces', async () => {
+    await reconcile(assignment(indexed()), withSkills());
+    const [launch] = runtime.launches('agent-1');
+    expect(launch!.template.execution!.skillIndex).toEqual({
+      skills: [{ name: 'runbook', digest: piece.digest }],
+      own: [0],
+    });
+    expect(launch!.template.execution).not.toHaveProperty('skills');
+    expect(existsSync(join(dir, 'pieces', 'agent-1', piece.digest, 'SKILL.md'))).toBe(true);
+  });
+
+  it('puts the bodies in the config where it has no store for them', async () => {
+    runtime.skillStore = undefined;
+    await reconcile(assignment(indexed()), withSkills());
+    const [launch] = runtime.launches('agent-1');
+    expect(launch!.template.execution!.skills).toEqual([
+      { name: 'runbook', content: '# Runbook\n' },
+    ]);
+    expect(launch!.template.execution).not.toHaveProperty('skillIndex');
+  });
+
+  it('leaves the agent as it is, not applied, while a piece can’t be got', async () => {
+    const skills = withSkills();
+    await reconcile(assignment(agent()), skills);
+    expect(runtime.launches('agent-1')).toHaveLength(1);
+    fails = true;
+    await reconcile(assignment(indexed(2)), skills);
+    expect(runtime.launches('agent-1')).toHaveLength(1);
+    expect(store.agent('agent-1')?.appliedRevision).toBe(1);
+  });
+});
+
+it('rewrites a live agent stuck on a config too large to read, without stopping it or replacing its identity', async () => {
+  await reconcile(assignment(agent()), deps());
+  const stuck = runtime.observation('agent-1');
+  stuck.alive = true;
+  stuck.configured = null;
+  stuck.configProblem = 'too_large';
+  await reconcile(assignment(agent({ revision: 2 })), deps());
+  const launches = runtime.launches('agent-1');
+  expect(launches).toHaveLength(2);
+  expect(launches[1]!.options).toMatchObject({ restart: false, replaceIdentity: false });
+  expect(runtime.calls.filter((call) => call.kind === 'stop')).toEqual([]);
 });

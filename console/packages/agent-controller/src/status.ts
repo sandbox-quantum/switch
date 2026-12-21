@@ -45,6 +45,7 @@ import {
   type UpdatedBy,
 } from './schemas';
 import type { GivenLogin, LoginProblem, SealedLogins } from './sealed-logins';
+import type { SkillsProblem } from './skill-delivery';
 import type { AgentRow, ControllerStore } from './store';
 
 export const PROVIDER_TTL_MS = 10 * 60 * 1000;
@@ -1587,6 +1588,8 @@ export class StatusCollector {
     private readonly deps: {
       store: ControllerStore;
       runtime: AgentRuntime;
+      /** Skills that didn't reach an agent, by name (`SkillDelivery.problemsOf`). */
+      skillsProblems?: (agentId: string) => SkillsProblem[];
       providers: ProviderStatuses;
       /** The tools sessions are set up with (`toolStatuses`). */
       tools: () => Promise<ToolStatus[]>;
@@ -1752,6 +1755,7 @@ export class StatusCollector {
         since,
         ...(mapped.reason ? { reason: mapped.reason } : {}),
         ...(detail ? { detail: truncate(detail) } : {}),
+        ...skillsProblemField(this.deps.skillsProblems?.(entry.agent_id) ?? []),
       });
     }
     for (const agentId of this.previous.keys())
@@ -1973,4 +1977,11 @@ function gatewayCountsOf(counts: GatewayCounts | null): {
 } {
   if (!counts) return {};
   return { gateway_agents: counts.agents, gateway_refused: counts.refused };
+}
+
+/** What an agent's status says about skills that didn't reach it: absent when nothing. */
+function skillsProblemField(problems: SkillsProblem[]): { skills_problem?: SkillsProblem[] } {
+  return problems.length > 0
+    ? { skills_problem: problems.map((p) => ({ code: p.code, names: p.names.slice(0, 64) })) }
+    : {};
 }

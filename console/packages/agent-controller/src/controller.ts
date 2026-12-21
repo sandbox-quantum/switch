@@ -25,6 +25,7 @@ import {
   isRevoked,
   isUpgradeRequired,
   type OpenWebSocket,
+  SkillPieceError,
 } from './api';
 import type { BoxController, BoxControllerDeps } from './box/controller-box';
 import {
@@ -66,6 +67,7 @@ import {
 import { type GivenLogin, registerSealingKey, SealedLogins, sealingKeys } from './sealed-logins';
 import { CONTROLLER_CREDENTIAL, type SecretStore } from './secrets';
 import type { SelfUpdater } from './self-update';
+import { SkillDelivery } from './skill-delivery';
 import { SocketCalls } from './socket-calls';
 import {
   ChosenBoxLoginRefused,
@@ -712,6 +714,7 @@ export async function runController(
   providers.seed(deps.providerSeed);
   boxed?.setProviders(providers);
   const collector = new StatusCollector({
+    skillsProblems: (agentId) => skills.problemsOf(agentId),
     store,
     runtime,
     providers,
@@ -730,9 +733,22 @@ export async function runController(
     now: deps.now,
     ...boxed?.collectorDeps(hub),
   });
+  /** How many assignments were pulled in full: a fresh one moves it on (`SkillDelivery`). */
+  let assignmentsPulled = 0;
+  const skills = new SkillDelivery({
+    fetch: (agentId, ref) => client.skillPiece(agentId, ref),
+    classify: (error) => (error instanceof SkillPieceError ? 'too_large' : 'fetch_failed'),
+    assignmentSerial: () => assignmentsPulled,
+    refreshAssignment: () => {
+      etag = null;
+    },
+    now: deps.now,
+    log,
+  });
   const reconcileDeps: ReconcileDeps = {
     store,
     runtime,
+    skills,
     context: definitionContext,
     ensureCredentials: async (agentId, provider, modelLogin) =>
       ensureRelayCredentials(
@@ -827,6 +843,7 @@ export async function runController(
           // let in again the same revision would start nothing.
           assignment = suspended ? allStopped(assignment ?? pulled.assignment) : pulled.assignment;
           etag = suspended ? null : pulled.etag;
+          assignmentsPulled += 1;
           store.saveAssignment(assignment, etag, new Date(deps.now()).toISOString());
           log.info('Pulled assignment', { revision: assignment.revision, why });
           placeAgents(assignment);

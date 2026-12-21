@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import type { SealedLogin } from '@switch-console/agent-providers';
-import type { z } from 'zod';
+import {
+  isPieceDigest,
+  pieceDigest,
+  SKILL_PIECE_MAX_BYTES,
+  type SealedLogin,
+  type SkillPiece,
+  type SkillRef,
+} from '@switch-console/agent-providers';
+import { z } from 'zod';
 import { ConfigurationError } from './errors';
 import type { Logger } from './log';
 import {
@@ -479,6 +486,39 @@ export class ControllerClient {
     };
   }
 
+  /**
+   * One of an agent's skills as a piece, by digest (`skill_index`): refused
+   * unread when the server says it is larger than `bytes` allows, and checked
+   * against its digest. Throws `ControllerApiError` for an HTTP failure and
+   * `SkillPieceError` for a piece that isn't the one asked for.
+   */
+  async skillPiece(agentId: string, ref: SkillRef & { bytes: number }): Promise<SkillPiece> {
+    if (!isPieceDigest(ref.digest) || ref.bytes > SKILL_PIECE_MAX_BYTES)
+      throw new SkillPieceError(`The skill ${ref.name} is larger than this machine takes.`);
+    const response = await this.request(
+      `${this.controllerPath}/agents/${encodeURIComponent(agentId)}/skills/${ref.digest}`,
+      { method: 'GET' }
+    );
+    // Base64 is 4/3 of the bytes; the paths and framing fit well inside the rest.
+    const most = Math.ceil(ref.bytes / 3) * 4 + 64 * 1024;
+    const declared = Number(response.headers.get('content-length') ?? '0');
+    if (declared > most) {
+      await response.body?.cancel();
+      throw new SkillPieceError(`The skill ${ref.name} is larger than its index says.`);
+    }
+    const text = await response.text();
+    if (Buffer.byteLength(text) > most)
+      throw new SkillPieceError(`The skill ${ref.name} is larger than its index says.`);
+    const body = skillPieceResponseSchema.safeParse(JSON.parse(text));
+    if (!body.success) throw new SkillPieceError(`The skill ${ref.name} came back malformed.`);
+    const files = new Map<string, Buffer>();
+    for (const file of body.data.files) files.set(file.path, Buffer.from(file.bytes, 'base64'));
+    const piece = { name: ref.name, digest: ref.digest, files };
+    if (pieceDigest(ref.name, files) !== ref.digest)
+      throw new SkillPieceError(`The skill ${ref.name} came back as something else.`);
+    return piece;
+  }
+
   async putStatus(report: StatusReport): Promise<StatusResponse> {
     const response = await this.request(`${this.controllerPath}/status`, {
       method: 'PUT',
@@ -684,5 +724,19 @@ export class ControllerClient {
       Authorization: `Bearer ${token}`,
     });
     return { socket, tokenRefused: () => this.deps.tokens.invalidate(token) };
+  }
+}
+
+const skillPieceResponseSchema = z.object({
+  name: z.string(),
+  digest: z.string(),
+  files: z.array(z.object({ path: z.string().min(1), bytes: z.string() })).max(1024),
+});
+
+/** A downloaded skill piece that isn't the one asked for, or larger than its index said. */
+export class SkillPieceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SkillPieceError';
   }
 }

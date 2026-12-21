@@ -219,6 +219,21 @@ describe('InProcessRuntime', () => {
     expect(opened[0]!.signal.aborted).toBe(true);
   });
 
+  it('observes an agent whose config from before is too large to read, and only that', async () => {
+    const root = join(dir, 'data', 'watchers', 'agent-1');
+    mkdirSync(root, { recursive: true });
+    const big = template();
+    big.execution!.skills = [{ name: 'big', content: 'x'.repeat(1024 * 1024) }];
+    writeFileSync(join(root, 'config.json'), JSON.stringify(big));
+    expect(await observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null)).toMatchObject({
+      configured: null,
+      configProblem: 'too_large',
+    });
+    // A half-written one is still an error, never taken for a large one.
+    writeFileSync(join(root, 'config.json'), '{"session":');
+    await expect(observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null)).rejects.toThrow();
+  });
+
   it('restarts into a new provider or directory, replacing the saved configuration', async () => {
     await runtime.writeCredentials('agent-1', RELAY);
     await runtime.launch('agent-1', template(), LAUNCH);

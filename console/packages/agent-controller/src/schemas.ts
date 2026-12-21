@@ -25,8 +25,14 @@ export const PROTOCOL_VERSION = 2;
  * version. A controller older than the field lists nothing.
  * `provider.login.browser`: it runs a `provider.login` with `method: "browser"`.
  * `skills.isolated`: it delivers multi-file skills per session without writing into `<cwd>`.
+ * `skills.pieces`: it takes an agent's skills as an index of digests (`skill_index`) and
+ * downloads each piece it lacks, instead of bodies inline.
  */
-export const CONTROLLER_FEATURES = ['provider.login.browser', 'skills.isolated'] as const;
+export const CONTROLLER_FEATURES = [
+  'provider.login.browser',
+  'skills.isolated',
+  'skills.pieces',
+] as const;
 /**
  * Listed beside those only by a controller that delivers agent secrets: it
  * keeps a sealing key and runs agents' sessions in its own process, as its
@@ -253,6 +259,24 @@ export const agentDefinitionSchema = z.object({
   /** `shared`: the agent host runs in this controller's process; `isolated`: in a process of its own. */
   isolation: receivedEnum(['shared', 'isolated']),
   /**
+   * The agent's skills as pieces, named by digest, from a server that knows
+   * this controller takes them (`skills.pieces`): the pool, with each piece's
+   * raw size, and which are the agent's own. Sent in place of `skills`.
+   */
+  skill_index: z
+    .object({
+      skills: z.array(
+        z.object({
+          name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+          digest: z.string().regex(/^[0-9a-f]{64}$/),
+          bytes: z.number().int().nonnegative(),
+        })
+      ),
+      own: z.array(z.number().int().nonnegative()),
+      rooms: z.record(z.string().min(1), z.array(z.number().int().nonnegative())).optional(),
+    })
+    .optional(),
+  /**
    * What the agent runs with in particular rooms in place of the above, by
    * room id: a model, advanced configuration merged over the agent's, and
    * instructions added to the agent's. Absent when it has none, and from
@@ -369,6 +393,25 @@ export const agentStatusSchema = z
     since: time,
     reason: reasonCode.optional(),
     detail: z.string().optional(),
+    /**
+     * Skills that didn't reach the agent, and why: a download or write that
+     * keeps failing (the agent runs the skills it had), one too large for this
+     * machine, or a launcher too old to take them. Absent when every skill did.
+     */
+    skills_problem: z
+      .array(
+        z.object({
+          code: z.enum([
+            'too_large',
+            'unreadable',
+            'fetch_failed',
+            'write_failed',
+            'launcher_outdated',
+          ]),
+          names: z.array(z.string()).max(64),
+        })
+      )
+      .optional(),
   })
   .refine(
     (status) => !['crashed', 'failed'].includes(status.process) || status.reason !== undefined,

@@ -29,6 +29,8 @@ export class FakeRuntime implements AgentRuntime {
   readonly calls: RuntimeCall[] = [];
   /** As a split box's runtime: the launcher writes the agents' skills. */
   skillsAtLaunch = false;
+  /** Set to give agents a skill store (`AgentRuntime.skillStore`); absent, skills go inline. */
+  skillStore?: (agentId: string) => string;
   /** As a split box's or separate users' runtime: secrets are opened over the hub. */
   hubSecrets: true | undefined = undefined;
   readonly agents = new Map<string, AgentObservation>();

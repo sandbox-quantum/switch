@@ -29,6 +29,7 @@ import {
   type ReasonCode,
 } from './schemas';
 import type { GivenLogin } from './sealed-logins';
+import type { SkillDelivery } from './skill-delivery';
 import { syncDefinitionSkills } from './skills';
 import { isCredentialFailure, LAUNCH_GRACE_MS, noSessionMidTurn } from './status';
 import type { AgentRow, ControllerStore } from './store';
@@ -447,6 +448,11 @@ export function modelLoginOf(
 export type ReconcileDeps = {
   store: ControllerStore;
   runtime: AgentRuntime;
+  /**
+   * Gets each agent's skills onto this machine as pieces (`skill-delivery.ts`).
+   * Absent (tests), the definition's inline skills go in the config as before.
+   */
+  skills?: SkillDelivery;
   /** What definitions are checked against here, as it stands now (`definitionProblem`). */
   context: () => DefinitionContext;
   /**
@@ -516,6 +522,8 @@ export async function startAgent(
   deps: ReconcileDeps
 ): Promise<StartFailure | null> {
   const { agentId, entry } = action;
+  // A skill that couldn't be got waits for its retry; the agent runs as it is.
+  if (deps.skills && !deps.skills.due(agentId)) return null;
   const definition = effectiveDefinition(entry, deps.context());
   const nowMs = deps.now();
   const now = new Date(nowMs).toISOString();
@@ -578,6 +586,19 @@ export async function startAgent(
       (observation.configured !== null &&
         (observation.configured.provider !== provider || observation.configured.cwd !== cwd));
     const restart = action.restart || replaceIdentity;
+    if (deps.skills && template.execution) {
+      // Pieces in the agent's store, named by digest, where its host reads
+      // them: a host on this controller's bundle, or one this launch restarts
+      // onto it. Elsewhere the bodies go in the config, as before.
+      const store = deps.runtime.skillStore?.(agentId) ?? null;
+      const readsPieces =
+        store !== null && (restart || !(observation.alive && observation.outdated));
+      const delivered = await deps.skills.deliver(agentId, definition, readsPieces ? store : null);
+      if (delivered.kind === 'wait') return null;
+      delete template.execution.skills;
+      if (delivered.kind === 'index') template.execution.skillIndex = delivered.index;
+      else if (delivered.skills.length > 0) template.execution.skills = delivered.skills;
+    }
     // Box mode: the host it starts writes the login it is given now, so a copy
     // of one withdrawn or replaced since must not outlive the host that used it.
     if (deps.box && (restart || !observation.alive))

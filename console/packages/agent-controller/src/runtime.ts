@@ -10,6 +10,7 @@ import {
   clearTakenOver,
   commandLineNames,
   ensureSharedProcess,
+  FileTooLargeError,
   GIVEN_LOGIN_VARIABLES,
   hostedCredentialSchema,
   inProcessSupervision,
@@ -30,6 +31,7 @@ import {
   runAgentHost,
   SessionLinks,
   sharedConfigSchema,
+  SKILL_PIECES_DIR,
   sweepSessionSecrets,
   type SharedHostConfig,
   type Supervision,
@@ -102,6 +104,12 @@ export type AgentObservation = {
    * host's current health only; false otherwise.
    */
   outdated: boolean;
+  /**
+   * The saved `config.json` is larger than this controller reads
+   * (`MAX_CONFIG_BYTES`): written before skills moved out of it. `configured`
+   * is then null, and the next start rewrites it, keeping its identity.
+   */
+  configProblem?: 'too_large';
 };
 
 /** What an agent with no agent host root at all looks like. */
@@ -196,6 +204,13 @@ export interface AgentRuntime extends AgentRunner, WarmsRooms {
    * opens their secrets over the hub, and names itself in their credentials.
    */
   readonly hubSecrets?: true;
+  /**
+   * Where the agent's skill pieces go, beside its `config.json`, when this
+   * controller writes them and its agent host reads them (`skill-pieces.ts`).
+   * Absent where it can't (the split box, agents as users of their own): their
+   * skills go in the config instead.
+   */
+  skillStore?(agentId: string): string;
   /** Where the agent host of an agent of `provider` reads its credentials file. */
   credentialsPath(agentId: string, provider: Provider): string;
   /** The credentials file as written, or null when there is none or it cannot be read. */
@@ -616,7 +631,19 @@ export async function readRoot(
   root: string
 ): Promise<Omit<AgentObservation, 'alive' | 'outdated'>> {
   const configPath = join(root, 'config.json');
-  const config = await readUntrusted(configPath, { maxBytes: MAX_CONFIG_BYTES, within: root });
+  let config: string | null;
+  try {
+    config = await readUntrusted(configPath, { maxBytes: MAX_CONFIG_BYTES, within: root });
+  } catch (error) {
+    // A config from before skills moved out of it: its size alone. Anything
+    // else unreadable is still an error, never taken for this.
+    if (!(error instanceof FileTooLargeError)) throw error;
+    return {
+      configured: null,
+      configProblem: 'too_large',
+      ...(await readRootRest(root)),
+    };
+  }
   let configured: AgentObservation['configured'] = null;
   if (config !== null) {
     const parsed = parseUntrustedJson(config, sharedConfigSchema, configPath);
@@ -627,6 +654,13 @@ export async function readRoot(
       permissionMode: parsed.start.input.agentDefinition?.permissionMode ?? null,
     };
   }
+  return { configured, ...(await readRootRest(root)) };
+}
+
+/** Everything `readRoot` reads but the configuration. */
+async function readRootRest(
+  root: string
+): Promise<Pick<AgentObservation, 'flags' | 'health' | 'failure' | 'takenOver'>> {
   let flags: WatchFlags | null = null;
   try {
     flags = await readWatchFlags(root);
@@ -634,7 +668,6 @@ export async function readRoot(
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   return {
-    configured,
     flags,
     health: null,
     failure: await readFailure(root),
@@ -1069,6 +1102,10 @@ export class InProcessRuntime implements AgentRuntime {
 
   agentStateRoot(agentId: string): string {
     return this.deps.layout.watcherRoot(agentId);
+  }
+
+  skillStore(agentId: string): string {
+    return join(this.deps.layout.watcherRoot(agentId), SKILL_PIECES_DIR);
   }
 
   /** False when the agent host does not run in this process. */

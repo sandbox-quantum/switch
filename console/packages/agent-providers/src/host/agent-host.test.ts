@@ -1532,6 +1532,43 @@ it('starts the session serving a room again when its host has gone, instead of a
   expect((await AgentHostAssignments.open(root)).sessions()).toHaveLength(1);
 });
 
+it("runs a session with its agent's skills and its room's, named by digest and never the index", () => {
+  const root = '/state';
+  const template = watchable(root);
+  const digest = (n: number) => String(n).repeat(64);
+  template.execution!.skillIndex = {
+    skills: [
+      { name: 'runbook', digest: digest(1) },
+      { name: 'deploy', digest: digest(2) },
+      { name: 'runbook', digest: digest(3) },
+    ],
+    own: [0],
+    rooms: { 'room-ops': [1, 2] },
+  };
+  const saved = watchable(root);
+  saved.session = { ...saved.session, agentId: template.session.agentId, sessionId: 's' };
+  saved.start.input.sessionId = 's';
+
+  const inRoom = withDefinitionOf(saved, template, 'room-ops');
+  const elsewhere = withDefinitionOf(saved, template, 'room-other');
+
+  // The agent's own first; a room skill of a name already taken is left out.
+  expect(inRoom.execution!.skillRefs).toEqual([
+    { name: 'runbook', digest: digest(1) },
+    { name: 'deploy', digest: digest(2) },
+  ]);
+  expect(elsewhere.execution!.skillRefs).toEqual([{ name: 'runbook', digest: digest(1) }]);
+  expect(inRoom.execution).not.toHaveProperty('skillIndex');
+  expect(inRoom.execution).not.toHaveProperty('skills');
+  expect(definitionChanged(inRoom, template, 'room-ops')).toBe(false);
+  // Only the session whose room's list changed has a new definition.
+  template.execution!.skillIndex.rooms!['room-ops'] = [1];
+  expect(definitionChanged(inRoom, template, 'room-ops')).toBe(false);
+  template.execution!.skillIndex.skills[1] = { name: 'deploy', digest: digest(4) };
+  expect(definitionChanged(inRoom, template, 'room-ops')).toBe(true);
+  expect(definitionChanged(elsewhere, template, 'room-other')).toBe(false);
+});
+
 it("runs a session in a room where its agent has settings of its own under that room's definition", () => {
   const root = '/state';
   const template = watchable(root);

@@ -101,4 +101,9 @@ export class AgentRuntimes implements AgentRuntime {
   agentStateRoot(agentId: string): string {
     return this.shared.agentStateRoot(agentId);
   }
+
+  /** The same for both, in the root they share. */
+  skillStore(agentId: string): string {
+    return this.shared.skillStore(agentId);
+  }
 }

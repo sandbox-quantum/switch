@@ -8,6 +8,7 @@ import {
   clearTakenOver,
   ENVIRONMENT_CREDENTIAL,
   isSafeId,
+  FileTooLargeError,
   parseUntrustedJson,
   PROVIDER_ENV_VARS,
   readUntrusted,
@@ -89,6 +90,12 @@ const AGENT_MARKER = '.switch-agent-id';
 const MAX_MARKER_BYTES = 1024;
 /** The agent host saves its session identity in its configuration, so it is the agent's to write. */
 const MAX_CONFIG_BYTES = 1024 * 1024;
+/**
+ * The largest saved configuration read once to keep its identity: one from
+ * before skills moved out of it (16 skills of 256 KiB, escaped), not one
+ * written since.
+ */
+const LEGACY_CONFIG_MAX_BYTES = 32 * 1024 * 1024;
 /** Under the agents' directory: the directories of agents this controller no longer runs. */
 const RELEASED = 'released';
 /** Provider settings naming a path in the controller user's home, which an agent could not reach. */
@@ -582,7 +589,15 @@ export class SystemdRuntime implements AgentRuntime {
    */
   private async writeConfig(watcher: string, template: SharedHostConfig): Promise<void> {
     const path = join(watcher, 'config.json');
-    const text = await readUntrusted(path, { maxBytes: MAX_CONFIG_BYTES, within: watcher });
+    let text: string | null;
+    try {
+      text = await readUntrusted(path, { maxBytes: MAX_CONFIG_BYTES, within: watcher });
+    } catch (error) {
+      // Written before skills moved out of it: read once more, larger, only
+      // to keep the session identity it holds, then replaced by a small one.
+      if (!(error instanceof FileTooLargeError)) throw error;
+      text = await readUntrusted(path, { maxBytes: LEGACY_CONFIG_MAX_BYTES, within: watcher });
+    }
     let config: SharedHostConfig = template;
     if (text !== null) {
       const saved = parseUntrustedJson(text, sharedConfigSchema, path);
