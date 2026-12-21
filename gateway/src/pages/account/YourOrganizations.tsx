@@ -1,7 +1,7 @@
 import { LogOut } from "lucide-react";
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
-import { fetchOrganizations, fetchOrganizationsWithoutWorkspace } from "../../data/api";
+import { accountClient } from "../../data/clients";
 import { tokenVar } from "../../theme/tokens";
 import LeaveOrganizationDialog from "./LeaveOrganizationDialog";
 
@@ -17,8 +17,8 @@ interface Listed {
  * last workspace. */
 async function readOrganizations(): Promise<Listed[]> {
   const [entered, withoutWorkspace] = await Promise.all([
-    fetchOrganizations(),
-    fetchOrganizationsWithoutWorkspace(),
+    accountClient.organizations(),
+    accountClient.organizationsWithoutWorkspace(),
   ]);
   const listed: Listed[] = entered.map((o) => ({ id: o.id, name: o.name, withoutWorkspace: false }));
   for (const o of withoutWorkspace) {

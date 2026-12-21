@@ -19,14 +19,12 @@ import { TransferOwnershipDialog } from "../../components/TransferOwnershipSecti
 import { agentPath } from "../../data/agentPaths";
 import { useAuth } from "../../data/AuthContext";
 import type { Capabilities } from "../../data/capabilities";
-import {
-  type AgentDevice,
-  type AgentListEntry,
-  type DeleteAgentResult,
-  deleteAgent,
-  fetchAvatarSettings,
-  loadAgents,
-} from "../../data/api";
+import type {
+  AgentDevice,
+  AgentListEntry,
+  AgentDeleted,
+} from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
 import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { type ListScope, agentsInScope, listScopeOf } from "../../data/listScope";
 import { type RestOf, agentRest, useCloudRests, useRereadWhenBack } from "../devices/cloudRests";
@@ -36,6 +34,9 @@ import { NewAgentDialog } from "./NewAgentDialog";
 import { PendingBuddyCard } from "./PendingBuddyCard";
 import RegisterAgentDialog from "./RegisterAgentDialog";
 import RenameAgentDialog from "./RenameAgentDialog";
+
+const loadAvatarSettings = () => agentDirectory.avatarSettings();
+const listAgentEntries = () => agentDirectory.listEntries();
 
 /** Filter values for an agent with no parent, owner or device. None can be
  * an id, which these filters otherwise hold. */
@@ -243,8 +244,8 @@ function AgentList({
   capabilities: Capabilities;
 }) {
   const navigate = useNavigate();
-  const { data, error, loading, refetch } = useLoad(loadAgents);
-  const avatars = useLoad(fetchAvatarSettings);
+  const { data, error, loading, refetch } = useLoad(listAgentEntries);
+  const avatars = useLoad(loadAvatarSettings);
   const restOf = useCloudRests();
   // The person's own buddy before it exists, from their own managed agents:
   // with an admin's view of everyone's agents, still only theirs.
@@ -606,9 +607,9 @@ function AgentList({
         onConfirm={async () => {
           if (!deleting) return;
           const { agent } = deleting;
-          let result: DeleteAgentResult;
+          let result: AgentDeleted;
           try {
-            result = await deleteAgent(agent.id);
+            result = await agentDirectory.delete(agent.id);
           } catch (err) {
             // The refusal may be that it is already gone, deleted elsewhere:
             // the list catches up while the dialog says why.

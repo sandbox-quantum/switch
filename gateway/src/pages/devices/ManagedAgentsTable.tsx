@@ -7,7 +7,7 @@ import {
 import { type ReactNode, useMemo } from "react";
 import DataTable, { type FilterOption, type SelectFilter, type TableColumn } from "../../components/DataTable";
 import RowActionsMenu, { type RowAction } from "../../components/RowActionsMenu";
-import type { WorkspaceManagedAgent } from "../../data/management";
+import type { WorkspaceManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { EM_DASH } from "../../theme/format";
 import { type RestOf, agentDeviceRest } from "./cloudRests";
 

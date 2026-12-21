@@ -1,7 +1,7 @@
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ChatSummary } from '../contracts/chats';
 import type { LinkedIdentity, RemoteBridge } from '../model/buddy-setup-step';
 import { type BuddySetupServices, BuddySetupCards } from './buddy-setup-cards';
 

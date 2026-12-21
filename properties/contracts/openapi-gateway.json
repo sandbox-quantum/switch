@@ -1087,6 +1087,11 @@
             "in": "query",
             "name": "limit",
             "required": false
+          },
+          {
+            "in": "query",
+            "name": "roomKind",
+            "required": false
           }
         ],
         "responses": [
@@ -1106,9 +1111,16 @@
     "/chats/activity/events": {
       "GET": {
         "has_request_body": false,
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "roomKind",
+            "required": false
+          }
+        ],
         "responses": [
-          "200"
+          "200",
+          "422"
         ]
       }
     },
@@ -1136,9 +1148,16 @@
     "/chats/archived": {
       "GET": {
         "has_request_body": false,
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "roomKind",
+            "required": false
+          }
+        ],
         "responses": [
-          "200"
+          "200",
+          "422"
         ]
       }
     },
@@ -1149,6 +1168,11 @@
           {
             "in": "query",
             "name": "after",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "roomKind",
             "required": false
           }
         ],
@@ -1322,6 +1346,78 @@
         ],
         "responses": [
           "204",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/items": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/items/{item_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/items/{item_id}/pass": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
           "422"
         ]
       }
@@ -2579,6 +2675,16 @@
         ],
         "responses": [
           "204",
+          "422"
+        ]
+      }
+    },
+    "/hosted-provisioner/rollout/health": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
           "422"
         ]
       }
@@ -3897,6 +4003,120 @@
           {
             "in": "path",
             "name": "package_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/actions/{name}": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/manifest": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/secret": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
             "required": true
           }
         ],
@@ -6734,5 +6954,5 @@
       }
     }
   },
-  "route_count": 459
+  "route_count": 472
 }

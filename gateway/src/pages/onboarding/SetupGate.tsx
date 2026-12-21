@@ -11,7 +11,7 @@ import {
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { fetchLicenseAcceptance, fetchTeamSurvey } from "../../data/api";
+import { accountClient } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import { HOSTED_AGENTS } from "../../data/featureFlags";
 import CenteredCard from "./CenteredCard";
@@ -46,7 +46,7 @@ function FirstRunSteps({ onboarding, children }: { onboarding: boolean; children
 
   const load = useCallback(() => {
     setError(null);
-    Promise.all([onboarding ? fetchTeamSurvey() : null, fetchLicenseAcceptance()]).then(
+    Promise.all([onboarding ? accountClient.teamSurvey() : null, accountClient.licenseAcceptance()]).then(
       ([survey, license]) => setSteps({ survey, license }),
       (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
     );

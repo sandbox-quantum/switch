@@ -151,6 +151,10 @@ describe('LauncherRunner', () => {
         ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000/swpg_x',
         CLAUDE_CODE_USE_VERTEX: '1',
         PATH: '/usr/bin',
+        toString: 'production',
+        valueOf: '1',
+        constructor: 'default',
+        hasOwnProperty: 'true',
       })
     ).toEqual([]);
   });

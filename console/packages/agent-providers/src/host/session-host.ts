@@ -1752,19 +1752,26 @@ export class HostedSession {
     // A turn whose every post was refused ended in silence as far as the room
     // could tell: it is told that, once, unless the turn failed and says so already.
     const provider = this.config.session.provider;
+    const scrubbedDetail =
+      detail !== null && this.config.redactions ? this.config.redactions.text(detail) : detail;
+    const scrubbedFailedPost =
+      failedPost !== null && this.config.redactions
+        ? this.config.redactions.text(failedPost)
+        : failedPost;
     const failure =
       source === 'provider'
-        ? explainTurnFailure({ provider, message: detail, errorKind, usageLimit })
-        : unexplainedFailure(detail);
-    const body =
+        ? explainTurnFailure({ provider, message: scrubbedDetail, errorKind, usageLimit })
+        : unexplainedFailure(scrubbedDetail);
+    const rawBody =
       usageLimit !== null
         ? usageLimitReply(failure, provider)
-        : failedPost !== null && outcome !== 'error'
-          ? postFailedReply(failedPost)
+        : scrubbedFailedPost !== null && outcome !== 'error'
+          ? postFailedReply(scrubbedFailedPost)
           : (acted || unasked) && outcome === 'completed'
             ? null
-            : unpostedReply(outcome, detail, failure, provider);
-    if (body === null) return;
+            : unpostedReply(outcome, scrubbedDetail, failure, provider);
+    if (rawBody === null) return;
+    const body = this.config.redactions ? this.config.redactions.text(rawBody) : rawBody;
     await this.inbox.append({ type: 'room-reply', commandId: turnId });
     this.roomReplies.add(turnId);
     void reply({ roomId, threadId: origin.threadId, body })
@@ -1780,7 +1787,10 @@ export class HostedSession {
                 : `The turn ended without the agent posting to room ${roomId}, so the host posted there for it.`,
           }),
         async (error: unknown) => {
-          const reason = error instanceof Error ? error.message : String(error);
+          const rawReason = error instanceof Error ? error.message : String(error);
+          const reason = this.config.redactions
+            ? this.config.redactions.text(rawReason)
+            : rawReason;
           console.warn(
             `Could not tell room ${roomId} that turn ${turnId} ended without a reply: ${reason}`
           );

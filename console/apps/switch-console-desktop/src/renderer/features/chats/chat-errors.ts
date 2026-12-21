@@ -1,4 +1,4 @@
-import { type ChatFailure, type FailureReader } from '@switch-console/chat-ui/model/failures';
+import { type ChatFailure, type FailureReader } from '@switch-console/switch-client/model/failures';
 import { describeFailure, failureText } from '@renderer/lib/errors/describe-failure';
 import { log } from '@renderer/utils/logger';
 import { RpcError } from '@shared/lib/ipc/rpc-error';

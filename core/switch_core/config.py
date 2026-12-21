@@ -35,10 +35,14 @@ from switch_core.feature_flags import (
     HOSTED_AGENTS,
     HOSTED_AWAKE_BUDGETS,
     KNOWN_FEATURE_FLAGS,
+    PLUGINS,
     SWITCH_CLOUD,
+    plugins_enabled,
 )
+from switch_core.gateway.origin_check import check_extra_origin
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
+from switch_core.plugins.declared import DeclaredPlugin, check_declared_plugins
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
 from switch_core.skill_storage import (
     DEFAULT_SKILL_S3_CACHE_MAX_BYTES,
@@ -543,6 +547,18 @@ class SwitchConfig(BaseSettings):
     # urgency, for the operator's target image. Without one, the operator's
     # reported target is rolled out as `low`.
     hosted_box_update: HostedBoxUpdate | None = None
+    # The most boxes one hosted sweep (every 15 seconds) puts to sleep for an
+    # update at a quiet spell, and at a deadline (a budget of its own, so
+    # quiet stops never starve deadline ones): a gate opening or a critical
+    # update doesn't stop, and then wake, every box at once.
+    hosted_box_update_stops_per_sweep: int = Field(default=20, ge=1, le=10_000)
+    hosted_box_update_deadline_stops_per_sweep: int = Field(default=50, ge=1, le=10_000)
+    # Boxes behind on a critical update put to sleep per sweep, any reason:
+    # unset (the default) means no limit, as a critical update puts speed
+    # first, at the cost of every node pulling the new image at once.
+    hosted_box_update_critical_stops_per_sweep: int | None = Field(
+        default=None, ge=1, le=100_000
+    )
     # How long a record of each service token Core issued is kept: which agent,
     # on whose connection, through which controller, with what reach. Records
     # of agent secrets delivered into sessions are kept as long.
@@ -1062,11 +1078,63 @@ class SwitchConfig(BaseSettings):
     @field_validator("gateway_extra_origins")
     @classmethod
     def _check_extra_origins(cls, value: list[str]) -> list[str]:
-        from switch_core.gateway.origin_check import check_extra_origin
-
         if len(value) > 20:
             raise ValueError("GATEWAY_EXTRA_ORIGINS holds at most 20 origins")
         return [check_extra_origin(entry) for entry in value]
+
+    # Plug-ins this deployment installs in every workspace rather than has an
+    # admin install, as a JSON list of plug-in manifests as an admin installs
+    # them (`POST /gateway/plugins`): `{slug, name, description, items,
+    # screens, rooms, agents, settings}`, every part after the name optional,
+    # with `secretEnv` naming the environment variable that holds the shared
+    # secret of one with `items`. Each is kept in every workspace, with that
+    # secret, from the start on, and neither changed nor removed through the
+    # gateway (`plugins/declared.py`). A plug-in's screens' `urls` are where a
+    # web app besides the dashboard is served; a sign-in may land there, and
+    # their origins pass the Origin check.
+    switch_plugins: list[DeclaredPlugin] = []
+
+    # The largest body an agent may send a plug-in's store through Switch's
+    # relay (`plugins/relay.py`), and the largest answer it passes back: a
+    # design's upload, say. Checked before anything reads the body.
+    plugin_relay_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
+
+    # Hosts callers reach Switch at over TLS that is ended in front of it by
+    # something that sends no forwarded headers Switch trusts (a load
+    # balancer passing plain TCP, a private link, a tailnet proxy): a request
+    # on one looks like plain http here. An address Switch builds for a caller
+    # from the address it reached Switch at (`plugins/relay.py`) uses https on
+    # these hosts. GATEWAY_PUBLIC_URL's host counts when that address is
+    # https. Host names only, e.g. ["switch.private.example.com"].
+    tls_terminated_hosts: list[str] = []
+
+    @field_validator("tls_terminated_hosts")
+    @classmethod
+    def _tls_hosts_are_host_names(cls, value: list[str]) -> list[str]:
+        for host in value:
+            if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+                raise ValueError(
+                    "TLS_TERMINATED_HOSTS lists host names only, such as "
+                    f"switch.example.com; got {host!r}"
+                )
+        return [host.lower() for host in value]
+
+    @property
+    def https_hosts(self) -> frozenset[str]:
+        """The hosts a caller reaches Switch at over https, whatever the
+        request looks like here: TLS_TERMINATED_HOSTS, and GATEWAY_PUBLIC_URL's
+        host when that address is https."""
+        hosts = set(self.tls_terminated_hosts)
+        if self.gateway_public_url:
+            public = urlsplit(self.gateway_public_url)
+            if public.scheme == "https" and public.hostname:
+                hosts.add(public.hostname.lower())
+        return frozenset(hosts)
+
+    @field_validator("switch_plugins")
+    @classmethod
+    def _check_switch_plugins(cls, value: list[DeclaredPlugin]) -> list[DeclaredPlugin]:
+        return check_declared_plugins(value)
 
     # The operator dashboard's build output (the `dist/` that `npm run build`
     # writes in gateway/). Set, and switch-core serves the dashboard on its own
@@ -2168,6 +2236,16 @@ class SwitchConfig(BaseSettings):
                     f"The {flag!r} feature flag needs {missing} in "
                     "FEATURE_FLAGS_ENABLED as well."
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _declared_plugins_need_the_flag(self) -> "SwitchConfig":
+        if self.switch_plugins and not plugins_enabled(self.feature_flags):
+            raise ValueError(
+                f"SWITCH_PLUGINS declares plug-ins, but the {PLUGINS!r} feature "
+                f"flag is off: add {PLUGINS} to FEATURE_FLAGS_ENABLED, or leave "
+                "SWITCH_PLUGINS empty."
+            )
         return self
 
     def _enabled_feature_flags(self) -> set[str]:

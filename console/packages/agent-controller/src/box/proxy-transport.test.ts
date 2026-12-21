@@ -2,7 +2,13 @@ import { once } from 'node:events';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { type AddressInfo, connect, createServer as createNetServer, type Socket } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { forgetGatewayProxy, GATEWAY_PROXY_ENV, takeGatewayProxy } from './gateway-proxy';
+import {
+  carriesCredentials,
+  forgetGatewayProxy,
+  GATEWAY_PROXY_ENV,
+  heldGatewayProxy,
+  takeGatewayProxy,
+} from './gateway-proxy';
 import {
   bypassed,
   ProxyError,
@@ -268,6 +274,55 @@ describe("the gateway's own proxy", () => {
     expect(() => proxyFor(url, {}, 'socks5://u:x@g:1080')).toThrow(
       `${GATEWAY_PROXY_ENV} must be an http:// or https:// URL`
     );
+  });
+
+  it('refuses inherited proxy variables carrying credentials across HTTP and SOCKS schemes', () => {
+    for (const raw of [
+      'http://user:pass@proxy:3128',
+      'https://user:pass@proxy:3128',
+      'user:pass@proxy:3128',
+      'socks5://user:pass@proxy:1080',
+      'socks5h://user:pass@proxy:1080',
+      'socks4://user@proxy:1080',
+      'socks://user:pass@proxy:1080',
+      'socks5:///user:pass@proxy:1080',
+      'http:/user:pass@proxy:3128',
+      'http://@proxy:3128',
+    ]) {
+      expect(carriesCredentials(raw), raw).toBe(true);
+    }
+    for (const raw of [
+      '',
+      '   ',
+      'http://proxy:3128',
+      'https://proxy:3128',
+      'proxy:3128',
+      'socks5://proxy:1080',
+      'socks5h://proxy:1080',
+      'http://[::1]:3128',
+      'http://proxy:3128/@path',
+    ]) {
+      expect(carriesCredentials(raw), raw).toBe(false);
+    }
+
+    const env: NodeJS.ProcessEnv = {
+      [GATEWAY_PROXY_ENV]: 'http://gatewayuser:secret@proxy.internal:3128',
+      ALL_PROXY: 'socks5://egressuser:egresspass@proxy.internal:1080',
+    };
+    expect(() => takeGatewayProxy(env)).toThrow(/ALL_PROXY carries proxy credentials/);
+    expect(env[GATEWAY_PROXY_ENV]).toBeUndefined();
+    expect(heldGatewayProxy()).toBeNull();
+
+    // Also refuses credentials merged from an env file after the gateway proxy was already taken.
+    const splitEnv: NodeJS.ProcessEnv = {
+      [GATEWAY_PROXY_ENV]: 'http://gatewayuser:secret@proxy.internal:3128',
+      ALL_PROXY: 'socks5://proxy.internal:1080',
+    };
+    takeGatewayProxy(splitEnv);
+    expect(heldGatewayProxy()).toBe('http://gatewayuser:secret@proxy.internal:3128');
+    splitEnv.ALL_PROXY = 'socks5://egressuser:egresspass@proxy.internal:1080';
+    expect(() => takeGatewayProxy(splitEnv)).toThrow(/ALL_PROXY carries proxy credentials/);
+    expect(heldGatewayProxy()).toBeNull();
   });
 });
 

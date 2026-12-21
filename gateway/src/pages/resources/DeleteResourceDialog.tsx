@@ -1,30 +1,23 @@
 import { Alert, Chip, CircularProgress, Stack } from "@mui/material";
 import { useCallback } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import {
-  type ResourceRoom,
-  deleteDocument,
-  deletePackage,
-  deleteReference,
-  loadDocumentRooms,
-  loadPackageRooms,
-  loadReferenceRooms,
-} from "../../data/api";
+import type { ResourceRoom } from "@switch-console/switch-client/contracts/resources";
+import { resourcesClient } from "../../data/clients";
 import { useLoad } from "../workspace/useLoad";
 import { privateRoomsLabel } from "./privateRooms";
 
 type Kind = "reference" | "document" | "package";
 
 const LOAD_ROOMS: Record<Kind, (id: string) => Promise<ResourceRoom[]>> = {
-  reference: loadReferenceRooms,
-  document: loadDocumentRooms,
-  package: loadPackageRooms,
+  reference: (id) => resourcesClient.rooms("references", id),
+  document: (id) => resourcesClient.rooms("documents", id),
+  package: (id) => resourcesClient.rooms("packages", id),
 };
 
 const DELETE: Record<Kind, (id: string) => Promise<unknown>> = {
-  reference: deleteReference,
-  document: deleteDocument,
-  package: deletePackage,
+  reference: (id) => resourcesClient.deleteReference(id),
+  document: (id) => resourcesClient.deleteDocument(id),
+  package: (id) => resourcesClient.deletePackage(id),
 };
 
 interface Props {

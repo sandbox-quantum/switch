@@ -22,11 +22,11 @@
               "tasks": [
                 {
                   "status": "in_progress",
-                  "task_id": "switch-turn",
-                  "title": "Started less than a minute ago · 1 task"
+                  "task_id": "i1",
+                  "title": "Read README.md"
                 }
               ],
-              "title": "Running a tool call",
+              "title": "Read README.md",
               "type": "plan"
             }
           ],
@@ -69,13 +69,8 @@
               "tasks": [
                 {
                   "status": "complete",
-                  "task_id": "switch-done",
-                  "title": "Ran a tool call · OK"
-                },
-                {
-                  "status": "complete",
-                  "task_id": "switch-turn",
-                  "title": "Took less than a minute · 1 task"
+                  "task_id": "i1",
+                  "title": "Read README.md · OK"
                 }
               ],
               "title": "Worked for 9s. 1 tool call.",

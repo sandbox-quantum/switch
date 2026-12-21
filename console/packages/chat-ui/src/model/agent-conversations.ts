@@ -1,4 +1,4 @@
-import type { ChatSummary } from '../contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { byActivity } from './room-order';
 
 /** A room an agent is in, as the server lists the agent's rooms. */

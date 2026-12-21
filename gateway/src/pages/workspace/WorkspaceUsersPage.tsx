@@ -3,7 +3,8 @@ import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/ma
 import { useCallback, useState } from "react";
 import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
-import { type Session, type TenantMembership, fetchMembers } from "../../data/api";
+import type { Session, TenantMembership } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import { type Capabilities, organizationAdmins } from "../../data/capabilities";
 import { useInvitePeople } from "../../layout/useInvitePeople";
 import InviteLinksSection from "./InviteLinksSection";
@@ -92,7 +93,7 @@ function Roster({
    * here has changed; after leaving, it is on another workspace, or none. */
   onSessionChanged: () => Promise<void>;
 }) {
-  const load = useCallback(() => fetchMembers(tenant.id), [tenant.id]);
+  const load = useCallback(() => workspaceClient.members(tenant.id), [tenant.id]);
   const members = useLoad(load);
   const administers = capabilities.administersWorkspace;
 

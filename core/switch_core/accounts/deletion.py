@@ -235,6 +235,9 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("chat_reads", "user_id"): "database cascades",
     ("service_connections", "user_id"): "database cascades",
     ("custom_connectors", "owner_id"): "database cascades",
+    # A plugin, an item and an app stay the workspace's, by a former member.
+    ("plugins", "created_by"): "database clears",
+    ("room_items", "created_by"): "database clears",
     ("sign_in_flows", "user_id"): "database cascades",
     ("browser_handoffs", "user_id"): "database cascades",
     # A schedule speaks for its author, so it goes with them.

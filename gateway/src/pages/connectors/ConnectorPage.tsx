@@ -23,30 +23,17 @@ import { Link as RouterLink, useLocation, useNavigate, useParams, useSearchParam
 import ConfirmDialog from "../../components/ConfirmDialog";
 import LinkedText from "../../components/LinkedText";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
-import {
-  ApiError,
-  type ConnectedPerson,
-  type GitHubAppUsed,
-  type GitHubConnection,
-  type ServiceAgent,
-  type ServiceConnection,
-  type ServiceInWorkspace,
-  connectCustomConnector,
-  disconnectService,
-  dropSignIn,
-  fetchCustomConnectorTools,
-  fetchGitHubConnection,
-  fetchAvatarSettings,
-  fetchServiceAgents,
-  fetchServiceConnections,
-  fetchServiceInWorkspace,
-  fetchSignInOutcome,
-  loadAgents,
-  removeCustomConnector,
-  revokeServiceConnection,
-  setWorkspaceService,
-  githubThroughApp,
-} from "../../data/api";
+import type {
+  ConnectedPerson,
+  GitHubAppUsed,
+  GitHubConnection,
+  ServiceAgent,
+  ServiceConnection,
+  ServiceInWorkspace,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
+import { agentDirectory } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { useAuth } from "../../data/AuthContext";
 import { connectLevels } from "./levels";
 import { formatDate } from "../../theme/format";
@@ -84,6 +71,11 @@ import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
 import SignInChoicesDialog from "./SignInChoicesDialog";
 import { type Back, takeBackAfterSignIn, useLeaveToSignIn } from "./signIn";
+import { githubThroughApp } from "@switch-console/switch-client/contracts/connectors";
+
+const fetchCustomConnectorTools = (...args: Parameters<typeof connectorsClient.customConnectorTools>) => connectorsClient.customConnectorTools(...args);
+
+const loadAvatarSettings = () => agentDirectory.avatarSettings();
 
 /** Where the back button goes: the page that opened this one, when it said,
  * else the connector catalogue. */
@@ -299,7 +291,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
   // Each agent's type and picture, by id, for the agent cards and picker: the
   // connector's own lists name the agents but not what they are or look like.
   const [agentLooks, setAgentLooks] = useState<ReadonlyMap<string, AgentLook>>(new Map());
-  const avatars = useLoad(fetchAvatarSettings);
+  const avatars = useLoad(loadAvatarSettings);
   // Whether the agents and the people connected were read: until they are,
   // or when reading them failed, neither list is drawn, so a failure never
   // reads as "nobody uses it".
@@ -356,7 +348,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
   const shown = useRef(connectorId);
 
   const readGitHub = useCallback(() => {
-    fetchGitHubConnection().then(
+    connectorsClient.gitHubConnection().then(
       (read) => {
         setGitHub(read);
         setGitHubError(null);
@@ -367,7 +359,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
 
   const load = useCallback(async () => {
     try {
-      const all = await fetchServiceConnections();
+      const all = await connectorsClient.serviceConnections();
       const found = all.find((entry) => entry.slug === connectorId);
       if (!found) {
         setMissing(true);
@@ -382,9 +374,9 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
       );
       if (!found.enabled) return;
       const [agents, workspace, listed] = await Promise.all([
-        fetchServiceAgents(connectorId),
-        admin ? fetchServiceInWorkspace(connectorId) : Promise.resolve(null),
-        loadAgents(),
+        connectorsClient.serviceAgents(connectorId),
+        admin ? connectorsClient.serviceInWorkspace(connectorId) : Promise.resolve(null),
+        agentDirectory.listEntries(),
       ]);
       setOwn(agents);
       setInWorkspace(workspace);
@@ -424,7 +416,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
     const forId = connectorId;
     const name = connection.name;
     const stillHere = () => shown.current === forId;
-    fetchSignInOutcome(forId, returnedFrom)
+    connectorsClient.signInOutcome(forId, returnedFrom)
       .then((outcome) => {
         if (stillHere()) {
           const said = signInOutcomeMessage(outcome, name);
@@ -433,7 +425,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
           setSignInError(said.error);
           setNotice(outcome.warning);
         }
-        return dropSignIn(forId, returnedFrom).catch((err: unknown) =>
+        return connectorsClient.dropSignIn(forId, returnedFrom).catch((err: unknown) =>
           // Left to expire on its own in minutes; nothing is lost.
           console.warn("Could not drop the finished sign-in", err),
         );
@@ -497,7 +489,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
   const connectNone = async (name: string) => {
     setConnectingNone(true);
     try {
-      await connectCustomConnector(connectorId);
+      await connectorsClient.connectCustomConnector(connectorId);
       changed(`Connected ${name}.`, null);
       setAskToAdd(true);
     } catch (err) {
@@ -512,7 +504,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
     setTurningOn(true);
     let failure: string | null = null;
     try {
-      const { warning } = await setWorkspaceService(connectorId, true);
+      const { warning } = await connectorsClient.setWorkspaceService(connectorId, true);
       setToast(`${name} is on in ${workspaceName}.`);
       setNotice(warning);
     } catch (err) {
@@ -1105,7 +1097,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
         confirmLabel="Disconnect"
         tone="destructive"
         onConfirm={async () => {
-          const { warning } = await disconnectService(connection.slug);
+          const { warning } = await connectorsClient.disconnectService(connection.slug);
           changed(`${connection.name} is disconnected.`, warning);
         }}
         onClose={() => setDisconnecting(false)}
@@ -1117,7 +1109,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
           confirmLabel="Revoke"
           tone="destructive"
           onConfirm={async () => {
-            const { warning } = await revokeServiceConnection(connection.slug, revoking.user_id);
+            const { warning } = await connectorsClient.revokeServiceConnection(connection.slug, revoking.user_id);
             changed(`${revoking.name} is disconnected from ${connection.name}.`, warning);
           }}
           onClose={() => setRevoking(null)}
@@ -1141,7 +1133,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
         confirmLabel="Remove"
         tone="destructive"
         onConfirm={async () => {
-          const { warnings } = await removeCustomConnector(connection.slug);
+          const { warnings } = await connectorsClient.removeCustomConnector(connection.slug);
           if (warnings.length > 0) setLeftToRevoke(warnings);
           else navigate(back.to);
         }}

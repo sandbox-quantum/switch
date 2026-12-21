@@ -2312,7 +2312,9 @@ class CollaborationCore:
         bridge bot with username == agent name, so a bridged agent's bot
         account resolves here — letting us keep it out of the external-user
         path while leaving third-party bots and humans alone."""
-        async with self._session_factory() as session:
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
             agent = await self._agent_store.get_by_name(session, name)
         return agent is not None
 
@@ -3920,7 +3922,9 @@ class CollaborationCore:
 
     async def _handle_agent_joined_channel_locked(self, join: InboundAgentJoin) -> None:
         logger.debug("Handling agent join to channel %s", join.channel_id)
-        async with self._session_factory() as session:
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
             agent = await self._agent_store.get_by_name(session, join.agent_name)
         if agent is None:
             # Agent joins can arrive for a name we no longer recognise (e.g. a
@@ -3944,7 +3948,9 @@ class CollaborationCore:
             except IntegrityError:
                 # Deleted since it was read above, on another process or by a
                 # request here: there is no agent left to add.
-                async with self._session_factory() as session:
+                async with tenant_session(
+                    self._session_factory, self._bridge_tenant_id
+                ) as session:
                     if await self._agent_store.get_by_name(session, join.agent_name):
                         raise
                 logger.warning(
@@ -5179,7 +5185,9 @@ class CollaborationCore:
     ) -> list[str]:
         agent_names = await self._adapter.get_channel_agent_names(channel_id)
 
-        async with self._session_factory() as session:
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
             if agent_names:
                 agents = await self._agent_store.get_all(session)
                 agent_by_name = {a.name: a.id for a in agents}

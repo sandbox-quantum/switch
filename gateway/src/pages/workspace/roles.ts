@@ -1,4 +1,4 @@
-import type { Member, TenantRole } from "../../data/api";
+import type { Member, TenantRole } from "@switch-console/switch-client/contracts/workspace";
 
 export interface WorkspaceRoleOption {
   role: TenantRole;

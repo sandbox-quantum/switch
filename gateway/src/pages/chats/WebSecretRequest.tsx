@@ -1,4 +1,4 @@
-import type { ManagedAgentView } from "@switch-console/chat-ui/client/agents-client";
+import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { SecretRequestCard } from "@switch-console/chat-ui/components/secret-request-card";
 import type { AgentSecretRequest } from "@switch-console/chat-ui/contracts/agent-secrets";
 import type { AnswerSecretRequestProps } from "@switch-console/chat-ui/host";
@@ -66,7 +66,7 @@ function WaitingFor({
   answer,
   expiresAt,
 }: AnswerSecretRequestProps & {
-  managedAgent: ManagedAgentView;
+  managedAgent: ManagedAgent;
   request: AgentSecretRequest;
   /** Still in the owner's requests; once not, it was answered or lapsed. */
   waiting: boolean;

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RoomSummary } from "../../data/api";
+import type { RoomSummary } from "@switch-console/switch-client/contracts/rooms";
 import * as hooks from "../../data/hooks";
 import { answerFetch } from "../../test/answerFetch";
 import ResourceAttachmentsSection from "./ResourceAttachmentsSection";

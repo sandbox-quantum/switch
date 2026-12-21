@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { loadSkillLimits } from "../../data/api";
+import { skillsClient } from "../../data/clients";
 import { DEFAULT_SKILL_LIMITS, type SkillLimits } from "./skillFiles";
 
 /**
@@ -12,7 +12,7 @@ export function useSkillLimits(enabled = true): SkillLimits {
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    void loadSkillLimits()
+    void skillsClient.limits()
       .then((res) => {
         if (cancelled) return;
         setLimits({

@@ -287,7 +287,9 @@ class _Turns:
 
     @property
     def idle(self) -> bool:
-        return self.running_total == 0 and not self.waiting
+        return (
+            self.running_total == 0 and self.running_anonymous == 0 and not self.waiting
+        )
 
 
 def caller_key(

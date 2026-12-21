@@ -18,6 +18,11 @@ from tests.switch_core.properties.hosted_update_machine import (
 )
 from tests.switch_core.properties.shards import Shard
 
+# A pull request's run (the `ci` profile's 25 examples) never reached the
+# stacked case (a critical update, then a newer high one) that the nightly
+# search finds: this machine runs at least this many on every pull request.
+PR_EXAMPLES = 150
+
 
 @pytest.mark.property("hosted.rollout-spares-running")
 def test_core_never_stops_a_box_for_an_update_mid_turn(
@@ -25,7 +30,10 @@ def test_core_never_stops_a_box_for_an_update_mid_turn(
 ) -> None:
     COVERAGE.clear()
     run_state_machine_as_test(
-        machine_on(postgres_schema), settings=shard.of(settings())
+        machine_on(postgres_schema),
+        settings=shard.of(
+            settings(max_examples=max(settings().max_examples, PR_EXAMPLES))
+        ),
     )
     shard.reached(COVERAGE, SHOULD_REACH)
 
@@ -60,5 +68,32 @@ def test_a_critical_stop_waits_for_a_turn_begun_since_the_last_report(
         assert (
             machine.run(machine._machine(machine.boxes[0])).desired_state == "stopped"
         )
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.property("hosted.rollout-spares-running")
+def test_a_box_still_missing_a_critical_update_is_handled_as_critical_after_a_newer_high_one(
+    postgres_schema: str,
+) -> None:
+    """QA's sequence: a critical update, a sweep, a message, then a newer
+    high one and a sweep. The box still misses the critical update, so it's
+    handled as critical (the highest urgency among the updates it hasn't
+    had): stopped once due, never mid-turn before the cut-in after its due."""
+    COVERAGE.clear()
+    machine = machine_on(postgres_schema)()
+    try:
+        machine.an_update_is_published(severity="critical")
+        machine.the_update_sweep_runs()
+        machine.a_message_arrives(pick=0)
+        machine.an_update_is_published(severity="high")
+        machine.the_update_sweep_runs()
+        machine.the_scaler_catches_up()
+        machine.a_message_arrives(pick=1)
+        machine.the_controller_reports(pick=1)
+        machine.the_update_sweep_runs()
+        machine.time_reaches_the_deadline(minutes=20)
+        machine.the_controller_reports(pick=1)
+        machine.the_update_sweep_runs()
     finally:
         machine.teardown()

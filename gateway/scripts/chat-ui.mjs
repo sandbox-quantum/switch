@@ -1,4 +1,5 @@
-/* How the dashboard builds Switch's shared chat UI (`console/packages/chat-ui`),
+/* How the dashboard builds Switch's shared chat UI (`console/packages/chat-ui`)
+ * and the client library it stands on (`console/packages/switch-client`),
  * which it compiles from source rather than installing.
  *
  * The package sits outside this directory, so its imports of React, mobx and
@@ -11,6 +12,10 @@ export const CHAT_UI_SRC = fileURLToPath(
   new URL("../../console/packages/chat-ui/src", import.meta.url),
 );
 
+export const SWITCH_CLIENT_SRC = fileURLToPath(
+  new URL("../../console/packages/switch-client/src", import.meta.url),
+);
+
 /* The AI providers' icons, as Console's plugins carry them. */
 export const PROVIDER_ICONS_SRC = fileURLToPath(
   new URL("../../console/packages/plugins/src/agents/impl", import.meta.url),
@@ -19,6 +24,10 @@ export const PROVIDER_ICONS_SRC = fileURLToPath(
 export const chatUiResolve = {
   alias: [
     { find: /^@switch-console\/chat-ui\/(.*)$/, replacement: `${CHAT_UI_SRC}/$1` },
+    {
+      find: /^@switch-console\/switch-client\/(.*)$/,
+      replacement: `${SWITCH_CLIENT_SRC}/$1`,
+    },
     {
       find: /^@switch-console\/provider-icons\/([a-z-]+)$/,
       replacement: `${PROVIDER_ICONS_SRC}/$1/icon.ts`,

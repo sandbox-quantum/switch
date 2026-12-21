@@ -40,15 +40,16 @@ let held: string | null = null;
 
 /** Whether a proxy setting carries a user or password (`http://user:pass@host`). */
 export function carriesCredentials(raw: string): boolean {
-  const value = raw.trim();
+  const value = raw.replace(/[\t\r\n]+/g, '').trim();
   if (!value) return false;
+  const withoutScheme = value.replace(/^[a-z][a-z0-9+.-]*:[/\\]+/i, '').replace(/^[/\\]+/, '');
+  const authority = withoutScheme.split(/[/?#\\]/)[0] ?? '';
+  if (authority.includes('@')) return true;
   try {
-    const url = new URL(value.includes('://') ? value : `http://${value}`);
+    const url = new URL(`http://${withoutScheme}`);
     return url.username !== '' || url.password !== '';
   } catch {
-    // Unparsable: an `@` before the first path slash still means credentials.
-    const authority = value.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split('/')[0] ?? '';
-    return authority.includes('@');
+    return false;
   }
 }
 
@@ -62,23 +63,26 @@ export function carriesCredentials(raw: string): boolean {
 export function takeGatewayProxy(env: NodeJS.ProcessEnv): void {
   const raw = env[GATEWAY_PROXY_ENV];
   delete env[GATEWAY_PROXY_ENV];
-  if (raw === undefined) return;
-  const value = raw.trim();
-  if (!value) {
-    held = null;
-    return;
+  if (raw !== undefined) {
+    const value = raw.trim();
+    if (!value) {
+      held = null;
+      return;
+    }
+    let url: URL;
+    try {
+      url = new URL(value.includes('://') ? value : `http://${value}`);
+    } catch {
+      held = null;
+      throw new ConfigurationError(`${GATEWAY_PROXY_ENV} is not a URL.`);
+    }
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.hostname === '') {
+      held = null;
+      throw new ConfigurationError(`${GATEWAY_PROXY_ENV} must be an http:// or https:// URL.`);
+    }
+    held = value;
   }
-  let url: URL;
-  try {
-    url = new URL(value.includes('://') ? value : `http://${value}`);
-  } catch {
-    held = null;
-    throw new ConfigurationError(`${GATEWAY_PROXY_ENV} is not a URL.`);
-  }
-  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.hostname === '') {
-    held = null;
-    throw new ConfigurationError(`${GATEWAY_PROXY_ENV} must be an http:// or https:// URL.`);
-  }
+  if (held === null) return;
   for (const name of INHERITED_PROXY_ENV) {
     const other = env[name];
     if (other !== undefined && carriesCredentials(other)) {
@@ -89,7 +93,6 @@ export function takeGatewayProxy(env: NodeJS.ProcessEnv): void {
       );
     }
   }
-  held = value;
 }
 
 /** Why the gateway's proxy can't be used on this box, or null when it can: split boxes only. */

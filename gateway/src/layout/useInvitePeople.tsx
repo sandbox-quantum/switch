@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { type CurrentOrganization, fetchCurrentOrganization } from "../data/api";
+import type { CurrentOrganization } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../data/clients";
 import { useAuth } from "../data/AuthContext";
 import CreateInvitationDialog from "../pages/workspace/CreateInvitationDialog";
 
@@ -35,7 +36,7 @@ export function useInvitePeople(): InvitePeople {
       return;
     }
     let cancelled = false;
-    fetchCurrentOrganization().then(
+    workspaceClient.currentOrganization().then(
       (row) => {
         if (!cancelled) setOrganization(row);
       },

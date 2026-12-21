@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type SkillKept } from "../../data/api";
+import type { SkillKept } from "@switch-console/switch-client/contracts/skills";
+import { ApiError } from "../../data/gatewayCall";
 import {
   attachBlock,
   attachSuccessNotice,
@@ -7,7 +8,6 @@ import {
   isSkillGone,
   keptPageText,
   keptRowText,
-  outdatedControllerAttachWarning,
   removalNoticeText,
   removeQuestionText,
   removedText,
@@ -113,16 +113,6 @@ describe("skill sharing words", () => {
       })?.text,
     ).toBe("has 2 skills, the most it can have");
 
-    expect(outdatedControllerAttachWarning({ controller_kind: "console", controller_name: "Studio Mac" })).toBe(
-      "Switch Console on Studio Mac is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated.",
-    );
-    expect(outdatedControllerAttachWarning({ controller_kind: "ec2", controller_name: "Cloud" })).toBe(
-      "Your Switch Cloud device is still on an older version. It updates by itself, and the skill starts working once it has. Nothing to do.",
-    );
-    expect(outdatedControllerAttachWarning({ controller_kind: "agent_controller", controller_name: "Build Box" })).toBe(
-      "The agent controller on Build Box is too old to deliver skills. It'll be attached now and starts working once it's updated.",
-    );
-    expect(outdatedControllerAttachWarning({})).toContain("on its device");
     expect(
       attachSuccessNotice([
         {

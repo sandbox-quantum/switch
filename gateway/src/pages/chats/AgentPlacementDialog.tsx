@@ -3,30 +3,29 @@ import {
   type PlacementChange,
   type PlacementMachine,
 } from "@switch-console/chat-ui/components/agent-placement-modal";
-import type {
-  ManagedAgentDefinition,
-  ManagedAgentView,
-} from "@switch-console/chat-ui/client/agents-client";
+import type { Definition, ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import { moveTargetOn, providerReadiness } from "@switch-console/chat-ui/model/provider-placement";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
-import { fetchProviders, type ProviderInfo } from "../../data/management";
-import { agentsClient } from "../../data/useManagedAgent";
+import type { ProviderInfo } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import { providerReport } from "../ai-providers/DeviceProviders";
 import { fetchHostedMachines } from "../get-started/onboarding";
 import { ProviderIcon } from "../get-started/ProviderIcon";
+
+const listProviders = () => managementClient.providers();
 
 /**
  * The definition a change to `provider` makes of `current`: the model and the
  * advanced settings belonged to the old provider, so they go back to the new
  * one's defaults, and auto mode starts as a new agent on it would.
  */
-export function withProvider(current: ManagedAgentDefinition, provider: ProviderInfo): ManagedAgentDefinition {
+export function withProvider(current: Definition, provider: ProviderInfo): Definition {
   return {
     ...current,
     provider: provider.id,
@@ -52,13 +51,13 @@ export function AgentPlacementDialog({
   open: boolean;
   agentId: string;
   agentName: string;
-  managed: ManagedAgentView;
+  managed: ManagedAgent;
   onClose: () => void;
   /** Shows the agent as saved. */
   onSaved: () => Promise<unknown>;
 }) {
-  const machinesQuery = useQuery({ queryKey: ["devices"], queryFn: () => agentsClient.listMachines(), enabled: open });
-  const providersQuery = useQuery({ queryKey: ["ai-providers", "list"], queryFn: fetchProviders, enabled: open });
+  const machinesQuery = useQuery({ queryKey: ["devices"], queryFn: () => managementClient.controllers(), enabled: open });
+  const providersQuery = useQuery({ queryKey: ["ai-providers", "list"], queryFn: listProviders, enabled: open });
   const hosted = useQuery({ queryKey: ["hosted-machines"], queryFn: fetchHostedMachines, enabled: open });
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
@@ -112,7 +111,7 @@ export function AgentPlacementDialog({
     setSaving(true);
     setError(null);
     try {
-      await agentsClient.updateManagedAgent(agentId, {
+      await managementClient.updateManagedAgent(agentId, {
         ...(machineId ? { controller_id: machineId } : {}),
         ...(provider ? { definition: withProvider(managed.definition, provider) } : {}),
       });

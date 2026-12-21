@@ -1,49 +1,48 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { directChatsFor } from "@switch-console/chat-ui/components/direct-chats";
-import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
-import { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
+import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
+import { ChatsStore } from "@switch-console/switch-client/stores/chats-store";
 import { withChatHost } from "@switch-console/chat-ui/testing";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import { type InitialEntry, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentListEntry } from "../../data/api";
+import type { AgentListEntry } from "@switch-console/switch-client/contracts/agents";
 import { chatsScope, rememberChatsLocation, rememberedChatsLocation } from "../../data/chatsLanding";
 import { clickOutsideDialog } from "../../test/clickOutsideDialog";
 import { servedProvider } from "../../test/servedProviders";
 import { platformLabel } from "../../theme/format";
+import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
+import { OWNER_ONLY_POLICY } from "@switch-console/switch-client/contracts/addressing";
 import ChatsPage from "./ChatsPage";
 import type { WebChats } from "./webChats";
 import { WEB_SERVER_ID } from "./webServer";
 
-const api = vi.hoisted(() => ({
-  loadAgents: vi.fn(),
-  fetchAgent: vi.fn(),
-  fetchAgents: vi.fn(async () => []),
-  fetchRoom: vi.fn(async () => null),
-  fetchRooms: vi.fn(async () => []),
-  loadRooms: vi.fn(),
-  loadRoomsWithArchived: vi.fn(async (): Promise<unknown[]> => []),
-  fetchRoomGroups: vi.fn(async () => []),
-  fetchAllExternalUsers: vi.fn(async () => []),
-  fetchBridges: vi.fn(async () => []),
-  fetchMyIdentities: vi.fn(async () => []),
-  fetchRoomAgentCandidates: vi.fn(async () => ({ agent_ids: null })),
-  OWNER_ONLY_POLICY: {
-    rules: [
-      {
-        rooms: "*",
-        room_groups: "*",
-        users: [],
-        agents: [],
-        owner: true,
-        owner_agents: false,
-      },
-    ],
-  },
+const messaging = vi.hoisted(() => ({
+  allExternalUsers: vi.fn(async () => []),
+  bridges: vi.fn(async () => []),
+  myIdentities: vi.fn(async () => []),
 }));
-vi.mock("../../data/api", async (importOriginal) => ({
-  ...api,
-  ApiError: (await importOriginal<typeof import("../../data/api")>()).ApiError,
+const agents = vi.hoisted(() => ({
+  listEntries: vi.fn(),
+  get: vi.fn(),
+}));
+const rooms = vi.hoisted(() => ({
+  get: vi.fn(async (): Promise<unknown> => null),
+  listActive: vi.fn(),
+  listWithArchived: vi.fn(async (): Promise<unknown[]> => []),
+}));
+vi.mock("../../data/clients", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../data/clients")>()),
+  messagingClient: messaging,
+  agentDirectory: agents,
+  roomsClient: {
+    get: rooms.get,
+    list: (options: { includeArchived: boolean }) =>
+      options.includeArchived ? rooms.listWithArchived() : rooms.listActive(),
+    agentCandidates: vi.fn(async () => null),
+  },
+  roomGroupsClient: { list: vi.fn(async () => []) },
 }));
 const features = vi.hoisted(() => ({ value: {} as Record<string, boolean> }));
 const auth = vi.hoisted(() => ({ canAdminTenant: false }));
@@ -56,11 +55,6 @@ vi.mock("../../data/AuthContext", () => ({
   }),
 }));
 
-const managed = vi.hoisted(() => ({ fetchManagedAgents: vi.fn(async (): Promise<unknown[]> => []) }));
-vi.mock("../../data/management", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../data/management")>()),
-  fetchManagedAgents: managed.fetchManagedAgents,
-}));
 const ready = vi.hoisted(() => ({
   value: { state: "none", provider: null } as { state: string; provider: { id: string; label: string } | null },
 }));
@@ -251,24 +245,24 @@ function firstRoomsButton(): string | null {
 beforeEach(() => {
   localStorage.clear();
   features.value = {};
-  api.fetchRoom.mockResolvedValue(null);
+  rooms.get.mockResolvedValue(null);
   auth.canAdminTenant = false;
   ready.value = { state: "none", provider: null };
-  managed.fetchManagedAgents.mockResolvedValue([]);
-  api.fetchBridges.mockResolvedValue([]);
-  api.loadAgents.mockResolvedValue([
+  vi.spyOn(managementClient, "managedAgents").mockResolvedValue([]);
+  messaging.bridges.mockResolvedValue([]);
+  agents.listEntries.mockResolvedValue([
     agent("a1", "notes-helper", "me"),
     agent("a2", "researcher", "me"),
     agent("a3", "someone-elses", "u2"),
     agent("a4", "shared-helper", "u2"),
   ]);
-  api.loadRooms.mockResolvedValue([
+  rooms.listActive.mockResolvedValue([
     room("ops", "Ops room", { last_message_at: "2026-01-03T00:00:00Z", bridge_type: "slack" }),
     room("old", "Old room", { last_message_at: "2026-01-01T00:00:00Z" }),
     room("theirs", "Not mine", { viewer_is_member: false }),
     room("c1", "c1", { is_console_chat: true, channel_type: "direct" }),
   ]);
-  api.fetchAgent.mockResolvedValue({
+  agents.get.mockResolvedValue({
     rooms: [
       { room_id: "ops", room_name: "Ops room", archived: false, status: "live", room_role: null },
     ],
@@ -346,15 +340,15 @@ describe("ChatsPage", () => {
   });
 
   it("says a room the server will not show them is not found, rather than someone else's", async () => {
-    const { ApiError } = await import("../../data/api");
-    api.fetchRoom.mockRejectedValue(new ApiError(404, { detail: "Room not found" }, "Room not found"));
+    const { ApiError } = await import("../../data/gatewayCall");
+    rooms.get.mockRejectedValue(new ApiError(404, { detail: "Room not found" }, "Room not found"));
     renderAt("/chats/rooms/private-room", storeWith([]));
     expect(screen.queryByText("This room isn't one of your chats")).toBeNull();
     expect(await screen.findByText("Room not found")).toBeTruthy();
     expect(screen.queryByText("This room isn't one of your chats")).toBeNull();
     expect(screen.queryByRole("link", { name: "Open the room's page" })).toBeNull();
     // Not asked again: a room that isn't there stays that way.
-    expect(api.fetchRoom).toHaveBeenCalledTimes(1);
+    expect(rooms.get).toHaveBeenCalledTimes(1);
   });
 
   it("starts an agent with no direct chat on an unsaved one, made only on its first message", async () => {
@@ -443,14 +437,14 @@ describe("ChatsPage", () => {
 
   it("shows an admin the banner to connect an app before the workspace's apps are read", async () => {
     auth.canAdminTenant = true;
-    api.fetchBridges.mockReturnValue(new Promise(() => {}));
+    messaging.bridges.mockReturnValue(new Promise(() => {}));
     renderAt("/chats?tab=rooms", storeWith([]));
     const list = await screen.findByLabelText("Your rooms");
     expect(within(list).getByRole("button", { name: "Connect a messaging app" })).toBeTruthy();
   });
 
   it("leads a member from the same banner to Messaging apps, to link their account", async () => {
-    api.fetchBridges.mockResolvedValue([
+    messaging.bridges.mockResolvedValue([
       { bridge_id: "b1", bridge_type: "slack", display_name: "Acme Slack", status: "active" },
     ] as never);
     renderAt("/chats?tab=rooms", storeWith([]));
@@ -468,7 +462,7 @@ describe("ChatsPage", () => {
   });
 
   it("names for a member the apps connected and working, whichever they are", async () => {
-    api.fetchBridges.mockResolvedValue([
+    messaging.bridges.mockResolvedValue([
       { bridge_id: "b1", bridge_type: "teams", display_name: "Acme Teams", status: "active" },
       { bridge_id: "b2", bridge_type: "slack", display_name: "Acme Slack", status: "error" },
       { bridge_id: "b3", bridge_type: "telegram", display_name: "example_bot", status: "active" },
@@ -489,22 +483,22 @@ describe("ChatsPage", () => {
   });
 
   it("shows a member no banner until the workspace's apps are read", async () => {
-    api.fetchBridges.mockReturnValue(new Promise(() => {}));
+    messaging.bridges.mockReturnValue(new Promise(() => {}));
     renderAt("/chats?tab=rooms", storeWith([]));
     await screen.findByLabelText("Your rooms");
-    expect(api.fetchBridges).toHaveBeenCalled();
+    expect(messaging.bridges).toHaveBeenCalled();
     expect(firstRoomsButton()).toBe("New Room");
   });
 
   it("shows a member no banner when the workspace's apps could not be read", async () => {
-    api.fetchBridges.mockRejectedValue(new Error("down"));
+    messaging.bridges.mockRejectedValue(new Error("down"));
     renderAt("/chats?tab=rooms", storeWith([]));
     await bridgesSettled("error");
     expect(firstRoomsButton()).toBe("New Room");
   });
 
   it("opens a room on a messaging app in a room's layout, with where its conversation is in place of the chat", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       name: "Slack Team",
       can_manage: false,
       bridge_id: "b1",
@@ -529,7 +523,7 @@ describe("ChatsPage", () => {
   });
 
   it("shows the messaging-app panel for a Slack room on an agent page", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       name: "Slack Team",
       can_manage: false,
       bridge_id: "b1",
@@ -545,7 +539,7 @@ describe("ChatsPage", () => {
   });
 
   it("folds the person's archived rooms under the Rooms list, each opening on its Configuration tab", async () => {
-    api.loadRoomsWithArchived.mockResolvedValue([
+    rooms.listWithArchived.mockResolvedValue([
       room("ops", "Ops room"),
       room("gone", "Retired room", { archived: true }),
       room("theirs-gone", "Not mine either", { archived: true, viewer_is_member: false }),
@@ -572,7 +566,7 @@ describe("ChatsPage", () => {
   });
 
   it("lets whoever manages a room on no messaging app join its conversation", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       name: "Launch planning",
       can_manage: true,
       bridge_id: null,
@@ -586,7 +580,7 @@ describe("ChatsPage", () => {
   });
 
   it("points a room on a messaging app at its channel there", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       name: "Sprint Room",
       can_manage: true,
       bridge_id: "b1",
@@ -600,7 +594,7 @@ describe("ChatsPage", () => {
   });
 
   it("opens a Discord channel in the Discord app, with the web page one click away", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       name: "Sprint Room",
       can_manage: true,
       bridge_id: "b1",
@@ -618,7 +612,7 @@ describe("ChatsPage", () => {
   });
 
   it("offers no join for a room on a messaging app", async () => {
-    api.fetchRoom.mockResolvedValue({
+    rooms.get.mockResolvedValue({
       name: "Town Square",
       can_manage: true,
       bridge_id: "b1",
@@ -629,19 +623,19 @@ describe("ChatsPage", () => {
   });
 
   it("redirects /chats/agents to /chats", async () => {
-    api.loadAgents.mockResolvedValue([agent("a1", "A1", "me")]);
+    agents.listEntries.mockResolvedValue([agent("a1", "A1", "me")]);
     renderAt("/chats/agents", storeWith([]));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/chats"));
   });
 
   it("redirects /chats/rooms to /chats", async () => {
-    api.loadAgents.mockResolvedValue([agent("a1", "A1", "me")]);
+    agents.listEntries.mockResolvedValue([agent("a1", "A1", "me")]);
     renderAt("/chats/rooms", storeWith([]));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/chats"));
   });
 
   it("shows chat panel for a chat with an agent not in the loaded list", async () => {
-    api.loadAgents.mockResolvedValue([agent("a1", "A1", "me")]);
+    agents.listEntries.mockResolvedValue([agent("a1", "A1", "me")]);
     renderAt("/chats/room1", storeWith([chat("room1", "a2")]));
     expect(await screen.findByTestId("chat-panel")).toBeTruthy();
     expect(screen.getByTestId("chat-panel").textContent).toBe("room1");
@@ -651,7 +645,7 @@ describe("ChatsPage", () => {
     const onlineAgent = { ...agent("a1", "online-agent", "me"), status: "online" as const };
     const offlineAgent = { ...agent("a2", "offline-agent", "me"), status: "offline" as const };
     const notTrackedAgent = { ...agent("a3", "not-tracked-agent", "me"), status: "not_tracked" as const };
-    api.loadAgents.mockResolvedValue([onlineAgent, offlineAgent, notTrackedAgent]);
+    agents.listEntries.mockResolvedValue([onlineAgent, offlineAgent, notTrackedAgent]);
     renderAt("/chats", storeWith([]));
     const list = await screen.findByLabelText("Your agents");
     expect(within(list).getByLabelText("Online")).toBeTruthy();
@@ -661,10 +655,10 @@ describe("ChatsPage", () => {
 
   it("deep link to settings section does not auto-start a chat", async () => {
     const a1 = agent("a1", "Agent One", "me");
-    api.loadAgents.mockResolvedValue([a1]);
-    api.fetchAgent.mockResolvedValue({
+    agents.listEntries.mockResolvedValue([a1]);
+    agents.get.mockResolvedValue({
       ...a1,
-      addressing_policy: api.OWNER_ONLY_POLICY,
+      addressing_policy: OWNER_ONLY_POLICY,
       mid_turn_delivery: "queue",
       known_agent_type: null,
       description: "",
@@ -756,6 +750,7 @@ describe("ChatsPage", () => {
     // `body` is what the person's managed agents list answers. Asking for the
     // one agent is answered as Switch answers it for an agent it does not run.
     function managementAnswers(status: number, body: unknown, hosted = { available: false, machines: [] }) {
+      vi.mocked(managementClient.managedAgents).mockRestore();
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: string) =>
@@ -843,8 +838,8 @@ describe("ChatsPage", () => {
           can_delete: canDelete,
           device,
         };
-        api.loadAgents.mockResolvedValue([a3]);
-        api.fetchAgent.mockResolvedValue({ ...a3, rooms: [] });
+        agents.listEntries.mockResolvedValue([a3]);
+        agents.get.mockResolvedValue({ ...a3, rooms: [] });
         features.value = { agent_management: true };
         vi.stubGlobal(
           "fetch",
@@ -902,6 +897,7 @@ describe("ChatsPage", () => {
     });
 
     function placementAnswers(hosted: { available: boolean; machines: unknown[] }) {
+      vi.mocked(managementClient.managedAgents).mockRestore();
       const controller = (id: string, name: string, providers: string[]) => ({
         id,
         kind: "console",
@@ -965,7 +961,7 @@ describe("ChatsPage", () => {
 
 describe("the New room dialog", () => {
   // The room it opens is read like any other; this one has nothing in it yet.
-  beforeEach(() => api.fetchRoom.mockResolvedValue(null));
+  beforeEach(() => rooms.get.mockResolvedValue(null));
   afterEach(() => vi.restoreAllMocks());
 
   const made = (roomId: string, agentId: string) =>
@@ -1022,7 +1018,7 @@ describe("the New room dialog", () => {
   });
 
   it("makes a room on a messaging app through the dashboard's rooms route, private by default", async () => {
-    api.fetchBridges.mockResolvedValue([
+    messaging.bridges.mockResolvedValue([
       {
         bridge_id: "b1",
         bridge_type: "slack",
@@ -1033,7 +1029,7 @@ describe("the New room dialog", () => {
         channel_ids_refused: null,
       },
     ] as never);
-    api.fetchMyIdentities.mockResolvedValue([
+    messaging.myIdentities.mockResolvedValue([
       { bridge_id: "b1", external_user_id: "U1", external_username: "ada", verified: true },
     ] as never);
     const calls: { path: string; body: unknown }[] = [];
@@ -1122,7 +1118,7 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
     controller_id: "c1",
     updated_at: "2026-01-01T00:00:00Z",
     definition: { provider: "claude-code" },
-  };
+  } as unknown as ManagedAgent;
   const others = () => [agent("a3", "someone-elses", "u2")];
 
   beforeEach(() => {
@@ -1136,7 +1132,7 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
   }
 
   it("is listed, and open, when the person has no agent at all: never 'No agents yet'", async () => {
-    api.loadAgents.mockResolvedValue(others());
+    agents.listEntries.mockResolvedValue(others());
     renderAt("/chats", storeWith([]));
     await screen.findByTitle("switch-buddy-ada");
     expect(agentRows()).toEqual(["switch-buddy-ada"]);
@@ -1170,8 +1166,8 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
   });
 
   it("is not listed once the person has a buddy: the real one is", async () => {
-    managed.fetchManagedAgents.mockResolvedValue([buddy]);
-    api.loadAgents.mockResolvedValue([agent("b1", "switch-buddy-ada", "me")]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([buddy]);
+    agents.listEntries.mockResolvedValue([agent("b1", "switch-buddy-ada", "me")]);
     renderAt("/chats", storeWith([]));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/b1"));
     expect(agentRows()).toEqual(["switch-buddy-ada"]);
@@ -1181,27 +1177,27 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
 
   it("is not listed where Switch does not offer buddy setup: the empty states stay", async () => {
     features.value = { agent_management: true };
-    api.loadAgents.mockResolvedValue(others());
+    agents.listEntries.mockResolvedValue(others());
     renderAt("/chats", storeWith([]));
     expect(await screen.findByText("No agents yet.")).toBeTruthy();
     expect(screen.getByText("No agents to chat with yet.")).toBeTruthy();
     expect(screen.queryByText("Not set up")).toBeNull();
-    expect(managed.fetchManagedAgents).not.toHaveBeenCalled();
+    expect(managementClient.managedAgents).not.toHaveBeenCalled();
   });
 
   it("is not listed when the person's agents cannot be read", async () => {
-    managed.fetchManagedAgents.mockRejectedValue(new Error("Switch did not answer."));
-    api.loadAgents.mockResolvedValue(others());
+    vi.mocked(managementClient.managedAgents).mockRejectedValue(new Error("Switch did not answer."));
+    agents.listEntries.mockResolvedValue(others());
     renderAt("/chats", storeWith([]));
     expect(await screen.findByText("No agents to chat with yet.")).toBeTruthy();
     expect(screen.queryByText("Not set up")).toBeNull();
   });
 
   it("does not first say the list is empty while the person's agents are read", async () => {
-    managed.fetchManagedAgents.mockReturnValue(new Promise(() => {}));
-    api.loadAgents.mockResolvedValue(others());
+    vi.mocked(managementClient.managedAgents).mockReturnValue(new Promise(() => {}));
+    agents.listEntries.mockResolvedValue(others());
     renderAt("/chats", storeWith([]));
-    await waitFor(() => expect(api.loadAgents).toHaveBeenCalled());
+    await waitFor(() => expect(agents.listEntries).toHaveBeenCalled());
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(screen.getByLabelText("Your agents")).toBeTruthy();
     expect(screen.queryByText("No agents yet.")).toBeNull();
@@ -1209,13 +1205,13 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
   });
 
   it("is replaced by the real buddy, without a reload, once the agents listed change", async () => {
-    api.loadAgents.mockResolvedValue(others());
+    agents.listEntries.mockResolvedValue(others());
     renderAt("/chats?buddy=setup", storeWith([]));
     await screen.findByLabelText("switch-buddy-ada, not set up yet");
 
     // The buddy is made elsewhere (Get started): the next read of the agents lists it.
-    managed.fetchManagedAgents.mockResolvedValue([buddy]);
-    api.loadAgents.mockResolvedValue([...others(), agent("b1", "switch-buddy-ada", "me")]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([buddy]);
+    agents.listEntries.mockResolvedValue([...others(), agent("b1", "switch-buddy-ada", "me")]);
     await act(() => queryClient.invalidateQueries({ queryKey: ["chat-agents"] }));
 
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/b1"));
@@ -1225,34 +1221,34 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
   });
 
   it("lists an agent a new chat names, so the buddy's Welcome chat brings it in", async () => {
-    api.loadAgents.mockResolvedValue(others());
+    agents.listEntries.mockResolvedValue(others());
     const store = storeWith([]);
     renderAt("/chats", store);
     await screen.findByLabelText("switch-buddy-ada, not set up yet");
-    const reads = api.loadAgents.mock.calls.length;
+    const reads = agents.listEntries.mock.calls.length;
 
-    managed.fetchManagedAgents.mockResolvedValue([buddy]);
-    api.loadAgents.mockResolvedValue([...others(), agent("b1", "switch-buddy-ada", "me")]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([buddy]);
+    agents.listEntries.mockResolvedValue([...others(), agent("b1", "switch-buddy-ada", "me")]);
     act(() => store.add(WEB_SERVER_ID, chat("welcome", "b1", { lastMessage: sent(1, "01") })));
 
-    await waitFor(() => expect(api.loadAgents.mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(agents.listEntries.mock.calls.length).toBeGreaterThan(reads));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/b1"));
     expect(screen.queryByText("Not set up")).toBeNull();
   });
 
   it("reads the person's agents again on coming back to the tab", async () => {
-    api.loadAgents.mockResolvedValue(others());
+    agents.listEntries.mockResolvedValue(others());
     renderAt("/chats", storeWith([]));
     await screen.findByLabelText("switch-buddy-ada, not set up yet");
-    const reads = managed.fetchManagedAgents.mock.calls.length;
+    const reads = vi.mocked(managementClient.managedAgents).mock.calls.length;
 
-    managed.fetchManagedAgents.mockResolvedValue([buddy]);
-    api.loadAgents.mockResolvedValue([agent("b1", "switch-buddy-ada", "me")]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([buddy]);
+    agents.listEntries.mockResolvedValue([agent("b1", "switch-buddy-ada", "me")]);
     act(() => {
       focusManager.setFocused(false);
       focusManager.setFocused(true);
     });
-    await waitFor(() => expect(managed.fetchManagedAgents.mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(vi.mocked(managementClient.managedAgents).mock.calls.length).toBeGreaterThan(reads));
     await waitFor(() => expect(screen.queryByText("Not set up")).toBeNull());
     focusManager.setFocused(undefined);
   });

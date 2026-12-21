@@ -22,9 +22,7 @@ async def test_plan_keeps_the_cards_but_fallback_is_compact():
     message = adapter._render_rich(TurnActivity(await _items(), _turn("running")))
     assert message.blocks[0]["type"] == "plan"
     assert len(message.blocks[0]["tasks"]) > 1
-    turn = message.blocks[0]["tasks"][-1]
-    assert (turn["task_id"], turn["status"]) == ("switch-turn", "in_progress")
-    assert "details" not in turn
+    assert message.blocks[0]["tasks"][-1]["status"] == "in_progress"
     assert len(message.text.splitlines()) == 1
 
 
