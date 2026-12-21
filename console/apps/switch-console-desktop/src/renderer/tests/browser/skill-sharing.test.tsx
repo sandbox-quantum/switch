@@ -1034,51 +1034,32 @@ describe('sticky save bar on own skill', () => {
     });
   });
 
-  it('shows a constant fixed-height inline list on open without cutting off 3 agents, and closes the dialog on Escape without collapsing', async () => {
+  it('sizes the inline list to its rows up to max-h-60 (shorter for 3 agents and all-picked, capped and scrollable for 25) and closes on Escape', async () => {
     const owned = skill({ id: 'sk-1', title: 'Release notes' });
-    managedAgents.list = [
-      {
-        agentId: 'a1',
-        name: 'scout',
-        displayName: 'Scout',
+    const makeAgents = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        agentId: `a${i + 1}`,
+        name: `agent-${i + 1}`,
+        displayName: i === 0 ? 'Scout' : `Helper ${String(i + 1).padStart(2, '0')}`,
         workspaceId: 'ws',
         canEdit: true,
         controllerSupportsSkills: true,
-        machine: { id: 'm1', name: 'mac-mini', kind: 'controller', state: 'online' },
-      },
-      {
-        agentId: 'a2',
-        name: 'ops',
-        displayName: 'Ops helper',
-        workspaceId: 'ws',
-        canEdit: true,
-        controllerSupportsSkills: false,
-        machine: { id: 'm2', name: 'studio', kind: 'console', state: 'online' },
-      },
-      {
-        agentId: 'a3',
-        name: 'writer',
-        displayName: 'Release writer',
-        workspaceId: 'ws',
-        canEdit: true,
-        controllerSupportsSkills: true,
-        machine: { id: 'm1', name: 'build-box', kind: 'controller', state: 'online' },
-      },
-    ];
-    // Hold per-agent checks pending on first paint, then resolve with a3 already attached so
-    // section headers ("Needs an update..." and "Can't attach") appear after first paint.
-    let resolveChecks!: () => void;
-    const checksGate = new Promise<void>((resolve) => {
-      resolveChecks = resolve;
-    });
-    rpcMock.listAgentSkills.mockImplementation(async ({ agentId }: { agentId: string }) => {
-      await checksGate;
-      return agentId === 'a3' ? [owned] : [];
-    });
+        machine: {
+          id: 'm1',
+          name: 'build-box',
+          kind: 'controller' as const,
+          state: 'online' as const,
+        },
+      }));
+    rpcMock.listAgentSkills.mockResolvedValue([]);
+
     const style = document.createElement('style');
-    style.textContent = '.h-60 { height: 240px; } .overflow-y-auto { overflow-y: auto; }';
+    style.textContent =
+      '.max-h-60 { max-height: 240px; } .h-60 { height: 240px; } .overflow-y-auto { overflow-y: auto; }';
     document.head.appendChild(style);
     try {
+      // 1. With 3 agents: shown on open, shorter than 240px, and shrinks to one short line when all are picked.
+      managedAgents.list = makeAgents(3);
       const onOpenChange = vi.fn();
       await mount(
         <Dialog open onOpenChange={onOpenChange}>
@@ -1094,51 +1075,52 @@ describe('sticky save bar on own skill', () => {
         </Dialog>
       );
       const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-      expect(dialog).not.toBeNull();
-      const input = dialog.querySelector<HTMLInputElement>('[role="combobox"]')!;
-      expect(input).not.toBeNull();
-
-      // List is shown immediately inside the dialog on open with no typing, at a constant 240px (h-60) height.
       const listbox = dialog.querySelector<HTMLElement>('[role="listbox"]')!;
       expect(listbox).not.toBeNull();
-      expect(listbox.className).toContain('h-60');
+      expect(listbox.classList.contains('max-h-60')).toBe(true);
+      expect(listbox.classList.contains('h-60')).toBe(false);
       expect(listbox.style.height).toBe('');
-      const initialListHeight = Math.round(listbox.getBoundingClientRect().height);
-      expect(initialListHeight).toBe(240);
-      const initialDialogHeight = Math.round(dialog.getBoundingClientRect().height);
 
-      // Finish per-agent checks: all 3 agents + section headers fit without cutting off or shrinking.
-      await act(async () => {
-        resolveChecks();
-        await new Promise((r) => setTimeout(r, 30));
-      });
-      const options = Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]'));
-      expect(options).toHaveLength(3);
-      expect(Math.round(listbox.getBoundingClientRect().height)).toBe(240);
-      expect(options[options.length - 1].getBoundingClientRect().bottom).toBeLessThanOrEqual(
-        listbox.getBoundingClientRect().bottom + 1
-      );
+      const heightWith3 = Math.round(listbox.getBoundingClientRect().height);
+      expect(heightWith3).toBeGreaterThan(0);
+      expect(heightWith3).toBeLessThan(240);
 
-      // Typing no-match keeps the same 240px box and dialog height.
-      await setInputValue(input, 'zzzz-no-match');
-      expect(listbox.textContent).toContain('None of your agents matches');
-      expect(Math.round(listbox.getBoundingClientRect().height)).toBe(240);
-      expect(Math.round(dialog.getBoundingClientRect().height)).toBe(initialDialogHeight);
-
-      // Picking an agent adds a chip and keeps the list showing.
-      await setInputValue(input, '');
-      const scoutOption = Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]')).find(
-        (el) => el.textContent?.includes('Scout')
-      )!;
-      await act(async () => scoutOption.click());
-      expect(dialog.querySelector('button[aria-label="Remove Scout"]')).not.toBeNull();
-      expect(dialog.querySelector('[role="listbox"]')).not.toBeNull();
+      // Pick all 3 agents -> "All your agents are picked." sits as one short line well under 240px.
+      for (const label of ['Scout', 'Helper 02', 'Helper 03']) {
+        const opt = Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]')).find(
+          (el) => el.textContent?.includes(label)
+        )!;
+        await act(async () => opt.click());
+      }
+      expect(listbox.textContent).toBe('All your agents are picked.');
+      const heightAllPicked = Math.round(listbox.getBoundingClientRect().height);
+      expect(heightAllPicked).toBeGreaterThan(0);
+      expect(heightAllPicked).toBeLessThan(heightWith3);
+      expect(heightAllPicked).toBeLessThan(80);
 
       // Escape closes the dialog on the first press without collapsing the list.
       await userEvent.keyboard('{Escape}');
       expect(onOpenChange).toHaveBeenCalledWith(false, expect.anything());
       expect(dialog.querySelector('[role="listbox"]')).not.toBeNull();
-      expect(Math.round(listbox.getBoundingClientRect().height)).toBe(240);
+
+      // 2. With 25 agents: capped at 240px and scrolls internally.
+      managedAgents.list = makeAgents(25);
+      await mount(
+        <Dialog open onOpenChange={() => {}}>
+          <DialogContent>
+            <AttachSkillModal
+              serverId="srv"
+              workspaceId="ws"
+              skill={owned}
+              onClose={() => {}}
+              onSuccess={() => {}}
+            />
+          </DialogContent>
+        </Dialog>
+      );
+      const listbox25 = document.querySelector<HTMLElement>('[role="dialog"] [role="listbox"]')!;
+      expect(Math.round(listbox25.getBoundingClientRect().height)).toBe(240);
+      expect(listbox25.scrollHeight).toBeGreaterThan(listbox25.clientHeight);
     } finally {
       style.remove();
     }

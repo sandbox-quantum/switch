@@ -75,14 +75,15 @@ function Harness({ vocabulary = 'machine' }: { vocabulary?: 'machine' | 'device'
 afterEach(cleanup);
 
 describe('SkillAttachPicker', () => {
-  it('shows the inline fixed-height list on open without typing, keeps it inside the dialog shell, groups rows, and stays open after a pick', () => {
+  it('shows the inline max-h-60 list on open without typing, keeps it inside the dialog shell, groups rows, and stays open after a pick', () => {
     render(<Harness />);
     const input = screen.getByRole('combobox', { name: 'Add agents' });
 
-    // List is visible immediately on open with no typing or focus, inside the dialog shell at a constant h-60.
+    // List is visible immediately on open with no typing or focus, inside the dialog shell, capped with max-h-60 (not fixed h-60).
     const listbox = screen.getByRole('listbox', { name: 'Your agents' });
     expect(screen.getByTestId('dialog-shell').contains(listbox)).toBe(true);
-    expect(listbox.classList.contains('h-60')).toBe(true);
+    expect(listbox.classList.contains('max-h-60')).toBe(true);
+    expect(listbox.classList.contains('h-60')).toBe(false);
     expect(listbox.style.height).toBe('');
 
     expect(listbox.textContent).toContain(
@@ -123,16 +124,11 @@ describe('SkillAttachPicker', () => {
     expect(screen.getByRole('listbox', { name: 'Your agents' })).toBeTruthy();
   });
 
-  it('keeps constant h-60 height across checking-to-loaded transitions, shows no-match inside the same box, and lets Escape bubble without collapsing the list', () => {
-    const threeLoading: SkillAttachCandidate[] = [
-      { ...CANDIDATES[0], loading: true },
-      { ...CANDIDATES[1], loading: true },
-      { ...CANDIDATES[3], blockReason: null, loading: true },
-    ];
-    const threeLoaded: SkillAttachCandidate[] = [CANDIDATES[0], CANDIDATES[1], CANDIDATES[3]];
+  it('caps the inline list with max-h-60 (not fixed h-60), shows single-line empty states, and lets Escape bubble without collapsing the list', () => {
+    const pickableOnly: SkillAttachCandidate[] = [CANDIDATES[0], CANDIDATES[1]];
     const { rerender } = render(
       <SkillAttachPicker
-        candidates={threeLoading}
+        candidates={pickableOnly}
         pickedIds={[]}
         onChange={() => {}}
         serverId="srv"
@@ -144,13 +140,23 @@ describe('SkillAttachPicker', () => {
       />
     );
     const listbox = screen.getByRole('listbox', { name: 'Your agents' });
-    expect(listbox.classList.contains('h-60')).toBe(true);
+    expect(listbox.classList.contains('max-h-60')).toBe(true);
+    expect(listbox.classList.contains('h-60')).toBe(false);
     expect(listbox.style.height).toBe('');
+    expect(screen.getAllByRole('option')).toHaveLength(2);
 
+    const input = screen.getByRole('combobox', { name: 'Add agents' });
+    fireEvent.change(input, { target: { value: 'zzzz-no-match' } });
+    expect(listbox.textContent).toContain('None of your agents matches');
+    expect(listbox.classList.contains('max-h-60')).toBe(true);
+    expect(listbox.classList.contains('h-60')).toBe(false);
+
+    // Clearing and picking every agent leaves one short line inside the max-h-60 list.
+    fireEvent.change(input, { target: { value: '' } });
     rerender(
       <SkillAttachPicker
-        candidates={threeLoaded}
-        pickedIds={[]}
+        candidates={pickableOnly}
+        pickedIds={['writer', 'scout']}
         onChange={() => {}}
         serverId="srv"
         inputId="attach-3"
@@ -160,16 +166,11 @@ describe('SkillAttachPicker', () => {
         marks={TEST_MARKS}
       />
     );
-    expect(listbox.classList.contains('h-60')).toBe(true);
-    expect(listbox.style.height).toBe('');
-    expect(screen.getAllByRole('option')).toHaveLength(3);
+    expect(listbox.textContent).toBe('All your agents are picked.');
+    expect(listbox.classList.contains('max-h-60')).toBe(true);
+    expect(listbox.classList.contains('h-60')).toBe(false);
 
-    const input = screen.getByRole('combobox', { name: 'Add agents' });
-    fireEvent.change(input, { target: { value: 'zzzz-no-match' } });
-    expect(listbox.textContent).toContain('None of your agents matches');
-    expect(listbox.classList.contains('h-60')).toBe(true);
-
-    // Escape does not collapse the list and is not swallowed, so the dialog can close on the first press.
+    // Escape does not collapse the list and is not swallowed, so the dialog closes on the first press.
     const notPrevented = fireEvent.keyDown(input, { key: 'Escape' });
     expect(notPrevented).toBe(true);
     expect(screen.getByRole('listbox', { name: 'Your agents' })).toBeTruthy();

@@ -57,8 +57,8 @@ export type SkillAttachPickerProps = {
 
 /**
  * Chip-field picker for attaching a skill to agents, reusing `ParticipantPicker`'s
- * field and chips with an always-visible fixed-height (`h-60`) inline listbox
- * for grouped old-controller and greyed-out blocked rows.
+ * field and chips with an always-visible inline listbox capped at `max-h-60`
+ * (`240px`) for grouped old-controller and greyed-out blocked rows.
  */
 export function SkillAttachPicker({
   candidates,
@@ -224,14 +224,14 @@ export function SkillAttachPicker({
           }}
         />
 
-        {/* Always-visible inline list at a constant 240px (h-60) height so loading,
-            per-agent checks, typing, picking, and empty states never jump or clip rows. */}
+        {/* Always-visible inline list sized to its rows up to a 240px (max-h-60) cap
+            with internal scroll past that. */}
         <div
           id={`${inputId}-results`}
           role="listbox"
           aria-label="Your agents"
           onMouseDown={(event) => event.preventDefault()}
-          className={cn('mt-1 h-60 overflow-y-auto p-1 outline-hidden', MENU_SURFACE_CLASS)}
+          className={cn('mt-1 max-h-60 overflow-y-auto p-1 outline-hidden', MENU_SURFACE_CLASS)}
         >
           {loading ? (
             <p className="px-2.5 py-2 text-sm text-foreground-muted">Loading your agents…</p>
