@@ -117,6 +117,13 @@ export {
   writePiece,
 } from './host/skill-pieces';
 export type { SkillIndex, SkillPiece, SkillRef } from './host/skill-pieces';
+export {
+  SKILL_INDEX_FILE,
+  splitSkillIndex,
+  withSkillIndexFile,
+  writeSkillIndexFile,
+} from './host/skill-index-file';
+export type { SkillIndexFile } from './host/skill-index-file';
 export { agentLaunchDefinitionSchema } from './host/server';
 export type { HostEndpoint, HostStartRequest } from './host/server';
 export { connectHost } from './host/launcher';

@@ -14,7 +14,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LaunchOutcomeUnknown } from './errors';
 import { silentLogger } from './log';
 import { BOX_PROVIDERS } from './providers';
-import { definitionProblem, planReconcile, reconcile, type ReconcileDeps } from './reconcile';
+import {
+  definitionProblem,
+  planReconcile,
+  reconcile,
+  type ReconcileDeps,
+  UNREADABLE_CONFIG_DETAIL,
+} from './reconcile';
 import { emptyObservation } from './runtime';
 import { type AgentAssignment, type Assignment, PROVIDERS } from './schemas';
 import type { GivenLogin } from './sealed-logins';
@@ -928,6 +934,32 @@ it('rewrites a live agent stuck on a config too large to read, at the revision i
   expect(launches).toHaveLength(2);
   expect(launches[1]!.options).toMatchObject({ restart: false, replaceIdentity: false });
   expect(runtime.calls.filter((call) => call.kind === 'stop')).toEqual([]);
+});
+
+it('leaves an agent whose saved config it can’t read as it is, and goes on with the others', async () => {
+  const two = () => assignment(agent(), agent({ agent_id: 'agent-2' }, { name: 'other' }));
+  runtime.observation('agent-1').configProblem = 'unreadable';
+  await reconcile(two(), deps());
+  expect(runtime.launches('agent-1')).toEqual([]);
+  expect(runtime.launches('agent-2')).toHaveLength(1);
+  expect(store.agent('agent-1')?.failure).toEqual({
+    revision: 1,
+    reason: 'internal',
+    detail: UNREADABLE_CONFIG_DETAIL,
+  });
+  // An agent whose files can't be read at all holds back only itself too.
+  runtime.observation('agent-1').configProblem = undefined;
+  const observe = runtime.observe.bind(runtime);
+  runtime.observe = async (agentId) => {
+    if (agentId === 'agent-1') throw new Error('EACCES');
+    return observe(agentId);
+  };
+  await reconcile(
+    assignment(agent(), agent({ agent_id: 'agent-2', revision: 2 }, { name: 'other' })),
+    deps()
+  );
+  expect(runtime.launches('agent-1')).toEqual([]);
+  expect(runtime.launches('agent-2')).toHaveLength(2);
 });
 
 it('tries again a skill an agent went out without, once its retry is due, without restarting it', async () => {

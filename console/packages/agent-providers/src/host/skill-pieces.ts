@@ -18,7 +18,7 @@ import { readUntrusted } from './untrusted-file';
  * file or message on the way grows with the size of an agent's whole set. An
  * agent's pieces live in `skills/` under its host's root, and each session's
  * under its own folder; `execution.skillIndex` and `execution.skillRefs` name
- * them by digest.
+ * them by digest, kept beside `config.json` (`skill-index-file.ts`).
  *
  * The digest and the path rule are shared with switch-core
  * (`core/switch_core/skill_delivery.py`), both pinned by
@@ -239,8 +239,8 @@ export const skillRefSchema = z.strictObject({
 });
 
 /**
- * An agent's skills as its controller names them in `config.json`
- * (`execution.skillIndex`): a pool of pieces, the indexes of the agent's own,
+ * An agent's skills as its controller names them
+ * (`execution.skillIndex`, in `skill-index.json` on disk): a pool of pieces, the indexes of the agent's own,
  * and each room's. Bounded by Core's count limits, never by skill sizes.
  */
 export const skillIndexSchema = z.strictObject({

@@ -16,7 +16,8 @@ import {
 import { killProcessTree } from './process-fence';
 import { SessionLinks } from './session-channel';
 import { owedSessionStart, type HostStartSource } from './session-start';
-import type { SharedHostConfig } from './shared-config';
+import { sharedConfigSchema, type SharedHostConfig } from './shared-config';
+import { SKILL_INDEX_FILE, withSkillIndexFile } from './skill-index-file';
 
 if (process.platform === 'win32') vi.setConfig({ testTimeout: 60_000 });
 
@@ -438,3 +439,69 @@ it('kills a host that will not stop for its replacement, with the session hosts 
     await rm(root, { recursive: true, force: true });
   }
 }, 60_000);
+
+describe('skills by digest on disk', () => {
+  const digest = (n: number) => String(n).repeat(64).slice(0, 64);
+  // What a reader from before skill indexes takes: the same strict shape
+  // without the two keys, so a config naming either is refused, as main's is.
+  const olderReader = sharedConfigSchema.extend({
+    execution: sharedConfigSchema.shape.execution
+      .unwrap()
+      .omit({ skillIndex: true, skillRefs: true })
+      .optional(),
+  });
+
+  async function written(skills: 'index' | 'refs' | 'none', watcher: boolean) {
+    const input = await fixture();
+    input.restart = false;
+    input.resuming = false;
+    input.watcher = watcher;
+    input.config.execution = {
+      credentialsPath: '/data/agents/agent/credentials.json',
+      inheritEnv: [],
+      codexConfig: '',
+      skill: '',
+      context: '',
+      ...(skills === 'index'
+        ? { skillIndex: { skills: [{ name: 'runbook', digest: digest(1) }], own: [0] } }
+        : {}),
+      ...(skills === 'refs' ? { skillRefs: [{ name: 'runbook', digest: digest(1) }] } : {}),
+    };
+    await mkdir(join(input.root, 'supervisor'));
+    await writeFile(
+      join(input.root, 'supervisor', 'owner.json'),
+      JSON.stringify({ pid: process.pid, build: input.supervision.build })
+    );
+    await ensureSharedProcess(input);
+    return input;
+  }
+
+  it.each([
+    ['an agent with skills', 'index', true],
+    ['a session with skills', 'refs', false],
+    ['an agent without skills', 'none', true],
+  ] as const)(
+    'writes %s a config.json an older reader takes, its skills beside it',
+    async (_, skills, watcher) => {
+      const input = await written(skills, watcher);
+      const config = JSON.parse(await readFile(join(input.root, 'config.json'), 'utf8'));
+      expect(olderReader.safeParse(config).success).toBe(true);
+      const back = await withSkillIndexFile(input.root, sharedConfigSchema.parse(config));
+      expect(back.execution?.skillIndex).toEqual(input.config.execution?.skillIndex);
+      expect(back.execution?.skillRefs).toEqual(input.config.execution?.skillRefs);
+    }
+  );
+
+  it('drops a stale index when the config no longer names skills by digest', async () => {
+    const input = await written('index', true);
+    delete input.config.execution!.skillIndex;
+    input.config.execution!.skills = [{ name: 'runbook', content: '# Runbook\n' }];
+    await ensureSharedProcess(input);
+    await expect(stat(join(input.root, SKILL_INDEX_FILE))).rejects.toThrow();
+    const back = await withSkillIndexFile(
+      input.root,
+      sharedConfigSchema.parse(JSON.parse(await readFile(join(input.root, 'config.json'), 'utf8')))
+    );
+    expect(back.execution?.skillIndex).toBeUndefined();
+  });
+});

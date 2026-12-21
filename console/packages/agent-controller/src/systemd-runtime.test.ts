@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { pieceOf } from '@switch-console/agent-providers';
+import { pieceOf, SKILL_INDEX_FILE } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from './log';
 import type { SeparateUsersConfig } from './separate-users';
@@ -233,6 +233,18 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     const folder = join(config.agentsDir, '01', 'watcher', 'skills', piece.digest);
     expect(statSync(folder).gid).toBe(config.gid);
     expect(statSync(join(folder, 'SKILL.md')).mode & 0o040).toBe(0o040);
+    // The config names them beside itself, never inside: an older host reads it.
+    const cwd = await runtime.workingDirectory('agent-1', 'agent-1', null);
+    const named = template('agent-1', cwd);
+    const index = { skills: [{ name: 'runbook', digest: piece.digest }], own: [0] };
+    named.execution!.skillIndex = index;
+    await runtime.launch('agent-1', named, LAUNCH);
+    const watcher = join(config.agentsDir, '01', 'watcher');
+    expect(
+      JSON.parse(readFileSync(join(watcher, 'config.json'), 'utf8')).execution
+    ).not.toHaveProperty('skillIndex');
+    expect(JSON.parse(readFileSync(join(watcher, SKILL_INDEX_FILE), 'utf8'))).toEqual({ index });
+    expect(statSync(join(watcher, SKILL_INDEX_FILE)).gid).toBe(config.gid);
   });
 
   it('hands a running agent host its new configuration without restarting it', async () => {

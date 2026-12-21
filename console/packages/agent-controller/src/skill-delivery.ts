@@ -20,7 +20,8 @@ import type { AgentDefinition } from './schemas';
  * (`skill_index`), and each piece the agent's store lacks is downloaded; an
  * older server sends the bodies inline, which become pieces here. Where the
  * agent host can read pieces, they are written to the agent's store and the
- * config names them by digest (`execution.skillIndex`); elsewhere (a runtime
+ * config names them by digest (`execution.skillIndex`, written beside
+ * `config.json`, never in it); elsewhere (a runtime
  * without a store, or a host on an older bundle) the bodies go in the config
  * as before.
  *

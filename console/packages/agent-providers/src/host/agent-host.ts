@@ -64,6 +64,7 @@ import {
   servicesChanged,
 } from './session-services';
 import { readSharedCredentials, sharedConfigSchema, type SharedHostConfig } from './shared-config';
+import { withSkillIndexFile } from './skill-index-file';
 import { SKILL_PIECES_DIR, skillRefsFor, stageSessionPieces } from './skill-pieces';
 import { untilReady } from './start-limiter';
 import { readTakenOver, recordTakenOver } from './taken-over';
@@ -1788,8 +1789,9 @@ export async function runAgentHost(
     let templateReplaced = true;
     /** The watcher's template as it stands now, which admitting a room reads too. */
     const currentTemplate = async (): Promise<SharedHostConfig> => {
-      latestTemplate = sharedConfigSchema.parse(
-        JSON.parse(await readFile(join(root, 'config.json'), 'utf8'))
+      latestTemplate = await withSkillIndexFile(
+        root,
+        sharedConfigSchema.parse(JSON.parse(await readFile(join(root, 'config.json'), 'utf8')))
       );
       return latestTemplate;
     };
@@ -2761,7 +2763,10 @@ export async function runAgentHost(
       }
       if (!spawning) return false;
       const config = await assignments.assign(
-        sharedConfigSchema.parse(JSON.parse(await readFile(join(root, 'config.json'), 'utf8'))),
+        await withSkillIndexFile(
+          root,
+          sharedConfigSchema.parse(JSON.parse(await readFile(join(root, 'config.json'), 'utf8')))
+        ),
         event
       );
       await placements.place(config.session.sessionId, event.roomId);

@@ -65,6 +65,8 @@ export type Action =
   | { kind: 'stop'; agentId: string; revision: number; write: boolean }
   | { kind: 'remove'; agentId: string }
   | { kind: 'invalid'; agentId: string; revision: number; detail: string; stop: boolean }
+  /** Its saved config can't be read here (`configProblem: 'unreadable'`): left as it is, and said. */
+  | { kind: 'unreadable'; agentId: string; revision: number }
   /** Outside box mode: not started, because this machine already runs as many agent hosts as it has room for. */
   | { kind: 'over_capacity'; agentId: string; revision: number; detail: string }
   | {
@@ -74,6 +76,10 @@ export type Action =
       /** Held for a restart owed for new credentials: said once per debt, not every pass. */
       owedCredentials?: true;
     };
+
+/** What an agent's status says while its saved config can't be read here. */
+export const UNREADABLE_CONFIG_DETAIL =
+  "This agent's saved settings on this device can't be read by this version of Switch, so it is left as it is. Updating Switch on this device fixes this.";
 
 /** Box mode: how long a restart for new credentials waits for a session's turn to end before it goes ahead anyway. */
 export const CREDENTIAL_RESTART_WAIT_MS = 10 * 60 * 1000;
@@ -242,6 +248,13 @@ export function planReconcile(input: {
     const observation = input.observations.get(agentId);
     if (!observation) throw new Error(`No observation of agent ${agentId} to reconcile against.`);
     const applied = row?.appliedRevision ?? null;
+    if (observation.configProblem === 'unreadable') {
+      // Nothing is written over what can't be read: a newer controller's, say,
+      // after a downgrade. Only this agent waits; said once per revision.
+      if (row?.failure?.revision !== entry.revision || row.failure.reason !== 'internal')
+        actions.push({ kind: 'unreadable', agentId, revision: entry.revision });
+      continue;
+    }
     const problem = definitionProblem(entry, input.context);
     if (problem) {
       if (row?.failure?.revision !== entry.revision || observation.alive)
@@ -797,6 +810,16 @@ export async function executeAction(action: Action, deps: ReconcileDeps): Promis
         detail: action.detail,
       });
       return;
+    case 'unreadable':
+      deps.store.recordFailure(
+        action.agentId,
+        { revision: action.revision, reason: 'internal', detail: UNREADABLE_CONFIG_DETAIL },
+        now
+      );
+      deps.log.error('Agent’s saved config can’t be read; leaving it as it is', {
+        agentId: action.agentId,
+      });
+      return;
     case 'over_capacity': {
       // Said once per revision and detail, not on every pass.
       const failure = deps.store.agent(action.agentId)?.failure;
@@ -920,7 +943,17 @@ export async function reconcile(
     }
     // Observed even when it cannot be applied: one running under what is no
     // longer allowed here is stopped.
-    observations.set(entry.agent_id, await deps.runtime.observe(entry.agent_id));
+    try {
+      observations.set(entry.agent_id, await deps.runtime.observe(entry.agent_id));
+    } catch (error) {
+      // One agent's files that can't be read hold back that agent only.
+      deps.log.error('Could not read an agent’s files on this machine; leaving it as it is', {
+        agentId: entry.agent_id,
+        error: errorMessage(error),
+      });
+      observations.set(entry.agent_id, { ...emptyObservation(), configProblem: 'unreadable' });
+      continue;
+    }
     if (entry.desired_state !== 'running' || definitionProblem(entry, context)) continue;
     try {
       const change = await deps.ensureCredentials(

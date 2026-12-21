@@ -1,0 +1,110 @@
+import { randomUUID } from 'node:crypto';
+import { open, rename, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { z } from 'zod';
+import type { SharedHostConfig } from './shared-config';
+import { skillIndexSchema, skillRefSchema } from './skill-pieces';
+import { readUntrusted } from './untrusted-file';
+
+/**
+ * Where a host root keeps the names of its skills by digest, beside its
+ * `config.json`: an agent's index (`execution.skillIndex`), or a session's
+ * refs (`execution.skillRefs`). They live in memory on the config but are
+ * never written into `config.json`, so nothing in it is a key an older
+ * controller or host refuses: either can read the config back after a
+ * downgrade, and finds its skills missing rather than the agent unreadable.
+ */
+export const SKILL_INDEX_FILE = 'skill-index.json';
+/** Far past the most an index names (Core's count limits), never a skill's size. */
+const SKILL_INDEX_FILE_MAX_BYTES = 1024 * 1024;
+
+export const skillIndexFileSchema = z.strictObject({
+  index: skillIndexSchema.optional(),
+  refs: z.array(skillRefSchema).max(4096).optional(),
+});
+export type SkillIndexFile = z.infer<typeof skillIndexFileSchema>;
+
+/** `config` as `config.json` holds it, and what goes in `skill-index.json` beside it (null: none). */
+export function splitSkillIndex(config: SharedHostConfig): {
+  config: SharedHostConfig;
+  skills: SkillIndexFile | null;
+} {
+  const execution = config.execution;
+  if (!execution || (execution.skillIndex === undefined && execution.skillRefs === undefined))
+    return { config, skills: null };
+  const { skillIndex, skillRefs, ...rest } = execution;
+  return {
+    config: { ...config, execution: rest },
+    skills: {
+      ...(skillIndex ? { index: skillIndex } : {}),
+      ...(skillRefs ? { refs: skillRefs } : {}),
+    },
+  };
+}
+
+/**
+ * Writes or removes `skill-index.json` in `root`: before the `config.json` it
+ * goes with is written, so a config never names skills its root lacks. A host
+ * reading the new file with the config before it sees a newer set a moment
+ * early, whose pieces are already there.
+ */
+export async function writeSkillIndexFile(
+  root: string,
+  skills: SkillIndexFile | null,
+  write: (path: string, text: string) => Promise<void> = writeAtomic
+): Promise<void> {
+  const path = join(root, SKILL_INDEX_FILE);
+  if (skills === null) {
+    await unlink(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    return;
+  }
+  await write(path, JSON.stringify(skillIndexFileSchema.parse(skills)));
+}
+
+/**
+ * `config` read from `root`, with the skills `skill-index.json` names put
+ * back on it. A file that is missing, unreadable or malformed names none: the
+ * agent starts without those skills rather than not at all.
+ */
+export async function withSkillIndexFile(
+  root: string,
+  config: SharedHostConfig
+): Promise<SharedHostConfig> {
+  if (!config.execution) return config;
+  let text: string | null;
+  try {
+    text = await readUntrusted(join(root, SKILL_INDEX_FILE), {
+      maxBytes: SKILL_INDEX_FILE_MAX_BYTES,
+      within: root,
+    });
+  } catch (error) {
+    console.warn(`The skill index beside ${root}/config.json is unreadable: ${String(error)}`);
+    return config;
+  }
+  if (text === null) return config;
+  let skills: SkillIndexFile;
+  try {
+    skills = skillIndexFileSchema.parse(JSON.parse(text));
+  } catch (error) {
+    console.warn(`The skill index beside ${root}/config.json is malformed: ${String(error)}`);
+    return config;
+  }
+  const execution = { ...config.execution };
+  if (skills.index && execution.skillIndex === undefined) execution.skillIndex = skills.index;
+  if (skills.refs && execution.skillRefs === undefined) execution.skillRefs = skills.refs;
+  return { ...config, execution };
+}
+
+async function writeAtomic(path: string, text: string): Promise<void> {
+  const temporary = `${path}.${randomUUID()}`;
+  const file = await open(temporary, 'wx', 0o600);
+  try {
+    await file.writeFile(text);
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+  await rename(temporary, path);
+}

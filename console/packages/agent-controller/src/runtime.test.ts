@@ -229,9 +229,12 @@ describe('InProcessRuntime', () => {
       configured: null,
       configProblem: 'too_large',
     });
-    // A half-written one is still an error, never taken for a large one.
+    // One it can't parse is never taken for a large one: it is left alone.
     writeFileSync(join(root, 'config.json'), '{"session":');
-    await expect(observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null)).rejects.toThrow();
+    expect(await observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null)).toMatchObject({
+      configured: null,
+      configProblem: 'unreadable',
+    });
   });
 
   it('restarts into a new provider or directory, replacing the saved configuration', async () => {

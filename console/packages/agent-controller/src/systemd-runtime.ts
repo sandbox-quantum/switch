@@ -21,6 +21,8 @@ import {
   WATCH_FLAGS_FILE,
   type WatchFlags,
   watchFlagsSchema,
+  splitSkillIndex,
+  writeSkillIndexFile,
 } from '@switch-console/agent-providers';
 import { warmOverControlPort } from './control-port';
 import { ReasonedError } from './errors';
@@ -624,7 +626,10 @@ export class SystemdRuntime implements AgentRuntime {
         );
       config = { ...template, session: saved.session, resumeOperationId: saved.resumeOperationId };
     }
-    await this.writeShared(path, JSON.stringify(config));
+    // Its skills by digest go beside it, never in it (`skill-index-file.ts`).
+    const { config: onDisk, skills } = splitSkillIndex(config);
+    await writeSkillIndexFile(watcher, skills, (file, text) => this.writeShared(file, text));
+    await this.writeShared(path, JSON.stringify(onDisk));
   }
 
   private writeFlags(watcher: string, flags: WatchFlags): Promise<void> {

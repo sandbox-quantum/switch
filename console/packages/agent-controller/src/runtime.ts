@@ -43,6 +43,7 @@ import {
   type WatcherHealthFile,
   watcherHealthFileSchema,
   watchFlagsSchema,
+  withSkillIndexFile,
 } from '@switch-console/agent-providers';
 import { z } from 'zod';
 import { ReasonedError } from './errors';
@@ -106,11 +107,13 @@ export type AgentObservation = {
    */
   outdated: boolean;
   /**
-   * The saved `config.json` is larger than this controller reads
-   * (`MAX_CONFIG_BYTES`): written before skills moved out of it. `configured`
-   * is then null, and the next start rewrites it, keeping its identity.
+   * `too_large`: the saved `config.json` is larger than this controller reads
+   * (`MAX_CONFIG_BYTES`), written before skills moved out of it; the next
+   * start rewrites it, keeping its identity. `unreadable`: it isn't JSON in
+   * the shape this controller knows (written by a newer one, or damaged);
+   * the agent is left as it is, and only it. `configured` is null for both.
    */
-  configProblem?: 'too_large';
+  configProblem?: 'too_large' | 'unreadable';
 };
 
 /** What an agent with no agent host root at all looks like. */
@@ -647,7 +650,12 @@ export async function readRoot(
   }
   let configured: AgentObservation['configured'] = null;
   if (config !== null) {
-    const parsed = parseUntrustedJson(config, sharedConfigSchema, configPath);
+    let parsed: SharedHostConfig;
+    try {
+      parsed = parseUntrustedJson(config, sharedConfigSchema, configPath);
+    } catch {
+      return { configured: null, configProblem: 'unreadable', ...(await readRootRest(root)) };
+    }
     configured = {
       provider: parsed.start.provider,
       cwd: parsed.start.input.cwd,
@@ -949,7 +957,10 @@ export class InProcessRuntime implements AgentRuntime {
         start: async ({ root: prepared, configPath }) => {
           // What was written, not what was asked for: an earlier run's
           // configuration keeps its session identity.
-          const written = sharedConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')));
+          const written = await withSkillIndexFile(
+            prepared,
+            sharedConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')))
+          );
           this.start(agentId, prepared, written);
         },
         stop: async () => {

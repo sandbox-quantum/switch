@@ -12,6 +12,7 @@ import type { SessionLinks } from './session-channel';
 import { writeSessionOwner } from './session-owner';
 import { recordSessionStart, type HostStartSource } from './session-start';
 import { sharedConfigSchema, type SharedHostConfig } from './shared-config';
+import { splitSkillIndex, writeSkillIndexFile } from './skill-index-file';
 import { requestStop } from './stop-request';
 import {
   AdoptUnsureError,
@@ -215,6 +216,9 @@ async function launch(input: LaunchInput): Promise<{ created: boolean }> {
   await ensurePrivateDirectory(input.root);
   if (!input.watcher) await writeSessionOwner(input.root, input.config);
   const path = join(input.root, 'config.json');
+  // Its skills by digest go beside it, never in it (`skill-index-file.ts`).
+  const { config: onDisk, skills } = splitSkillIndex(input.config);
+  await writeSkillIndexFile(input.root, skills);
   let created = false;
   try {
     await readFile(path);
@@ -227,7 +231,7 @@ async function launch(input: LaunchInput): Promise<{ created: boolean }> {
     const temporary = `${path}.${randomUUID()}`;
     const file = await open(temporary, 'wx', 0o600);
     try {
-      await file.writeFile(JSON.stringify(input.config));
+      await file.writeFile(JSON.stringify(onDisk));
       await file.sync();
     } finally {
       await file.close();
@@ -273,7 +277,7 @@ async function launch(input: LaunchInput): Promise<{ created: boolean }> {
   // run, so the caller's wins: an agent whose identity was re-resolved gets a
   // connection matching it instead of the one written at first launch.
   await replaceOwner(path, {
-    ...input.config,
+    ...onDisk,
     session: saved.session,
     resumeOperationId: input.restart ? randomUUID() : saved.resumeOperationId,
   });
