@@ -122,11 +122,30 @@ def _running_sessions(machine: CloudMachine) -> bool:
     )
 
 
+def gave_up_no_room(machine: CloudMachine) -> bool:
+    """Core retried the box's start through its whole schedule and gave up
+    (its owner was told and the box warned of, A26)."""
+    return (
+        machine.error_code == NO_ROOM
+        and machine.no_room_retry_at is None
+        and (machine.no_room_retries or 0) > len(NO_ROOM_RETRIES)
+    )
+
+
 def no_room(machine: CloudMachine) -> bool:
-    """The cluster had no room for the box's start, now or at its last start,
-    or Core has a retry of it pending: a retry clears the error for a moment,
-    and that's no room found yet."""
-    if machine.error_code == NO_ROOM or machine.no_room_retry_at is not None:
+    """The box still waits for room: the cluster had none for its start, now
+    or at its last start, or Core has a retry of it pending (a retry clears
+    the error for a moment, and that's no room found yet). Not once Core gave
+    up its retries, and not a box nothing is starting (asleep with no error):
+    neither waits for room any longer, so neither holds the rollout's
+    capacity pause."""
+    if machine.state == "deleted" or gave_up_no_room(machine):
+        return False
+    if machine.error_code == NO_ROOM:
+        return True
+    if machine.desired_state != "running":
+        return False
+    if machine.no_room_retry_at is not None:
         return True
     marked = (machine.heartbeat or {}).get(_ROOM_KEY)
     return isinstance(marked, dict) and marked.get("revision") == machine.revision
@@ -552,8 +571,13 @@ async def retry_no_room(
                     await session.commit()
                     continue
                 if machine.error_code != NO_ROOM:
-                    if machine.state == "ready" or machine.error_code is not None:
-                        # Started (or failed for another reason): done here.
+                    if (
+                        machine.state == "ready"
+                        or machine.error_code is not None
+                        or machine.desired_state != "running"
+                    ):
+                        # Started, failed for another reason, or asleep (a
+                        # stop someone made, kept by the retry): done here.
                         machine.no_room_retry_at = None
                         machine.no_room_retries = None
                     await session.commit()

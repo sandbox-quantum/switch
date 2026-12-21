@@ -439,7 +439,9 @@ No room isn't a bad image: while a box the rollout moved is waiting for room,
 the rollout moves nothing more (the capacity pause, which pages), that box's
 failure doesn't count towards the stop, and Core retries its start on the new
 image after 10, 30 and 60 minutes, then hourly for a day. Then its owner is
-told in plain words, with Retry, and the box gets a warning.
+told in plain words, with Retry, and the box gets a warning. The pause ends
+once the box comes up, is deleted, or stops waiting: Core has given up its
+retries, or the box is asleep with nothing starting it. Moves then go on.
 
 Only boxes that ran well before their move count towards the stop. One pass
 moves at most `rollout.max_moves_per_pass` boxes (150) for a low or high

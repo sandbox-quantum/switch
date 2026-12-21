@@ -128,8 +128,10 @@ class Health:
     # Of those asked, each box's owner by keyed id, where Core knows it: at most one failed wake per owner counts.
     owners: dict[str, str] = field(default_factory=dict)
     never_ran: frozenset[str] = frozenset()
-    # Of those asked, the boxes the cluster had no room to start: a capacity problem, never a failed wake.
+    # Of those asked, the boxes the cluster had no room to start: a capacity problem, never a failed wake. Whether
+    # Core says (`says_no_room`): a box it no longer names isn't waiting for room any longer.
     no_room: frozenset[str] = frozenset()
+    says_no_room: bool = False
 
 
 @dataclass
@@ -335,15 +337,15 @@ def _check_wakes(
         if ns in state.failed or ns in state.pressed:
             state.checks.pop(ns, None)
             continue
-        if (
-            health is not None
-            and now - health.at <= HEALTH_FRESH_S
-            and ns in health.asked
-            and ns in health.no_room
-        ):
-            state.capacity.add(ns)
-        # The pause for a box ends only once it's ready (or gone, below): Core's retries clear its error for a
-        # moment each time, and that's no room found yet.
+        if health is not None and now - health.at <= HEALTH_FRESH_S and ns in health.asked:
+            if ns in health.no_room:
+                state.capacity.add(ns)
+            elif health.says_no_room:
+                # Core no longer names it: it gave up its retries (and warned), or nothing is starting the box any
+                # longer (asleep). Waiting for room no longer, so it no longer holds the pause; checked at its next
+                # wake. Core counts a pending retry as no room yet, so a retry clearing the error isn't this.
+                state.capacity.discard(ns)
+        # The pause for a box also ends once it's ready (or gone, below).
         if _ready(sts):
             state.capacity.discard(ns)
         if _asleep(sts):

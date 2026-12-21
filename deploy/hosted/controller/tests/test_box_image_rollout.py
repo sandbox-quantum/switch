@@ -1484,3 +1484,131 @@ def test_the_boxes_a_pass_moves_have_where_they_came_from_saved_even_behind_awak
     state = rollout_pass(kube, kube.sts, s, state, 0)
     assert sorted(kube.updated) == [ns(3), ns(4)]
     assert state.previous == {ns(3): OLD, ns(4): OLD}
+
+
+def test_a_box_core_no_longer_names_as_waiting_for_room_lets_the_pause_end():
+    """QA's repro: a no-room box put back to sleep and never started again (Core gave up its retries, or nothing
+    starts it) must not hold the capacity pause for good. Once Core stops naming it, other boxes move again."""
+    from switch_hosted_controller.box_image_rollout import Health
+
+    kube = Kube({ns(i): OLD for i in range(1, 5)}, awake={ns(4)})
+    s = settings(ready_within_s=60)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    room = Health(
+        frozenset({ns(1)}),
+        frozenset(),
+        frozenset(),
+        20,
+        no_room=frozenset({ns(1)}),
+        says_no_room=True,
+    )
+    state = rollout_pass(kube, kube.sts, s, state, 20, room)
+    assert state.capacity == {ns(1)}
+    # Back asleep, never started again; ns(4) is free to move but the pause holds it.
+    kube.sts[ns(1)]["spec"]["replicas"] = 0
+    kube.sts[ns(4)]["spec"]["replicas"] = 0
+    state = rollout_pass(kube, kube.sts, s, state, 100, Health(**{**room.__dict__, "at": 95}))
+    assert state.capacity == {ns(1)} and ns(4) not in kube.updated
+    # Core no longer names it (it gave up and warned, or nothing is starting it): the pause ends, moves go on.
+    gone = Health(frozenset({ns(1)}), frozenset(), frozenset(), 195, says_no_room=True)
+    state = rollout_pass(kube, kube.sts, s, state, 200, gone)
+    assert not state.capacity and ns(4) in kube.updated
+    assert ns(1) not in state.failed and not state.stuck
+
+
+def test_a_core_that_does_not_say_no_room_never_ends_the_pause_by_silence():
+    from switch_hosted_controller.box_image_rollout import Health
+
+    kube = Kube({ns(i): OLD for i in range(1, 5)}, awake={ns(4)})
+    s = settings(ready_within_s=60)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(
+        kube,
+        kube.sts,
+        s,
+        state,
+        20,
+        Health(
+            frozenset({ns(1)}),
+            frozenset(),
+            frozenset(),
+            20,
+            no_room=frozenset({ns(1)}),
+            says_no_room=True,
+        ),
+    )
+    kube.sts[ns(4)]["spec"]["replicas"] = 0
+    state = rollout_pass(
+        kube, kube.sts, s, state, 100, Health(frozenset({ns(1)}), frozenset(), frozenset(), 95)
+    )
+    assert state.capacity == {ns(1)} and ns(4) not in kube.updated
+
+
+def test_a_stop_then_resume_leaves_a_box_moved_back_off_the_target():
+    """QA: the rollout stops on a box's failure, that box is moved back, and a resume moves the others but never it."""
+    kube = Kube({ns(i): OLD for i in range(1, 4)}, awake={ns(3)})
+    s = settings(ready_within_s=60, stop_after_failures=1)
+    state = _stuck_after_move(kube, s, ns(1))
+    assert state.stopped == ns(1) and state.stuck == {ns(1)}
+    kube.sts[ns(1)]["spec"]["replicas"] = 0
+    state = rollout_pass(kube, kube.sts, s, state, 200)
+    assert state.rolled_back == {ns(1)}
+    kube.updated.clear()
+    kube.sts[ns(3)]["spec"]["replicas"] = 0
+    resumed = settings(ready_within_s=60, stop_after_failures=1, resume="go")
+    state = rollout_pass(kube, kube.sts, resumed, state, 300)
+    assert state.stopped is None
+    assert ns(3) in kube.updated and ns(1) not in kube.updated and ns(1) not in state.movable
+    assert kube.sts[ns(1)]["spec"]["template"]["spec"]["containers"][0]["image"] == OLD
+
+
+def test_a_box_moved_back_that_wakes_then_falls_asleep_unready_is_a_failed_rollback():
+    """QA: the asleep path of the watch on the old image (awake, never ready, then back asleep) marks it failed."""
+    from switch_hosted_controller.box_image_rollout import ASLEEP_FAILURE_AFTER_S
+
+    kube = Kube({ns(i): OLD for i in range(1, 4)})
+    s = settings(ready_within_s=600)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(kube, kube.sts, s, state, 700)
+    kube.sts[ns(1)]["spec"]["replicas"] = 0
+    state = rollout_pass(kube, kube.sts, s, state, 800)
+    assert state.rolled_back == {ns(1)}
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 900)
+    assert state.rollback_watch[ns(1)] == 900
+    kube.sts[ns(1)]["spec"]["replicas"] = 0
+    state = rollout_pass(kube, kube.sts, s, state, 900 + ASLEEP_FAILURE_AFTER_S)
+    assert state.rollback_failed == {ns(1)} and ns(1) not in state.rollback_watch
+
+
+def test_a_second_failed_rollback_in_a_later_pass_does_not_raise_the_alert_again(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): OLD for i in range(1, 4)})
+    s = settings(ready_within_s=60, stop_after_failures=100)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    for box in (ns(1), ns(2)):
+        kube.wake(box, ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(kube, kube.sts, s, state, 100)
+    for box in (ns(1), ns(2)):
+        kube.sts[box]["spec"]["replicas"] = 0
+    state = rollout_pass(kube, kube.sts, s, state, 200)
+    assert state.rolled_back == {ns(1), ns(2)}
+    caplog.set_level("ERROR")
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 300)
+    state = rollout_pass(kube, kube.sts, s, state, 400)
+    assert state.rollback_failed == {ns(1)}
+    # A later pass: the second box's rollback fails too.
+    kube.wake(ns(2), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 500)
+    state = rollout_pass(kube, kube.sts, s, state, 600)
+    assert state.rollback_failed == {ns(1), ns(2)}
+    assert (
+        sum("didn't come ready on their old image either" in r.message for r in caplog.records) == 1
+    )

@@ -3165,6 +3165,7 @@ class BoxOperator:
             no_room=asked & {ns for ns in answer["no_room"] if isinstance(ns, str)}
             if isinstance(answer.get("no_room"), list)
             else frozenset(),
+            says_no_room=isinstance(answer.get("no_room"), list),
         )
 
     def _rollback_report(self) -> dict[str, Any]:

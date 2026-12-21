@@ -623,3 +623,69 @@ async def test_a_held_wake_never_starts_a_deleted_box(
     machine = await _get(app)
     assert machine.state == "deleted"
     assert machine.desired_state == "stopped"
+
+
+async def test_a_box_core_gave_up_on_no_longer_reads_as_waiting_for_room(
+    provisioner_app,  # noqa: F811
+) -> None:
+    """QA: once Core has given up its retries (and warned, A26), the box no
+    longer holds the rollout's capacity pause."""
+    app = provisioner_app
+    start = datetime.now(UTC)
+    await _set(
+        app,
+        backend="box",
+        state="error",
+        error_code="no_room",
+        desired_state="stopped",
+        stop_reason=None,
+    )
+    await retry_no_room(app.factory, KEY, start)
+    at = start
+    for delay in NO_ROOM_RETRIES:
+        at = at + delay
+        await retry_no_room(app.factory, KEY, at)
+        await _set(
+            app,
+            state="error",
+            error_code="no_room",
+            desired_state="stopped",
+            stop_reason=None,
+        )
+        assert (await _say(app, check=[_ns(app.machine_id)]))["no_room"] == [
+            _ns(app.machine_id)
+        ]
+    await retry_no_room(app.factory, KEY, at + timedelta(seconds=1))
+    assert len(await _open(app, Condition.BOX_NO_ROOM_GAVE_UP)) == 1
+    assert (await _say(app, check=[_ns(app.machine_id)]))["no_room"] == []
+
+
+async def test_an_asleep_box_with_a_room_retry_pending_no_longer_waits_for_room(
+    provisioner_app,  # noqa: F811
+) -> None:
+    """QA's repro: a no-room box put back to sleep is never started by Core's
+    retry (a stop someone made is kept), so it isn't waiting for room, and its
+    schedule is let go rather than kept pending for good."""
+    app = provisioner_app
+    now = datetime.now(UTC)
+    await _set(
+        app,
+        backend="box",
+        state="error",
+        error_code="no_room",
+        desired_state="stopped",
+        stop_reason="idle",
+    )
+    await retry_no_room(app.factory, KEY, now)
+    assert (await _say(app, check=[_ns(app.machine_id)]))["no_room"] == [
+        _ns(app.machine_id)
+    ]
+    await retry_no_room(app.factory, KEY, now + NO_ROOM_RETRIES[0])
+    machine = await _get(app)
+    assert machine.error_code is None and machine.desired_state == "stopped"
+    assert (await _say(app, check=[_ns(app.machine_id)]))["no_room"] == []
+    await retry_no_room(
+        app.factory, KEY, now + NO_ROOM_RETRIES[0] + timedelta(minutes=1)
+    )
+    machine = await _get(app)
+    assert machine.no_room_retry_at is None and machine.no_room_retries is None
