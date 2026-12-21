@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import { MemoryRouter, RouterProvider, createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SkillDetail, SkillSummary } from "@switch-console/switch-client/contracts/skills";
@@ -8,6 +9,7 @@ import AgentSkillsSection from "../agents/AgentSkillsSection";
 import AttachSkillDialog from "./AttachSkillDialog";
 import SkillDetailPage from "./SkillDetailPage";
 import SkillsTab from "./SkillsTab";
+import { useRemoveFromWorkspace } from "./skillSharingParts";
 
 const auth = vi.hoisted(() => ({ admin: false }));
 vi.mock("../../data/AuthContext", () => ({
@@ -1024,11 +1026,24 @@ describe("sticky save bar on own skill", () => {
     );
   });
 
-  it("drops a stale removalPreview and closes the Delete-for-everyone dialog across :id route changes", async () => {
+  it("guards Delete for everyone against stale previews, open dialogs, and wrong skill IDs across :id route changes", async () => {
     auth.admin = true;
-    const skillA = theirs({ id: "s1", slug: "alpha-skill", title: "Alpha skill", can_edit: false });
-    const skillB = theirs({ id: "s2", slug: "beta-skill", title: "Beta skill", can_edit: false });
+    const skillA = skill({
+      id: "s1",
+      slug: "alpha-skill",
+      title: "Alpha skill",
+      read_visibility: "public",
+      others_agents_count: 2,
+    });
+    const skillB = skill({
+      id: "s2",
+      slug: "beta-skill",
+      title: "Beta skill",
+      read_visibility: "public",
+      others_agents_count: 2,
+    });
     let releasePreview!: () => void;
+    let deferPreview = true;
     const previewDone = new Promise<Response>((resolve) => {
       releasePreview = () =>
         resolve(
@@ -1045,7 +1060,13 @@ describe("sticky save bar on own skill", () => {
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         const method = (init?.method ?? "GET").toUpperCase();
-        if (method === "GET" && url.includes("/skills/s1/removal-preview")) return previewDone;
+        if (method === "GET" && url.includes("/skills/s1/removal-preview")) {
+          if (deferPreview) return previewDone;
+          return new Response(
+            JSON.stringify({ title: "Alpha skill", agents_count: 3, people_count: 2 }),
+            { status: 200 },
+          );
+        }
         if (method === "GET" && url.includes("/skills/s1")) {
           return new Response(JSON.stringify(skillA), { status: 200 });
         }
@@ -1054,9 +1075,10 @@ describe("sticky save bar on own skill", () => {
         }
         if (method === "POST" && url.includes("/remove-from-workspace")) {
           deleteCalls.push(url);
-          return new Response(JSON.stringify({ agents_count: 0, people_count: 0, source_deleted: true }), {
-            status: 200,
-          });
+          return new Response(
+            JSON.stringify({ agents_count: 0, people_count: 0, source_deleted: true }),
+            { status: 200 },
+          );
         }
         if (method === "GET" && url.includes("/skills/limits")) {
           return new Response(JSON.stringify({}), { status: 200 });
@@ -1068,24 +1090,74 @@ describe("sticky save bar on own skill", () => {
       }),
     );
 
+    // 1. Stale in-flight preview on editable own-skill page: navigating to B before preview returns
+    //    must not open A's dialog on B or delete anything.
     const router = openSkill("s1");
     await screen.findByRole("heading", { name: "Alpha skill" });
 
-    // Trigger "Delete for everyone…" on skill A while removalPreview(s1) is in flight.
     await openMoreMenu();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete for everyone…" }));
 
-    // Navigate to skill B before the preview returns.
     await router.navigate("/resources/skills/s2");
     await screen.findByRole("heading", { name: "Beta skill" });
 
-    // Now skill A's preview resolves; it must NOT open a confirm dialog on skill B.
     await act(async () => {
       releasePreview();
       await previewDone;
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(deleteCalls).toEqual([]);
+
+    // 2. Open dialog on A, then navigate to B: the dialog must close with no POST.
+    cleanup();
+    deferPreview = false;
+    const router2 = openSkill("s1");
+    await screen.findByRole("heading", { name: "Alpha skill" });
+
+    await openMoreMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete for everyone…" }));
+    await screen.findByRole("dialog", { name: 'Delete "Alpha skill" for everyone?' });
+
+    await router2.navigate("/resources/skills/s2");
+    await screen.findByRole("heading", { name: "Beta skill" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deleteCalls).toEqual([]);
+
+    // 3. Even on the pre-effect render where skillId has changed from s1 to s2 while question is
+    //    still for s1, onConfirm must delete question.skillId (s1), never the new route's skillId (s2).
+    cleanup();
+    let capturedOnConfirm: (() => Promise<void>) | null = null;
+    function Harness({ skillId }: { skillId: string }) {
+      const { open, dialog } = useRemoveFromWorkspace({
+        skillId,
+        onRemoved: () => {},
+        onError: () => {},
+      });
+      useLayoutEffect(() => {
+        if (skillId === "s2" && dialog) {
+          capturedOnConfirm = (dialog as { props: { onConfirm: () => Promise<void> } }).props.onConfirm;
+        }
+      });
+      return (
+        <div>
+          <button type="button" onClick={open}>
+            Open
+          </button>
+          {dialog}
+        </div>
+      );
+    }
+    const { rerender } = render(<Harness skillId="s1" />);
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    await screen.findByRole("dialog", { name: 'Delete "Alpha skill" for everyone?' });
+
+    rerender(<Harness skillId="s2" />);
+    expect(capturedOnConfirm).not.toBeNull();
+    await act(async () => {
+      await capturedOnConfirm!();
+    });
+    expect(deleteCalls).toHaveLength(1);
+    expect(deleteCalls[0]).toContain("/skills/s1/remove-from-workspace");
   });
 
   it("marks the skill dirty when an unnamed companion file is added", async () => {
