@@ -6,6 +6,10 @@ import { providersQueryClient } from "../ai-providers/DeviceProviders";
 import DevicePage from "./DevicePage";
 import type { CloudVersion } from "@switch-console/chat-ui/model/cloud-update";
 import { THEIRS, cloud, controller, device, managed, serve } from "./testFixtures";
+import type {
+  WorkspaceDevice,
+  WorkspaceManagedAgent,
+} from "@switch-console/switch-client/contracts/management";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
@@ -241,6 +245,54 @@ function serveCloud(version: CloudVersion | undefined, more: Record<string, [num
     more,
   );
 }
+
+/** The person's cloud device as a box reports it: updated with the cloud's release, so `updated_by` "console". */
+function serveBox(
+  providerReports: WorkspaceDevice["provider_reports"],
+  agents: WorkspaceManagedAgent[] = [],
+) {
+  const row = device("cloud-1", {
+    name: "Switch cloud",
+    kind: "ec2",
+    type: "cloud",
+    can_edit: false,
+    can_remove: false,
+    provider_reports: providerReports,
+  });
+  const own = controller(row);
+  own.status!.controller.updated_by = "console";
+  return serve([row], agents, [cloud({ controller_id: "cloud-1" })], [], {
+    "GET /management/controllers": [200, [own]],
+  });
+}
+
+const report = (provider: string, auth: string): WorkspaceDevice["provider_reports"][number] => ({
+  provider,
+  installed: true,
+  version: "1.0.0",
+  auth,
+  auth_source: "local",
+  checked_at: "2026-11-12T10:00:00Z",
+});
+
+describe("DevicePage: a Switch Cloud box", () => {
+  afterEach(() => {
+    cleanup();
+    providersQueryClient.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it("says Switch Cloud updates it, not Switch Console", async () => {
+    signedInAs("member");
+    serveBox([report("claude", "ok")]);
+    renderAt("cloud-1");
+
+    const software = (await screen.findByText("Software")).closest("section") as HTMLElement;
+    expect(within(software).getByText("Updated with each Switch Cloud release")).toBeTruthy();
+    expect(screen.queryByText("Updated with Switch Console")).toBeNull();
+  });
+
+});
 
 describe("DevicePage: updating a cloud device", () => {
   afterEach(() => {

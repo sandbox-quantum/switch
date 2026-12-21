@@ -92,8 +92,10 @@ export function deviceState(words: DeviceWords) {
         title:
           release !== null
             ? `Runs ${release.wanted}, the release Switch names.`
-            : machine.kind === 'console' || machine.updatedBy === 'console'
-              ? 'Updates with Switch Console, which runs it.'
+            : machine.cloud
+              ? 'Updated with each Switch Cloud release.'
+              : machine.kind === 'console' || machine.updatedBy === 'console'
+                ? 'Updates with Switch Console, which runs it.'
               : `Switch names no controller release for this ${words.machineWord}.`,
         badge: null,
       };

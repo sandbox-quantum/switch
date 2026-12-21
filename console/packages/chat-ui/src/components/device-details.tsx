@@ -344,7 +344,11 @@ function SoftwareCard({
         </Row>
         {machine.updatedBy && (
           <Row label="Updates">
-            {machine.updatedBy === 'console' ? 'Updated with Switch Console' : 'Updates itself'}
+            {machine.cloud
+              ? 'Updated with each Switch Cloud release'
+              : machine.updatedBy === 'console'
+                ? 'Updated with Switch Console'
+                : 'Updates itself'}
           </Row>
         )}
         {machine.workspacesDir && (
