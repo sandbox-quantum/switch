@@ -327,8 +327,10 @@ export async function supersededSessions(
     const root = join(base, name);
     let config: SharedHostConfig;
     try {
-      config = sharedConfigSchema.parse(
-        JSON.parse(await readFile(join(root, 'config.json'), 'utf8'))
+      // With its skills beside it, as it was written (`skill-index-file.ts`).
+      config = await withSkillIndexFile(
+        root,
+        sharedConfigSchema.parse(JSON.parse(await readFile(join(root, 'config.json'), 'utf8')))
       );
     } catch (error) {
       if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) continue;
@@ -516,10 +518,13 @@ export function otherIdentity(config: SharedHostConfig, template: SharedHostConf
 }
 
 /** The config saved at a session root; null when the session has not written one. */
-async function sessionConfigAt(sessionRoot: string): Promise<SharedHostConfig | null> {
+export async function sessionConfigAt(sessionRoot: string): Promise<SharedHostConfig | null> {
   try {
-    return sharedConfigSchema.parse(
-      JSON.parse(await readFile(join(sessionRoot, 'config.json'), 'utf8'))
+    // With its skills beside it, as it was written: compared with one built
+    // from the template, which carries them (`skill-index-file.ts`).
+    return await withSkillIndexFile(
+      sessionRoot,
+      sharedConfigSchema.parse(JSON.parse(await readFile(join(sessionRoot, 'config.json'), 'utf8')))
     );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -1575,8 +1580,11 @@ export async function runAgentHost(
     const sessionConfig = async (sessionId: string): Promise<SharedHostConfig | null> => {
       let saved: SharedHostConfig;
       try {
-        saved = sharedConfigSchema.parse(
-          JSON.parse(await readFile(join(sharedSessionRoot(sessionId), 'config.json'), 'utf8'))
+        saved = await withSkillIndexFile(
+          sharedSessionRoot(sessionId),
+          sharedConfigSchema.parse(
+            JSON.parse(await readFile(join(sharedSessionRoot(sessionId), 'config.json'), 'utf8'))
+          )
         );
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT')

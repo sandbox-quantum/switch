@@ -20,6 +20,7 @@ import {
   runAgentHost,
   AgentHostAssignments,
   definitionChanged,
+  sessionConfigAt,
   supersededSessions,
   withDefinitionOf,
 } from './agent-host';
@@ -37,6 +38,7 @@ import {
 import { createSessionSecretsDir, sessionSecretsDir } from './session-secret-files';
 import type * as sessionServices from './session-services';
 import { sharedConfigSchema } from './shared-config';
+import { splitSkillIndex, writeSkillIndexFile } from './skill-index-file';
 import { clearTakenOver, recordTakenOver } from './taken-over';
 import { SESSION_STARTING_MESSAGE, WatcherControl } from './watcher-tools';
 
@@ -1654,6 +1656,36 @@ it("runs a session with its agent's skills and its room's, named by digest and n
   template.execution!.skillIndex.skills[1] = { name: 'deploy', digest: digest(4) };
   expect(definitionChanged(inRoom, template, 'room-ops')).toBe(true);
   expect(definitionChanged(elsewhere, template, 'room-other')).toBe(false);
+});
+
+it('keeps a saved session whose skills live beside its config in step with its template', async () => {
+  const sessions = await mkdtemp(join(tmpdir(), 'saved-skills-'));
+  try {
+    const template = watchable('/state');
+    const digest = (n: number) => String(n).repeat(64);
+    template.execution!.skillIndex = {
+      skills: [{ name: 'runbook', digest: digest(1) }],
+      own: [0],
+    };
+    const fresh = watchable('/state');
+    fresh.session = { ...fresh.session, agentId: template.session.agentId, sessionId: 's' };
+    fresh.start.input.sessionId = 's';
+    const config = withDefinitionOf(fresh, template, null);
+    const root = join(sessions, 's');
+    await mkdir(root, { recursive: true });
+    // As `launch` writes it: the config, and its skills beside it.
+    const { config: onDisk, skills } = splitSkillIndex(config);
+    await writeSkillIndexFile(root, skills);
+    await writeFile(join(root, 'config.json'), JSON.stringify(onDisk));
+    // Written with its skills beside it and read back the same: nothing to redo.
+    const saved = await sessionConfigAt(root);
+    expect(definitionChanged(saved!, template, null)).toBe(false);
+    // A skill that did change is still seen.
+    template.execution!.skillIndex.skills[0] = { name: 'runbook', digest: digest(2) };
+    expect(definitionChanged(saved!, template, null)).toBe(true);
+  } finally {
+    await rm(sessions, { recursive: true, force: true });
+  }
 });
 
 it("runs a session in a room where its agent has settings of its own under that room's definition", () => {
