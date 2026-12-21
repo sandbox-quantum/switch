@@ -318,6 +318,14 @@ async def test_a_command_answer_in_a_channel_goes_by_dm(zulip: FakeZulip) -> Non
     assert "You are Test Person." in _dms(zulip)[-1]["content"]
 
 
+def test_a_dm_is_a_direct_chat_and_a_channel_is_not() -> None:
+    """A vote on a poll no card is kept for is answered for the chat it was
+    cast in, which asks the adapter whether that chat is a direct one."""
+    adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    assert adapter.is_direct_chat(f"dm:{PERSON}")
+    assert not adapter.is_direct_chat("42")
+
+
 def test_the_buddy_hello_and_link_instructions_point_at_the_dm() -> None:
     adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
     assert "switch-buddy" in adapter.lobby_notice("start")

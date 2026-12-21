@@ -211,6 +211,22 @@ ORGANIZATION_POLICY_NAME = "organization_isolation"
 # workspace a row names is only the claim the new session selects, re-checked
 # against a membership on every request.
 #
+# `messaging_link_leases` keeps links to one messaging daemon apart: a daemon
+# (the server's own Signal daemon) serves many workspaces and takes one link
+# at a time, so the lease that says which link holds it has to be seen by
+# every workspace's. A row holds the daemon's origin, a flow id, a process id,
+# the id of the workspace whose link it is and an expiry, and lasts minutes.
+#
+# `messaging_daemon_upkeep` and `messaging_daemon_accounts` are what the
+# server daemon's upkeep keeps between passes, whichever process runs them:
+# when it last listed the daemon's accounts, and each account there by ACI,
+# with when it showed up and when a link of Switch's made it. The accounts
+# are every workspace's, and the record that Switch made one has to outlive
+# the workspace whose link made it, so the sweep can still delete it. A row
+# goes once the daemon has left its account out for a while (`KEPT_MISSING`
+# in bridges/collaboration/signal/upkeep.py, three days), since a daemon
+# leaves out an account that failed its check as it started.
+#
 # `hosted_pool_boxes` is the warm pool: boxes made before
 # anyone asked, which belong to no person and no workspace until a claim
 # turns one into a person's `cloud_machines` row. A row holds only the box's
@@ -257,6 +273,9 @@ GLOBAL_TABLES = frozenset(
         "auth_attempts",
         "revoked_sessions",
         "browser_handoffs",
+        "messaging_link_leases",
+        "messaging_daemon_upkeep",
+        "messaging_daemon_accounts",
     }
 )
 

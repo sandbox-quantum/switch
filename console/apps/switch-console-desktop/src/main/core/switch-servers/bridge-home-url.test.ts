@@ -17,6 +17,7 @@ function bridge(overrides: Partial<RemoteBridge>): RemoteBridge {
     directorySearchSupported: true,
     directorySearchHint: 'Your name or handle',
     attention: null,
+    attentionAction: null,
     agentBotsOwner: null,
     teamPlacementSupported: false,
     channelIdsRefused: null,
@@ -26,6 +27,7 @@ function bridge(overrides: Partial<RemoteBridge>): RemoteBridge {
     receivesWebhooks: false,
     webhookUrl: null,
     commands: {},
+    keepsRoomsOnDelete: false,
     ...overrides,
   };
 }

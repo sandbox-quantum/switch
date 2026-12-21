@@ -68,6 +68,8 @@ _NOBODY = "U-nobody"
 
 
 class _Adapter:
+    persists_adapter_state = False
+
     def __init__(
         self,
         session_owner: str | Exception,

@@ -81,7 +81,10 @@ describe('disconnectBridgeOnServer', () => {
       throw new Error(`unexpected request: ${url}`);
     });
 
-    await expect(disconnectBridgeOnServer(SERVER, 'b1')).resolves.toEqual({ kind: 'deleted' });
+    await expect(disconnectBridgeOnServer(SERVER, 'b1')).resolves.toEqual({
+      kind: 'deleted',
+      leftBehind: null,
+    });
 
     const urls = fetchMock.mock.calls.map((call) => call[0] as string);
     expect(urls).toEqual([
@@ -91,6 +94,25 @@ describe('disconnectBridgeOnServer', () => {
     // Never the plain bridge delete — the server refuses that with 409 for an
     // install-backed bridge, so this must not even try it.
     expect(urls.some((u) => u.includes('/collaborations/'))).toBe(false);
+  });
+
+  it('passes on what ending the install left that the server can’t remove', async () => {
+    const said =
+      "This server's official Signal app is turned off, so Switch's copy of the account was not deleted from the daemon that held it.";
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/messaging-apps/installs')) {
+        return response(200, { installs: [INSTALL] });
+      }
+      if (url.includes('/messaging-apps/installs/install-1')) {
+        return response(200, { left_behind: said });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+
+    await expect(disconnectBridgeOnServer(SERVER, 'b1')).resolves.toEqual({
+      kind: 'deleted',
+      leftBehind: said,
+    });
   });
 
   it('ignores an ended install for this bridge and falls back to deleting the bridge', async () => {
@@ -104,7 +126,10 @@ describe('disconnectBridgeOnServer', () => {
       throw new Error(`unexpected request: ${url}`);
     });
 
-    await expect(disconnectBridgeOnServer(SERVER, 'b1')).resolves.toEqual({ kind: 'deleted' });
+    await expect(disconnectBridgeOnServer(SERVER, 'b1')).resolves.toEqual({
+      kind: 'deleted',
+      leftBehind: null,
+    });
 
     const urls = fetchMock.mock.calls.map((call) => call[0] as string);
     expect(urls).toContain('https://switch.example.com/gateway/collaborations/b1');
@@ -121,7 +146,10 @@ describe('disconnectBridgeOnServer', () => {
       throw new Error(`unexpected request: ${url}`);
     });
 
-    await expect(disconnectBridgeOnServer(SERVER, 'b1')).resolves.toEqual({ kind: 'deleted' });
+    await expect(disconnectBridgeOnServer(SERVER, 'b1')).resolves.toEqual({
+      kind: 'deleted',
+      leftBehind: null,
+    });
   });
 
   it('falls back to deleting the bridge when the server predates installs (404)', async () => {
@@ -135,7 +163,10 @@ describe('disconnectBridgeOnServer', () => {
       throw new Error(`unexpected request: ${url}`);
     });
 
-    await expect(disconnectBridgeOnServer(SERVER, 'b1')).resolves.toEqual({ kind: 'deleted' });
+    await expect(disconnectBridgeOnServer(SERVER, 'b1')).resolves.toEqual({
+      kind: 'deleted',
+      leftBehind: null,
+    });
   });
 
   it('maps a non-admin ending the install onto forbidden', async () => {
@@ -267,7 +298,10 @@ describe('disconnecting a Telegram connection', () => {
       throw new Error(`unexpected request: ${url}`);
     });
 
-    await expect(disconnectBridgeOnServer(SERVER, 'b1')).resolves.toEqual({ kind: 'deleted' });
+    await expect(disconnectBridgeOnServer(SERVER, 'b1')).resolves.toEqual({
+      kind: 'deleted',
+      leftBehind: null,
+    });
 
     const urls = fetchMock.mock.calls.map((call) => call[0] as string);
     expect(urls).toEqual([
@@ -297,7 +331,10 @@ describe('disconnecting a Telegram connection', () => {
       throw new Error(`unexpected request: ${url}`);
     });
 
-    await expect(disconnectBridgeOnServer(SERVER, 'b1')).resolves.toEqual({ kind: 'deleted' });
+    await expect(disconnectBridgeOnServer(SERVER, 'b1')).resolves.toEqual({
+      kind: 'deleted',
+      leftBehind: null,
+    });
   });
 
   it('stops at a chat the bot cannot leave, leaving the connection in place', async () => {

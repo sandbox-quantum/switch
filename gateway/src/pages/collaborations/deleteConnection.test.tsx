@@ -140,4 +140,19 @@ describe("DeleteConnectionText", () => {
     ).toBeTruthy();
     expect(calls).toEqual([]);
   });
+
+  it("says the rooms are kept where the server says deleting keeps them", () => {
+    stubFetch({});
+
+    render(
+      <DeleteConnectionText
+        bridge={bridge({ bridge_type: "signal", display_name: "Signal", keeps_rooms_on_delete: true })}
+      />,
+    );
+
+    const text = screen.getByText(/Its 2 rooms stay in Switch/);
+    expect(text.textContent).toContain("no longer linked to Signal");
+    expect(text.textContent).toContain("deleted 30 days later");
+    expect(text.textContent).not.toContain("delete all");
+  });
 });

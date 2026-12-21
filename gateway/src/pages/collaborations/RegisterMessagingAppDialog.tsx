@@ -11,6 +11,7 @@ import {
   type OwnAppGuideProps,
   WebhookAddressStep,
 } from "@switch-console/chat-ui/components/connect-messaging-app";
+import { SignalOwnAppGuide } from "@switch-console/chat-ui/components/signal-own-app-guide";
 import { SlackOwnAppGuide, type SlackSetupShot } from "@switch-console/chat-ui/components/slack-own-app-guide";
 import { ZulipOwnAppGuide } from "@switch-console/chat-ui/components/zulip-own-app-guide";
 import { bridgeConfigFields, privateAddress } from "@switch-console/chat-ui/model/connect-messaging-app";
@@ -24,6 +25,7 @@ import { ApiError } from "../../data/gatewayCall";
 import { platformLabel } from "../../theme/format";
 import { useWebBridgeIcons } from "../chats/WebChatHost";
 import { describeError } from "./describeError";
+import { LINK_CALLS } from "./deviceLinkCalls";
 import { openExternal, WebConfirmButton } from "../../components/chatUiHost";
 
 const beginAppInstall = (...args: Parameters<typeof messagingClient.beginAppInstall>) => messagingClient.beginAppInstall(...args);
@@ -52,6 +54,8 @@ interface Props {
   initialType: string;
   onClose: () => void;
   onSuccess: (app: ConnectedMessagingApp) => void;
+  /** It closed while a linked phone's connection was still starting (`useRereadWhileStarting`). */
+  onLeftStarting: () => void;
 }
 
 /** The platform's page opens in a tab of its own (`installTab.ts`); this one keeps watching for the new connection. */
@@ -155,6 +159,21 @@ function OwnAppGuide({
           }}
         />
       );
+    case "signal":
+      return (
+        <SignalOwnAppGuide
+          {...props}
+          host={{
+            scope: tenantId,
+            platformLabel,
+            describeError,
+            ...LINK_CALLS,
+            checkDaemon: (daemon) => messagingClient.checkSignalDaemon(daemon),
+            docsUrl: docsUrl("signal"),
+            openExternal,
+          }}
+        />
+      );
     case "zulip":
       return (
         <ZulipOwnAppGuide
@@ -176,10 +195,11 @@ function OwnAppGuide({
 /**
  * Console's Connect a messaging app dialog, on the web: Switch's own apps in
  * one click first, then your own app, with Slack's and Zulip's setup walked
- * through and checked as it goes. A click outside leaves it open, as
+ * through and checked as it goes, and Signal's daemon checked and a phone
+ * linked to it. A click outside leaves it open, as
  * in Console; Escape closes it unless a connect is under way.
  */
-export default function RegisterMessagingAppDialog({ open, initialType, onClose, onSuccess }: Props) {
+export default function RegisterMessagingAppDialog({ open, initialType, onClose, onSuccess, onLeftStarting }: Props) {
   const [guarded, setGuarded] = useState(false);
   return (
     <Dialog
@@ -199,6 +219,7 @@ export default function RegisterMessagingAppDialog({ open, initialType, onClose,
                 onClose();
               }}
               onClose={onClose}
+              onLeftStarting={onLeftStarting}
               setGuarded={setGuarded}
             />
           </QueryClientProvider>
@@ -213,6 +234,7 @@ export function ConnectMessagingAppContent(props: {
   platform: string;
   onConnected: (app: ConnectedMessagingApp) => void;
   onClose: () => void;
+  onLeftStarting: () => void;
   setGuarded: (guarded: boolean) => void;
 }) {
   return (
@@ -226,11 +248,13 @@ function ConnectApp({
   platform,
   onConnected,
   onClose,
+  onLeftStarting,
   setGuarded,
 }: {
   platform: string | undefined;
   onConnected: (app: ConnectedMessagingApp) => void;
   onClose: () => void;
+  onLeftStarting: () => void;
   setGuarded: (guarded: boolean) => void;
 }) {
   const { session, canAdminTenant } = useAuth();
@@ -247,6 +271,7 @@ function ConnectApp({
           connected: each.connected,
           canAddChat: each.can_add_chat,
         })),
+        linkable: found.linkable ?? [],
       };
     },
     enabled: canAdminTenant,
@@ -289,6 +314,8 @@ function ConnectApp({
       const claim = await messagingClient.beginChatClaim(key);
       return { url: claim.url, code: claim.code, botHandle: claim.bot_handle };
     },
+    ...LINK_CALLS,
+    leftWhileStarting: onLeftStarting,
     createBridge: createApp,
     setCloseGuard: setGuarded,
     renderOwnAppGuide: (props) => <OwnAppGuide {...props} tenantId={tenantId} docsUrl={docsUrl} />,

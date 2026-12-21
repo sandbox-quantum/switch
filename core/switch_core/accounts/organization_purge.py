@@ -30,7 +30,7 @@ carries on from where things are.
 **Deleting.** Once nothing is left to wait on, the run is recorded as started
 in the server's audit log, naming the accounts it is to delete. Then, for
 each workspace in turn, its live messaging installs are ended as
-disconnecting them does (`install_service.let_go_at_platform`), its rows are
+disconnecting them does (`install_service.end_at_platform`), its rows are
 deleted in one transaction (`purge_workspace`), and the processes running its
 agents, clients, bridges and machines are told. Then the organization's rows
 go, then the accounts, each recorded as deleted or as failed.
@@ -89,7 +89,7 @@ from switch_core.bridges.agent.protocol.connection_rows import (
     CHANGED_SIGNAL as AGENT_CONNECTIONS_CHANGED_SIGNAL,
 )
 from switch_core.bridges.collaboration.bridge_signals import BRIDGE_CHANGED_SIGNAL
-from switch_core.bridges.collaboration.install_service import let_go_at_platform
+from switch_core.bridges.collaboration.install_service import end_at_platform
 from switch_core.clients.client_signals import CLIENT_CHANGED_SIGNAL
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.base import Base
@@ -843,12 +843,18 @@ class OrganizationPurge:
             # running its bridge stops it once the row is gone without
             # withdrawing it (`lifecycle_service.reconcile_bridge`); only
             # `remove`, which the purge never calls, withdraws.
-            await let_go_at_platform(
-                self.installers.get(install.platform),
+            left = await end_at_platform(
+                self.installers,
+                install.platform,
                 bot_token=None if token is None else self.keyring.decrypt(token),
                 external_workspace_id=install.external_workspace_id,
                 bridge_connected=False,
             )
+            if left is not None:
+                outcome.warnings.append(
+                    f"{install.platform} {install.external_workspace_id} in "
+                    f"workspace {workspace.id}: {left}"
+                )
             async with tenant_session(self.session_factory, workspace.id) as session:
                 await store.end(
                     session, install_id=install.id, status=INSTALL_DISCONNECTED

@@ -101,6 +101,7 @@ describe('createBridgeOnServer', () => {
         directorySearchSupported: true,
         directorySearchHint: 'Your name or handle',
         attention: null,
+        attentionAction: null,
         agentBotsOwner: null,
         teamPlacementSupported: false,
         channelIdsRefused: null,
@@ -110,6 +111,7 @@ describe('createBridgeOnServer', () => {
         receivesWebhooks: false,
         webhookUrl: null,
         commands: {},
+        keepsRoomsOnDelete: false,
       },
     });
   });

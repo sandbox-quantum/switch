@@ -5,7 +5,8 @@ every route keeps exactly the operator check it had. A claim-based platform
 (Telegram) is different in one respect: one chat is a room, not a connection.
 So an admin connects the first chat — which turns the platform on for the
 organisation — and after that members connect and disconnect chats, while
-removing all of them is an admin's again.
+removing all of them is an admin's again. A linked platform (Signal) is an
+admin's throughout, like OAuth.
 
 The routes are called directly with a fake service: the rules here are about
 the caller, and the service's own behaviour is tested against Postgres
@@ -15,22 +16,42 @@ elsewhere.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy.orm import Session
 
+from switch_core.bridges.collaboration.device_links import (
+    LinkBusy,
+    LinkConfirmation,
+    LinkedAccount,
+    LinkNotFound,
+    LinkRateLimited,
+    LinkRefused,
+    LinkStarted,
+    LinkTarget,
+    LinkUnreachable,
+    LinkView,
+    OwnConnection,
+    OwnDaemon,
+)
 from switch_core.bridges.collaboration.install import MessagingInstallError
 from switch_core.bridges.collaboration.install_service import ClaimLink
 from switch_core.db.models import User
 from switch_core.gateway.messaging_installs import (
+    LinkStart,
+    OwnDaemonBody,
     begin_claim,
     begin_install,
+    begin_link,
+    cancel_link,
     disconnect_install,
     installable_platforms,
     list_installs,
+    read_link,
 )
 from switch_core.tenant_context import tenant_scope
 
@@ -76,14 +97,19 @@ class _Service:
     rooms: dict[str, SimpleNamespace] = field(
         default_factory=lambda: {"t1": _room(owner_id="u-user")}
     )
+    # What disconnecting leaves behind, by platform.
+    left: dict[str, str] = field(default_factory=dict)
 
     def platforms(self) -> list[str]:
-        return ["slack", "telegram"]
+        return ["signal", "slack", "telegram"]
 
     def installer(self, platform: str) -> Any:
         if platform not in self.platforms():
             raise MessagingInstallError(f"no {platform} app")
-        return SimpleNamespace(installs_by_claim=platform == "telegram")
+        return SimpleNamespace(
+            installs_by_claim=platform == "telegram",
+            installs_by_link=platform == "signal",
+        )
 
     async def platform_connected(self, session: Any, *, platform: str) -> bool:
         return self.connected
@@ -118,7 +144,58 @@ class _Service:
         """Ended, a chat lets go of its room, as `chat_rooms` then says."""
         self.disconnected.append(install_id)
         self.rooms.pop(install_id, None)
-        return next(i for i in self.installs if i.id == install_id)
+        ended = next(i for i in self.installs if i.id == install_id)
+        return SimpleNamespace(install=ended, left_behind=self.left.get(ended.platform))
+
+
+@dataclass
+class _Lifecycle:
+    """The adapters registered: Signal's only while its feature flag is on."""
+
+    offered: set[str] = field(default_factory=lambda: {"signal", "slack", "telegram"})
+
+    def adapter_class(self, platform: str) -> type | None:
+        return object if platform in self.offered else None
+
+
+_EXPIRES = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+@dataclass
+class _Links:
+    """A link flow that answers with whatever it was told to."""
+
+    refusal: Exception | None = None
+    started: list[tuple[str, str, LinkTarget]] = field(default_factory=list)
+    cancelled: list[str] = field(default_factory=list)
+
+    async def start(
+        self, *, tenant_id: str, user_id: str, target: LinkTarget
+    ) -> LinkStarted:
+        if self.refusal is not None:
+            raise self.refusal
+        self.started.append((tenant_id, user_id, target))
+        return LinkStarted(
+            id="f1", status="waiting_for_scan", qr_svg="<svg/>", expires_at=_EXPIRES
+        )
+
+    async def read(self, *, tenant_id: str, flow_id: str) -> LinkView:
+        if flow_id != "f1":
+            raise LinkNotFound(f"No link {flow_id}")
+        return LinkView(
+            id="f1",
+            status="linked",
+            expires_at=_EXPIRES,
+            error=None,
+            account=LinkedAccount(number="+15550100", aci="aci-1"),
+            bridge_id="b1",
+            confirmation=LinkConfirmation(code="123456", confirmed=False),
+        )
+
+    async def cancel(self, *, tenant_id: str, flow_id: str) -> None:
+        if flow_id != "f1":
+            raise LinkNotFound(f"No link {flow_id}")
+        self.cancelled.append(flow_id)
 
 
 @dataclass
@@ -166,24 +243,29 @@ class TestWhatIsOffered:
         offered = await installable_platforms(
             _Session(),
             _Service(connected=False),
+            _Lifecycle(),
             True,  # type: ignore[arg-type]
         )
         assert offered.platforms == ["slack"]
         (telegram,) = offered.claimable
         assert telegram.can_add_chat
+        assert offered.linkable == ["signal"]
 
     async def test_a_member_is_offered_no_oauth_install(self) -> None:
         offered = await installable_platforms(
             _Session(),
             _Service(connected=True),
+            _Lifecycle(),
             False,  # type: ignore[arg-type]
         )
         assert offered.platforms == []
+        assert offered.linkable == []
 
     async def test_a_member_may_add_a_chat_once_it_is_connected(self) -> None:
         offered = await installable_platforms(
             _Session(),
             _Service(connected=True),
+            _Lifecycle(),
             False,  # type: ignore[arg-type]
         )
         (telegram,) = offered.claimable
@@ -193,10 +275,23 @@ class TestWhatIsOffered:
         offered = await installable_platforms(
             _Session(),
             _Service(connected=False),
+            _Lifecycle(),
             False,  # type: ignore[arg-type]
         )
         (telegram,) = offered.claimable
         assert not telegram.can_add_chat
+
+    async def test_a_linked_platform_behind_a_flag_that_is_off_is_not_offered(
+        self,
+    ) -> None:
+        offered = await installable_platforms(
+            _Session(),
+            _Service(),
+            _Lifecycle(offered={"slack", "telegram"}),
+            True,  # type: ignore[arg-type]
+        )
+        assert offered.linkable == []
+        assert offered.platforms == ["slack"]
 
 
 class TestClaimLinks:
@@ -278,6 +373,16 @@ class TestOAuthIsATenantAdmins:
             await disconnect_install("s1", _Session(), service, _user(), False)  # type: ignore[arg-type]
         assert refused.value.status_code == 403
         assert service.disconnected == []
+
+    async def test_what_disconnecting_left_behind_is_said(self) -> None:
+        service = _Service(
+            installs=[_install("g1", "signal")],
+            left={"signal": "Switch's copy of the account was not deleted."},
+        )
+        with tenant_scope(_TENANT):
+            ended = await disconnect_install("g1", _Session(), service, _user(), True)  # type: ignore[arg-type]
+        assert service.disconnected == ["g1"]
+        assert ended.left_behind == "Switch's copy of the account was not deleted."
 
 
 class TestChats:
@@ -376,8 +481,9 @@ class TestPrivateRooms:
     async def test_an_admin_can(self) -> None:
         service = _Service(rooms={"t1": _room(read="private", write="private")})
         with tenant_scope(_TENANT):
-            await disconnect_install("t1", _Session(), service, _user(), True)  # type: ignore[arg-type]
+            ended = await disconnect_install("t1", _Session(), service, _user(), True)  # type: ignore[arg-type]
         assert service.disconnected == ["t1"]
+        assert ended.left_behind is None
 
     async def test_a_chat_whose_room_is_gone_is_not_a_members(self) -> None:
         """No room's permissions cover it any more, so the tenant's admins
@@ -459,3 +565,197 @@ class TestWhatTheCallerMayDisconnect:
                 admin,
             )
         assert ended.can_disconnect is expected
+
+
+class TestDeviceLinks:
+    async def _start(
+        self,
+        links: _Links,
+        *,
+        body: LinkStart | None = None,
+        is_admin: bool = True,
+        lifecycle: _Lifecycle | None = None,
+        platform: str = "signal",
+    ) -> Any:
+        with tenant_scope(_TENANT):
+            return await begin_link(
+                platform,
+                body if body is not None else LinkStart(),
+                {"signal": links},
+                lifecycle or _Lifecycle(),  # type: ignore[arg-type]
+                _user("admin"),
+                is_admin,
+            )
+
+    async def test_an_admin_gets_a_code_to_scan(self) -> None:
+        links = _Links()
+        started = await self._start(links)
+        assert (started.id, started.status, started.qr_svg) == (
+            "f1",
+            "waiting_for_scan",
+            "<svg/>",
+        )
+        assert links.started == [(_TENANT, "u-admin", None)]
+
+    async def test_a_member_may_not_link(self) -> None:
+        with pytest.raises(HTTPException) as refused:
+            await self._start(_Links(), is_admin=False)
+        assert refused.value.status_code == 403
+
+    async def test_an_own_daemon_is_passed_on_with_a_blank_secret_as_none(
+        self,
+    ) -> None:
+        links = _Links()
+        await self._start(
+            links,
+            body=LinkStart(
+                own_daemon=OwnDaemonBody(
+                    daemon_url="https://signal.example.test", daemon_secret="  "
+                )
+            ),
+        )
+        assert links.started[0][2] == OwnDaemon(
+            daemon_url="https://signal.example.test", daemon_secret=None
+        )
+
+    async def test_an_own_connection_is_named_by_its_id_alone(self) -> None:
+        links = _Links()
+        await self._start(links, body=LinkStart(own_bridge_id="b-own"))
+        assert links.started[0][2] == OwnConnection(bridge_id="b-own")
+
+    async def test_a_daemon_and_a_connection_together_are_refused(self) -> None:
+        links = _Links()
+        with pytest.raises(HTTPException) as refused:
+            await self._start(
+                links,
+                body=LinkStart(
+                    own_daemon=OwnDaemonBody(
+                        daemon_url="https://signal.example.test", daemon_secret=None
+                    ),
+                    own_bridge_id="b-own",
+                ),
+            )
+        assert refused.value.status_code == 422
+        assert links.started == []
+
+    async def test_a_connection_not_in_the_workspace_is_not_found(self) -> None:
+        with pytest.raises(HTTPException) as refused:
+            await self._start(
+                _Links(refusal=LinkNotFound("No messaging app b-x in this workspace.")),
+                body=LinkStart(own_bridge_id="b-x"),
+            )
+        assert refused.value.status_code == 404
+        assert refused.value.detail == "No messaging app b-x in this workspace."
+
+    async def test_a_platform_not_installed_by_linking_is_not_found(self) -> None:
+        with pytest.raises(HTTPException) as refused:
+            await self._start(_Links(), platform="slack")
+        assert refused.value.status_code == 404
+
+    async def test_a_platform_whose_flag_is_off_is_not_found(self) -> None:
+        with pytest.raises(HTTPException) as refused:
+            await self._start(_Links(), lifecycle=_Lifecycle(offered={"slack"}))
+        assert refused.value.status_code == 404
+
+    @pytest.mark.parametrize(
+        ("refusal", "status"),
+        [
+            (LinkRefused("the daemon said no"), 422),
+            (LinkUnreachable("the daemon did not answer"), 502),
+        ],
+    )
+    async def test_the_daemons_refusal_is_said_in_its_words(
+        self, refusal: Exception, status: int
+    ) -> None:
+        with pytest.raises(HTTPException) as refused:
+            await self._start(_Links(refusal=refusal))
+        assert refused.value.status_code == status
+        assert refused.value.detail == str(refusal)
+
+    async def test_a_busy_link_says_which_and_when_to_try_again(self) -> None:
+        with pytest.raises(HTTPException) as refused:
+            await self._start(
+                _Links(
+                    refusal=LinkBusy(
+                        "Another link is waiting.",
+                        reason="workspace",
+                        retry_after_seconds=42,
+                    )
+                )
+            )
+        assert refused.value.status_code == 409
+        assert refused.value.detail == {
+            "message": "Another link is waiting.",
+            "reason": "workspace",
+            "retry_after_seconds": 42,
+        }
+        assert refused.value.headers == {"Retry-After": "42"}
+
+    async def test_over_the_hourly_cap_is_429(self) -> None:
+        with pytest.raises(HTTPException) as refused:
+            await self._start(
+                _Links(refusal=LinkRateLimited("Too many.", retry_after_seconds=600))
+            )
+        assert refused.value.status_code == 429
+        assert refused.value.detail["retry_after_seconds"] == 600
+
+    async def test_where_a_link_has_got_to_is_never_cached(self) -> None:
+        response = Response()
+        with tenant_scope(_TENANT):
+            view = await read_link(
+                "signal",
+                "f1",
+                response,
+                {"signal": _Links()},
+                _Lifecycle(),  # type: ignore[arg-type]
+                True,
+            )
+        assert response.headers["Cache-Control"] == "no-store"
+        assert view.bridge_id == "b1"
+        assert view.account is not None and view.account.aci == "aci-1"
+        assert view.confirmation is not None and view.confirmation.code == "123456"
+
+    async def test_an_unknown_link_is_not_found(self) -> None:
+        with tenant_scope(_TENANT), pytest.raises(HTTPException) as refused:
+            await read_link(
+                "signal",
+                "nope",
+                Response(),
+                {"signal": _Links()},
+                _Lifecycle(),  # type: ignore[arg-type]
+                True,
+            )
+        assert refused.value.status_code == 404
+
+    async def test_an_admin_cancels(self) -> None:
+        links = _Links()
+        with tenant_scope(_TENANT):
+            answered = await cancel_link(
+                "signal",
+                "f1",
+                {"signal": links},
+                _Lifecycle(),  # type: ignore[arg-type]
+                True,
+            )
+        assert answered.status_code == 204
+        assert links.cancelled == ["f1"]
+
+    async def test_a_member_may_not_read_or_cancel(self) -> None:
+        with pytest.raises(HTTPException) as reading:
+            await read_link(
+                "signal",
+                "f1",
+                Response(),
+                {"signal": _Links()},
+                _Lifecycle(),  # type: ignore[arg-type]
+                False,
+            )
+        with pytest.raises(HTTPException) as cancelling:
+            await cancel_link(
+                "signal",
+                "f1",
+                {"signal": _Links()},
+                _Lifecycle(),  # type: ignore[arg-type]
+                False,
+            )
+        assert reading.value.status_code == cancelling.value.status_code == 403

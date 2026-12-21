@@ -63,6 +63,7 @@ class _Adapter:
     """The platform: who it can message, and what it was asked to do."""
 
     display_name = "Acme Slack"
+    persists_adapter_state = False
 
     def __init__(self, refuse: str | None = None, cannot: str | None = None) -> None:
         self.refuse = refuse
@@ -112,6 +113,27 @@ class _Adapter:
         text: str,
     ) -> None:
         self.told.append(text)
+
+
+class _QuietCopy(_Adapter):
+    """A copy that runs the bridge quietly and sends from the stored state it
+    was last handed, as a Signal one decides whether its phone confirmed."""
+
+    persists_adapter_state = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.state: dict[str, object] = {}
+        self.state_when_sent: list[dict[str, object]] = []
+
+    def observe_adapter_state(self, state: dict[str, object] | None) -> None:
+        self.state = dict(state or {})
+
+    async def send_direct_prompt(
+        self, external_user_id: str, prompt: DirectPrompt
+    ) -> str:
+        self.state_when_sent.append(dict(self.state))
+        return await super().send_direct_prompt(external_user_id, prompt)
 
 
 class _Lifecycle:
@@ -321,6 +343,25 @@ class TestSendingAPrompt:
         assert str(code.prompt.number) in prompt.labels[:-1]
         assert len(set(prompt.labels)) == len(prompt.labels)
         assert prompt.text.startswith("Someone is linking this ")
+
+    async def test_a_quiet_copy_sends_from_the_state_stored_with_the_row(
+        self, world: _World
+    ) -> None:
+        # The listening copy saved the state after this one started, so only
+        # the row has it.
+        async with world.session_factory() as session:
+            await session.execute(
+                update(CollaborationBridge)
+                .where(CollaborationBridge.id == world.bridge_id)
+                .values(adapter_state={"confirmed": True})
+            )
+            await session.commit()
+        adapter = _QuietCopy()
+
+        await _claim(world, adapter)
+        await _issue(world, adapter)
+
+        assert adapter.state_when_sent == [{"confirmed": True}, {"confirmed": True}]
 
     async def test_a_claim_that_does_not_ask_sends_nothing(self, world: _World) -> None:
         adapter = _Adapter()

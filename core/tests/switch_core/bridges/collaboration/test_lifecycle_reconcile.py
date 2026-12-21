@@ -342,6 +342,119 @@ async def test_a_bridge_whose_credentials_were_rejected_is_not_tried_again(
         await service.stop_all()
 
 
+async def test_a_bridge_that_crashed_after_its_adapter_started_stops_it(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The database blipped after the adapter came up, and the bridge was
+    tried again. The first adapter's connection, a Signal event stream say,
+    must not go on reading beside the new one's."""
+    monkeypatch.setattr(lifecycle_module, "STOP_GRACE_SECONDS", 0.01)
+    monkeypatch.setattr(lifecycle_module, "CRASH_RETRY_DELAYS", (0.01,))
+    started: list[_StubAdapter] = []
+    stopped: list[_StubAdapter] = []
+    failures = [sa_exc.OperationalError("SELECT 1", {}, Exception("connection lost"))]
+
+    class _Recorded(_StubAdapter):
+        async def start(self, *a: object, **k: object) -> None:
+            started.append(self)
+
+        async def stop(self, *a: object, **k: object) -> None:
+            stopped.append(self)
+
+    async def start(self: CollaborationCore) -> None:
+        await self._adapter.start()  # type: ignore[call-arg]
+        if failures:
+            raise failures.pop(0)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(lifecycle_module.CollaborationCore, "start", start)
+    bridge_id = await _bridge(session_factory)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _Recorded, _StubConfig)
+    try:
+        await service.start(bridge_id)
+        for _ in range(100):
+            if len(started) == 2:
+                break
+            await asyncio.sleep(0.01)
+
+        assert len(started) == 2
+        assert stopped == [started[0]]
+    finally:
+        await service.stop_all()
+
+
+async def test_a_bridge_started_while_its_crashed_copy_stops_does_not_stop_it_again(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bridge crashed, and its adapter is still stopping (a Signal one
+    saving its stream position, say) when a re-check starts the bridge
+    again. The crashed copy is stopped once, by its own task: the start
+    builds the bridge afresh rather than stopping that copy a second time,
+    and reporting it disconnected again, as it goes."""
+    monkeypatch.setattr(lifecycle_module, "STOP_GRACE_SECONDS", 0.01)
+    started: list[_StubAdapter] = []
+    stopping: list[_StubAdapter] = []
+    stopped = asyncio.Event()
+    failures = [BridgeCredentialError("refused")]
+
+    class _SlowToStop(_StubAdapter):
+        async def start(self, *a: object, **k: object) -> None:
+            started.append(self)
+
+        async def stop(self, *a: object, **k: object) -> None:
+            stopping.append(self)
+            await stopped.wait()
+
+    async def start(self: CollaborationCore) -> None:
+        await self._adapter.start()  # type: ignore[call-arg]
+        if failures:
+            raise failures.pop(0)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(lifecycle_module.CollaborationCore, "start", start)
+    bridge_id = await _bridge(session_factory)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _SlowToStop, _StubConfig)
+    again: asyncio.Task[None] | None = None
+    try:
+        await service.start(bridge_id)
+        for _ in range(100):
+            if stopping:
+                break
+            await asyncio.sleep(0.01)
+        assert stopping == started == [started[0]]
+
+        again = asyncio.create_task(service.start(bridge_id))
+        for _ in range(100):
+            if len(started) == 2 or len(stopping) == 2:
+                break
+            await asyncio.sleep(0.01)
+
+        assert stopping == [started[0]], "the crashed copy was stopped again"
+        assert len(started) == 2
+        assert service._running(bridge_id) is not None
+        assert service._running(bridge_id).adapter is started[1]  # type: ignore[union-attr]
+        connected = bridge_id in service._connected
+
+        stopped.set()
+        await again
+        again = None
+        for _ in range(10):
+            await asyncio.sleep(0.01)
+        assert service._running_adapter_classes.get(bridge_id) is _SlowToStop, (
+            "the crashed copy's stop undid what the new start recorded"
+        )
+        assert (bridge_id in service._connected) == connected
+    finally:
+        stopped.set()
+        if again is not None:
+            await again
+        await service.stop_all()
+
+
 async def _set_archived(
     session_factory: async_sessionmaker[AsyncSession], bridge_id: str, *, archived: bool
 ) -> None:

@@ -28,6 +28,7 @@ ARTIFACT_VERSIONS: Final[dict[str, str]] = {
     "gateway": "0.33.4",
     "switch-decision": "0.33.4",
     "switch-decision-strands": "0.33.4",
+    "switch-signal-cli": "0.33.4",
     "helm-chart": "0.33.4",
     "hosted-controller": "0.33.4",
     "hosted-controller-chart": "0.33.4",

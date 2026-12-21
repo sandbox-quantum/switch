@@ -83,6 +83,10 @@ const {
   addBridgeTeam,
   beginChatClaim,
   beginMessagingAppInstall,
+  beginMessagingAppLink,
+  cancelMessagingAppLink,
+  checkSignalDaemon,
+  fetchMessagingAppLink,
   checkZulipAccount,
   checkZulipBot,
   checkZulipServer,
@@ -609,6 +613,7 @@ describe('room creation', () => {
         directorySearchSupported: true,
         directorySearchHint: 'Your name, handle or email',
         attention: null,
+        attentionAction: null,
         agentBotsOwner: null,
         teamPlacementSupported: false,
         channelIdsRefused: null,
@@ -618,6 +623,7 @@ describe('room creation', () => {
         receivesWebhooks: false,
         webhookUrl: null,
         commands: {},
+        keepsRoomsOnDelete: false,
       },
       {
         id: 'b2',
@@ -637,6 +643,7 @@ describe('room creation', () => {
         directorySearchSupported: true,
         directorySearchHint: 'Your name or handle',
         attention: null,
+        attentionAction: null,
         agentBotsOwner: null,
         teamPlacementSupported: false,
         channelIdsRefused: null,
@@ -646,6 +653,7 @@ describe('room creation', () => {
         receivesWebhooks: false,
         webhookUrl: null,
         commands: {},
+        keepsRoomsOnDelete: false,
       },
     ]);
   });
@@ -670,6 +678,62 @@ describe('room creation', () => {
       attention: 'The organisation’s admin withdrew approval for this app.',
       teamPlacementSupported: true,
     });
+  });
+
+  it('carries Link again only when the server says a new link resolves the attention', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse([
+        {
+          bridge_id: 'b1',
+          bridge_type: 'signal',
+          display_name: 'Team phone',
+          status: 'active',
+          attention: 'Link this Signal account again.',
+          attention_action: 'link_again',
+        },
+        {
+          bridge_id: 'b2',
+          bridge_type: 'signal',
+          display_name: 'Other phone',
+          status: 'active',
+          attention: 'Send 123456 to Note to Self.',
+          attention_action: null,
+        },
+        {
+          bridge_id: 'b3',
+          bridge_type: 'signal',
+          display_name: 'Older server',
+          status: 'active',
+          attention: 'Something.',
+        },
+        {
+          bridge_id: 'b4',
+          bridge_type: 'signal',
+          display_name: 'Own phone',
+          status: 'active',
+          attention: 'Link the phone to the daemon again.',
+          attention_action: 'link_again_own_daemon',
+        },
+        {
+          bridge_id: 'b5',
+          bridge_type: 'signal',
+          display_name: 'Newer server',
+          status: 'active',
+          attention: 'Something new.',
+          attention_action: 'something_this_build_does_not_know',
+        },
+      ]) as never
+    );
+
+    const bridges = await fetchBridges(SERVER);
+
+    expect(bridges.map((b) => b.attentionAction)).toEqual([
+      'link_again',
+      null,
+      null,
+      'link_again_own_daemon',
+      null,
+    ]);
   });
 
   it('carries whose account makes the agent bots on a Zulip connection', async () => {
@@ -1437,7 +1501,10 @@ describe('deleteBridge', () => {
   it('DELETEs the bridge and reports it deleted', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ ok: true }) as never);
 
-    await expect(deleteBridge(SERVER, 'b1')).resolves.toEqual({ kind: 'deleted' });
+    await expect(deleteBridge(SERVER, 'b1')).resolves.toEqual({
+      kind: 'deleted',
+      leftBehind: null,
+    });
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, { method: string }];
     expect(url).toBe('https://switch.example.com/gateway/collaborations/b1');
@@ -3959,36 +4026,43 @@ describe("installing the deployment's own messaging app", () => {
     vi.unstubAllGlobals();
   });
 
-  it('lists the platforms the deployment has an app for, of both kinds', async () => {
+  it('lists the platforms the deployment has an app for, of every kind', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
         platforms: ['slack'],
         claimable: [{ platform: 'telegram', connected: true, can_add_chat: true }],
+        linkable: ['signal'],
       }) as never
     );
 
     await expect(fetchMessagingApps(SERVER)).resolves.toEqual({
       installable: ['slack'],
       claimable: [{ platform: 'telegram', connected: true, canAddChat: true }],
+      linkable: ['signal'],
     });
     expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe(
       'https://switch.example.com/gateway/messaging-apps'
     );
   });
 
-  it('reads a server from before claim-based apps as offering none', async () => {
+  it('reads a server from before claim-based and linked apps as offering none', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ platforms: ['slack'] }) as never);
 
     await expect(fetchMessagingApps(SERVER)).resolves.toEqual({
       installable: ['slack'],
       claimable: [],
+      linkable: [],
     });
   });
 
   it('reads a server without the route as having no app to install', async () => {
     fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
 
-    await expect(fetchMessagingApps(SERVER)).resolves.toEqual({ installable: [], claimable: [] });
+    await expect(fetchMessagingApps(SERVER)).resolves.toEqual({
+      installable: [],
+      claimable: [],
+      linkable: [],
+    });
   });
 
   it('raises on any other failure', async () => {
@@ -4033,6 +4107,228 @@ describe("installing the deployment's own messaging app", () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('https://switch.example.com/gateway/messaging-apps/telegram/claim');
     expect(init.method).toBe('POST');
+  });
+
+  it('starts a link against the server’s own app with an empty body', async () => {
+    // The server's clock, whatever this machine's says: its Date is what the
+    // code's time left is counted against.
+    const body = {
+      id: 'l-1',
+      status: 'waiting_for_scan',
+      qr_svg: '<svg/>',
+      expires_at: '2026-12-14T12:01:30Z',
+    };
+    fetchMock.mockResolvedValue({
+      status: 201,
+      ok: true,
+      json: async () => body,
+      headers: {
+        get: (name: string) => (name === 'date' ? 'Mon, 14 Dec 2026 12:00:00 GMT' : null),
+        getSetCookie: () => [],
+      },
+      text: async () => JSON.stringify(body),
+    } as never);
+
+    await expect(beginMessagingAppLink(SERVER, 'signal', { kind: 'official' })).resolves.toEqual({
+      kind: 'started',
+      link: { id: 'l-1', qrSvg: '<svg/>', secondsLeft: 89 },
+    });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/messaging-apps/signal/links');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({});
+  });
+
+  it('starts a link against the workspace’s own daemon, naming it', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        id: 'l-2',
+        status: 'waiting_for_scan',
+        qr_svg: '<svg/>',
+        expires_at: '2026-12-14T12:01:30Z',
+      }) as never
+    );
+
+    await beginMessagingAppLink(SERVER, 'signal', {
+      kind: 'own-daemon',
+      daemon: { daemonUrl: 'https://signal.example.com', daemonSecret: 'not-a-real-secret' },
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({
+      own_daemon: { daemon_url: 'https://signal.example.com', daemon_secret: 'not-a-real-secret' },
+    });
+  });
+
+  it('links an own connection again by its id alone', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        id: 'l-3',
+        status: 'waiting_for_scan',
+        qr_svg: '<svg/>',
+        expires_at: '2026-12-14T12:01:30Z',
+      }) as never
+    );
+
+    await beginMessagingAppLink(SERVER, 'signal', { kind: 'own-connection', bridgeId: 'b-own' });
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({ own_bridge_id: 'b-own' });
+  });
+
+  it.each([
+    [
+      409,
+      { detail: 'Another link is waiting for its scan.', retry_after_seconds: 30 },
+      { kind: 'busy', message: 'Another link is waiting for its scan.', retryAfterSeconds: 30 },
+    ],
+    [
+      409,
+      {
+        detail: { message: 'The daemon is linking another workspace.', retry_after_seconds: 12.2 },
+      },
+      { kind: 'busy', message: 'The daemon is linking another workspace.', retryAfterSeconds: 13 },
+    ],
+    [
+      429,
+      { detail: 'Too many links this hour.' },
+      { kind: 'rate-limited', message: 'Too many links this hour.', retryAfterSeconds: null },
+    ],
+    [
+      502,
+      { detail: 'The Signal daemon could not be reached.' },
+      { kind: 'refused', message: 'The Signal daemon could not be reached.' },
+    ],
+  ])('reads a %i refusal to start a link as one to act on', async (status, body, expected) => {
+    fetchMock.mockResolvedValue(errorResponse(status, JSON.stringify(body)) as never);
+
+    await expect(beginMessagingAppLink(SERVER, 'signal', { kind: 'official' })).resolves.toEqual(
+      expected
+    );
+  });
+
+  it('raises on any other refusal to start a link', async () => {
+    fetchMock.mockResolvedValue(errorResponse(403, '{"detail":"Forbidden"}') as never);
+
+    await expect(
+      beginMessagingAppLink(SERVER, 'signal', { kind: 'official' })
+    ).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+
+  it('reads where a link has got to', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        id: 'l-1',
+        status: 'linked',
+        expires_at: '2026-12-14T12:01:30Z',
+        error: null,
+        account: { number: '+15550100', aci: 'aci-1' },
+        bridge_id: 'b-sig',
+        confirmation: { code: '482913', confirmed: false },
+      }) as never
+    );
+
+    await expect(fetchMessagingAppLink(SERVER, 'signal', 'l-1')).resolves.toEqual({
+      id: 'l-1',
+      status: 'linked',
+      expiresAt: '2026-12-14T12:01:30Z',
+      error: null,
+      account: { number: '+15550100', aci: 'aci-1' },
+      bridgeId: 'b-sig',
+      confirmation: { code: '482913', confirmed: false },
+    });
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe(
+      'https://switch.example.com/gateway/messaging-apps/signal/links/l-1'
+    );
+  });
+
+  it('refuses a link state it does not know rather than guess at it', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        id: 'l-1',
+        status: 'paused',
+        expires_at: '2026-12-14T12:01:30Z',
+        error: null,
+        account: null,
+        bridge_id: null,
+        confirmation: null,
+      }) as never
+    );
+
+    await expect(fetchMessagingAppLink(SERVER, 'signal', 'l-1')).rejects.toThrow();
+  });
+
+  it('cancels a link', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }) as never);
+
+    await cancelMessagingAppLink(SERVER, 'signal', 'l-1');
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/messaging-apps/signal/links/l-1');
+    expect(init.method).toBe('DELETE');
+  });
+
+  it('checks a workspace’s own Signal daemon', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ version: '0.14.11', accounts: [{ number: null, aci: 'aci-1' }] }) as never
+    );
+
+    await expect(
+      checkSignalDaemon(SERVER, { daemonUrl: 'https://signal.example.com', daemonSecret: null })
+    ).resolves.toEqual({ version: '0.14.11', accounts: [{ number: null, aci: 'aci-1' }] });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/collaborations/setup/signal/check');
+    expect(JSON.parse(init.body as string)).toEqual({
+      daemon_url: 'https://signal.example.com',
+      daemon_secret: null,
+    });
+  });
+
+  it('raises the server’s sentence when it refuses the daemon', async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(422, '{"detail":"The daemon was started for one account (-a)."}') as never
+    );
+
+    await expect(
+      checkSignalDaemon(SERVER, { daemonUrl: 'https://signal.example.com', daemonSecret: 'x' })
+    ).rejects.toThrow('The daemon was started for one account (-a).');
+  });
+
+  it('waits for the daemon check as long as the server waits for the daemon', async () => {
+    // The server gives a daemon that does not answer a while before saying
+    // so; the default wait could give up first and blame the Switch server.
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    fetchMock.mockResolvedValue(jsonResponse({ version: '0.14.11', accounts: [] }) as never);
+    try {
+      await checkSignalDaemon(SERVER, {
+        daemonUrl: 'https://signal.example.com',
+        daemonSecret: null,
+      });
+      expect(timeoutSpy).toHaveBeenCalledWith(120_000);
+      expect(timeoutSpy).not.toHaveBeenCalledWith(30_000);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it('answers null from a server that predates the daemon check', async () => {
+    fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
+
+    await expect(
+      checkSignalDaemon(SERVER, { daemonUrl: 'https://signal.example.com', daemonSecret: null })
+    ).resolves.toBeNull();
+  });
+
+  it('raises the check’s own 404, which says the server offers no Signal', async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(404, '{"detail":"This server does not offer Signal."}') as never
+    );
+
+    await expect(
+      checkSignalDaemon(SERVER, { daemonUrl: 'https://signal.example.com', daemonSecret: null })
+    ).rejects.toThrow('This server does not offer Signal.');
   });
 
   it('raises when the server refuses the claim', async () => {

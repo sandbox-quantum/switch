@@ -3,6 +3,7 @@ import {
   ConnectMessagingAppDialog,
   type ConnectMessagingAppHost,
 } from '@switch-console/chat-ui/components/connect-messaging-app';
+import { rereadWhileStarting } from '@switch-console/chat-ui/model/device-link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { observer } from 'mobx-react-lite';
 import { useCallback } from 'react';
@@ -19,6 +20,7 @@ import { log } from '@renderer/utils/logger';
 import type { CreateBridgeResult } from '@shared/core/switch-servers/switch-servers';
 import { bridgeTypesQueryKey, fetchBridgeTypes } from './bridge-platforms-loader';
 import { CONSOLE_MESSAGING_APP_WORDS, unreachableFromInternet } from './connect-form-fields';
+import { linkCalls } from './device-link-calls';
 import { offerAccountLinkAfterConnect } from './offer-account-link';
 import { OwnAppGuide } from './own-app-guide';
 import { switchRoomsStore } from './switch-rooms-store';
@@ -47,7 +49,6 @@ export const ConnectMessagingAppModal = observer(function ConnectMessagingAppMod
   onSuccess,
   onClose,
 }: Props) {
-  useOnUnmount(onClosed);
   const { setCloseGuard } = useModalContext();
 
   const serverId = overrideServerId ?? switchServersStore.activeServerId ?? '';
@@ -56,6 +57,17 @@ export const ConnectMessagingAppModal = observer(function ConnectMessagingAppMod
   const isAdmin = workspaceId !== null && mayConnectMessagingApp(workspaceId);
 
   const queryClient = useQueryClient();
+  // A linked phone makes its connection at the scan, and the dialog may be
+  // closed before Done (it says so), so the bridge list is read again however
+  // the dialog goes away.
+  const rereadBridges = useCallback(
+    () => void queryClient.invalidateQueries({ queryKey: ['remote-bridges', workspaceId] }),
+    [queryClient, workspaceId]
+  );
+  useOnUnmount(() => {
+    rereadBridges();
+    onClosed();
+  });
   // Every way of adding an app ends here, whoever opened the dialog: the
   // bridge list is re-read wherever it is shown (the server page, the
   // room-creation picker and the link step share the query key), and the
@@ -119,6 +131,8 @@ export const ConnectMessagingAppModal = observer(function ConnectMessagingAppMod
           log.warn('Could not report a messaging app install', { error: String(cause) })
         ),
     beginChatClaim: (platform) => rpc.workspaces.beginChatClaim({ workspaceId: ws, platform }),
+    ...linkCalls(ws),
+    leftWhileStarting: () => void rereadWhileStarting(rereadBridges),
     createBridge: async (app) => {
       const result = await rpc.workspaces.createBridge({ workspaceId: ws, ...app });
       return result.kind === 'created'

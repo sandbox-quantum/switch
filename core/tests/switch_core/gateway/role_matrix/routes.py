@@ -1372,6 +1372,11 @@ ROUTES: dict[str, Case] = {
         json={"bot_token": "not-a-bot-token", "app_token": "not-an-app-token"},
         why="Let through, then refused before Slack is asked: neither token is one.",
     ),
+    "POST /gateway/collaborations/setup/signal/check": post(
+        f"{G}/collaborations/setup/signal/check",
+        admins(),
+        json={"daemon_url": "http://127.0.0.1:8080", "daemon_secret": None},
+    ),
     "POST /gateway/collaborations/setup/zulip/server": post(
         f"{G}/collaborations/setup/zulip/server",
         admins(ok=422),
@@ -1504,6 +1509,18 @@ ROUTES: dict[str, Case] = {
     ),
     "GET /gateway/messaging-apps/installs": get(
         f"{G}/messaging-apps/installs", anyone()
+    ),
+    "POST /gateway/messaging-apps/{platform}/links": post(
+        f"{G}/messaging-apps/signal/links",
+        admins(),
+        json={},
+        why="Linking a phone makes a connection, which is an admin's.",
+    ),
+    "GET /gateway/messaging-apps/{platform}/links/{link_id}": get(
+        f"{G}/messaging-apps/signal/links/l-1", admins()
+    ),
+    "DELETE /gateway/messaging-apps/{platform}/links/{link_id}": delete(
+        f"{G}/messaging-apps/signal/links/l-1", admins()
     ),
     "DELETE /gateway/messaging-apps/installs/{install_id}": delete(
         f"{G}/messaging-apps/installs/{{oauth_install}}",

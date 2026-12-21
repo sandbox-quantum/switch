@@ -864,8 +864,9 @@ class TestAttachments:
         assert await room.reached(told) == set()
 
     async def test_a_multi_file_post_is_delivered_once_with_every_file(
-        self, room: Journey
+        self, room: Journey, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setattr(router_module, "ATTACHMENT_GROUP_TIMEOUT_SECONDS", 60.0)
         answer = await room.post("helper", "Send me the screenshots", at=0)
         for index, name in enumerate(("one.png", "two.png", "three.png")):
             await room.send_file(

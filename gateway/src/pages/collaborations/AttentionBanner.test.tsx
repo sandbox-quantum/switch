@@ -10,9 +10,7 @@ describe("AttentionBanner", () => {
       <AttentionBanner
         displayName="Acme Corp"
         message="Microsoft says Switch is no longer approved in this organisation."
-        canApproveAgain={false}
-        approving={false}
-        onApproveAgain={() => {}}
+        action={null}
       />,
     );
 
@@ -24,34 +22,26 @@ describe("AttentionBanner", () => {
     ).toBeTruthy();
   });
 
-  it("offers to approve again only when that is possible, and calls back on click", () => {
-    const onApproveAgain = vi.fn();
+  it("offers its action when there is one, and calls back on click", () => {
+    const onClick = vi.fn();
     render(
       <AttentionBanner
         displayName="Acme Corp"
         message="Approval was withdrawn."
-        canApproveAgain
-        approving={false}
-        onApproveAgain={onApproveAgain}
+        action={{ label: "Approve again", busy: false, onClick }}
       />,
     );
 
     const button = screen.getByRole("button", { name: "Approve again" });
     fireEvent.click(button);
-    expect(onApproveAgain).toHaveBeenCalledTimes(1);
+    expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it("has no action when re-approval is not possible", () => {
+  it("has no action when nothing here can fix it", () => {
     render(
-      <AttentionBanner
-        displayName="Acme Corp"
-        message="Approval was withdrawn."
-        canApproveAgain={false}
-        approving={false}
-        onApproveAgain={() => {}}
-      />,
+      <AttentionBanner displayName="Acme Corp" message="Approval was withdrawn." action={null} />,
     );
 
-    expect(screen.queryByRole("button", { name: "Approve again" })).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });

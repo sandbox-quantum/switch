@@ -1,3 +1,10 @@
+import type {
+  DeviceLink,
+  DeviceLinkStart,
+  DeviceLinkTarget,
+  OwnDaemon,
+  SignalDaemonChecked,
+} from '../contracts/device-links';
 import {
   type BridgeDetail,
   type ExternalUserSummary,
@@ -12,6 +19,7 @@ import {
   type TeamPlacements,
   type DownloadedFile,
   type InstalledApp,
+  type DisconnectedApp,
   type ClaimablePlatform,
   type InstallablePlatforms,
   type ChatClaim,
@@ -24,7 +32,15 @@ import type {
   ZulipBotChecked,
   ZulipServerInfo,
 } from '../contracts/zulip-setup';
+import { refusalOf } from '../model/refusals';
 import type { ChatsClientDeps, ChatsRequest } from './chats-client';
+import {
+  deviceLinkBody,
+  deviceLinkFromJson,
+  deviceLinkRefusal,
+  deviceLinkStartedFromJson,
+  signalDaemonCheckedFromJson,
+} from './device-links-wire';
 import {
   zulipAccountBody,
   zulipAccountCheckedFromJson,
@@ -332,8 +348,64 @@ export class MessagingClient {
     const res = await this.json<{
       platforms: string[];
       claimable?: ClaimablePlatform[];
+      linkable?: string[];
     }>('/messaging-apps');
-    return Object.assign([...res.platforms], { claimable: res.claimable ?? [] });
+    return Object.assign([...res.platforms], {
+      claimable: res.claimable ?? [],
+      linkable: res.linkable ?? [],
+    });
+  }
+
+  /** Starts linking a phone to `platform` on the daemon `target` names: Switch's own, the workspace's own, or the one
+   * an own connection already uses. The server waits for the daemon to make a code, so this waits as long as a slow
+   * request does. A refusal the person can act on (another link under way, too many this hour, the daemon refusing)
+   * comes back as such, with when to try again where the server says; anything else throws. */
+  async beginMessagingAppLink(
+    platform: string,
+    target: DeviceLinkTarget
+  ): Promise<DeviceLinkStart> {
+    let res: Response;
+    try {
+      res = await this.deps.call(linksPath(platform), {
+        method: 'POST',
+        body: deviceLinkBody(target),
+        slow: true,
+      });
+    } catch (error) {
+      const refused = refusalOf(error);
+      const start = refused === null ? null : deviceLinkRefusal(refused.status, refused.body);
+      if (start !== null) return start;
+      throw error;
+    }
+    return {
+      kind: 'started',
+      link: deviceLinkStartedFromJson(await res.json(), res.headers.get('date')),
+    };
+  }
+
+  /** Where a link has got to: waiting for its scan, linked (with the account, or the new connection and the phone's
+   * confirmation), or ended. */
+  async messagingAppLink(platform: string, linkId: string): Promise<DeviceLink> {
+    return deviceLinkFromJson(
+      await this.json<unknown>(`${linksPath(platform)}/${encodeURIComponent(linkId)}`)
+    );
+  }
+
+  async cancelMessagingAppLink(platform: string, linkId: string): Promise<void> {
+    await this.none(`${linksPath(platform)}/${encodeURIComponent(linkId)}`, { method: 'DELETE' });
+  }
+
+  /** Whether a workspace's own signal-cli daemon answers, its version and accounts. A refusal says why in plain words.
+   * Switch waits a while for a daemon that doesn't answer before saying so, so this waits as long as a slow request
+   * does: the usual wait could give up first and blame Switch instead. */
+  async checkSignalDaemon(daemon: OwnDaemon): Promise<SignalDaemonChecked> {
+    return signalDaemonCheckedFromJson(
+      await this.json<unknown>('/collaborations/setup/signal/check', {
+        method: 'POST',
+        body: { daemon_url: daemon.daemonUrl, daemon_secret: daemon.daemonSecret },
+        slow: true,
+      })
+    );
   }
 
   async installedApps(): Promise<InstalledApp[]> {
@@ -358,7 +430,13 @@ export class MessagingClient {
   // Throwing, because 502 here means the platform refused to revoke, nothing was
   // destroyed, and trying again is the right next move — all of which is in the
   // message and none of which survives a boolean.
-  async disconnectApp(installId: string): Promise<InstalledApp> {
-    return this.json<InstalledApp>(`/messaging-apps/installs/${installId}`, { method: 'DELETE' });
+  async disconnectApp(installId: string): Promise<DisconnectedApp> {
+    return this.json<DisconnectedApp>(`/messaging-apps/installs/${installId}`, {
+      method: 'DELETE',
+    });
   }
+}
+
+function linksPath(platform: string): string {
+  return `/messaging-apps/${encodeURIComponent(platform)}/links`;
 }

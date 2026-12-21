@@ -154,8 +154,10 @@ package's members. Types in `contracts/resources`.
 
 `MessagingClient` (`client/messaging-client`): the workspace's messaging
 apps (connections, their setup and restarts), linking a person's chat
-accounts, Microsoft Teams placements and its app package, and installing or
-claiming Switch's own app. Types in `contracts/messaging`.
+accounts, Microsoft Teams placements and its app package, installing or
+claiming Switch's own app, and linking a phone as a device of an account
+(Signal), on Switch's daemon or a workspace's own. Types in
+`contracts/messaging` and `contracts/device-links`.
 
 `ConnectorsClient` (`client/connectors-client`): a person's and the
 workspace's service connections and the grants made from them, the connector

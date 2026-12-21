@@ -12,6 +12,7 @@ before the note that another connection shares the bridge's bot.
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -28,8 +29,12 @@ from tests.switch_core.gateway.test_collaborations_authz import (
 _PAUSED = "This Zulip server is older than Switch supports, so the bridge is paused."
 _SHARED = "Another Switch connection uses this same Zulip bot."
 
+_BRIDGE = SimpleNamespace(id="bridge-1", adapter_state=None)
+
 
 class _RaisingAdapter:
+    persists_adapter_state = False
+
     async def attention(self) -> str | None:
         raise RuntimeError("Microsoft is unreachable")
 
@@ -46,7 +51,7 @@ async def test_a_raising_adapter_is_logged_and_reported_as_unknown(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     with caplog.at_level(logging.WARNING):
-        note = await _attention("bridge-1", _Lifecycle(_RaisingAdapter()))  # type: ignore[arg-type]
+        note = await _attention(_BRIDGE, _Lifecycle(_RaisingAdapter()))  # type: ignore[arg-type]
 
     assert note is None
     assert any(
@@ -56,17 +61,21 @@ async def test_a_raising_adapter_is_logged_and_reported_as_unknown(
 
 
 async def test_a_stopped_bridge_has_no_attention_note() -> None:
-    assert await _attention("bridge-1", _Lifecycle(None)) is None  # type: ignore[arg-type]
+    assert await _attention(_BRIDGE, _Lifecycle(None)) is None  # type: ignore[arg-type]
 
 
 class _RunningAdapter:
     places_app_in_teams = False
+    persists_adapter_state = False
 
     def __init__(self, attention: str | None) -> None:
         self._attention = attention
 
     async def attention(self) -> str | None:
         return self._attention
+
+    async def attention_action(self) -> None:
+        return None
 
     async def home_deeplink(self) -> None:
         return None

@@ -320,9 +320,13 @@ async def test_a_command_sent_too_fast_is_refused_and_its_sender_told_once() -> 
         SendResult(event_id="$never", event_type="com.switch.command", content={})
     )
     bridge._adapter.answer_command = answer_command
-    bridge._tell_command_refused = MethodType(
-        CollaborationCore._tell_command_refused, bridge
-    )
+    bridge._adapter.private_notice_delivery = "in_channel"
+    for method in (
+        CollaborationCore._tell_command_refused,
+        CollaborationCore._answer_channel_command,
+        CollaborationCore._private_notice_is_to_a_new_contact,
+    ):
+        setattr(bridge, method.__name__, MethodType(method, bridge))
 
     async def _ensure_human_in_room(**_kw: object) -> SimpleNamespace:
         async def _send_event(_room_id: str, _type: str, _content: dict) -> str:

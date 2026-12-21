@@ -112,6 +112,15 @@ jobs:
               # checked against the server below.
               - 'scripts/e2e_surface.py'
               - 'console/tooling-e2e/surface/**'
+              # The switch-signal-cli image and its compose services, which
+              # core/tests/switch_core/test_signal_daemon_image.py reads.
+              - 'deploy/shared_resources/signal-cli/**'
+              - 'deploy/local/docker-compose.yml'
+              - 'deploy/local/standalone-docker-compose.yml'
+              # The Signal docs, whose operator runbook headings the upkeep's
+              # errors name, as this test checks:
+              # core/tests/switch_core/bridges/collaboration/test_signal_upkeep.py
+              - 'docs/messaging-platforms/signal.md'
               # The box services and the fake cluster the hosted cluster
               # machine in core/tests runs them on.
               - 'deploy/hosted/controller/src/**'
@@ -240,6 +249,7 @@ jobs:
               - 'scripts/pin_chart_images.py'
               - 'scripts/release_charts.sh'
               - 'scripts/check_chart_decision.py'
+              - 'scripts/check_chart_signal.py'
               - 'scripts/check_chart_plugins.py'
               - 'scripts/check_chart_sign_in.py'
               - 'scripts/check_chart_skill_storage.py'
@@ -762,6 +772,12 @@ jobs:
         # Off renders nothing; on runs it, points switch-core at it and admits
         # only switch-core; an endpoint elsewhere is wired without it.
         run: python3 scripts/check_chart_decision.py
+
+      - name: The Signal daemon renders as configured
+        # Off renders nothing; on runs one pod on a kept volume, points
+        # switch-core at it and admits only switch-core; a daemon elsewhere is
+        # wired without it, and both at once fails the render.
+        run: python3 scripts/check_chart_signal.py
 
       - name: Plug-ins run elsewhere are declared to switch-core
         # plugins.declared lands in SWITCH_PLUGINS with each one's secret

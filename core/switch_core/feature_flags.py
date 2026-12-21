@@ -102,10 +102,17 @@ GATEWAY_CHATS = "gateway_chats"
 GATEWAY_ONBOARDING = "gateway_onboarding"
 
 # Messaging platforms beyond Slack, Mattermost, Teams, Discord and Telegram:
-# WhatsApp, Google Chat, Zulip, Signal, Matrix, Rocket.Chat and Webex. With it
-# off their adapters are not registered, so they are missing from the platform
-# directory and no bridge of those types can be created or started.
+# WhatsApp, Google Chat, Zulip, Matrix, Rocket.Chat and Webex. With it off
+# their adapters are not registered, so they are missing from the platform
+# directory and no bridge of those types can be created or started. Signal
+# has its own flag (SIGNAL_MESSAGING), so this one does not offer it.
 ADDITIONAL_MESSAGING_PLATFORMS = "additional_messaging_platforms"
+
+# Signal: its adapter is registered only with this on, so with it off Signal
+# is missing from the platform directory and no Signal bridge can be created
+# or started. Apart from ADDITIONAL_MESSAGING_PLATFORMS so that Signal can be
+# offered without the platforms still behind that one.
+SIGNAL_MESSAGING = "signal_messaging"
 
 # Zulip on its own: its adapter is registered with this on or with
 # ADDITIONAL_MESSAGING_PLATFORMS, so a deployment can offer Zulip without the
@@ -264,6 +271,7 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         GATEWAY_CHATS,
         GATEWAY_ONBOARDING,
         ADDITIONAL_MESSAGING_PLATFORMS,
+        SIGNAL_MESSAGING,
         ZULIP_MESSAGING,
         ADDITIONAL_AGENT_PROVIDERS,
         BETA_CONNECTORS,

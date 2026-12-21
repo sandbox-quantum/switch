@@ -9,9 +9,12 @@ focused on platform-specific quirks instead of repeating identical assertions.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -44,6 +47,7 @@ from switch_core.bridges.collaboration.rocketchat.adapter import (
 )
 from switch_core.bridges.collaboration.rocketchat.realtime import MY_MESSAGES
 from switch_core.bridges.collaboration.signal.adapter import (
+    AccountHolder,
     SignalAdapter,
     SignalConnectionConfig,
 )
@@ -113,6 +117,7 @@ from .rocketchat_fakes import (
     FakeRocketChat,
     started_adapter,
 )
+from .signal_fakes import FakeSignalCli
 from .zulip_fakes import BOT_ID as ZULIP_BOT_ID
 from .zulip_fakes import FakeZulip
 from .zulip_fakes import make_adapter as make_zulip_adapter
@@ -1366,23 +1371,50 @@ async def _zulip_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHarn
 
 
 async def _signal_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHarness:
-    account = "+15550000001"
-    alice = "+919812345678"
-    alice_uuid = "0f6c2a1e-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
+    account = "0b6c1a52-1d3c-4f0e-9a51-6f1b2a3c4d5e"
+    alice = "aaaaaaaa-1111-4111-8111-111111111111"
 
+    # Signal drops messages sent long ago, so the fixtures are sent now.
+    now = int(time.time() * 1000)
+    fake = FakeSignalCli()
+    fake.add_account(account, "+15550100001")
     adapter = SignalAdapter(
         config=SignalConnectionConfig.model_validate(
-            {
-                "daemon_url": "http://localhost:8080",
-                "account": account,
-                "allowed_senders": f"{alice}, {account}",
-                "default_agent": "claude",
-            }
+            {"event_delivery": "shared", "account": account, "number": "+15550100001"}
         )
     )
+    adapter.attach_shared_connection(fake.daemon())
     every_sender_an_agent(adapter)
     adapter.set_outbound_policy(OutboundPolicy.parse(""))
-    adapter.set_listening(False)
+    adapter.set_listening(True)
+    adapter.set_hold_check(lambda: True)
+    adapter.set_tenant_id("t-1")
+    adapter.set_bridge_id("bridge-1")
+
+    async def holder_of(tenant_id: str, aci: str, bridge_id: str) -> AccountHolder:
+        return "this_connection"
+
+    adapter.set_install_check(holder_of)
+
+    async def linked_member(aci: str) -> bool:
+        return aci == alice
+
+    async def save_state(state: dict[str, object]) -> None:
+        return None
+
+    confirmed = datetime.now(UTC).isoformat()
+    adapter.set_linked_member_check(linked_member)
+    adapter.set_adapter_state(
+        {
+            "confirmation": {
+                "code": "123456",
+                "account": account,
+                "issued_at": confirmed,
+                "confirmed_at": confirmed,
+            }
+        }
+    )
+    adapter.set_adapter_state_persister(save_state)
 
     messages: list[InboundMessage] = []
     commands: list[InboundCommand] = []
@@ -1398,36 +1430,35 @@ async def _signal_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHar
 
     await adapter.start(on_message, on_command, ignore, ignore, ignore)
 
-    def received(text: str, *, ts: int, **data: Any) -> dict[str, Any]:
-        return {
-            "jsonrpc": "2.0",
-            "method": "receive",
-            "params": {
-                "account": account,
-                "envelope": {
-                    "source": alice,
-                    "sourceNumber": alice,
-                    "sourceUuid": alice_uuid,
-                    "sourceName": "Alice",
-                    "timestamp": ts,
-                    "dataMessage": {"timestamp": ts, "message": text, **data},
-                },
-            },
-        }
+    async def connected() -> None:
+        while not fake.connected(account):
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(connected(), 2.0)
+
+    async def deliver(text: str, *, ts: int, **data: Any) -> None:
+        heard = len(messages) + len(commands)
+        fake.deliver(account, fake.message(alice, text, timestamp=ts, **data))
+
+        async def arrived() -> None:
+            while len(messages) + len(commands) == heard:
+                await asyncio.sleep(0.005)
+
+        await asyncio.wait_for(arrived(), 2.0)
 
     async def send_top_level(text: str) -> None:
-        await adapter.handle_event(received(text, ts=1_699_999_999_000))
+        await deliver(text, ts=now)
 
     async def send_reply(text: str) -> None:
-        quote = {"id": 1_699_000_000_000, "authorNumber": account, "text": "earlier"}
-        await adapter.handle_event(received(text, ts=1_699_999_999_100, quote=quote))
+        quote = {"id": now - 1_000, "authorUuid": account, "text": "earlier"}
+        await deliver(text, ts=now + 100, quote=quote)
 
-    next_cmd_ts = 1_699_999_999_200
+    next_cmd_ts = now + 200
 
     async def send_command(text: str) -> None:
         nonlocal next_cmd_ts
         next_cmd_ts += 1
-        await adapter.handle_event(received(text, ts=next_cmd_ts))
+        await deliver(text, ts=next_cmd_ts)
 
     return AdapterContractHarness(
         name="signal",
@@ -1435,16 +1466,16 @@ async def _signal_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHar
         messages=messages,
         commands=commands,
         channel_id=alice,
-        channel_type="direct",
-        channel_name=None,
+        channel_type="lobby",
+        channel_name="Alice Example",
         sender_id=alice,
-        sender_name="Alice",
+        sender_name="AliceExample_aaaaaaaa",
         expected_self_mention_token=None,
-        expected_top_level_ref=f"1699999999000:{alice}",
-        expected_reply_ref=f"1699999999100:{alice}",
-        expected_reply_root_id=f"1699000000000:{account}",
+        expected_top_level_ref=f"{now}:{alice}",
+        expected_reply_ref=f"{now + 100}:{alice}",
+        expected_reply_root_id=f"{now - 1_000}:{account}",
         expected_command_channel_id=alice,
-        expected_command_ref=f"1699999999201:{alice}",
+        expected_command_ref=f"{now + 201}:{alice}",
         send_top_level=send_top_level,
         send_reply=send_reply,
         send_self_mention=None,
@@ -1981,9 +2012,9 @@ def _translation_adapter(name: str) -> PlatformAdapter:
         return SignalAdapter(
             config=SignalConnectionConfig.model_validate(
                 {
-                    "daemon_url": "http://localhost:8080",
-                    "account": "+15550000001",
-                    "allowed_senders": "+919812345678",
+                    "event_delivery": "shared",
+                    "account": "0b6c1a52-1d3c-4f0e-9a51-6f1b2a3c4d5e",
+                    "number": "+15550100001",
                 }
             )
         )

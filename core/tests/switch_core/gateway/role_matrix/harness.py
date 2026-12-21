@@ -49,6 +49,7 @@ from switch_core.bridges.agent.protocol.agent_connections import AgentConnection
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.install import MessagingInstallerRegistry
+from switch_core.bridges.collaboration.signal.adapter import SignalAdapter
 from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.config import SwitchConfig
@@ -252,6 +253,13 @@ def _protocol(
     return core
 
 
+# The platforms whose routes ask for their adapter class before answering.
+_OFFERED_ADAPTERS: dict[str, type[PlatformAdapter]] = {
+    "zulip": ZulipAdapter,
+    "signal": SignalAdapter,
+}
+
+
 class _Bridges:
     """The collaboration lifecycle with nothing running: what the gateway reads
     of it to describe a bridge, and `Reached` for anything it would do."""
@@ -306,7 +314,7 @@ class _Bridges:
         return None
 
     def adapter_class(self, bridge_type: str) -> type[PlatformAdapter] | None:
-        return ZulipAdapter if bridge_type == "zulip" else None
+        return _OFFERED_ADAPTERS.get(bridge_type)
 
     def __getattr__(self, attr: str) -> Any:
         return getattr(self._fake, attr)
@@ -434,6 +442,7 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
             resource_service=resource_service,
             protocol=protocol,
             install_service=installs(),
+            device_links={"signal": Fake("device_links")},  # type: ignore[dict-item]
             invite_mailer=None,
             user_changes=LocalUserChanges(),
             chat_service=chat_service,

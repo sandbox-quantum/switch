@@ -1630,6 +1630,16 @@
         ]
       }
     },
+    "/collaborations/setup/signal/check": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/collaborations/setup/slack": {
       "GET": {
         "has_request_body": false,
@@ -3165,6 +3175,62 @@
       "POST": {
         "has_request_body": false,
         "parameters": [
+          {
+            "in": "path",
+            "name": "platform",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/messaging-apps/{platform}/links": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "platform",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/messaging-apps/{platform}/links/{link_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "platform",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true
+          },
           {
             "in": "path",
             "name": "platform",
@@ -6993,5 +7059,5 @@
       }
     }
   },
-  "route_count": 476
+  "route_count": 480
 }

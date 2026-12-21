@@ -1,0 +1,101 @@
+{{- if .Values.signal.enabled }}
+{{- $s := .Values.signal }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "switch.signalHost" . }}
+  labels:
+    {{- include "switch.labels" . | nindent 4 }}
+    {{- include "switch.signalSelectorLabels" . | nindent 4 }}
+spec:
+  # One daemon, always: the volume holds each linked account's keys, and a
+  # second pod on it would be a second copy of the same linked device. The old
+  # pod lets go of the ReadWriteOnce volume before the new one starts.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "switch.signalSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "switch.labels" . | nindent 8 }}
+        {{- include "switch.signalSelectorLabels" . | nindent 8 }}
+      annotations:
+        # Velero's file-system backup skips the data volume, as its snapshot
+        # skips the claim (pvc.yaml): a backup would be a second copy of
+        # every linked account's keys.
+        backup.velero.io/backup-volumes-excludes: data
+    spec:
+      {{- if .Values.global.imagePullSecrets }}
+      {{- include "switch.imagePullSecrets" . | nindent 6 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml $s.podSecurityContext | nindent 8 }}
+      {{- with $s.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $s.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: signal
+          image: {{ include "switch.image" (dict "global" .Values.global "image" $s.image) }}
+          imagePullPolicy: {{ include "switch.imagePullPolicy" (dict "policy" $s.imagePullPolicy "image" $s.image) }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            # Required on every request but /healthz; switch-core sends it.
+            - name: SIGNAL_CLI_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "switch.signalTokenSecret" . }}
+                  key: {{ $s.token.existingSecretKey }}
+          # /healthz needs no token and is answered by signal-cli itself, so
+          # it passes only once signal-cli has loaded every account and is
+          # listening, and fails while it has stopped answering. Loading
+          # takes longer the more accounts it holds, so it gets
+          # signal.startupProbe.failureThreshold tries, five seconds apart,
+          # before liveness counts.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: {{ $s.startupProbe.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            {{- toYaml $s.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/signal-cli
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "switch.signalHost" . }}-data
+        - name: tmp
+          emptyDir: {}
+{{- end }}

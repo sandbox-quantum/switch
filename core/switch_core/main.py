@@ -67,6 +67,7 @@ from switch_core.bridges.agent.registration_bootstrap import (
 from switch_core.bridges.agent.room_access_cache import RoomAccessCache
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.bridge_signals import BridgeSignals
+from switch_core.bridges.collaboration.device_links import DeviceLinks
 from switch_core.bridges.collaboration.discord.adapter import (
     DiscordAdapter,
 )
@@ -74,6 +75,7 @@ from switch_core.bridges.collaboration.discord.connection import DiscordConnecti
 from switch_core.bridges.collaboration.discord.gateway import DiscordGatewayClient
 from switch_core.bridges.collaboration.discord.install import DiscordAppInstaller
 from switch_core.bridges.collaboration.install import (
+    LINKED_PLATFORMS,
     MessagingInstallerRegistry,
     events_path,
     public_url,
@@ -86,6 +88,14 @@ from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
 )
 from switch_core.bridges.collaboration.platforms import register_platforms
+from switch_core.bridges.collaboration.signal.daemon import SignalDaemon
+from switch_core.bridges.collaboration.signal.install import PLATFORM as SIGNAL_PLATFORM
+from switch_core.bridges.collaboration.signal.install import SignalInstaller
+from switch_core.bridges.collaboration.signal.linking import SignalLinks
+from switch_core.bridges.collaboration.signal.upkeep import (
+    SignalUpkeep,
+    own_signal_upkeep,
+)
 from switch_core.bridges.collaboration.slack.install import SlackAppInstaller
 from switch_core.bridges.collaboration.teams.app_package import (
     build_distributed_app_package,
@@ -185,8 +195,11 @@ from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.db.stores.join_domain_store import JoinDomainStore
 from switch_core.db.stores.media_store import MediaStore
 from switch_core.db.stores.message_store import MessageStore
+from switch_core.db.stores.messaging_daemon_store import MessagingDaemonStore
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
+from switch_core.db.stores.messaging_link_flow_store import MessagingLinkFlowStore
+from switch_core.db.stores.messaging_link_lease_store import MessagingLinkLeaseStore
 from switch_core.db.stores.organization_app_credential_store import (
     OrganizationAppCredentialStore,
 )
@@ -237,7 +250,11 @@ from switch_core.delivery.router import (
 )
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
-from switch_core.feature_flags import CUSTOM_CONNECTORS, plugins_enabled
+from switch_core.feature_flags import (
+    CUSTOM_CONNECTORS,
+    SIGNAL_MESSAGING,
+    plugins_enabled,
+)
 from switch_core.gateway.app import create_gateway_app
 from switch_core.gateway.auth import hash_password
 from switch_core.gateway.cloud_controllers import revoke_machine_controller
@@ -715,6 +732,52 @@ async def _drain_telemetry(
             await http_client.aclose()
         except Exception:
             logger.warning("Telemetry HTTP client did not close.", exc_info=True)
+
+
+def _offers_installs(
+    installers: MessagingInstallerRegistry,
+    lifecycle: CollaborationBridgeLifecycleService,
+) -> bool:
+    """Whether this server lists and ends messaging installs: wherever it has
+    an app to install with, and also where a platform installed by link is
+    offered without its app, since an install linked while the app ran is
+    still listed and disconnected."""
+    return bool(installers.platforms()) or any(
+        lifecycle.adapter_class(platform) is not None for platform in LINKED_PLATFORMS
+    )
+
+
+def _signal_upkeep(
+    *,
+    links: SignalLinks | None,
+    installer: SignalInstaller | None,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> SignalUpkeep | None:
+    """What tidies up after Signal links, on any server that links phones,
+    and looks after the server's own daemon wherever it runs one: whether or
+    not Signal is offered, since the accounts already on it still need their
+    health checked and the abandoned and unconfirmed ones deleted. A daemon
+    with Signal not offered is one no workspace can connect to, so it is
+    logged as a warning."""
+    if links is None and installer is None:
+        return None
+    if links is None:
+        logger.warning(
+            "SIGNAL_DAEMON_URL is set, but the %s feature flag is off, so no "
+            "workspace can connect Signal through the server's daemon. Its "
+            "upkeep still runs on the accounts already on it. Add %s to "
+            "FEATURE_FLAGS_ENABLED to offer Signal, or unset SIGNAL_DAEMON_URL.",
+            SIGNAL_MESSAGING,
+            SIGNAL_MESSAGING,
+        )
+    return SignalUpkeep(
+        daemon=None if installer is None else installer.daemon,
+        session_factory=session_factory,
+        installs=MessagingInstallStore(),
+        flows=MessagingLinkFlowStore(),
+        leases=MessagingLinkLeaseStore(),
+        accounts=MessagingDaemonStore(),
+    )
 
 
 def _organization_directory(
@@ -1504,9 +1567,25 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             )
         )
 
+    # The official Signal app: one signal-cli daemon this server runs, holding
+    # every workspace's account, which a workspace adds by linking a phone.
+    signal_installer: SignalInstaller | None = None
+    if config.signal_daemon_url is not None:
+        assert config.signal_daemon_secret is not None
+        signal_installer = SignalInstaller(
+            daemon=SignalDaemon.for_server(
+                config.signal_daemon_url,
+                config.signal_daemon_secret.get_secret_value(),
+            ),
+            session_factory=session_factory,
+            installs=MessagingInstallStore(),
+        )
+        collab_lifecycle.add_bridge_starting_listener(signal_installer.attach_if_shared)
+        installers.register(signal_installer)
+
+    register_platforms(collab_lifecycle, config.feature_flags)
     install_service: MessagingInstallService | None = None
-    if installers.platforms():
-        assert config.messaging_public_url is not None
+    if _offers_installs(installers, collab_lifecycle):
         install_service = MessagingInstallService(
             session_factory=session_factory,
             store=MessagingInstallStore(),
@@ -1515,9 +1594,39 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             lifecycle=collab_lifecycle,
             users=user_store,
             rooms=room_service,
+            # None on a deployment that offers only Signal, which redirects
+            # nowhere; a sign-in install refuses without it.
             public_origin=config.messaging_public_url,
             keyring=config.keyring,
         )
+
+    # Linking a phone runs wherever Signal is offered: to a workspace's own
+    # daemon on any such server, and to the official app only where this
+    # server runs a daemon of its own.
+    device_links: dict[str, DeviceLinks] = {}
+    signal_links: SignalLinks | None = None
+    if collab_lifecycle.adapter_class(SIGNAL_PLATFORM) is not None:
+        signal_links = SignalLinks(
+            installer=signal_installer,
+            session_factory=session_factory,
+            flows=MessagingLinkFlowStore(),
+            leases=MessagingLinkLeaseStore(),
+            daemon_accounts=MessagingDaemonStore(),
+            installs=MessagingInstallStore(),
+            bridges=bridge_store,
+            lifecycle=collab_lifecycle,
+            outbound_policy=config.outbound_policy,
+            holder=process_id,
+        )
+        device_links[SIGNAL_PLATFORM] = signal_links
+    signal_upkeep = _signal_upkeep(
+        links=signal_links,
+        installer=signal_installer,
+        session_factory=session_factory,
+    )
+    if signal_upkeep is not None:
+        own_signal_upkeep(ownership, signal_upkeep)
+        metrics().register_observer(signal_upkeep.readings)
 
     chat_service = ChatService(
         session_factory=session_factory,
@@ -1610,6 +1719,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         resource_service=resource_service,
         protocol=protocol,
         install_service=install_service,
+        device_links=device_links,
         invite_mailer=invite_mailer,
         user_changes=user_changes,
         chat_service=chat_service,
@@ -1620,8 +1730,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             client=trust_http, timeout_seconds=config.switch_trust_timeout_seconds
         ),
     )
-
-    register_platforms(collab_lifecycle, config.feature_flags)
 
     # Liveness, and cheap on purpose: the gateway Deployment and the setup Job
     # wait on it at boot, so anything it checked would become a boot-ordering
@@ -2255,6 +2363,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             teams_app,
             telegram_app,
             telegram_app_task,
+            signal_links,
+            signal_installer,
         )
     )
 
@@ -2922,10 +3032,10 @@ async def _shutdown(
     provisioning: Provisioning,
     discord_gateway: DiscordGatewayClient | None,
     teams_app: TeamsSharedApp | None,
-    # Defaulted so a caller with no Telegram app, as the shutdown-order tests
-    # are, need not name it; `run` always passes both.
-    telegram_app: TelegramAppClient | None = None,
-    telegram_app_task: asyncio.Task[None] | None = None,
+    telegram_app: TelegramAppClient | None,
+    telegram_app_task: asyncio.Task[None] | None,
+    signal_links: SignalLinks | None,
+    signal_installer: SignalInstaller | None,
 ) -> None:
     logger.info("Shutting down...")
     begin_draining()
@@ -2964,6 +3074,12 @@ async def _shutdown(
             pass
     if telegram_app is not None:
         await telegram_app.stop()
+    # The links first, each letting go of its lease; then the daemon's
+    # client, which they and the bridges borrow.
+    if signal_links is not None:
+        await signal_links.aclose()
+    if signal_installer is not None:
+        await signal_installer.daemon.aclose()
     await client_lifecycle.stop_all()
     await provisioning.close()
 

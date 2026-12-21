@@ -65,6 +65,8 @@ def _taken(*people: SimpleNamespace, complete: bool = True) -> TakenOver:
 
 
 class _Adapter:
+    rooms_only_for_linked_members = False
+
     def __init__(self, *, refuse_notices: bool = False) -> None:
         self.notices: list[tuple[str, str]] = []
         self.threads: list[str | None] = []
@@ -243,7 +245,11 @@ async def test_taking_over_answers_with_the_moved_rooms_ids() -> None:
     core = _core()
 
     result = await CollaborationCore._create_room_for_channel(
-        core, channel_id=CHANNEL, channel_type="channel_public", app_joined=True
+        core,
+        acting_sender_id=None,
+        channel_id=CHANNEL,
+        channel_type="channel_public",
+        app_joined=True,
     )
 
     assert result == (ROOM.id, ROOM.transport_room_id)
@@ -254,7 +260,11 @@ async def test_a_room_of_this_app_is_adopted_before_looking_elsewhere() -> None:
     core._adopt_existing_room = AsyncMock(return_value=("room-own", "!own:switch"))
 
     result = await CollaborationCore._create_room_for_channel(
-        core, channel_id=CHANNEL, channel_type="channel_public", app_joined=True
+        core,
+        acting_sender_id=None,
+        channel_id=CHANNEL,
+        channel_type="channel_public",
+        app_joined=True,
     )
 
     assert result == ("room-own", "!own:switch")
@@ -270,7 +280,11 @@ async def test_a_take_over_that_fails_says_so_and_makes_no_room(
 
     with caplog.at_level(logging.ERROR):
         result = await CollaborationCore._create_room_for_channel(
-            core, channel_id=CHANNEL, channel_type="channel_public", app_joined=True
+            core,
+            acting_sender_id=None,
+            channel_id=CHANNEL,
+            channel_type="channel_public",
+            app_joined=True,
         )
 
     assert result is None
@@ -290,7 +304,11 @@ async def test_a_move_that_fails_part_way_says_so_and_still_carries_people() -> 
     core = _core(taken=_taken(ada, complete=False))
 
     result = await CollaborationCore._create_room_for_channel(
-        core, channel_id=CHANNEL, channel_type="channel_public", app_joined=True
+        core,
+        acting_sender_id=None,
+        channel_id=CHANNEL,
+        channel_type="channel_public",
+        app_joined=True,
     )
 
     assert result == (ROOM.id, ROOM.transport_room_id)
@@ -312,7 +330,11 @@ async def test_a_notice_the_platform_refuses_does_not_undo_the_take_over(
 
     with caplog.at_level(logging.WARNING):
         result = await CollaborationCore._create_room_for_channel(
-            core, channel_id=CHANNEL, channel_type="channel_public", app_joined=True
+            core,
+            acting_sender_id=None,
+            channel_id=CHANNEL,
+            channel_type="channel_public",
+            app_joined=True,
         )
 
     assert result == (ROOM.id, ROOM.transport_room_id)
@@ -326,7 +348,11 @@ async def test_a_message_or_command_path_leaves_the_room_with_the_other_app() ->
     core = _core()
 
     result = await CollaborationCore._create_room_for_channel(
-        core, channel_id=CHANNEL, channel_type="channel_public", channel_name="general"
+        core,
+        acting_sender_id=None,
+        channel_id=CHANNEL,
+        channel_type="channel_public",
+        channel_name="general",
     )
 
     assert result is None
@@ -360,6 +386,7 @@ async def test_with_no_room_elsewhere_a_room_is_made_as_before() -> None:
 
     result = await CollaborationCore._create_room_for_channel(
         core,
+        acting_sender_id=None,
         channel_id=CHANNEL,
         channel_type="channel_public",
         channel_name="general",
@@ -595,7 +622,11 @@ async def test_a_take_over_carries_its_people_before_saying_it_is_done() -> None
     core._adapter.admin_message = admin_message
 
     await CollaborationCore._create_room_for_channel(
-        core, channel_id=CHANNEL, channel_type="channel_public", app_joined=True
+        core,
+        acting_sender_id=None,
+        channel_id=CHANNEL,
+        channel_type="channel_public",
+        app_joined=True,
     )
 
     core.ensure_external_user.assert_awaited_once()

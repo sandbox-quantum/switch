@@ -67,6 +67,12 @@ room, before introducing multi-agent workflows.
    - **WhatsApp:** no room can be made there, and their WhatsApp chat is only with you.
      Make the room in Switch (as under "No messaging app") or on another app they have
      connected, and tell them that from WhatsApp they reach the new agent by asking you.
+   - **Signal:** Switch can't make a group there. Once their Signal account is linked,
+     they make a Signal group, add the team's Signal account to it, and send
+     `!invite-agent @<agent-name>` and `!invite-agent @<your-name>` in it. Or make the room
+     in Switch (as under "No messaging app"); from their direct chat with the team's
+     account they reach the new agent by asking you. Read `switch-buddy-channels` §
+     "Signal" first.
    - **Teams:** where `list_bridges` shows `can_create_private_channels` for the chat's
      connection and `get_my_context` shows their `your_account_link` there as "verified",
      create it as below ("Otherwise"), then have them add the Switch app to that channel in

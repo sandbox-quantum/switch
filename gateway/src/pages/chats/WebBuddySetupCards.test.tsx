@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { STARTING_REREAD_GAP_MS, STARTING_REREADS } from "@switch-console/chat-ui/model/device-link";
 import type { ChatsStore } from "@switch-console/switch-client/stores/chats-store";
 import { withChatHost } from "@switch-console/chat-ui/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -32,7 +33,12 @@ vi.mock("./webChatClient", async (importOriginal) => ({
 
 // The dashboard's own connect and link screens, tested where they live.
 vi.mock("../collaborations/RegisterMessagingAppDialog", () => ({
-  ConnectMessagingAppContent: ({ platform }: { platform: string }) => <p>Connect {platform}</p>,
+  ConnectMessagingAppContent: ({ platform, onLeftStarting }: { platform: string; onLeftStarting: () => void }) => (
+    <div>
+      <p>Connect {platform}</p>
+      <button onClick={onLeftStarting}>Leave while the connection starts</button>
+    </div>
+  ),
 }));
 vi.mock("../collaborations/TeamsPlacementDialog", () => ({
   default: ({ bridge }: { bridge: { display_name: string } | null }) =>
@@ -141,6 +147,24 @@ describe("WebBuddySetupCards", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Slack/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Connect Slack" }));
     expect((await screen.findByRole("dialog")).textContent).toContain("Connect slack");
+  });
+
+  it("reads the apps again for about a minute when the connect screen goes while a linked phone's connection starts", async () => {
+    renderCards();
+    fireEvent.click(await screen.findByRole("button", { name: /Slack/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Slack" }));
+    await screen.findByRole("dialog");
+    await waitFor(() => expect(messaging.bridges).toHaveBeenCalled());
+    const before = messaging.bridges.mock.calls.length;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Leave while the connection starts" }));
+      await act(async () => vi.advanceTimersByTime(STARTING_REREAD_GAP_MS * STARTING_REREADS));
+
+      expect(messaging.bridges).toHaveBeenCalledTimes(before + STARTING_REREADS);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("asks to link an account on a connected app, inside the walk-through", async () => {

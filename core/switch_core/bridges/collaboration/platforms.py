@@ -61,7 +61,11 @@ from switch_core.bridges.collaboration.zulip.adapter import (
     ZulipAdapter,
     ZulipConnectionConfig,
 )
-from switch_core.feature_flags import ADDITIONAL_MESSAGING_PLATFORMS, ZULIP_MESSAGING
+from switch_core.feature_flags import (
+    ADDITIONAL_MESSAGING_PLATFORMS,
+    SIGNAL_MESSAGING,
+    ZULIP_MESSAGING,
+)
 
 if TYPE_CHECKING:
     from switch_core.bridges.collaboration.lifecycle_service import (
@@ -113,7 +117,9 @@ PLATFORMS: tuple[PlatformRegistration, ...] = (
         ZulipConnectionConfig,
         frozenset({ZULIP_MESSAGING, ADDITIONAL_MESSAGING_PLATFORMS}),
     ),
-    PlatformRegistration("signal", SignalAdapter, SignalConnectionConfig, _ADDITIONAL),
+    PlatformRegistration(
+        "signal", SignalAdapter, SignalConnectionConfig, frozenset({SIGNAL_MESSAGING})
+    ),
     PlatformRegistration("matrix", MatrixAdapter, MatrixConnectionConfig, _ADDITIONAL),
     PlatformRegistration(
         "rocketchat",
@@ -128,6 +134,12 @@ PLATFORMS: tuple[PlatformRegistration, ...] = (
 _ADAPTERS: dict[str, type[PlatformAdapter]] = {
     platform.key: platform.adapter for platform in PLATFORMS
 }
+
+
+def shipped_adapter(bridge_type: str) -> type[PlatformAdapter] | None:
+    """The adapter this build ships for `bridge_type`, whether or not its
+    flag offers it here; None for a type the build doesn't know."""
+    return _ADAPTERS.get(bridge_type)
 
 
 def is_shared_account(bridge_type: str, external_user_id: str) -> bool:

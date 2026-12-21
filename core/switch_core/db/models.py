@@ -3108,6 +3108,16 @@ class MessagingInstall(TenantScoped, Base):
             unique=True,
             postgresql_where=text("status = 'active'"),
         ),
+        # One official Signal app per workspace: the server's daemon links one
+        # account for it, and a second would be a second number answering as
+        # the same workspace.
+        Index(
+            "uq_messaging_installs_one_signal_per_tenant",
+            "tenant_id",
+            "platform",
+            unique=True,
+            postgresql_where=text("platform = 'signal' AND status = 'active'"),
+        ),
         UniqueConstraint("id", "tenant_id", name="uq_messaging_installs_id_tenant"),
         ForeignKeyConstraint(
             ["tenant_id", "bridge_id"],
@@ -3134,6 +3144,198 @@ class MessagingInstall(TenantScoped, Base):
     )
     platform_data: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+
+
+class MessagingLinkFlow(TenantScoped, Base):
+    """One attempt to link a messaging account to Switch as a linked device of
+    the phone that holds it (Signal): the admin scans a code with the phone,
+    and the daemon that holds the account becomes one of its devices.
+
+    A link is a request that starts it and a wait of a minute or two that may
+    finish on any process, so the flow lives here rather than in the memory of
+    the process that started it. `mode` is `official` for a link against the
+    server's own daemon and `own` for one against the workspace's own. The
+    address the code shows, which links the account to whoever holds it
+    while it is live, and an own daemon's address and secret are not stored:
+    only the process waiting on the phone needs them.
+
+    `status` moves from `waiting_for_scan` by conditional update only, so of
+    two processes racing to end a flow exactly one does, and the partial
+    unique index allows one flow waiting per workspace and platform.
+
+    `account_aci` and `account_number` are the account the link made, written
+    as soon as the daemon reports it, whatever the flow's status by then, so a
+    sweep can find an account linked by a flow that never became a bridge.
+    `bridge_id` is the bridge an official link became, and `bridged_at` when
+    it did. Deleting that bridge (disconnecting) clears `bridge_id` but not
+    `bridged_at`, so a link that became a connection is never taken for one
+    whose process stopped while making it. `created_by_user_id` is cleared
+    when that account is deleted, and the flow stays for the sweep.
+    """
+
+    __tablename__ = "messaging_link_flows"
+    __table_args__ = (
+        CheckConstraint(
+            "mode IN ('official', 'own')", name="ck_messaging_link_flows_mode"
+        ),
+        CheckConstraint(
+            "status IN ('waiting_for_scan', 'linked', 'failed', 'expired', "
+            "'cancelled')",
+            name="ck_messaging_link_flows_status",
+        ),
+        Index("ix_messaging_link_flows_tenant_id", "tenant_id", "created_at"),
+        Index(
+            "uq_messaging_link_flows_one_pending",
+            "tenant_id",
+            "platform",
+            unique=True,
+            postgresql_where=text("status = 'waiting_for_scan'"),
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "bridge_id"],
+            ["collaboration_bridges.tenant_id", "collaboration_bridges.id"],
+            name="fk_messaging_link_flows_bridge",
+            ondelete="SET NULL (bridge_id)",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    platform: Mapped[str] = mapped_column(Text, nullable=False)
+    mode: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by_user_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id",
+            name="fk_messaging_link_flows_created_by",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+    )
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    account_aci: Mapped[str | None] = mapped_column(Text, nullable=True)
+    account_number: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bridge_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bridged_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    heartbeat_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class MessagingLinkLease(Base):
+    """Which link holds a daemon now: one link at a time per daemon.
+
+    signal-cli keeps the links it has started in a map that is not safe to
+    use from two requests at once, so a link takes this row before it asks the
+    daemon for a code and lets it go when the flow ends. `daemon` is the
+    daemon's origin, or `server` for the server's own. A lease past
+    `expires_at` is free to take: its holder renews it while it waits on the
+    phone, and one that stopped renewing is gone.
+
+    Deployment-wide rather than a workspace's (`db/rls_ddl.py`,
+    GLOBAL_TABLES): one daemon serves many workspaces, and a lease no
+    workspace could see would not keep their links apart. It holds no
+    customer data, only which flow of which workspace (`flow_tenant_id`, none
+    for the daemon's upkeep) holds which daemon. It is not a workspace's row,
+    so the workspace is not its `tenant_id`.
+    """
+
+    __tablename__ = "messaging_link_leases"
+
+    daemon: Mapped[str] = mapped_column(Text, primary_key=True)
+    flow_id: Mapped[str] = mapped_column(Text, nullable=False)
+    holder: Mapped[str] = mapped_column(Text, nullable=False)
+    flow_tenant_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class MessagingDaemonUpkeep(Base):
+    """What a shared messaging daemon's upkeep keeps between passes, one row
+    per daemon, whichever process runs them (`signal/upkeep.py`).
+
+    `listed_at` is when it last read the daemon's accounts, by the
+    database's clock: an account the next listing names first showed up
+    after it. `sweep_wanted_until` is set while a pass waits for a link to
+    let go of the daemon so it can delete what is due; until then no new
+    link starts there, so links cannot keep the sweep off the daemon.
+
+    Deployment-wide (`db/rls_ddl.py`, GLOBAL_TABLES), as the lease is: one
+    daemon serves every workspace. It holds two times and no customer data.
+    """
+
+    __tablename__ = "messaging_daemon_upkeep"
+
+    daemon: Mapped[str] = mapped_column(Text, primary_key=True)
+    listed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sweep_wanted_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class MessagingDaemonAccount(Base):
+    """One account on a shared messaging daemon, as its upkeep listed it or a
+    link of Switch's made it, named by its ACI only.
+
+    `listed_since` is when a listing first named it, and `appeared_after` the
+    listing before that one: the account showed up on the daemon between the
+    two, which is what traces it to the link that made it after Switch
+    stopped waiting on the phone. None when nothing can be said: it was
+    there at the first listing, the listings were too far apart, or it was
+    traced already. `linked_at` is when a link of Switch's made it, or was
+    traced to it: the record that Switch created the account, kept apart
+    from the link's flow and its workspace, so the sweep can still delete it
+    once the workspace is gone.
+
+    A row goes only once the account has been missing from every listing
+    since `missing_since`, when a listing first left it out or Switch
+    deleted it, for a while (`KEPT_MISSING` in
+    `bridges/collaboration/signal/upkeep.py`): a daemon leaves out an account
+    that failed its check as it started, and lists it again once restarted:
+    back, it has not just shown up, and is still known to be Switch's if a
+    link of Switch's made it. Not one with `delete_on_sight_since`: Switch
+    ended the account then, but the daemon could not load it to delete it,
+    so its files may still be on the volume. That row stays however long
+    the daemon leaves the account out, and the mark goes once the sweep has
+    deleted the account: when the daemon lists it again, or by asking the
+    daemon again while it does not.
+    Deployment-wide (`db/rls_ddl.py`, GLOBAL_TABLES): the daemon's accounts
+    are every workspace's, and the sweep must see them all.
+    """
+
+    __tablename__ = "messaging_daemon_accounts"
+
+    daemon: Mapped[str] = mapped_column(Text, primary_key=True)
+    aci: Mapped[str] = mapped_column(Text, primary_key=True)
+    listed_since: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    appeared_after: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    linked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    missing_since: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    delete_on_sight_since: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
 
@@ -5896,8 +6098,10 @@ class PersonErasure(TenantScoped, Base):
     client stays, since its account may still be in use (`retention/erasure.py`). Queued here and worked by a background loop, so
     a person with years of history cannot time out the request that asked.
 
-    Nothing here names the person once they are erased: the ids are internal
-    and point at rows that no longer exist, and the counts are counts.
+    Nothing here names the person once the request has finished: the ids are
+    internal and point at rows that no longer exist, and the counts are
+    counts. Until then `pending_platform_forgets` holds the platform id of
+    an identity already deleted whose platform has yet to forget them.
     """
 
     __tablename__ = "person_erasures"
@@ -5924,6 +6128,14 @@ class PersonErasure(TenantScoped, Base):
     # step deletes those nothing refers to, so a request resumed after a
     # restart still deletes the files of the batches before it.
     pending_file_uris: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    # What is still to forget on a platform about identities already deleted
+    # (`PlatformForget`), from the transaction that deleted each until its
+    # bridge has forgotten them, so a request resumed after a restart redoes
+    # it. Each names the person by their platform id, so finishing the
+    # request empties it.
+    pending_platform_forgets: Mapped[list] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
     state: Mapped[str] = mapped_column(Text, nullable=False, default="queued")

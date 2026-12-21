@@ -1,0 +1,42 @@
+The switch-signal-cli image carries these programs unmodified, as their
+authors released them. The complete corresponding source of each is at the
+tag named here.
+
+signal-cli 0.14.11 (GPL-3.0-only), the JVM build, in /opt/signal-cli
+signal-cli-0.14.11.tar.gz from the project's release
+  Source: https://github.com/AsamK/signal-cli/tree/v0.14.11
+  Tag commit: b948ee6656eeaffc2227e0d1c8a21a71d9e58e61
+  Release: https://github.com/AsamK/signal-cli/releases/tag/v0.14.11
+  Licence: /usr/share/licenses/signal-cli/GPL-3.0.txt
+
+libsignal 0.108.8 (AGPL-3.0-only), /opt/signal-cli/lib/libsignal-client-0.108.8.jar
+and the native library inside it
+  Source: https://github.com/signalapp/libsignal/tree/v0.108.8
+  Tag commit: b248c7c0fff748b3a105cdd224e9205144996b6c
+  Licence: /usr/share/licenses/libsignal/AGPL-3.0.txt
+
+libsignal-service-java 2.15.3_unofficial_158 (GPL-3.0-only), the jars in
+/opt/signal-cli/lib named *-2.15.3_unofficial_158.jar
+  Source: https://github.com/Turasa/libsignal-service-java/tree/v2.15.3_unofficial_158
+  Tag commit: 4a99b732a1049463e522fa41ebc58dd7aed3ad96
+  Licence: /usr/share/licenses/signal-cli/GPL-3.0.txt
+
+The other jars in /opt/signal-cli/lib are the libraries signal-cli's release
+bundles, each named with its version and each under its own licence; those
+that carry their licence text keep it in the jar's META-INF. signal-cli's
+build (its gradle files at the tag above) names each one's Maven coordinates.
+
+Eclipse Temurin 25.0.5.1+2 (GPL-2.0-only WITH Classpath-exception-2.0), the
+Java runtime, in /opt/java/openjdk, from the image
+eclipse-temurin:25.0.5.1_2-jre-noble
+  Source: https://github.com/adoptium/jdk25u/tree/jdk-25.0.5.1+2_adopt
+  Tag commit: 1513e3f76ff3526c24d7d8610b38872fd653ab1f
+  Licences: /opt/java/openjdk/legal
+
+Caddy 2.11.9 (Apache-2.0), the token proxy, from the project's release
+caddy_2.11.9_linux_amd64.tar.gz
+  Source: https://github.com/caddyserver/caddy/tree/v2.11.9
+  Licence: /usr/share/licenses/caddy/LICENSE
+
+tini and the Debian base system come from Debian's own packages; their
+copyright files are under /usr/share/doc.

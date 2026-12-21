@@ -101,6 +101,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   const showConnectMessagingApp = useShowModal('connectMessagingAppModal');
   const showDisconnectMessagingApp = useShowModal('disconnectMessagingAppModal');
   const showReplaceToken = useShowModal('replaceTokenModal');
+  const showLinkAgain = useShowModal('linkAgainModal');
   const showZulipAgentBots = useShowModal('zulipAgentBotsModal');
   const showConnectChat = useShowModal('connectChatModal');
   const showRequireLinkConfirmation = useShowModal('requireLinkConfirmationModal');
@@ -179,6 +180,12 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   });
   const tokenFieldsOf = (bridge: RemoteBridge) =>
     tokenFields(bridge.type, typesQuery.data?.find((t) => t.key === bridge.type)?.fields ?? []);
+  // Linking again is offered exactly where the server says it resolves the
+  // attention: never for the phone's confirmation or a captcha. On the
+  // server's own app that is its connect dialog, which links into the install
+  // the workspace has; on the workspace's own daemon, a link into this
+  // connection, since connecting afresh would make a second one.
+  const mayLinkAgain = (bridge: RemoteBridge) => bridge.attentionAction !== null;
   const tokenCandidates = isAdmin
     ? bridges.filter((bridge) => mayReplaceToken(bridge, tokenFieldsOf(bridge)))
     : [];
@@ -252,6 +259,19 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   const refreshChats = () => {
     void switchRoomsStore.refreshRoomState();
     void queryClient.invalidateQueries({ queryKey: ['connected-chats', workspaceId] });
+  };
+
+  const linkAgain = (workspace: string, bridge: RemoteBridge) => {
+    if (bridge.attentionAction === 'link_again_own_daemon') {
+      showLinkAgain({
+        workspaceId: workspace,
+        bridgeId: bridge.id,
+        bridgeDisplayName: bridge.displayName,
+        bridgeType: bridge.type,
+      });
+      return;
+    }
+    showConnectMessagingApp({ serverId, platform: bridge.type, onClosed: refreshChats });
   };
 
   const handleToggleChannelCreation = async (bridge: RemoteBridge, enabled: boolean) => {
@@ -389,6 +409,11 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
                         })
                     : null
                 }
+                onLinkAgain={
+                  workspaceId !== null && isAdmin && mayLinkAgain(bridge)
+                    ? () => linkAgain(workspaceId, bridge)
+                    : null
+                }
                 onReplaceToken={
                   workspaceId !== null &&
                   offersTokenReplacement(bridge, tokenFieldsOf(bridge), installStateOf(bridge))
@@ -430,6 +455,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
                     bridgeId: bridge.id,
                     bridgeDisplayName: bridge.displayName,
                     bridgeType: bridge.type,
+                    keepsRoomsOnDelete: bridge.keepsRoomsOnDelete,
                     onSuccess: () => {
                       void queryClient.invalidateQueries({
                         queryKey: ['remote-bridges', workspaceId],
@@ -491,6 +517,7 @@ export function MessagingAppRow({
   savingChannelCreation,
   onToggleChannelCreation,
   onConnectChat,
+  onLinkAgain,
   onReplaceToken,
   onAgentBots,
   onRestart,
@@ -515,6 +542,10 @@ export function MessagingAppRow({
   /** Set on a connection whose chats are connected one at a time, for a user
    *  the server lets add one — members too, unlike every other change here. */
   onConnectChat: (() => void) | null;
+  /** Set, for an admin, on a connection to the server's own app linked as a
+   *  device of the team's phone (Signal) that has something to say: linking
+   *  the phone again is what fixes one the phone has dropped. */
+  onLinkAgain: (() => void) | null;
   /** Set on a connection to the workspace's own bot, for an admin. */
   onReplaceToken: (() => void) | null;
   /** Set on a connection whose agents can each post as a bot of their own (Zulip), for an admin. */
@@ -897,7 +928,8 @@ export function MessagingAppRow({
           can fix, worded by the server (approval withdrawn, the app blocked by
           the organisation's admin). "Approve again" is offered only for the
           distributed Teams app, whose attention notes are the ones a re-run of
-          the install flow can actually resolve. */}
+          the install flow can actually resolve, and "Link again" only where
+          the server says linking the phone again resolves it. */}
       {bridge.attention !== null && (
         <Alert variant="warning" className="ml-8">
           <TriangleAlert className="size-4" />
@@ -911,7 +943,7 @@ export function MessagingAppRow({
             )}
             {reapproveError !== null && <p className="text-destructive">{reapproveError}</p>}
           </AlertDescription>
-          {offerReapprove && (
+          {offerReapprove ? (
             <AlertAction>
               <Button
                 size="sm"
@@ -921,6 +953,14 @@ export function MessagingAppRow({
                 {reapprovePhase === 'starting' ? 'Opening…' : 'Approve again'}
               </Button>
             </AlertAction>
+          ) : (
+            onLinkAgain !== null && (
+              <AlertAction>
+                <Button size="sm" onClick={onLinkAgain}>
+                  Link again
+                </Button>
+              </AlertAction>
+            )
           )}
         </Alert>
       )}

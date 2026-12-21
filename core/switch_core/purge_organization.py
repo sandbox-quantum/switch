@@ -89,6 +89,8 @@ from switch_core.bridges.collaboration.install import (
     events_path,
     public_url,
 )
+from switch_core.bridges.collaboration.signal.daemon import SignalDaemon
+from switch_core.bridges.collaboration.signal.install import SignalInstaller
 from switch_core.bridges.collaboration.slack.install import SlackAppInstaller
 from switch_core.bridges.collaboration.teams.app_package import (
     build_distributed_app_package,
@@ -108,6 +110,7 @@ from switch_core.db.engine import (
     create_unpooled_engine,
 )
 from switch_core.db.runtime_role import RuntimeRoleError
+from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.db.stores.organization_app_credential_store import (
     OrganizationAppCredentialStore,
 )
@@ -138,7 +141,9 @@ BACKUPS_NOTE = (
 )
 
 
-async def messaging_installers(config: SwitchConfig) -> MessagingInstallerRegistry:
+async def messaging_installers(
+    config: SwitchConfig, session_factory: async_sessionmaker[AsyncSession]
+) -> MessagingInstallerRegistry:
     """An installer for each platform this deployment has an app for, as the
     server registers them, able to revoke and release but serving nothing."""
     installers = MessagingInstallerRegistry()
@@ -198,6 +203,18 @@ async def messaging_installers(config: SwitchConfig) -> MessagingInstallerRegist
                     feature_flags=config.feature_flags,
                 ),
                 webhook_secret=config.telegram_app_webhook_secret,
+            )
+        )
+    if config.signal_daemon_url is not None:
+        assert config.signal_daemon_secret is not None
+        installers.register(
+            SignalInstaller(
+                daemon=SignalDaemon.for_server(
+                    config.signal_daemon_url,
+                    config.signal_daemon_secret.get_secret_value(),
+                ),
+                session_factory=session_factory,
+                installs=MessagingInstallStore(),
             )
         )
     return installers
@@ -640,7 +657,7 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                             http=http,
                             registration=registration,
                         ),
-                        installers=await messaging_installers(config),
+                        installers=await messaging_installers(config, session_factory),
                         keyring=config.keyring,
                         signals=signals,
                         controller_removed=controller_removal_publisher(signals),

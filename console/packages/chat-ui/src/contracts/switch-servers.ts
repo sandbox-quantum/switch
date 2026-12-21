@@ -164,7 +164,24 @@ export type MessagingAppOffers = {
   /** Platforms added with a consent screen. Empty for anyone but an admin. */
   installable: string[];
   claimable: ClaimablePlatform[];
+  /**
+   * Platforms added by linking Switch as a device of the phone that holds the
+   * account (Signal). Empty for anyone but an admin, and from a server that
+   * predates them.
+   */
+  linkable: string[];
 };
+
+export type {
+  DeviceLink,
+  DeviceLinkStart,
+  DeviceLinkStarted,
+  DeviceLinkStatus,
+  DeviceLinkTarget,
+  LinkedAccount,
+  OwnDaemon,
+  SignalDaemonChecked,
+} from '@switch-console/switch-client/contracts/device-links';
 
 /** A one-time link and code that connect a chat, and the bot's handle to search for. */
 export type ChatClaim = {

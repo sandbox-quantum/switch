@@ -779,9 +779,9 @@ switchCore:
   # ["ecosystem.show_owners"]. Every other flag is off, and no one can change
   # them while the server runs. An unknown flag stops switch-core at startup.
   # Known flags: ecosystem.show_owners, switch_cloud, hosted_agents,
-  # additional_messaging_platforms (WhatsApp, Google Chat, Zulip, Signal,
-  # Matrix, Rocket.Chat, Webex), zulip_messaging (Zulip alone),
-  # additional_agent_providers (DeepSeek
+  # additional_messaging_platforms (WhatsApp, Google Chat, Zulip, Matrix,
+  # Rocket.Chat, Webex), zulip_messaging (Zulip alone), signal_messaging
+  # (Signal), additional_agent_providers (DeepSeek
   # Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code, Factory
   # Droid, Cline, Junie, Hermes Agent), grok_build (the cursor provider as
   # Grok Build, which Cursor became), skills (the skills Library and attaching
@@ -1027,6 +1027,23 @@ switchCore:
   # secrets.telegramAppWebhookSecret.
   telegramApp:
     enabled: false
+
+  # The official Signal app's daemon, when it runs outside this release: a
+  # switch-signal-cli container (signal-cli behind its token proxy) you run
+  # yourself. Set both, or neither; with signal.enabled (below) the chart runs
+  # the daemon itself and wires switch-core to it, and setting these as well
+  # is refused at render time. Set, they point the official Signal app at
+  # that daemon; Signal is offered only with signal_messaging in
+  # featureFlags.enabled as well.
+  signal:
+    # SIGNAL_DAEMON_URL, the token proxy's address, e.g.
+    # http://switch-signal.signal.svc:8080.
+    daemonUrl: ""
+    # SIGNAL_DAEMON_SECRET: the token that daemon requires (its
+    # SIGNAL_CLI_TOKEN), read from an existing Secret. 32 or more characters.
+    daemonSecret:
+      existingSecret: ""
+      existingSecretKey: token
   # Bearer-token resolution runs before every authenticated request and agents
   # beat continuously, so a successful resolution is memoised in process for
   # this many seconds. Only successes are cached — an unknown or revoked token
@@ -1461,6 +1478,92 @@ decision:
   # into the Secret <release>-decision-token on the first install and keeps it
   # on upgrades. Name a Secret of your own instead with existingSecret; the
   # token is its existingSecretKey entry.
+  token:
+    existingSecret: ""
+    existingSecretKey: token
+
+# ── Signal daemon (the official Signal app) ───────────────────────────────────
+# signal-cli, the program that acts as a linked Signal device, holding every
+# workspace's linked account, behind a token proxy. Off by default. When on,
+# the chart runs one pod of the switch-signal-cli image, points switch-core at
+# it (SIGNAL_DAEMON_URL and SIGNAL_DAEMON_SECRET; leave switchCore.signal
+# empty) for the official Signal app, and admits only switch-core to it.
+# Signal is offered only with signal_messaging in
+# switchCore.featureFlags.enabled as well; the chart doesn't add it.
+#
+#   signal  Caddy on :8080 requires the token on everything but /healthz and
+#           passes requests to signal-cli on 127.0.0.1 inside the pod.
+#           /healthz, for the probes, asks signal-cli whether it is up. The
+#           Service exposes :8080 and no other port.
+#
+# One replica, always: the volume holds each linked account's keys, and two
+# daemons on it would be two copies of the same linked device. An upgrade
+# stops the old pod before the new one starts.
+signal:
+  enabled: false
+  # The release pins this image (switch-signal-cli) by digest. It is
+  # linux/amd64 only: libsignal, which signal-cli bundles, ships no Linux
+  # arm64 library. Any x86_64 CPU runs it.
+  image: switch-signal-cli:latest
+  # Empty: IfNotPresent when the image is pinned by digest (as in a published
+  # chart), Always otherwise. Set it to override.
+  imagePullPolicy: ""
+  # The image's user (10001). fsGroup gives it the data volume.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  # The image's JAVA_OPTS hold signal-cli's heap to half the memory limit
+  # (512Mi here), leaving the rest to libsignal, the JVM and the token proxy;
+  # idle with no accounts the pod uses about 300Mi. Running out of heap ends
+  # the container rather than leaving it half working.
+  resources:
+    requests:
+      memory: "384Mi"
+      cpu: "100m"
+    limits:
+      memory: "1Gi"
+  # signal-cli answers the probes only once it has loaded every account,
+  # checking each with Signal, so a daemon holding many accounts starts
+  # slowly. The startup probe tries every 5 seconds, this many times (60 is
+  # five minutes), before the pod is restarted; raise it if the pod is
+  # restarted while it is still loading.
+  startupProbe:
+    failureThreshold: 60
+  # The data volume (/var/lib/signal-cli): every linked account's keys,
+  # sessions and contacts, and attachments for the hour before they are
+  # pruned. Kept when the release is uninstalled (helm.sh/resource-policy:
+  # keep), since deleting it unlinks every workspace. Labelled so that Velero
+  # leaves it out of backups (BACKUP.md): a backup would be a second copy of
+  # every account's keys, and a restored one would be stale. Empty
+  # storageClass uses global.storageClass; the keys are kept in plain files,
+  # so use a class that encrypts at rest.
+  persistence:
+    size: 5Gi
+    storageClass: ""
+  # The image is amd64 only.
+  nodeSelector:
+    kubernetes.io/arch: amd64
+  tolerations: []
+  # Admit only this release's switch-core pods to the token proxy. Needs a
+  # CNI that enforces NetworkPolicy; without one it is accepted and ignored,
+  # and the token below is what keeps other pods out.
+  networkPolicy:
+    enabled: true
+  # The token the proxy requires (SIGNAL_CLI_TOKEN) and switch-core sends
+  # (SIGNAL_DAEMON_SECRET). By default the chart generates it into the Secret
+  # <release>-signal-token on the first install and keeps it on upgrades. Name
+  # a Secret of your own instead with existingSecret; the token is its
+  # existingSecretKey entry, 32 or more letters, digits and . _ ~ + / -.
   token:
     existingSecret: ""
     existingSecretKey: token

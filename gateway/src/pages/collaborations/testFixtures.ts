@@ -27,6 +27,7 @@ export function bridgeDetail(overrides: Partial<BridgeDetail> = {}): BridgeDetai
     webhook_url: null,
     directory_search_supported: true,
     directory_search_hint: "Your name or handle",
+    keeps_rooms_on_delete: false,
     ...overrides,
   };
 }

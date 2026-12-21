@@ -10,6 +10,10 @@ const bridgeInstallState = vi.hoisted(() => vi.fn());
 const deleteRoom = vi.hoisted(() => vi.fn());
 const fetchBridges = vi.hoisted(() => vi.fn());
 const beginMessagingAppInstall = vi.hoisted(() => vi.fn());
+const beginMessagingAppLink = vi.hoisted(() => vi.fn());
+const fetchMessagingAppLink = vi.hoisted(() => vi.fn());
+const cancelMessagingAppLink = vi.hoisted(() => vi.fn());
+const checkSignalDaemon = vi.hoisted(() => vi.fn());
 const fetchBridgeTeams = vi.hoisted(() => vi.fn());
 const addBridgeTeam = vi.hoisted(() => vi.fn());
 const removeBridgeTeam = vi.hoisted(() => vi.fn());
@@ -113,6 +117,10 @@ vi.mock('@main/core/switch-servers/gateway-client', () => ({
   addRoomAgents,
   agentExistsOnServer: vi.fn(),
   beginMessagingAppInstall,
+  beginMessagingAppLink,
+  cancelMessagingAppLink,
+  checkSignalDaemon,
+  fetchMessagingAppLink,
   connectServiceWithKey,
   disconnectGitHub,
   disconnectService,
@@ -201,7 +209,7 @@ describe('disconnecting a bridge', () => {
   });
 
   it('reports a disconnection the gateway carried out', async () => {
-    disconnectBridgeOnServer.mockResolvedValue({ kind: 'deleted' });
+    disconnectBridgeOnServer.mockResolvedValue({ kind: 'deleted', leftBehind: null });
 
     await workspacesController.deleteBridge({ workspaceId: 'ws', bridgeId: 'b1' });
 
@@ -383,6 +391,96 @@ describe('connecting a messaging app', () => {
     await workspacesController.messagingAppInstalled({ workspaceId: 'ws', bridgeId: 'b-made-up' });
 
     expect(trackEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe('linking a phone as a messaging app', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    managedServerHostBlocked.mockReturnValue(null);
+    getServer.mockResolvedValue(server({}));
+    requireWorkspace.mockResolvedValue(workspace());
+  });
+
+  const OWN = { daemonUrl: 'https://signal.example.com', daemonSecret: 'not-a-real-secret' };
+  const OWN_TARGET = { kind: 'own-daemon', daemon: OWN } as const;
+
+  it('starts a link on the workspace’s server, against its own daemon or the server’s', async () => {
+    const started = { kind: 'started', link: { id: 'l-1', qrSvg: '<svg/>', secondsLeft: 90 } };
+    beginMessagingAppLink.mockResolvedValue(started);
+
+    await expect(
+      workspacesController.beginMessagingAppLink({
+        workspaceId: 'ws',
+        platform: 'signal',
+        target: { kind: 'official' },
+      })
+    ).resolves.toEqual(started);
+    await workspacesController.beginMessagingAppLink({
+      workspaceId: 'ws',
+      platform: 'signal',
+      target: OWN_TARGET,
+    });
+
+    expect(beginMessagingAppLink).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ id: 'srv' }),
+      'signal',
+      { kind: 'official' }
+    );
+    expect(beginMessagingAppLink).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ id: 'srv' }),
+      'signal',
+      OWN_TARGET
+    );
+    // Starting a link is not a connection yet: the phone has neither scanned nor confirmed.
+    expect(trackEvent).not.toHaveBeenCalled();
+  });
+
+  it('reads and cancels a link by its id', async () => {
+    fetchMessagingAppLink.mockResolvedValue({ id: 'l-1', status: 'waiting_for_scan' });
+
+    await expect(
+      workspacesController.readMessagingAppLink({
+        workspaceId: 'ws',
+        platform: 'signal',
+        linkId: 'l-1',
+      })
+    ).resolves.toMatchObject({ status: 'waiting_for_scan' });
+    await workspacesController.cancelMessagingAppLink({
+      workspaceId: 'ws',
+      platform: 'signal',
+      linkId: 'l-1',
+    });
+
+    expect(fetchMessagingAppLink).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'srv' }),
+      'signal',
+      'l-1'
+    );
+    expect(cancelMessagingAppLink).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'srv' }),
+      'signal',
+      'l-1'
+    );
+  });
+
+  it('checks a workspace’s own daemon without logging its secret', async () => {
+    checkSignalDaemon.mockResolvedValue({ version: '0.14.11', accounts: [] });
+
+    await expect(
+      workspacesController.checkSignalDaemon({ workspaceId: 'ws', ...OWN })
+    ).resolves.toEqual({ version: '0.14.11', accounts: [] });
+
+    expect(checkSignalDaemon).toHaveBeenCalledWith(expect.objectContaining({ id: 'srv' }), OWN);
+    const logged = JSON.stringify([
+      vi.mocked(log.debug).mock.calls,
+      vi.mocked(log.info).mock.calls,
+      vi.mocked(log.warn).mock.calls,
+      vi.mocked(log.error).mock.calls,
+    ]);
+    expect(logged).not.toContain(OWN.daemonSecret);
   });
 });
 

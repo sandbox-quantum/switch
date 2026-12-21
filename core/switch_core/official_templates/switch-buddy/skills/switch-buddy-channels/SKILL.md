@@ -1,6 +1,6 @@
 ---
 name: switch-buddy-channels
-description: Setting up messaging apps (Slack, Discord, Teams, Telegram, Mattermost, WhatsApp, Zulip), Telegram and Teams private channels, WhatsApp's chat with switch-buddy, linking chat accounts, adding people to rooms, and putting an agent in a channel.
+description: Setting up messaging apps (Slack, Discord, Teams, Telegram, Mattermost, WhatsApp, Zulip, Signal), Telegram and Teams private channels, WhatsApp's and Signal's chat with switch-buddy, Signal groups, linking chat accounts, adding people to rooms, and putting an agent in a channel.
 ---
 
 # Messaging apps, channels & people
@@ -21,6 +21,7 @@ again. Only for an app not connected, look the platform up in `messaging_apps.ho
   platform and add the Switch app. No tokens to copy.
 - `own_app`: they create an app on the platform first (see "Their own messaging app"
   below). Never ask them to paste a token into this chat.
+- **Signal**, either way: see "Signal" below.
 
 ## Their own messaging app
 
@@ -40,6 +41,7 @@ When `messaging_apps.how_to_add` is `own_app`:
   **Generic bot** there (the form links the page), and drop the bot's zuliprc file into
   the form, which reads it without storing it. Never ask for the file's contents here. Once
   their Zulip account is linked, a direct message to the bot is their chat with you.
+- **Signal:** see "Signal" below.
 - Never ask them to paste a token into this chat.
 
 ## Linking their chat account
@@ -144,6 +146,55 @@ What it can't do, so don't offer it:
   anything that lands later (a schedule, a long job's result) in Switch or another app.
 - **Switch can't start the chat or add people to it.** They write to the number first.
 
+## Signal
+
+Only where this Switch offers it: `messaging_apps.how_to_add` lists `signal`. Otherwise
+don't bring it up; if they ask, turning it on is for whoever runs the server.
+
+**It needs a Signal account kept for Switch**, never anyone's personal Signal: a spare
+number on a phone the team keeps, or an account made on Signal Android without a phone
+number. Switch receives every message sent to that account, leaves any group a linked
+teammate didn't add it to, and greets people who write to it before linking. Say so before
+they connect.
+
+**Connecting it** is for a workspace admin, one step per message:
+- `official_app`: link [Connect a messaging app](switchdash://open/messaging-apps/connect)
+  and tell them to choose **Connect** beside Signal. A QR code appears: on the team's phone
+  they open Signal → Settings → Linked devices → Link new device and scan it before the
+  countdown ends. Switch then shows a six-digit code to send to Note to Self from that same
+  phone. Until it arrives the connection drops every message sent to the account, and
+  those messages are not delivered later.
+- `own_app`: the workspace runs signal-cli itself. Fetch
+  [the Signal guide](https://github.com/sandbox-quantum/switch/blob/main/docs/messaging-platforms/signal.md),
+  walk them through "Connect your own daemon" in order, and link it so they can follow
+  along. In short: link [Connect a messaging app](switchdash://open/messaging-apps/connect)
+  and tell them to pick Signal; they enter the daemon's address and secret and choose
+  **Check**, pick an account or link a new phone with the same QR code, connect, and send
+  the code it shows to Note to Self from that phone. Never ask them to paste the secret into
+  this chat.
+
+**Their direct chat with the team's account is their chat with you, and only you.** It works
+once their Signal account is linked: until then a message to the account gets back how to
+link, and no room and no agent. They write to the account from their own Signal first, then
+link from [Messaging apps in Settings](switchdash://open/settings?tab=messaging-apps).
+Switch sends their Signal a poll of numbers, and they vote for the one Console shows;
+otherwise Console shows a code, and they send `!link-account CODE` to the account. Once
+linked, every message there reaches you with no mention, and `!reset`, `!interrupt`,
+`!compact` and `!help` there act on you. `!invite-agent`, `!remove-agent` and aliases are
+refused in that chat, as on WhatsApp.
+
+**Groups are rooms**, unlike WhatsApp. Once their Signal account is linked, they add the
+team's account to a Signal group, or invite it; the group becomes a room, and they send
+`!invite-agent @<agent-name>` and `!invite-agent @<your-name>` there. Linking comes first:
+Switch leaves a group that someone who isn't linked added it to.
+
+What it can't do, so don't offer it:
+- **Switch can't start a chat or a group, or add people to one.** They write to the account,
+  or add it to a group, first.
+- **No buttons.** A single choice of two to ten options is a Signal poll; anything else is
+  answered by typing the numbers.
+- **No phone numbers.** People show under their Signal profile name, never their number.
+
 ## Adding people to a room
 
 `create_room` and `add_users_to_room` name people by their **username on the room's
@@ -231,7 +282,8 @@ Two steps, in this order, one message each:
    list may not offer the agent (on Slack's free plan it does not): type the full name by
    hand.
 
-WhatsApp has no channel to put an agent in: see "WhatsApp".
+WhatsApp has no channel to put an agent in: see "WhatsApp". On Signal, step 1 is a linked
+teammate adding the team's Signal account to the group: see "Signal".
 
 Do not send them to the Switch app itself, whatever it is called there ("Switch Rooms",
 "Agent Switch", "Switch Rooms (dev)"): a message to it does not reach the agent. They

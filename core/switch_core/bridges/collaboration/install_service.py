@@ -213,6 +213,15 @@ class ClaimLink:
 
 
 @dataclass(frozen=True)
+class Disconnected:
+    """An install a disconnect ended, and what ending it left that Switch
+    has not removed, in words for whoever ended it; None when nothing is."""
+
+    install: MessagingInstall
+    left_behind: str | None
+
+
+@dataclass(frozen=True)
 class WebhookTarget:
     """Where one verified event goes: a tenant, a bridge, and its live adapter.
 
@@ -265,18 +274,72 @@ async def let_go_at_platform(
     bot_token: str | None,
     external_workspace_id: str,
     bridge_connected: bool,
-) -> None:
+) -> str | None:
     """Tell the platform an install is over: revoke its token, or release
-    the workspace where it holds none.
+    the workspace where it holds none. What releasing it left, in words for
+    whoever ended it; None when nothing is.
 
     A tokenless install has nothing to revoke, and a connected bridge lets go
     of the platform itself as it is removed. One that is not running, or still
     starting, cannot, so the installer does it. So does a claimed chat, whose
-    bridge is the tenant's and is not removed with it."""
+    bridge is the tenant's and is not removed with it, and a linked account,
+    whose keys must not outlive a disconnect that reported success: a bridge
+    letting go as it is removed is only logged when it fails."""
     if bot_token is not None:
         await installer.revoke(bot_token=bot_token)
-    elif installer.installs_by_claim or not bridge_connected:
-        await installer.release(external_workspace_id=external_workspace_id)
+    elif (
+        installer.installs_by_claim
+        or installer.installs_by_link
+        or not bridge_connected
+    ):
+        return await installer.release(external_workspace_id=external_workspace_id)
+    return None
+
+
+def left_behind(installers: MessagingInstallerRegistry, platform: str) -> str | None:
+    """What ending an install of `platform` leaves that this server can't
+    remove, in words for whoever ended it; None when nothing is. A platform
+    installed by link whose app is turned off here leaves its account on the
+    daemon that held it."""
+    if not installers.gone_by_link(platform):
+        return None
+    name = platform.title()
+    return (
+        f"This server's official {name} app is turned off, so Switch's copy of "
+        f"the account was not deleted from the daemon that held it. Ask the "
+        f"server's operator to delete it there, and remove Switch under Linked "
+        f"devices on the phone."
+    )
+
+
+async def end_at_platform(
+    installers: MessagingInstallerRegistry,
+    platform: str,
+    *,
+    bot_token: str | None,
+    external_workspace_id: str,
+    bridge_connected: bool,
+) -> str | None:
+    """`let_go_at_platform` with the platform's installer, and what it left,
+    or, for a platform installed by link whose app is turned off here,
+    nothing to let go with: the install still ends, and what it leaves is
+    logged and returned for the caller to say. Raises `MessagingInstallError`
+    for any other platform this server has no installer for."""
+    left = left_behind(installers, platform)
+    if left is not None:
+        logger.warning(
+            "Ending the %s install of %s without its app, which is turned off "
+            "here: its account stays on the daemon that held it",
+            platform,
+            external_workspace_id,
+        )
+        return left
+    return await let_go_at_platform(
+        installers.get(platform),
+        bot_token=bot_token,
+        external_workspace_id=external_workspace_id,
+        bridge_connected=bridge_connected,
+    )
 
 
 class MessagingInstallService:
@@ -293,7 +356,9 @@ class MessagingInstallService:
         # deployment, or a test, with none of those platforms passes neither.
         users: UserStore = UserStore(),
         rooms: RoomDetacher | None = None,
-        public_origin: str,
+        # None on a deployment whose only app needs no public address (a
+        # linked one); asked for only where a redirect is built.
+        public_origin: str | None,
         keyring: Keyring,
     ) -> None:
         self._session_factory = session_factory
@@ -321,6 +386,12 @@ class MessagingInstallService:
         app. Deriving it from `request.url` would produce the gateway's
         hostname on the first leg and a redirect the platform refuses.
         """
+        if self._public_origin is None:
+            raise MessagingInstallError(
+                f"Installing the {platform} app needs this server's public "
+                "address, which MESSAGING_PUBLIC_URL sets and this server does "
+                "not have."
+            )
         return public_url(self._public_origin, oauth_callback_path(platform))
 
     def installer(self, platform: str) -> MessagingAppInstaller:
@@ -337,6 +408,10 @@ class MessagingInstallService:
         which they could name another.
         """
         installer = self._installers.get(platform)
+        if installer.installs_by_link:
+            raise MessagingInstallError(
+                f"{platform} is installed by linking a phone, not by signing in"
+            )
         token = await self._mint_state(session, platform=platform, user_id=user_id)
         return installer.authorize_url(
             state=token, redirect_uri=self._redirect_uri(platform)
@@ -844,7 +919,10 @@ class MessagingInstallService:
         rather than any chat's, and outlives the last of them until an admin
         deletes it: a chat ending detaches only its own room, whoever ended it.
         """
-        if self._installers.get(platform).installs_by_claim:
+        if (
+            not self._installers.gone_by_link(platform)
+            and self._installers.get(platform).installs_by_claim
+        ):
             if self._rooms is None:
                 raise RuntimeError(
                     f"{platform} is installed by claim, so ending one of its "
@@ -970,13 +1048,15 @@ class MessagingInstallService:
 
     # ── Ending an install ────────────────────────────────────────────────────
 
-    async def disconnect(self, *, tenant_id: str, install_id: str) -> MessagingInstall:
-        """End an install because somebody here said to.
+    async def disconnect(self, *, tenant_id: str, install_id: str) -> Disconnected:
+        """End an install because somebody here said to, and say what ending
+        it left (`end_at_platform`).
 
         Idempotent: disconnecting an install that has already ended returns it
-        unchanged. An operator can reach this for a row the platform's own
-        `app_uninstalled` ended a second earlier, and that is not an error to
-        show them.
+        unchanged, with what a platform whose app is turned off here leaves
+        (`left_behind`). An operator can reach this for a row the platform's
+        own `app_uninstalled` ended a second earlier, and that is not an error
+        to show them.
 
         **Removing an OAuth install's bridge detaches every room that used
         it**, which become internal-only; a claimed chat detaches only its own. That is the honest consequence of disconnecting a
@@ -1000,11 +1080,15 @@ class MessagingInstallService:
                 workspace_id,
             )
             async with tenant_session(self._session_factory, tenant_id) as session:
-                return await self._store.get(session, install_id=install_id)
+                return Disconnected(
+                    install=await self._store.get(session, install_id=install_id),
+                    left_behind=left_behind(self._installers, platform),
+                )
 
         with tenant_scope(tenant_id):
-            await let_go_at_platform(
-                self._installers.get(platform),
+            left = await end_at_platform(
+                self._installers,
+                platform,
                 bot_token=None if token is None else self._keyring.decrypt(token),
                 external_workspace_id=workspace_id,
                 bridge_connected=bridge_id is not None
@@ -1028,7 +1112,7 @@ class MessagingInstallService:
             workspace_id,
             tenant_id,
         )
-        return ended
+        return Disconnected(install=ended, left_behind=left)
 
     async def revoked(self, *, platform: str, workspace_id: str, reason: str) -> None:
         """End an install because the platform said it is over.

@@ -16,6 +16,7 @@ from switch_core.bridges.collaboration.collaboration_core import (
 )
 from switch_core.bridges.collaboration.models import InboundMessage
 from switch_core.telemetry.buddies import PersonsBuddy
+from tests.switch_core.bridges.collaboration.lobby_pacing import with_lobby_pacing
 
 BUDDY = PersonsBuddy(agent_id="agent-buddy", name="switch-buddy-alice")
 
@@ -129,7 +130,6 @@ def _bridge(
         _mapping_stamps=0,
         _mapping_stamped={},
         _reloaded_stamp=0,
-        _lobby_notice_sent={},
         _senders_buddy=senders_buddy,
         _member_claimants=member_claimants,
         _room_owner=owner_of,
@@ -162,10 +162,7 @@ def _bridge(
             method,
             getattr(CollaborationCore, method).__get__(bridge),
         )
-    bridge._lobby_notice_due = lambda sender_id: CollaborationCore._lobby_notice_due(
-        bridge,  # type: ignore[arg-type]
-        sender_id,
-    )
+    with_lobby_pacing(bridge)
     bridge._buddy_notice = lambda *a, **k: CollaborationCore._buddy_notice(
         bridge,  # type: ignore[arg-type]
         *a,

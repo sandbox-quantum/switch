@@ -145,13 +145,21 @@ async def test_a_bridge_that_crashes_takes_its_place_with_it(
         assert await _post(port, bridge_id) == 200
 
         # What `start` leaves for the task of a bridge this process holds: its
-        # workspace consumer, and the cursors it reads its rooms under.
+        # core, its workspace consumer, and the cursors it reads its rooms
+        # under.
+        core = _StubCore()
         failing = _FailingClient()
+        service._bridges[bridge_id] = core  # type: ignore[assignment]
         service._workspace_consumers[bridge_id] = failing  # type: ignore[assignment]
         service._workspace_cursors[bridge_id] = object()  # type: ignore[assignment]
         await type(service)._run_bridge(
-            service, bridge_id, tenant, _StubCore(), failing
-        )  # type: ignore[arg-type]
+            service,
+            bridge_id,
+            tenant,
+            core,  # type: ignore[arg-type]
+            failing,  # type: ignore[arg-type]
+        )
+        assert service._running(bridge_id) is None
 
         assert await _post(port, bridge_id) == 404
     finally:

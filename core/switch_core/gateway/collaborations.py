@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Literal
@@ -16,6 +16,7 @@ from switch_core import messaging_platforms
 from switch_core.account_links import LINK_CODE_TTL
 from switch_core.authz import Principal
 from switch_core.bridges.collaboration.adapter import (
+    AttentionAction,
     ConfigEditRefused,
     DirectorySearchBusy,
     PlatformAdapter,
@@ -43,6 +44,12 @@ from switch_core.bridges.collaboration.own_app_setup import (
     check_slack,
     slack_create_url,
     slack_manifest,
+)
+from switch_core.bridges.collaboration.signal.config import (
+    check_own_daemon,
+    clean_daemon_url,
+    daemon_claim,
+    stored_before_v5,
 )
 from switch_core.bridges.collaboration.zulip.adapter import (
     ZulipAdapter,
@@ -98,6 +105,9 @@ from switch_core.gateway.schemas import (
     LinkRequestSummary,
     RequireConfirmationRequest,
     RequireConfirmationResult,
+    SignalAccountSummary,
+    SignalDaemonCheck,
+    SignalDaemonChecked,
     SlackOwnAppSetup,
     SlackTokensCheck,
     SlackTokensChecked,
@@ -176,19 +186,51 @@ async def _install_note(
         return None
 
 
+def _adapter_with_stored_state(
+    bridge: CollaborationBridge, collab_lifecycle: CollaborationBridgeLifecycleService
+) -> PlatformAdapter | None:
+    """The bridge's live adapter, handed the stored state this request read
+    with the row (`observe_adapter_state`). The request may reach a process
+    that runs the bridge quietly, which reads the state only at start and
+    would otherwise answer from what it saw then."""
+    adapter = collab_lifecycle.get_adapter(bridge.id)
+    if adapter is not None and adapter.persists_adapter_state:
+        adapter.observe_adapter_state(bridge.adapter_state)
+    return adapter
+
+
 async def _attention(
-    bridge_id: str, collab_lifecycle: CollaborationBridgeLifecycleService
+    bridge: CollaborationBridge, collab_lifecycle: CollaborationBridgeLifecycleService
 ) -> str | None:
     """What a workspace admin must do for the bridge to keep working, from the
     live adapter. None when the bridge is not running or nothing is wrong."""
-    adapter = collab_lifecycle.get_adapter(bridge_id)
+    adapter = _adapter_with_stored_state(bridge, collab_lifecycle)
     if adapter is None:
         return None
     try:
         return await adapter.attention()
     except Exception:
         logger.warning(
-            "Failed to read the attention note for bridge %s", bridge_id, exc_info=True
+            "Failed to read the attention note for bridge %s", bridge.id, exc_info=True
+        )
+        return None
+
+
+async def _attention_action(
+    bridge: CollaborationBridge, collab_lifecycle: CollaborationBridgeLifecycleService
+) -> AttentionAction | None:
+    """The button that resolves the bridge's attention note, from the live
+    adapter. None when the bridge is not running or offers none."""
+    adapter = _adapter_with_stored_state(bridge, collab_lifecycle)
+    if adapter is None:
+        return None
+    try:
+        return await adapter.attention_action()
+    except Exception:
+        logger.warning(
+            "Failed to read the attention action for bridge %s",
+            bridge.id,
+            exc_info=True,
         )
         return None
 
@@ -215,6 +257,7 @@ _INSTALL_PLACES: dict[str, tuple[str, str]] = {
     "discord": ("Discord", "server"),
     "teams": ("Microsoft Teams", "organisation"),
     "telegram": ("Telegram", "chat"),
+    "signal": ("Signal", "account"),
 }
 
 
@@ -249,6 +292,15 @@ def _installed_refusal(installs: list[MessagingInstall]) -> str:
             "using the Discord server and removes this messaging app. The bot stays in the "
             "server until you remove it in Discord."
         )
+    if platform == "signal":
+        return (
+            f"This messaging app was created by linking {where} to the "
+            f"official Signal app. Disconnect {them} instead (Disconnect… in "
+            "this messaging app's menu under Messaging apps on the dashboard, "
+            "or Disconnect app… on Console's Messaging apps card): that "
+            "deletes Switch's copy of the account and removes this messaging "
+            "app. Then remove Switch under Linked devices on the phone."
+        )
     if platform == "slack":
         effect = "revokes Switch's token at Slack and removes this messaging app"
     elif platform == "teams":
@@ -260,6 +312,13 @@ def _installed_refusal(installs: list[MessagingInstall]) -> str:
         f"{where}. Disconnect {them} under Installed apps instead: that "
         f"{effect}."
     )
+
+
+def _keeps_rooms_on_delete(bridge: CollaborationBridge) -> bool:
+    """Whether deleting `bridge` keeps its rooms, detached, as disconnecting
+    an install keeps them (`remove`): a Signal connection stored by an earlier
+    release can't be changed into one this release runs, only deleted."""
+    return bridge.type == "signal" and stored_before_v5(bridge.connection_config or {})
 
 
 def _channel_ids_refused(
@@ -327,8 +386,13 @@ async def _detail(
         attention=(
             _unoffered_attention(unoffered)
             if unoffered is not None
-            else await _attention(bridge.id, collab_lifecycle)
+            else await _attention(bridge, collab_lifecycle)
             or collab_lifecycle.shared_claim_attention(bridge.id)
+        ),
+        attention_action=(
+            await _attention_action(bridge, collab_lifecycle)
+            if unoffered is None
+            else None
         ),
         agent_bots_owner=(
             collab_lifecycle.agent_bots_owner(
@@ -345,6 +409,7 @@ async def _detail(
             if unoffered is None
             else {}
         ),
+        keeps_rooms_on_delete=_keeps_rooms_on_delete(bridge),
         can_manage=administers,
         can_delete=administers,
     )
@@ -413,6 +478,58 @@ async def check_slack_tokens(
         workspace_id=checked.workspace_id,
         workspace_name=checked.workspace_name,
         bot_name=checked.bot_name,
+    )
+
+
+@router.post("/setup/signal/check")
+async def check_signal_daemon(
+    req: SignalDaemonCheck,
+    _user: Annotated[User, Depends(require_tenant_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    collab_lifecycle: Annotated[
+        CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
+    ],
+) -> SignalDaemonChecked:
+    """Whether a workspace's own signal-cli daemon can be used, and the
+    accounts it holds, so the admin picks one rather than typing it. Every
+    refusal says, in plain words, what to fix: the address, the secret,
+    signal-cli's Host rule, its version, or that it runs for one account.
+
+    A daemon another connection already uses, in this workspace or any
+    other, is refused before it is asked anything, in the words registering
+    a connection to it would get: its accounts are that connection's."""
+    if collab_lifecycle.adapter_class("signal") is None:
+        raise HTTPException(
+            status_code=404, detail="This server does not offer Signal."
+        )
+    try:
+        daemon_url = clean_daemon_url(req.daemon_url)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    if daemon_url is None:
+        raise HTTPException(
+            status_code=422, detail="Enter the address your signal-cli daemon is at."
+        )
+    secret = (req.daemon_secret or "").strip() or None
+    try:
+        await collab_lifecycle.reject_held_claims(
+            "signal",
+            wanted_resource=None,
+            wanted_workspace=daemon_claim(daemon_url),
+            exclude_bridge_id=None,
+        )
+    except BridgeClaimConflict as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    try:
+        checked = await check_own_daemon(daemon_url, secret, config.outbound_policy)
+    except BridgeCredentialError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return SignalDaemonChecked(
+        version=checked.version,
+        accounts=[
+            SignalAccountSummary(number=account.number, aci=account.aci)
+            for account in checked.accounts
+        ],
     )
 
 
@@ -1220,6 +1337,7 @@ async def claim_bridge_identity(
 
     bridge_type, connection_config = bridge.type, bridge.connection_config or {}
     platform = bridge.display_name
+    stored_state = dict(bridge.adapter_state or {})
     # Not held across asking the platform.
     await session.commit()
     await _refuse_unlinkable(collab_lifecycle, bridge_id, payload.external_user_id)
@@ -1339,7 +1457,11 @@ async def claim_bridge_identity(
         None
         if issued is None
         else await _send_prompt(
-            issued, collab_lifecycle, bridge_id, payload.external_user_id
+            issued,
+            collab_lifecycle,
+            bridge_id,
+            payload.external_user_id,
+            stored_state,
         )
     )
     if code is not None and not payload.expects_confirmation:
@@ -1435,15 +1557,22 @@ async def _send_prompt(
     collab_lifecycle: CollaborationBridgeLifecycleService,
     bridge_id: str,
     external_account_id: str,
+    stored_state: Mapping[str, object],
 ) -> LinkCode:
     """Send the prompt issued with a code, now its transaction has committed,
     and say on the code how that went. Holds no connection: it waits on the
-    platform."""
+    platform. A quiet copy is handed the state read with the bridge row
+    first, as `_adapter_with_stored_state` does, so it sends (or refuses)
+    from what the listening copy last saved, not from what it saw at
+    start."""
     if issued.prompt is None:
         return issued.code
+    adapter = collab_lifecycle.get_adapter(bridge_id)
+    if adapter is not None and adapter.persists_adapter_state:
+        adapter.observe_adapter_state(stored_state)
     outcome = await deliver_prompt(
         issued.prompt,
-        adapter=collab_lifecycle.get_adapter(bridge_id),
+        adapter=adapter,
         account_external_id=external_account_id,
     )
     return issued.code.model_copy(
@@ -1580,6 +1709,7 @@ async def issue_identity_link_code(
     )
     bridge_type, connection_config = bridge.type, bridge.connection_config or {}
     platform = bridge.display_name
+    stored_state = dict(bridge.adapter_state or {})
     external_account_id = external_user.external_user_id
     # Not held across asking the platform.
     await session.commit()
@@ -1639,7 +1769,9 @@ async def issue_identity_link_code(
         wants_prompt=wants_prompt,
     )
     await session.commit()
-    return await _send_prompt(issued, collab_lifecycle, bridge_id, external_account_id)
+    return await _send_prompt(
+        issued, collab_lifecycle, bridge_id, external_account_id, stored_state
+    )
 
 
 async def _drop_older_link(
@@ -2028,8 +2160,9 @@ async def delete_bridge(
     collab_lifecycle: Annotated[
         CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
     ],
-    # Admin-only: deleting a bridge cascades into deleting every room on it, so
-    # this is the most destructive operation on the router.
+    # Admin-only: deleting a bridge deletes every room on it (except where
+    # `_keeps_rooms_on_delete`), so this is the most destructive operation on
+    # the router.
     user: Annotated[User, Depends(require_tenant_admin)],
 ) -> dict[str, bool]:
     bridge = await bridge_store.get(session, bridge_id)
@@ -2048,16 +2181,19 @@ async def delete_bridge(
 
     rooms = await room_store.get_by_bridge(session, bridge_id)
     tenant_id = bridge.tenant_id
+    keeps_rooms = _keeps_rooms_on_delete(bridge)
     details = {
         "type": bridge.type,
         "display_name": bridge.display_name,
-        "rooms_deleted": len(rooms),
+        "rooms_deleted": 0 if keeps_rooms else len(rooms),
+        "rooms_detached": len(rooms) if keeps_rooms else 0,
     }
     # Not held across the deletes, which open their own sessions and call Matrix.
     await session.commit()
     # The channels stay: the bot may already have lost its access to them.
-    for room in rooms:
-        await room_service.delete_room(room.id, retire_channel=False)
+    if not keeps_rooms:
+        for room in rooms:
+            await room_service.delete_room(room.id, retire_channel=False)
 
     await collab_lifecycle.remove(bridge_id)
     await record_audit_event(

@@ -1038,6 +1038,12 @@ class BridgeDetail(BaseModel):
     # plain words for a banner on the connection. None while nothing is known
     # to be wrong, or the bridge is not running.
     attention: str | None = None
+    # The button that resolves `attention`, when there is one Switch offers:
+    # a new link of the account from its phone, `link_again` to the server's
+    # own app, `link_again_own_daemon` to the workspace's own daemon the
+    # connection uses (`own_bridge_id` on the link). None for a note resolved
+    # some other way, and while there is none.
+    attention_action: Literal["link_again", "link_again_own_daemon"] | None = None
     # The email of the account the connection makes a bot per agent with
     # (Zulip's agent bots owner), for an admin; None when it makes none, or to
     # anyone else.
@@ -1093,6 +1099,11 @@ class BridgeDetail(BaseModel):
     # (a link code) left for the client to fill in. Clients show these rather
     # than keeping a per-platform list of their own.
     commands: dict[str, str]
+    # Whether deleting it keeps its rooms in Switch, no longer linked to the
+    # platform, with their messages up to then deleted 30 days later, rather
+    # than deleting them: a Signal connection stored by an earlier release,
+    # which can't be changed into one this release runs, only deleted.
+    keeps_rooms_on_delete: bool
     # What the caller may do with it: change its settings, Teams placement
     # and confirmation rules, or delete it — a workspace admin. That chats
     # still connected through it must be disconnected first is answered when
@@ -3179,6 +3190,22 @@ class SlackTokensChecked(BaseModel):
     workspace_id: str
     workspace_name: str
     bot_name: str
+
+
+class SignalDaemonCheck(BaseModel):
+    daemon_url: str
+    daemon_secret: str | None
+
+
+class SignalAccountSummary(BaseModel):
+    #: None for an account made without a phone number.
+    number: str | None
+    aci: str
+
+
+class SignalDaemonChecked(BaseModel):
+    version: str
+    accounts: list[SignalAccountSummary]
 
 
 class ZulipServerCheck(BaseModel):

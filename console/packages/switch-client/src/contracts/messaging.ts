@@ -35,6 +35,11 @@ export interface BridgeDetail {
   // plain words for a banner on the connection. Null while nothing is known
   // to be wrong, or the bridge is not running.
   attention: string | null;
+  // What resolves `attention` from here, for a connection linked as a device
+  // of a phone that has to be linked again: "link_again" on Switch's own app,
+  // "link_again_own_daemon" on the workspace's own daemon, linked again into
+  // this connection. Absent on a server predating it.
+  attention_action?: 'link_again' | 'link_again_own_daemon' | null;
   // The email of the account the connection makes a bot per agent with (a
   // Zulip connection's agent bots owner), for a workspace admin. Null when it
   // makes none, or to anyone else.
@@ -64,6 +69,10 @@ export interface BridgeDetail {
   // What the account search can find a person by here, as its placeholder
   // ("Your name or handle"): only what really matches.
   directory_search_hint: string;
+  // Whether deleting it keeps its rooms in Switch, no longer linked to the
+  // platform, with their messages up to then deleted 30 days later, rather
+  // than deleting them: a Signal connection made by an earlier release.
+  keeps_rooms_on_delete: boolean;
 }
 
 export interface ExternalUserSummary {
@@ -308,6 +317,14 @@ export interface InstalledApp {
   can_disconnect: boolean;
 }
 
+// An install just disconnected, and what disconnecting it left that the
+// server hasn't removed, in words for the admin: an account left on a daemon
+// whose app is turned off here, or one the daemon couldn't load to delete.
+// Null when nothing is.
+export interface DisconnectedApp extends InstalledApp {
+  left_behind: string | null;
+}
+
 // A platform installed by claiming a chat (Telegram) rather than by OAuth, and
 // what the signed-in person may do with it. Worked out by the server because
 // the split — an admin connects the first chat, members the rest — depends on
@@ -320,10 +337,12 @@ export interface ClaimablePlatform {
 }
 
 // The OAuth platforms, offered to a tenant admin only, as the list they have
-// always been read as — with the claim-based platforms carried alongside, from
-// the same response, rather than fetched a second time.
+// always been read as — with the claim-based platforms and the ones linked as
+// a device of the team's phone carried alongside, from the same response,
+// rather than fetched a second time. A server that predates either sends none.
 export type InstallablePlatforms = string[] & {
   claimable?: ClaimablePlatform[];
+  linkable?: string[];
 };
 
 // A link that adds the bot to a group and connects it, and the bare code a

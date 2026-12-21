@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import sys
@@ -583,6 +584,13 @@ ActivityMark = Literal["working", "queued", "done", "stopped"]
 #: an expired session, or anything the adapter cannot recognise.
 RefusalKind = Literal["permanent", "bounded", "transient"]
 
+#: What an admin can do about an attention note beyond reading it, when the
+#: fix is one Switch offers a button for. `link_again`: link the account
+#: again from the phone that holds it, with the platform's link flow, to the
+#: server's own app. `link_again_own_daemon`: the same, to the daemon of the
+#: workspace's own the connection already uses, named by the connection.
+AttentionAction = Literal["link_again", "link_again_own_daemon"]
+
 
 @runtime_checkable
 class SupportsSharedConnection(Protocol):
@@ -1050,12 +1058,36 @@ class PlatformAdapter(ABC):
     #: the channel instead and logs a warning saying so.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "in_channel"
 
+    #: Whether a new channel becomes a room only through a linked workspace
+    #: member. On a platform where anyone can add the bot to a group or message
+    #: its number (Signal), a stranger's activity must not make rooms: core
+    #: makes a room for a new channel only when the person whose message,
+    #: command, join or add it was is a verified linked member, and the
+    #: adapter asks `is_linked_member` before accepting an invite it would
+    #: otherwise decline.
+    rooms_only_for_linked_members: ClassVar[bool] = False
+
+    #: How often, at most, one stranger gets the lobby notice in a buddy-chat
+    #: DM. Per sender.
+    lobby_notice_every_seconds: ClassVar[float] = 600.0
+
+    #: How many lobby notices this bridge sends strangers in a day, across all
+    #: of them, or None for no cap. On a platform that scores a number for
+    #: messaging new contacts (Signal), every greeting costs.
+    lobby_notices_per_day: ClassVar[int | None] = None
+
     #: Whether the adapter keeps state of its own between runs (a stream
     #: position, say) in the bridge's `adapter_state`, which is not part of
     #: the connection config an admin edits. The lifecycle hands it the stored
     #: value (`set_adapter_state`) and a way to save it
     #: (`set_adapter_state_persister`) before `start`.
     persists_adapter_state: ClassVar[bool] = False
+
+    #: Whether the platform side of a bridge keeps something about people that
+    #: `forget_person` deletes. An erasure then has it done even where the
+    #: bridge isn't running, by an adapter built from the bridge's row and
+    #: never started, which `forget_person` must work on.
+    keeps_people_on_platform: ClassVar[bool] = False
 
     #: Whether two running bridges with the same `claimed_workspace` is always
     #: a mistake on this platform, rather than a share someone may intend (one
@@ -1164,17 +1196,19 @@ class PlatformAdapter(ABC):
         self._relay_to_holder: Callable[[dict[str, str]], None] | None = None
         # Set by the lifecycle (`set_hold_check`).
         self._holds: Callable[[], bool] | None = None
-        # Set by the lifecycle (`set_gateway_public_url`).
-        self._gateway_public_url: str | None = None
-        # Set by the lifecycle (`set_dashboard_base_url`).
-        self._dashboard_base_url: str | None = None
+        # Set by the core (`set_linked_member_check`).
+        self._linked_member_check: Callable[[str], Awaitable[bool]] | None = None
         # Set by the lifecycle (`set_adapter_state`, `set_adapter_state_persister`).
         self._adapter_state: dict[str, object] = {}
         self._persist_adapter_state: (
             Callable[[dict[str, object]], Awaitable[None]] | None
         ) = None
-        # Set by the core (`set_linked_member_check`).
-        self._linked_member_check: Callable[[str], Awaitable[bool]] | None = None
+        # One save of it at a time (`_write_adapter_state`).
+        self._adapter_state_saving = asyncio.Lock()
+        # Set by the lifecycle (`set_gateway_public_url`).
+        self._gateway_public_url: str | None = None
+        # Set by the lifecycle (`set_dashboard_base_url`).
+        self._dashboard_base_url: str | None = None
 
     def set_max_attachment_bytes(self, max_bytes: int) -> None:
         self._max_attachment_bytes = max_bytes
@@ -1210,27 +1244,10 @@ class PlatformAdapter(ABC):
             raise RuntimeError("set_hold_check was not called before start")
         return self._holds()
 
-    def set_adapter_state(self, state: Mapping[str, object] | None) -> None:
-        """The adapter's own stored state (`persists_adapter_state`), as last
-        saved. Before `start`."""
-        self._adapter_state = dict(state or {})
-
-    @property
-    def adapter_state(self) -> Mapping[str, object]:
-        return self._adapter_state
-
-    def set_adapter_state_persister(
-        self, persist: Callable[[dict[str, object]], Awaitable[None]]
-    ) -> None:
-        """How the adapter saves its own state. The persister writes only
-        while this process still holds the bridge, and raises when it cannot.
-        Before `start`."""
-        self._persist_adapter_state = persist
-
     def set_linked_member_check(self, check: Callable[[str], Awaitable[bool]]) -> None:
         """How the adapter asks whether a platform account belongs to a
-        verified linked member of this bridge's workspace. Set by the core
-        before `start`."""
+        verified linked member of this bridge's workspace
+        (`rooms_only_for_linked_members`). Set by the core before `start`."""
         self._linked_member_check = check
 
     async def is_linked_member(self, external_user_id: str) -> bool:
@@ -1240,14 +1257,72 @@ class PlatformAdapter(ABC):
             raise RuntimeError("set_linked_member_check was not called before start")
         return await self._linked_member_check(external_user_id)
 
+    async def may_greet(self, external_user_id: str) -> bool:
+        """Whether a stranger writing in a buddy-chat DM may get the lobby
+        notice at all. True by default; a platform overrides it to spare
+        people the account already knows (Signal's synced contacts), who are
+        the account owner's own acquaintances rather than strangers."""
+        return True
+
+    def set_adapter_state(self, state: Mapping[str, object] | None) -> None:
+        """The adapter's own stored state (`persists_adapter_state`), as last
+        saved. Before `start`."""
+        self._adapter_state = dict(state or {})
+
+    @property
+    def adapter_state(self) -> Mapping[str, object]:
+        return self._adapter_state
+
+    def observe_adapter_state(self, state: Mapping[str, object] | None) -> None:
+        """The bridge's stored state as a request just read it with the row.
+
+        Only the copy that listens saves the state, and a quiet copy is
+        handed it once, at start: this is how a quiet copy catches up, so
+        what it answers from the state (`attention`) is what the listening
+        copy would say. It only replaces what the quiet copy remembers;
+        nothing is saved. The listening copy ignores it: the row holds what
+        that copy saved, and its memory is never behind the row.
+        """
+        if self._listening:
+            return
+        self._adapter_state = dict(state or {})
+
+    def set_adapter_state_persister(
+        self, persist: Callable[[dict[str, object]], Awaitable[None]]
+    ) -> None:
+        """How the adapter saves its own state. The persister writes only
+        while this process still holds the bridge, and raises when it cannot.
+        Before `start`."""
+        self._persist_adapter_state = persist
+
     async def save_adapter_state(self, state: Mapping[str, object]) -> None:
         """Replace the adapter's stored state (`set_adapter_state_persister`)."""
+        replacement = dict(state)
+        await self._write_adapter_state(lambda current: replacement)
+
+    async def update_adapter_state(self, changes: Mapping[str, object]) -> None:
+        """Save `changes` over the adapter's stored state as it stands when
+        this save's turn comes: a whole state built from an earlier read
+        would put back what a save in between changed."""
+        update = dict(changes)
+        await self._write_adapter_state(lambda current: {**current, **update})
+
+    async def _write_adapter_state(
+        self, make: Callable[[Mapping[str, object]], dict[str, object]]
+    ) -> None:
+        """Save the state `make` builds from the current one. One save at a
+        time, in the order they were asked for, so an older state never
+        lands after a newer one; and `adapter_state` becomes the new state
+        only once the persister has saved it, so it never shows what the row
+        doesn't have."""
         if self._persist_adapter_state is None:
             raise RuntimeError(
                 "set_adapter_state_persister was not called before start"
             )
-        self._adapter_state = dict(state)
-        await self._persist_adapter_state(dict(state))
+        async with self._adapter_state_saving:
+            state = make(self._adapter_state)
+            await self._persist_adapter_state(dict(state))
+            self._adapter_state = state
 
     def set_holder_relay(self, relay: Callable[[dict[str, str]], None]) -> None:
         """How a quiet copy hands the process holding the bridge a piece of
@@ -1657,6 +1732,15 @@ class PlatformAdapter(ABC):
 
     @abstractmethod
     async def stop(self) -> None: ...
+
+    async def forget_person(self, external_user_id: str) -> None:
+        """Forget what the platform side of this bridge keeps about a person
+        whose identity here was erased: a contact a linked device stored, say.
+        Only this bridge's own account. Default is a no-op, for a platform
+        that keeps nothing of the kind on Switch's side; one that does sets
+        `keeps_people_on_platform`. Raise when it could not be done, so the
+        erasure reports it."""
+        return None
 
     async def withdraw(self, others: Sequence[PlatformAdapter]) -> None:
         """Let go of what this bridge holds on the platform, because it is being
@@ -2274,6 +2358,15 @@ class PlatformAdapter(ABC):
         """
         return thread_root_id or message_ref
 
+    def is_direct_chat(self, channel_id: str) -> bool:
+        """Whether `channel_id` is one person's direct chat with the app.
+        Asked only on a platform whose votes carry no token (Signal's and
+        Zulip's polls, `ApprovalAnswers`), which says; this base can't tell
+        from an id."""
+        raise NotImplementedError(
+            f"{type(self).__name__} can't tell a direct chat from its id"
+        )
+
     def responder_label(self, channel_id: str, external_user_id: str) -> str | None:
         """How `post_request_outcome` names `external_user_id`, who answered
         a request from this platform, in `channel_id`. None names them by their
@@ -2707,6 +2800,16 @@ class PlatformAdapter(ABC):
         app blocked by the organisation's admin — found while the bridge runs,
         in plain words fit to show on the connection. None while nothing is
         known to be wrong, which is the default.
+        """
+        return None
+
+    async def attention_action(self) -> AttentionAction | None:
+        """The action that resolves the current attention note, when Switch
+        offers one: `link_again` or `link_again_own_daemon` where linking the
+        account again from its phone fixes it. None for a note the admin resolves some other way,
+        and while there is no note, which is the default. Asked separately
+        from `attention` so a platform with several notes offers the action
+        only for the ones it fixes.
         """
         return None
 

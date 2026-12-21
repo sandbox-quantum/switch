@@ -29,6 +29,7 @@ vi.mock('@renderer/lib/ipc', () => ({
 
 import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
 import { DisconnectMessagingAppModal } from '@renderer/features/switch-servers/DisconnectMessagingAppModal';
+import { modalStore } from '@renderer/lib/modal/modal-store';
 
 const onSuccess = vi.fn();
 const onClose = vi.fn();
@@ -50,7 +51,9 @@ afterEach(async () => {
   root = null;
 });
 
-async function render(props: { bridgeType?: string } = {}): Promise<HTMLElement> {
+async function render(
+  props: { bridgeType?: string; keepsRoomsOnDelete?: boolean } = {}
+): Promise<HTMLElement> {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -62,6 +65,7 @@ async function render(props: { bridgeType?: string } = {}): Promise<HTMLElement>
           bridgeId="b-1"
           bridgeDisplayName="Acme"
           bridgeType={props.bridgeType ?? 'slack'}
+          keepsRoomsOnDelete={props.keepsRoomsOnDelete ?? false}
           onSuccess={onSuccess}
           onClose={onClose}
         />
@@ -128,6 +132,14 @@ describe('the install-state copy', () => {
     expect(el.textContent).toContain('Microsoft Entra admin center');
   });
 
+  it('says a connection the server says keeps its rooms keeps them', async () => {
+    bridgeInstallState.mockResolvedValue('not-installed');
+    const el = await render({ bridgeType: 'signal', keepsRoomsOnDelete: true });
+
+    expect(el.textContent).toContain('Its Switch rooms stay in Switch');
+    expect(el.textContent).not.toContain('deletes every Switch room');
+  });
+
   it('keeps the strongest warning up when the install state could not be read', async () => {
     bridgeInstallState.mockResolvedValue('unknown');
     const el = await render();
@@ -162,7 +174,7 @@ describe('confirming and disconnecting', () => {
   });
 
   it('calls the RPC with the workspace and bridge, and reports success', async () => {
-    deleteBridge.mockResolvedValue({ kind: 'deleted' });
+    deleteBridge.mockResolvedValue({ kind: 'deleted', leftBehind: null });
     const el = await render();
     await confirmName(el, 'Acme');
 
@@ -171,6 +183,26 @@ describe('confirming and disconnecting', () => {
 
     expect(deleteBridge).toHaveBeenCalledWith({ workspaceId: 'ws-1', bridgeId: 'b-1' });
     expect(onSuccess).toHaveBeenCalled();
+  });
+
+  it('says what the disconnect left that the server can’t remove before closing', async () => {
+    const said = 'Ask the server’s operator to delete it there.';
+    deleteBridge.mockResolvedValue({ kind: 'deleted', leftBehind: said });
+    const el = await render({ bridgeType: 'signal' });
+    await confirmName(el, 'Acme');
+
+    await click(confirmButton(el));
+    await settle();
+
+    expect(el.textContent).toContain(said);
+    expect(onSuccess).not.toHaveBeenCalled();
+    // Escape or a click outside would close it without refreshing the card.
+    expect(modalStore.closeGuardActive).toBe(true);
+    const done = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Done');
+    expect(done, 'no Done button').toBeDefined();
+    await click(done!);
+    expect(onSuccess).toHaveBeenCalled();
+    expect(modalStore.closeGuardActive).toBe(false);
   });
 
   it('prompts a sign-in for an expired session rather than claiming success', async () => {

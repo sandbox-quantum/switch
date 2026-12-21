@@ -81,6 +81,7 @@ const SLACK: RemoteBridge = {
   directorySearchSupported: true,
   directorySearchHint: 'Your name or handle',
   attention: null,
+  attentionAction: null,
   agentBotsOwner: null,
   teamPlacementSupported: false,
   channelIdsRefused: null,
@@ -90,6 +91,7 @@ const SLACK: RemoteBridge = {
   receivesWebhooks: false,
   webhookUrl: null,
   commands: {},
+  keepsRoomsOnDelete: false,
 };
 
 const PERSON = {

@@ -691,9 +691,11 @@ class TestDisconnecting:
         install = await _installed(rls_harness.restricted, fixture, fixture.tenant_a)
         bridge_id = install.bridge_id
 
-        ended = await fixture.service.disconnect(
-            tenant_id=fixture.tenant_a, install_id=install.id
-        )
+        ended = (
+            await fixture.service.disconnect(
+                tenant_id=fixture.tenant_a, install_id=install.id
+            )
+        ).install
 
         assert ended.status == INSTALL_DISCONNECTED
         assert ended.ended_at is not None
@@ -711,9 +713,11 @@ class TestDisconnecting:
             tenant_id=fixture.tenant_a, install_id=install.id
         )
 
-        again = await fixture.service.disconnect(
-            tenant_id=fixture.tenant_a, install_id=install.id
-        )
+        again = (
+            await fixture.service.disconnect(
+                tenant_id=fixture.tenant_a, install_id=install.id
+            )
+        ).install
 
         assert again.status == INSTALL_DISCONNECTED
         assert fixture.installer.revoked_tokens == ["xoxb-granted"]
@@ -864,9 +868,11 @@ class TestATokenlessGrant:
         install = await _installed(rls_harness.restricted, fixture, fixture.tenant_a)
         bridge_id = install.bridge_id
 
-        ended = await fixture.service.disconnect(
-            tenant_id=fixture.tenant_a, install_id=install.id
-        )
+        ended = (
+            await fixture.service.disconnect(
+                tenant_id=fixture.tenant_a, install_id=install.id
+            )
+        ).install
 
         assert fixture.installer.revoked_tokens == []
         assert ended.status == INSTALL_DISCONNECTED

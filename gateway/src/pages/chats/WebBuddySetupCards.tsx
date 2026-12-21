@@ -23,6 +23,7 @@ import type { BridgeDetail } from "@switch-console/switch-client/contracts/messa
 import { messagingClient } from "../../data/clients";
 import { roomsClient } from "../../data/clients";
 import { openChannelLink } from "../../data/channelLinks";
+import { useRereadWhileStarting } from "../collaborations/deviceLinkCalls";
 import { ConnectMessagingAppContent } from "../collaborations/RegisterMessagingAppDialog";
 import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
 import { LinkAccountPanel } from "../messaging-apps/LinkAccountDialog";
@@ -97,6 +98,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   const firstName = user?.name?.split(/\s+/)[0] || null;
 
   const bridgesQuery = useWorkspaceBridges();
+  const rereadWhileStarting = useRereadWhileStarting(() => void bridgesQuery.refetch());
   // The connection whose Microsoft Teams teams are being managed, from the Teams step.
   const [teamsTarget, setTeamsTarget] = useState<BridgeDetail | null>(null);
   const identitiesQuery = useQuery({
@@ -199,6 +201,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
           platform={platform}
           onConnected={(app) => onConnected(app.bridgeId)}
           onClose={onClose}
+          onLeftStarting={rereadWhileStarting}
           setGuarded={setGuarded}
         />
       ),
