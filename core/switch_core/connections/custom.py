@@ -907,6 +907,14 @@ class CustomConnectors:
         """Raise `CustomConnectorError` where `row` could not be used here."""
         self._build(row)
 
+    async def register(self, row: CustomConnector) -> None:
+        """Register Switch at the server of `row`, a connector that signs in,
+        and store the client its sign-ins then go through. Raises
+        `ServiceAdapterError` where the server refuses or cannot be reached."""
+        adapter = self._build(row).adapter
+        assert isinstance(adapter, CustomOAuthAdapter)
+        await adapter.client_id({})
+
     # ── Every process ────────────────────────────────────────────────────────
 
     def use_signals(self, bus: SignalBus) -> None:

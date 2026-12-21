@@ -362,7 +362,8 @@ class RegisteredClient:
                 endpoint,
                 json={
                     "client_name": self._client_name,
-                    **self._request,
+                    # An empty scope is refused by some servers (Clay: invalid_scope).
+                    **{key: value for key, value in self._request.items() if value},
                     "grant_types": ["authorization_code", "refresh_token"],
                     "response_types": ["code"],
                     "token_endpoint_auth_method": "none",
@@ -380,9 +381,10 @@ class RegisteredClient:
                 "Please try again."
             )
         if response.status_code not in (200, 201):
+            reason = _oauth_error(response)
             raise ServiceAdapterError(
                 f"{self._name} refused to register Switch as a client "
-                f"(HTTP {response.status_code})."
+                f"(HTTP {response.status_code}{'' if reason is None else f': {reason}'})."
             )
         try:
             answer = response.json()
@@ -392,6 +394,21 @@ class RegisteredClient:
             raise ServiceAdapterError(f"{self._name}'s registration is not JSON.")
         _credentials(answer)
         return answer
+
+
+def _oauth_error(response: httpx.Response) -> str | None:
+    """The vendor's registration error (RFC 7591 §3.2.2) in its own words, shortened."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    for key in ("error_description", "error"):
+        value = body.get(key)
+        if isinstance(value, str) and value.strip():
+            return " ".join(value.split())[:200]
+    return None
 
 
 def _credentials(answer: dict[str, Any]) -> OAuthClientCredentials:
