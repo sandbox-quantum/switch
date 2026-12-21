@@ -1492,7 +1492,7 @@ class RoomService:
             validate_role_name(spec.name)
         for alias in (config.aliases or {}).values():
             validate_alias_format(alias)
-        require_tenant_id()
+        tenant_id = require_tenant_id()
         async with self._session_factory() as session:
             await require_room_room(session, self._quotas, config.created_by, utc_now())
         # Validate the group up front so a bad id fails before we provision a
@@ -1500,8 +1500,11 @@ class RoomService:
         # admin; checked first, so a refusal does not reveal which groups exist.
         if config.group_id is not None:
             require_group_filing(config.acting_is_admin)
-            async with self._session_factory() as session:
-                if await session.get(RoomGroup, config.group_id) is None:
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                if (
+                    _in_bound_tenant(await session.get(RoomGroup, config.group_id))
+                    is None
+                ):
                     raise ValueError(f"Room group not found: {config.group_id}")
         agent_ids = await self._resolve_agent_ids(config)
         require_room_agents_fit(0, len(set(agent_ids)))
@@ -1767,7 +1770,7 @@ class RoomService:
                 },
             )
 
-            async with self._session_factory() as session:
+            async with tenant_session(self._session_factory, tenant_id) as session:
                 try:
                     await self._room_store.create(session, room)
                 except IntegrityError as error:

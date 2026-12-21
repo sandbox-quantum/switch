@@ -204,7 +204,7 @@ class RoomGroupStore:
     ) -> RoomGroup:
         _check_new_name(name)
         if parent_group_id is not None:
-            parent = await session.get(RoomGroup, parent_group_id)
+            parent = await self._get_in_tenant(session, parent_group_id)
             if parent is None:
                 raise ValueError(f"Parent group not found: {parent_group_id}")
         await self._refuse_sibling_named(
@@ -220,11 +220,30 @@ class RoomGroupStore:
         await session.flush()
         return group
 
+    async def _get_in_tenant(
+        self,
+        session: AsyncSession,
+        group_id: str,
+        *,
+        populate_existing: bool = False,
+    ) -> RoomGroup | None:
+        tenant_id = require_tenant_id()
+        group = await session.get(
+            RoomGroup, group_id, populate_existing=populate_existing
+        )
+        if group is None or getattr(group, "tenant_id", None) != tenant_id:
+            return None
+        return group
+
     async def get(self, session: AsyncSession, group_id: str) -> RoomGroup | None:
-        return await session.get(RoomGroup, group_id)
+        return await self._get_in_tenant(session, group_id)
 
     async def get_all(self, session: AsyncSession) -> list[RoomGroup]:
-        result = await session.execute(select(RoomGroup).order_by(RoomGroup.created_at))
+        result = await session.execute(
+            select(RoomGroup)
+            .where(RoomGroup.tenant_id == require_tenant_id())
+            .order_by(RoomGroup.created_at)
+        )
         return list(result.scalars().all())
 
     async def resolve(self, session: AsyncSession, reference: str) -> str:
@@ -255,7 +274,7 @@ class RoomGroupStore:
         # we wait would otherwise leave us checking sibling names under a
         # parent, or against a name, the group no longer has.
         await self._lock_names(session)
-        group = await session.get(RoomGroup, group_id, populate_existing=True)
+        group = await self._get_in_tenant(session, group_id, populate_existing=True)
         if group is None:
             raise ValueError(f"Room group not found: {group_id}")
         renamed = name is not None and name != group.name
@@ -295,7 +314,8 @@ class RoomGroupStore:
         # we wait would otherwise leave us promoting children under a parent
         # the group no longer has.
         await self._lock_names(session)
-        group = await session.get(RoomGroup, group_id, populate_existing=True)
+        tenant_id = require_tenant_id()
+        group = await self._get_in_tenant(session, group_id, populate_existing=True)
         if group is None:
             return False
         await self._refuse_promotion_clash(session, group)
@@ -304,7 +324,10 @@ class RoomGroupStore:
         # superseded by the parent we choose here.
         await session.execute(
             update(RoomGroup)
-            .where(RoomGroup.parent_group_id == group_id)
+            .where(
+                RoomGroup.tenant_id == tenant_id,
+                RoomGroup.parent_group_id == group_id,
+            )
             .values(parent_group_id=group.parent_group_id)
         )
         await session.delete(group)
@@ -331,7 +354,7 @@ class RoomGroupStore:
         # session may have renamed a sibling before we took the lock.
         result = await session.execute(
             select(RoomGroup)
-            .where(parent_clause)
+            .where(RoomGroup.tenant_id == require_tenant_id(), parent_clause)
             .execution_options(populate_existing=True)
         )
         return list(result.scalars().all())
@@ -399,7 +422,9 @@ class RoomGroupStore:
             raise ValueError("A group cannot be its own parent")
         # Read fresh, under the lock `update_fields` holds: a move another
         # session committed must count, or two crossing moves make a cycle.
-        parent = await session.get(RoomGroup, parent_group_id, populate_existing=True)
+        parent = await self._get_in_tenant(
+            session, parent_group_id, populate_existing=True
+        )
         if parent is None:
             raise ValueError(f"Parent group not found: {parent_group_id}")
         # Walk up from the proposed parent; if we reach `group_id`, the new
@@ -414,14 +439,19 @@ class RoomGroupStore:
             if cursor in seen:
                 break
             seen.add(cursor)
-            ancestor = await session.get(RoomGroup, cursor, populate_existing=True)
+            ancestor = await self._get_in_tenant(
+                session, cursor, populate_existing=True
+            )
             cursor = ancestor.parent_group_id if ancestor else None
 
     async def get_room_counts(self, session: AsyncSession) -> dict[str, int]:
         """Return a mapping of group_id → number of rooms directly in that group."""
         result = await session.execute(
             select(Room.group_id, func.count(Room.id))
-            .where(Room.group_id.is_not(None))
+            .where(
+                Room.tenant_id == require_tenant_id(),
+                Room.group_id.is_not(None),
+            )
             .group_by(Room.group_id)
         )
         return {gid: count for gid, count in result.all() if gid is not None}
