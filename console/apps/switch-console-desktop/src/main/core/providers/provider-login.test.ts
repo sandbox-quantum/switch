@@ -2,14 +2,15 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { emit, spawn, children } = vi.hoisted(() => {
-  const children: Array<{ args: string[]; child: FakeChild }> = [];
+const { emit, spawn, children, consoleLoginCommandOf } = vi.hoisted(() => {
+  const children: Array<{ command: string; args: string[]; child: FakeChild }> = [];
   return {
     emit: vi.fn(),
     children,
-    spawn: vi.fn((_shell: string, args: string[]) => {
+    consoleLoginCommandOf: vi.fn(() => 'copilot login --device-code'),
+    spawn: vi.fn((command: string, args: string[]) => {
       const child = makeChild();
-      children.push({ args, child });
+      children.push({ command, args, child });
       return child;
     }),
   };
@@ -34,6 +35,7 @@ function makeChild(): FakeChild {
 }
 
 vi.mock('node:child_process', () => ({ spawn }));
+vi.mock('node:fs', () => ({ existsSync: () => false }));
 vi.mock('@main/lib/events', () => ({
   events: { emit: (...args: unknown[]) => emit(...args) },
 }));
@@ -47,7 +49,7 @@ vi.mock('@shared/core/providers/agent-provider-registry', () => ({
   requireProvider: (id: string) => ({ id, cliLabel: 'Copilot CLI' }),
 }));
 vi.mock('@switch-console/agent-providers', () => ({
-  consoleLoginCommandOf: () => 'copilot login --device-code',
+  consoleLoginCommandOf,
   opencodeV1DatabaseEnv: () => ({}),
   providerRuntime: () => ({}),
 }));
@@ -75,6 +77,8 @@ describe('running a provider sign-in from Console', () => {
   beforeEach(() => {
     emit.mockClear();
     spawn.mockClear();
+    consoleLoginCommandOf.mockReset();
+    consoleLoginCommandOf.mockReturnValue('copilot login --device-code');
     children.splice(0);
   });
 
@@ -86,7 +90,7 @@ describe('running a provider sign-in from Console', () => {
       1
     );
     expect(children).toHaveLength(2);
-    expect(children[1]!.args.at(-1)).toBe('copilot login --device-code');
+    expect(children[1]).toMatchObject({ command: 'copilot', args: ['login', '--device-code'] });
     expect(exits()).toEqual([]);
     expect(lines()).toContain('GitHub refused the first request for a code. Trying once more…');
     await finish(
@@ -95,6 +99,24 @@ describe('running a provider sign-in from Console', () => {
       0
     );
     expect(exits()).toEqual([{ attemptId, exitCode: 0, error: null }]);
+  });
+
+  it('refuses a sign-in command containing shell metacharacters or path injection', () => {
+    for (const unsafe of [
+      '/usr/bin/tool; id > /tmp/out # auth login',
+      'copilot login; id',
+      'copilot $(id)',
+      'copilot `id`',
+      'copilot & calc',
+      'copilot | sh',
+      'copilot\nid',
+    ]) {
+      consoleLoginCommandOf.mockReturnValueOnce(unsafe);
+      expect(() => providerLoginRunner.start('copilot')).toThrow(
+        /Refusing to run unsafe provider sign-in command/
+      );
+    }
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it("reads no other provider's output for Copilot's snags: its exit code alone ends it, as before", async () => {

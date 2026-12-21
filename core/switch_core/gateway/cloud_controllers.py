@@ -1318,14 +1318,11 @@ async def wake_controller_machine(
         # it back, never a message or a placement, whatever stop reason it
         # was left with (a turn-off's included).
         return machine
-    # A box stopped as `turned_off` for another workspace (its only one then,
-    # since joined by this one) wakes for this one: that workspace's controller
-    # stays revoked and refused, so only this workspace's agents come back.
     if idle_sleeping(machine) and await hold_wake(session, machine.id, now):
         # Its owner's update is moving it: woken once moved, never on the
         # image it's leaving (`box_update_now`).
         pass
-    elif idle_sleeping(machine) or machine.stop_reason == "turned_off":
+    elif idle_sleeping(machine):
         store.start(machine, now)
         note_start_click(machine, now)
         with as_person(machine.owner_id, on_behalf=True):

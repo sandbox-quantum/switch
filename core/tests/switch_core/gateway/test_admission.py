@@ -533,6 +533,21 @@ async def test_requests_without_a_session_at_their_budget_leave_signed_in_people
     assert "not signed in" in refused.json()["detail"]
     assert "/auth/login" not in gateway.started
     assert served.status_code == 200
+    assert app._turns.idle
+
+
+async def test_completed_requests_without_a_session_give_back_their_anonymous_turns() -> (
+    None
+):
+    gateway = _Gateway()
+    gateway.release.set()
+    app = _admission(gateway, limit=4, per_caller=1, anonymous=2)
+    async with _client(app, address="192.0.2.1") as client:
+        statuses = [(await client.get("/auth/login")).status_code for _ in range(4)]
+
+    assert statuses == [200, 200, 200, 200]
+    assert app._turns.running_anonymous == 0
+    assert app._turns.idle
 
 
 async def test_callers_at_their_share_leave_room_for_one_more() -> None:

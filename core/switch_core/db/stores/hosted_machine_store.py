@@ -417,6 +417,20 @@ async def owner_paused(session: AsyncSession, owner_id: str) -> bool:
     return paused_at is not None
 
 
+async def owner_turned_off(
+    session: AsyncSession, tenant_id: str, owner_id: str
+) -> bool:
+    """Whether a workspace administrator has turned hosted agents off for this
+    person in `tenant_id` (`tenant_members.hosted_enabled`)."""
+    enabled = await session.scalar(
+        select(TenantMember.hosted_enabled).where(
+            TenantMember.tenant_id == tenant_id,
+            TenantMember.user_id == owner_id,
+        )
+    )
+    return enabled is False
+
+
 async def capacity_used(session: AsyncSession) -> int:
     """What counts towards `hosted_launch_capacity`: live boxes, and the warm
     pool's requested and waiting boxes (a claimed one is its machine's). v1
@@ -668,6 +682,8 @@ def claim_conflict(machine: CloudMachine, now: datetime) -> str | None:
         return MACHINE_SUSPENDED
     if machine.stop_reason == "paused":
         return MACHINE_PAUSED
+    if machine.stop_reason == "turned_off":
+        return MACHINE_TURNED_OFF
     if admin_stopped(machine):
         return MACHINE_STOPPED_BY_ADMIN
     if machine.stop_reason == "migration":
@@ -909,13 +925,15 @@ class CloudMachineStore:
         machine = await self.live_for(session, owner_id, tenant_id)
         if machine is not None:
             machine = await self.locked(session, machine.id)
-        # Pause and suspension are powers over boxes: a paused or suspended
+        # Pause, suspension and turn-off are powers over boxes: a blocked
         # person gets no box, while their v1 machine serves them as before.
         if machine is None or machine.state == "deleted" or machine.backend == "box":
             if await owner_paused(session, owner_id):
                 raise CloudMachineConflict(MACHINE_PAUSED)
             if await owner_suspended(session, owner_id):
                 raise CloudMachineConflict(MACHINE_SUSPENDED)
+            if await owner_turned_off(session, tenant_id, owner_id):
+                raise CloudMachineConflict(MACHINE_TURNED_OFF)
         if machine is not None and machine.state != "deleted":
             if (conflict := claim_conflict(machine, now)) is not None:
                 raise CloudMachineConflict(conflict)
@@ -1488,11 +1506,13 @@ class CloudMachineStore:
     def start(self, machine: CloudMachine, now: datetime) -> None:
         # An operator's pause holds: nothing starts the box until a resume
         # clears it, whichever path asks. So does a suspension, until it's
-        # lifted.
+        # lifted, and a turn-off, until the admin turns the person back on.
         if machine.stop_reason == "suspended":
             raise CloudMachineConflict(MACHINE_SUSPENDED)
         if machine.stop_reason == "paused":
             raise CloudMachineConflict(MACHINE_PAUSED)
+        if machine.stop_reason == "turned_off":
+            raise CloudMachineConflict(MACHINE_TURNED_OFF)
         if admin_stopped(machine):
             raise CloudMachineConflict(MACHINE_STOPPED_BY_ADMIN)
         # Nor does anything start a machine frozen for the move to a box: only
