@@ -2071,6 +2071,98 @@ it('does not let an in-progress update for call 2 steal call 1’s answered targ
   }
 }, 20000);
 
+it('clears unmatched tool-pipe answers when a turn ends so they cannot label a later turn', async () => {
+  const host = await start({ rooms: true });
+  const asks = (type: string) =>
+    host.parent.sent.filter(
+      (message): message is typeof message & { id: number; ask: Record<string, unknown> } =>
+        message.kind === 'ask' && message.ask?.type === type
+    );
+  const answer = (id: number, value: unknown) =>
+    host.parent.port.emit('message', { kind: 'answer', id, ok: true, value });
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    // Turn 1: a cross-room post answers on the pipe, then the turn is interrupted
+    // without ever emitting a terminal tool row for that call.
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Post to B') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turn1 = host.turns[0]!.turnId;
+
+    const stale = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: 'room-stale', body: 'hi B' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(1));
+    answer(asks('tool')[0]!.id, {
+      content: [{ type: 'text', text: '{"event_id":"e1","room_id":"room-stale"}' }],
+    });
+    await stale;
+
+    host.emit({
+      type: 'item.completed',
+      turnId: turn1,
+      item: {
+        id: 'call-declined',
+        type: 'mcp_tool_call',
+        status: 'declined',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+    host.emit({ type: 'turn.completed', turnId: turn1, outcome: 'completed', usage: [] });
+    await until(() =>
+      expect(
+        activity().filter(
+          (row) => row.turn_id === turn1 && row.item_id === 'turn' && row.status === 'completed'
+        ).length
+      ).toBeGreaterThan(0)
+    );
+
+    // Turn 2: an in-room post completes with no payload — must NOT inherit room-stale.
+    await host.parent.ask({ type: 'room', handoff: roomMessage(2, 'Reply here') });
+    await until(() => expect(host.turns).toHaveLength(2));
+    const turn2 = host.turns[1]!.turnId;
+
+    const inRoom = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { body: 'hi here' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(2));
+    answer(asks('tool')[1]!.id, {
+      content: [{ type: 'text', text: '{"event_id":"e2","room_id":"room"}' }],
+    });
+    await inRoom;
+
+    host.emit({
+      type: 'item.completed',
+      turnId: turn2,
+      item: {
+        id: 'call-turn2',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+    await until(() =>
+      expect(
+        activity().filter((row) => row.item_id === JSON.stringify([turn2, 'call-turn2'])).length
+      ).toBeGreaterThan(0)
+    );
+    const turn2Row = activity()
+      .filter((row) => row.item_id === JSON.stringify([turn2, 'call-turn2']))
+      .at(-1);
+    expect(turn2Row).not.toHaveProperty('target_room_id');
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
 it('tells the session to rejoin its room once a reset asked for there has applied', async () => {
   const host = await start({ resettable: true });
   try {

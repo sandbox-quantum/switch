@@ -623,6 +623,14 @@ export async function runSharedHost(
       let report = item;
       if (
         report.kind === 'activity' &&
+        report.row.kind === 'turn' &&
+        report.row.status !== 'queued' &&
+        report.row.status !== 'running'
+      ) {
+        answeredTargetRooms.clear();
+      }
+      if (
+        report.kind === 'activity' &&
         report.row.kind === 'tool-activity' &&
         (report.row.status === 'completed' || report.row.status === 'failed')
       ) {
