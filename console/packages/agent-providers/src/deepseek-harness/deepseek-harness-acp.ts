@@ -641,7 +641,7 @@ export async function dshVersion(binaryPath: string, input: AcpLaunchInput): Pro
     env: input.env,
     timeout: 15000,
   });
-  return stdout.trim().split(/\s+/).at(-1) ?? '';
+  return dshPrintedVersion(stdout) ?? '';
 }
 
 const fold = (path: string) => {
