@@ -45,7 +45,6 @@ from switch_core.skills_service import (
     SkillNotReadable,
     load_room_skill_inputs,
     room_agent_ids,
-    status_shown_to,
 )
 from switch_core.skills_service import (
     attach_skill_to_room as put_skill_on_room,
@@ -147,7 +146,7 @@ async def attach_skill_to_room(
         ) as exc:
             raise ValueError(str(exc)) from exc
         await session.commit()
-        needs_update = await _needs_update(session, room.id, skill.id, owner_id)
+        needs_update = await _needs_update(session, room.id)
         private, for_whom = await _told_as(session, skill, owner_id)
     if added:
         await tell_room_skill_change(
@@ -247,41 +246,17 @@ async def _told_as(
     return private, f"{names.get(owner_id) or 'their owner'}'s agents"
 
 
-async def _needs_update(
-    session: AsyncSession, room_id: str, skill_id: str, owner_id: str
-) -> list[str]:
-    """Names of the room's agents whose device must be updated before they
-    can use this skill, as the agent's owner may be told: another owner's
-    agent is listed whatever a skill they can't see does to it."""
-    agent_ids = await room_agent_ids(session, room_id)
-    inputs = await load_room_skill_inputs(session, agent_ids, with_content=False)
-    resolved = inputs.resolve()
-    sharing_on = inputs.sharing_on
-    owners: dict[str, str | None] = {
-        agent_id: owner
-        for agent_id, owner in (
-            await session.execute(
-                select(Agent.id, Agent.owner_id).where(
-                    Agent.tenant_id == require_tenant_id(), Agent.id.in_(agent_ids)
-                )
-            )
-        ).all()
-    }
+async def _needs_update(session: AsyncSession, room_id: str) -> list[str]:
+    """Names of the room's agents on a device that doesn't take room skills
+    yet: by the device alone, whoever owns them, never by what any skill does
+    to them."""
+    inputs = await load_room_skill_inputs(
+        session, await room_agent_ids(session, room_id), with_content=False
+    )
     waiting = [
         agent_id
-        for agent_id in resolved
-        if status_shown_to(
-            inputs,
-            resolved,
-            agent_id=agent_id,
-            room_id=room_id,
-            skill_id=skill_id,
-            viewer_owns_agent=owners.get(agent_id) == owner_id,
-            viewer_can_read=lambda other: can_read_skill(
-                other, owner_id, sharing_on=sharing_on
-            ),
-        )
-        == "device_needs_update"
+        for agent_id, agent in inputs.agents.items()
+        if agent.delivery == "needs_update"
     ]
     if not waiting:
         return []

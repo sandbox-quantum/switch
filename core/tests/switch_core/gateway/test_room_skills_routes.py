@@ -9,7 +9,7 @@ row-level security (as local, Helm and test databases do).
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -33,7 +33,12 @@ from switch_core.db.stores import skill_store as skill_store_module
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.skill_delivery import set_skills_change_notifier
-from switch_core.skill_limits import SkillLimits, get_skill_limits, set_skill_limits
+from switch_core.skill_limits import (
+    DEFAULT_SKILL_LIMITS,
+    SkillLimits,
+    get_skill_limits,
+    set_skill_limits,
+)
 from switch_core.skills_service import resolve_agents_room_skills
 from switch_core.tenant_context import tenant_scope
 from tests.switch_core.bridges.agent.test_room_skill_tools import _Admin, _Lifecycle
@@ -118,8 +123,23 @@ class _World:
         return base if skill_id is None else f"{base}/{skill_id}"
 
 
-def _reach(entry: dict[str, Any]) -> dict[str, str]:
+def _reach(entry: dict[str, Any]) -> dict[str, str | None]:
     return {r["agent_name"]: r["status"] for r in entry["reach"]}
+
+
+def _seen(entry: dict[str, Any], agent: str) -> dict[str, Any]:
+    """All the viewer is told of one agent in the room for this skill."""
+    [found] = [r for r in entry["reach"] if r["agent_name"] == agent]
+    return {
+        "status": found["status"],
+        "device_needs_update": found["device_needs_update"],
+    }
+
+
+# What anyone but its owner is told of Grace's agent on an old device: that it
+# is in the room, and that its device needs an update. Never whether it gets
+# a skill, or why not.
+_GRACES_AGENT_TO_OTHERS = {"status": None, "device_needs_update": True}
 
 
 async def test_a_private_skill_reaches_and_shows_only_to_its_owner(
@@ -138,11 +158,9 @@ async def test_a_private_skill_reaches_and_shows_only_to_its_owner(
             assert body["only_owner_agents"] is True
             assert body["attached_by"]["id"] == world.ada.id
             assert body["can_detach"] is True
-            # Neither agent runs on a device Switch manages: index only.
-            assert _reach(body) == {
-                "ada-bot": "index_only",
-                "grace-bot": "owner_cannot_use",
-            }
+            # Ada's agent runs on no device Switch manages: index only. Grace's
+            # is someone else's: Ada is told only that it is in the room.
+            assert _reach(body) == {"ada-bot": "index_only", "grace-bot": None}
             # The room's agents were re-synced, once the attach committed.
             assert sorted(notifier.changed[-1]) == sorted(
                 [world.ada_bot.id, world.grace_bot.id]
@@ -162,10 +180,7 @@ async def test_a_private_skill_reaches_and_shows_only_to_its_owner(
             shown = (await client.get(world.url())).json()
             assert [e["id"] for e in shown] == [skill_id]
             assert shown[0]["can_detach"] is False
-            assert _reach(shown[0]) == {
-                "ada-bot": "index_only",
-                "grace-bot": "index_only",
-            }
+            assert _reach(shown[0]) == {"ada-bot": None, "grace-bot": "index_only"}
     finally:
         set_skills_change_notifier(None)
 
@@ -594,13 +609,17 @@ async def test_a_skill_hidden_from_the_viewer_never_changes_what_they_see_of_ano
             (await client.post(world.url(skill_id))).json()
             for skill_id in (probe, control)
         ]
-        assert _reach(answers[0])["grace-bot"] == _reach(answers[1])["grace-bot"]
+        assert (
+            _seen(answers[0], "grace-bot")
+            == _seen(answers[1], "grace-bot")
+            == _GRACES_AGENT_TO_OTHERS
+        )
         listed = {e["id"]: e for e in (await client.get(world.url())).json()}
         assert hidden not in listed
         assert (
-            _reach(listed[probe])["grace-bot"]
-            == _reach(listed[control])["grace-bot"]
-            == "device_needs_update"
+            _seen(listed[probe], "grace-bot")
+            == _seen(listed[control], "grace-bot")
+            == _GRACES_AGENT_TO_OTHERS
         )
         # Grace, who owns the agent, sees why.
         world.who[0] = world.grace
@@ -626,34 +645,13 @@ async def test_an_agents_own_skill_of_the_name_is_never_given_away(
             assert (await client.post(world.url(skill_id))).status_code == 201
         listed = {e["id"]: e for e in (await client.get(world.url())).json()}
         assert (
-            _reach(listed[probe])["grace-bot"]
-            == _reach(listed[control])["grace-bot"]
-            == "device_needs_update"
+            _seen(listed[probe], "grace-bot")
+            == _seen(listed[control], "grace-bot")
+            == _GRACES_AGENT_TO_OTHERS
         )
         world.who[0] = world.grace
         mine = {e["id"]: e for e in (await client.get(world.url())).json()}
         assert _reach(mine[probe])["grace-bot"] == "own_skill_same_name"
-
-
-async def test_a_same_name_skill_the_viewer_can_read_keeps_its_reason(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    world = _World(session_factory)
-    await world.build()
-    async with world.client() as client:
-        world.who[0] = world.grace
-        graces = await world.skill(client, "alpha")
-        await client.post(f"/gateway/skills/{graces}/share")
-        world.who[0] = world.ada
-        assert (await client.post(world.url(graces))).status_code == 201
-        adas = await world.skill(client, "beta")
-        assert (await client.post(world.url(adas))).status_code == 201
-        # Private, it may take the name; shared again, two alphas are on.
-        renamed = await client.patch(f"/gateway/skills/{adas}", json={"slug": "alpha"})
-        assert renamed.status_code == 200, renamed.text
-        await client.post(f"/gateway/skills/{adas}/share")
-        listed = {e["id"]: e for e in (await client.get(world.url())).json()}
-        assert _reach(listed[adas])["grace-bot"] == "room_skill_same_name"
 
 
 async def _what_ada_sees_of_graces_agent(
@@ -700,7 +698,7 @@ async def _what_ada_sees_of_graces_agent(
         control = await world.skill(client, "control")
         await client.post(f"/gateway/skills/{control}/share")
         answers = [
-            _reach((await client.post(world.url(s))).json())["grace-bot"]
+            _seen((await client.post(world.url(s))).json(), "grace-bot")
             for s in (probe, control)
         ]
         if adas is not None:
@@ -711,8 +709,8 @@ async def _what_ada_sees_of_graces_agent(
         listed = {e["id"]: e for e in (await client.get(world.url())).json()}
         return {
             "answers": answers,
-            "probe": _reach(listed[probe])["grace-bot"],
-            "control": _reach(listed[control])["grace-bot"],
+            "probe": _seen(listed[probe], "grace-bot"),
+            "control": _seen(listed[control], "grace-bot"),
         }
 
 
@@ -730,7 +728,7 @@ async def test_a_hidden_skill_changes_nothing_ada_sees_of_graces_agent(
 ) -> None:
     """fable's probes: with and without Grace's hidden acme-merger on the
     room (and her agent's own), Ada is shown the same of Grace's agent, for
-    the probe as for the control: what its old device makes of any skill."""
+    the probe as for the control: that it is in the room, on an old device."""
     seen = await _what_ada_sees_of_graces_agent(
         session_factory,
         hidden=hidden,
@@ -738,7 +736,76 @@ async def test_a_hidden_skill_changes_nothing_ada_sees_of_graces_agent(
         adas_private_renamed=adas_private_renamed,
     )
     assert seen == {
-        "answers": ["device_needs_update", "device_needs_update"],
-        "probe": "device_needs_update",
-        "control": "device_needs_update",
+        "answers": [_GRACES_AGENT_TO_OTHERS, _GRACES_AGENT_TO_OTHERS],
+        "probe": _GRACES_AGENT_TO_OTHERS,
+        "control": _GRACES_AGENT_TO_OTHERS,
     }
+
+
+@pytest.mark.parametrize("hidden", [True, False], ids=["hidden", "not-hidden"])
+async def test_the_counts_test_no_name_through_another_persons_agent(
+    session_factory: async_sessionmaker[AsyncSession], hidden: bool
+) -> None:
+    """fable's count probe: Grace's agent may have one room skill. Whether
+    Grace's own room holds a private skill of hers decides whether it gets
+    Ada's here; Ada is shown the same either way."""
+    world = _World(session_factory)
+    await world.build()
+    async with session_factory() as session:
+        graces_room = await _room(session, world.grace, world.grace_bot.id)
+        graces_room.created_at = datetime.now(UTC) + timedelta(days=1)
+        graces_room_id = graces_room.id
+        await session.commit()
+    set_skill_limits(SkillLimits(max_room_skills_per_agent=1))
+    try:
+        async with world.client() as client:
+            if hidden:
+                world.who[0] = world.grace
+                graces = await world.skill(client, "secret")
+                async with session_factory() as session:
+                    await _STORE.attach_to_room(
+                        session, graces_room_id, graces, world.grace.id
+                    )
+                    await session.commit()
+                world.who[0] = world.ada
+            probe = await world.skill(client, "probe")
+            await client.post(f"/gateway/skills/{probe}/share")
+            answer = (await client.post(world.url(probe))).json()
+            listed = (await client.get(world.url())).json()
+        assert (
+            _seen(answer, "grace-bot")
+            == _seen(listed[0], "grace-bot")
+            == {
+                "status": None,
+                "device_needs_update": False,
+            }
+        )
+    finally:
+        set_skill_limits(DEFAULT_SKILL_LIMITS)
+
+
+async def test_no_answer_to_anyone_else_says_whether_an_agent_gets_a_skill(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The room's list and the attach answer, for every viewer: a status only
+    for the viewer's own agents."""
+    world = _World(session_factory)
+    await world.build()
+    await _make_admin(session_factory, world.room, world.grace, world.ada)
+    async with world.client() as client:
+        answers: list[tuple[User, dict[str, Any]]] = []
+        for who, slug in ((world.ada, "adas"), (world.grace, "graces")):
+            world.who[0] = who
+            skill_id = await world.skill(client, slug)
+            await client.post(f"/gateway/skills/{skill_id}/share")
+            answers.append((who, (await client.post(world.url(skill_id))).json()))
+            answers.extend(
+                (who, entry) for entry in (await client.get(world.url())).json()
+            )
+    owners = {world.ada_bot.id: world.ada.id, world.grace_bot.id: world.grace.id}
+    for viewer, entry in answers:
+        for reach in entry["reach"]:
+            if owners[reach["agent_id"]] == viewer.id:
+                assert reach["status"] is not None
+            else:
+                assert reach["status"] is None, (viewer.name, reach)

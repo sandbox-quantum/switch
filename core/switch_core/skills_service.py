@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -41,9 +41,7 @@ from switch_core.feature_flags import skills_enabled
 from switch_core.room_skills import (
     Delivery,
     RoomAttachments,
-    RoomSkill,
     RoomSkillsResolution,
-    RoomSkillStatus,
     resolve_room_skills,
 )
 from switch_core.skill_access import can_read_skill
@@ -834,61 +832,3 @@ async def note_rooms_used(
     after = inputs.resolve(used_now=dict.fromkeys(stale, now))[agent_id]
     if after.rooms != before.rooms:
         await skill_delivery.restart_agents_on_commit(session, tenant_id, [agent_id])
-
-
-def status_shown_to(
-    inputs: RoomSkillInputs,
-    resolved: Mapping[str, RoomSkillsResolution],
-    *,
-    agent_id: str,
-    room_id: str,
-    skill_id: str,
-    viewer_owns_agent: bool,
-    viewer_can_read: Callable[[RoomSkill], bool],
-) -> RoomSkillStatus | None:
-    """The status a viewer is shown for whether `agent_id` gets `skill_id` in
-    `room_id`. The agent's owner sees the real one.
-
-    Anyone else is shown what the agent gets once everything they can't
-    check is taken out, resolved once: the agent's own claim on the skill's
-    name and id (a template's skill, or one attached, says what the agent
-    has), and every skill of that name in the room they can't read. So
-    nothing they are shown depends on a skill they can't see: a
-    `room_skill_same_name` left standing is caused by a skill they can read
-    and the agent's owner can use."""
-    status = (resolved.get(agent_id) or RoomSkillsResolution()).status.get(
-        (room_id, skill_id)
-    )
-    agent = inputs.agents.get(agent_id)
-    if viewer_owns_agent or agent is None or status is None:
-        return status
-    room = next((r for r in agent.rooms if r.room_id == room_id), None)
-    this = (
-        next((s for s in room.skills if s.skill_id == skill_id), None)
-        if room is not None
-        else None
-    )
-    if this is None:
-        return status
-    unchecked = {
-        s.skill_id
-        for s in room.skills  # type: ignore[union-attr]
-        if s.name == this.name and s.skill_id != skill_id and not viewer_can_read(s)
-    }
-    checked = dataclasses.replace(
-        agent,
-        own_names=agent.own_names - {this.name},
-        own_ids=agent.own_ids - {skill_id},
-        rooms=[
-            dataclasses.replace(
-                r, skills=[s for s in r.skills if s.skill_id not in unchecked]
-            )
-            if r.room_id == room_id
-            else r
-            for r in agent.rooms
-        ],
-    )
-    again = RoomSkillInputs(
-        sharing_on=inputs.sharing_on, agents={agent_id: checked}
-    ).resolve()[agent_id]
-    return again.status.get((room_id, skill_id), status)
