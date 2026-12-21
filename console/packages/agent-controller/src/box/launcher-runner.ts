@@ -88,7 +88,7 @@ export function credentialsCrossing(
 ): string[] {
   return Object.entries(env)
     .filter(([name, value]) =>
-      kept.includes(name) || NOT_SECRET[name]?.test(value)
+      kept.includes(name) || (Object.hasOwn(NOT_SECRET, name) && NOT_SECRET[name]!.test(value))
         ? false
         : name === 'OPENCODE_AUTH_CONTENT'
           ? value !== '' && !isOpenCodeGatewayAuth(value, isGatewayToken)

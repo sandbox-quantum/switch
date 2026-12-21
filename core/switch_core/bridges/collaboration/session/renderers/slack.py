@@ -1142,9 +1142,10 @@ def render_activity(
         state = status_line(
             items, turn, elapsed_seconds=elapsed_seconds, awaiting=None
         ) or turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
+        escaped = escape_mrkdwn(state)
         if turn.status not in TURN_ENDED:
             return SlackMessage(
-                text=state,
+                text=escaped,
                 blocks=[
                     {
                         "type": "task_card",
@@ -1154,7 +1155,7 @@ def render_activity(
                     },
                 ],
             )
-        return SlackMessage(text=state, blocks=[_context(state)])
+        return SlackMessage(text=escaped, blocks=[_context(escaped)])
     said = [item for item in items if item.kind == "assistant-message"]
     did = [
         item
@@ -1177,7 +1178,7 @@ def render_activity(
         state = turn_state(
             items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds
         )
-        blocks.append(_context(f"_{state}_"))
+        blocks.append(_context(f"_{escape_mrkdwn(state)}_"))
     return SlackMessage(
         text=render_activity_text(items, turn, elapsed_seconds=elapsed_seconds),
         blocks=blocks,
@@ -1247,7 +1248,9 @@ def render_activity_text(
     lines += _activity_lines(did)
     lines += subagent_lines(items, fit=lambda text, size: _fit(text, size))
     lines.append(
-        turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
+        escape_mrkdwn(
+            turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
+        )
     )
     return "\n".join(_within(lines, _MAX_TEXT))
 

@@ -1300,6 +1300,7 @@ class RoomService:
                         "error": "the platform would not add you to the channel",
                     }
                 )
+                return failures
         await collaboration_core.ensure_external_users_in_room(
             room_id, transport_room_id, [creator.external_user_id]
         )
@@ -1374,26 +1375,34 @@ class RoomService:
                 channel_type,
             )
             if user_names:
+                creator_missed = {failure["id"] for failure in failures}
                 failures += await cls._add_users_to_channel(
                     collaboration_core,
                     external_channel_id,
-                    user_names,
+                    [name for name in user_names if name not in creator_missed],
                     already_added=(
-                        {creator.external_user_id} if creator is not None else ()
+                        {creator.external_user_id}
+                        if creator is not None and not failures
+                        else ()
                     ),
                 )
+                missed = {failure["id"] for failure in failures}
                 await collaboration_core.ensure_users_in_room(
-                    room_id, transport_room_id, user_names
+                    room_id,
+                    transport_room_id,
+                    [name for name in user_names if name not in missed],
                 )
             return failures
 
         failures = await cls._add_users_to_channel(
             collaboration_core, external_channel_id, user_names
         )
-        await collaboration_core.ensure_users_in_room(
-            room_id, transport_room_id, user_names
-        )
         missed = {failure["id"] for failure in failures}
+        await collaboration_core.ensure_users_in_room(
+            room_id,
+            transport_room_id,
+            [name for name in user_names if name not in missed],
+        )
         if any(name not in missed for name in user_names):
             return failures
         logger.info(
@@ -1452,14 +1461,17 @@ class RoomService:
         failed_ids = await collaboration_core.adapter.add_users_to_channel(
             external_channel_id, names, [resolved[name] for name in names]
         )
-        by_id = {resolved[name]: name for name in names}
+        names_of: dict[str, list[str]] = {}
+        for name in names:
+            names_of.setdefault(resolved[name], []).append(name)
         failures.extend(
             {
                 "kind": "user",
-                "id": by_id.get(external_id, external_id),
+                "id": name,
                 "error": "the platform would not add them to the channel",
             }
-            for external_id in failed_ids
+            for external_id in dict.fromkeys(failed_ids)
+            for name in names_of.get(external_id, [external_id])
         )
         return failures
 
@@ -1492,7 +1504,7 @@ class RoomService:
             validate_role_name(spec.name)
         for alias in (config.aliases or {}).values():
             validate_alias_format(alias)
-        require_tenant_id()
+        tenant_id = require_tenant_id()
         async with self._session_factory() as session:
             await require_room_room(session, self._quotas, config.created_by, utc_now())
         # Validate the group up front so a bad id fails before we provision a
@@ -1500,8 +1512,11 @@ class RoomService:
         # admin; checked first, so a refusal does not reveal which groups exist.
         if config.group_id is not None:
             require_group_filing(config.acting_is_admin)
-            async with self._session_factory() as session:
-                if await session.get(RoomGroup, config.group_id) is None:
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                if (
+                    _in_bound_tenant(await session.get(RoomGroup, config.group_id))
+                    is None
+                ):
                     raise ValueError(f"Room group not found: {config.group_id}")
         agent_ids = await self._resolve_agent_ids(config)
         require_room_agents_fit(0, len(set(agent_ids)))
@@ -1767,7 +1782,7 @@ class RoomService:
                 },
             )
 
-            async with self._session_factory() as session:
+            async with tenant_session(self._session_factory, tenant_id) as session:
                 try:
                     await self._room_store.create(session, room)
                 except IntegrityError as error:
@@ -2735,8 +2750,18 @@ class RoomService:
         failed_ids = await collaboration_core.adapter.add_users_to_channel(
             room.external_channel_id, resolved_names, list(resolved.values())
         )
-        by_id = {resolved[name]: name for name in resolved_names}
-        unresolved.extend(by_id.get(fid, fid) for fid in failed_ids)
+        names_of: dict[str, list[str]] = {}
+        for name in resolved_names:
+            names_of.setdefault(resolved[name], []).append(name)
+        unresolved.extend(
+            name
+            for fid in dict.fromkeys(failed_ids)
+            for name in names_of.get(fid, [fid])
+        )
+        failed = set(failed_ids)
+        resolved_names = [
+            name for name in resolved_names if resolved[name] not in failed
+        ]
         people_before = await self._people_in_room(room.id)
         await collaboration_core.ensure_users_in_room(
             room.id, room.transport_room_id, resolved_names
@@ -3554,7 +3579,8 @@ class RoomService:
         The oldest when there are several. None when no other bridge of the
         bound tenant shares this one's channel ids or none has a room for it.
         """
-        require_tenant_id()
+        tenant_id = require_tenant_id()
+        await self._require_tenant_bridge(bridge_id)
         bridge = self._collab_lifecycle.get(bridge_id)
         if bridge is None:
             return None
@@ -3562,16 +3588,24 @@ class RoomService:
         if not scope:
             return None
         found: list[Room] = []
-        async with self._session_factory() as session:
-            for room in await self._room_store.get_by_channel_elsewhere(
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            for candidate in await self._room_store.get_by_channel_elsewhere(
                 session, bridge_id, external_channel_id
             ):
+                room = _in_bound_tenant(candidate)
+                if room is None:
+                    continue
                 assert room.bridge_id is not None
-                other = await self._collab_bridge_store.get(session, room.bridge_id)
+                other = _in_bound_tenant(
+                    await self._collab_bridge_store.get(session, room.bridge_id)
+                )
                 if other is None or other.type != bridge.bridge_type:
                     continue
                 running = self._collab_lifecycle.get(other.id)
-                if running is not None:
+                if (
+                    running is not None
+                    and getattr(running, "tenant_id", tenant_id) == tenant_id
+                ):
                     other_scope = running.adapter.channel_scope()
                 else:
                     try:
@@ -3621,16 +3655,20 @@ class RoomService:
         channel a room did not have. Here the room already holds this
         channel, so the move shows it to nobody who could not already read it.
         """
-        require_tenant_id()
-        async with self._session_factory() as session:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
             old_bridge_id, channel_id = room.bridge_id, room.external_channel_id
             if old_bridge_id is None or channel_id is None:
                 raise ValueError(f"Room {room_id} is not bridged")
-            old_bridge = await self._collab_bridge_store.get(session, old_bridge_id)
-            new_bridge = await self._collab_bridge_store.get(session, bridge_id)
+            old_bridge = _in_bound_tenant(
+                await self._collab_bridge_store.get(session, old_bridge_id)
+            )
+            new_bridge = _in_bound_tenant(
+                await self._collab_bridge_store.get(session, bridge_id)
+            )
             if old_bridge is None or new_bridge is None:
                 raise ValueError(
                     f"Room {room_id} cannot move from bridge {old_bridge_id} to "
@@ -3677,7 +3715,7 @@ class RoomService:
 
         threads, renamed = 0, False
         try:
-            async with self._session_factory() as session:
+            async with tenant_session(self._session_factory, room.tenant_id) as session:
                 threads = await BridgeMessageMapStore().move_channel(
                     session,
                     from_bridge_id=old_bridge_id,
@@ -3726,7 +3764,8 @@ class RoomService:
 
     async def _bound_bridge(self, room_id: str) -> str | None:
         """The bridge a room is bound to now, read afresh."""
-        async with self._session_factory() as session:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             return room.bridge_id if room is not None else None
 
@@ -3736,25 +3775,32 @@ class RoomService:
         brought in through that one (`take_over_room`). Written as no
         departure: nobody left, they are reached through another app.
         Returns how many were in the room."""
-        require_tenant_id()
-        async with self._session_factory() as session:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
             clients = [
                 client
                 for person in people
-                if (client := await session.get(Client, person.client_id)) is not None
+                if _in_bound_tenant(person) is not None
+                and (
+                    client := _in_bound_tenant(
+                        await session.get(Client, person.client_id)
+                    )
+                )
+                is not None
             ]
         removed = 0
-        for client in clients:
-            if (
-                await self._provisioning.kick_user(
-                    room.transport_room_id, client.transport_user_id, announce=False
-                )
-                is not False
-            ):
-                removed += 1
+        with tenant_scope(room.tenant_id):
+            for client in clients:
+                if (
+                    await self._provisioning.kick_user(
+                        room.transport_room_id, client.transport_user_id, announce=False
+                    )
+                    is not False
+                ):
+                    removed += 1
         if removed:
             self.room_changed(room.tenant_id, room_id)
         return removed
@@ -3970,14 +4016,14 @@ class RoomService:
         its membership. Idempotent — safe to call repeatedly, e.g. on every
         bridged message from an external user's human actor."""
         room = await self._load_room(room_id)
+        client = self._client_lifecycle.get(client_id)
+        if client is None or getattr(client, "tenant_id", None) != room.tenant_id:
+            raise ValueError(f"No running client: {client_id}")
+
         async with tenant_session(self._session_factory, room.tenant_id) as session:
             already_member = client_id in await self._room_store.get_client_ids(
                 session, room_id
             )
-
-        client = self._client_lifecycle.get(client_id)
-        if client is None:
-            raise ValueError(f"No running client: {client_id}")
 
         # The invite itself writes a membership row and an arrival message
         # scoped to this room's tenant (PostgresProvisioning.invite_to_room),

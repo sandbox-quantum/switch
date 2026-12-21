@@ -24,7 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.db.models import TENANT_ZERO_ID, Agent, AgentDefinition
-from switch_core.management.service import _inside_workspaces
+from switch_core.management.schemas import DefinitionV1
+from switch_core.management.service import (
+    _inside_workspaces,
+    default_directory,
+    with_directory,
+)
 from tests.switch_core.management.harness import (
     WORKSPACES_DIR,
     Harness,
@@ -426,3 +431,45 @@ class TestAMoveAfterARename:
     def test_a_machine_that_never_said_where_is_not_matched(self) -> None:
         unknown = SimpleNamespace(status=None, platform=None)
         assert not _inside_workspaces(unknown, "/anywhere/notes-taker")
+
+    def test_default_directory_joins_safe_agent_names(self) -> None:
+        laptop = self._controller("/Users/ada/.switch/workspaces")
+        pc = self._controller("C:\\Users\\ada\\workspaces", os_name="windows")
+        assert (
+            default_directory(laptop, "notes-taker")
+            == "/Users/ada/.switch/workspaces/notes-taker"
+        )
+        assert (
+            default_directory(pc, "notes-taker")
+            == "C:\\Users\\ada\\workspaces\\notes-taker"
+        )
+        assert default_directory(None, "notes-taker") is None
+
+    @pytest.mark.parametrize(
+        "unsafe_name",
+        [
+            "../../etc",
+            "..\\..\\Windows",
+            "/root/.ssh",
+            "/etc",
+            "C:\\Windows\\System32",
+            "..",
+            ".",
+            ".ssh",
+            "a..b",
+            "sub/dir",
+            "sub\\dir",
+            "bad\x00name",
+            "",
+        ],
+    )
+    def test_default_directory_refuses_path_traversal_and_absolute_names(
+        self, unsafe_name: str
+    ) -> None:
+        laptop = self._controller("/Users/ada/.switch/workspaces")
+        pc = self._controller("C:\\Users\\ada\\workspaces", os_name="windows")
+        for ctrl in (laptop, pc, None):
+            with pytest.raises(ValueError, match="Invalid agent name"):
+                default_directory(ctrl, unsafe_name)
+            with pytest.raises(ValueError, match="Invalid agent name"):
+                with_directory(DefinitionV1(provider="claude"), ctrl, unsafe_name)
