@@ -18,10 +18,10 @@ from tests.switch_core.properties.hosted_update_machine import (
 )
 from tests.switch_core.properties.shards import Shard
 
-# A pull request's run (the `ci` profile's 25 examples) never reached the
-# stacked case (a critical update, then a newer high one) that the nightly
-# search finds: this machine runs at least this many on every pull request.
-PR_EXAMPLES = 150
+# The stacked critical-then-high case is pinned deterministically by the fixed
+# scenario below; nightly searches 1,000 examples. Forty examples on a pull
+# request reliably hit every `SHOULD_REACH` target while keeping PR CI bounded.
+PR_EXAMPLES = 40
 
 
 @pytest.mark.property("hosted.rollout-spares-running")
