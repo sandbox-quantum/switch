@@ -118,7 +118,7 @@ function bodyFacts(body) {
 
 /** The path with a gateway token prefix (`/t/<token>`) taken off, as the gateway does. */
 function routePath(pathname) {
-  return pathname.replace(/^\/t\/[^/]+/, '') || '/';
+  return pathname.replace(/^\/(?:t|%74)\/[^/]+/, '') || '/';
 }
 
 function isSafePath(rawUrl, path) {
@@ -438,6 +438,11 @@ function answer(req, res, path, url, body) {
     });
     return 'bad-request';
   }
+  const trimmedDecoded = decoded.replace(/\/+$/, '') || '/';
+  if (REFUSE?.test(path) || REFUSE?.test(decoded) || REFUSE?.test(trimmedDecoded)) {
+    json(res, 403, { error: { type: 'forbidden', message: 'stub: route refused (STUB_REFUSE)' } });
+    return 'refused';
+  }
 
   // Bedrock runtime: /model/{id}/converse[-stream] and /model/{id}/invoke[-with-response-stream].
   const bedrock =
@@ -622,8 +627,9 @@ const server = createServer(async (req, res) => {
     });
     return record({ ...entry, answered: 'bad-request' });
   }
-  const normalizedPath = posix.normalize(decodeURIComponent(path));
-  if (REFUSE?.test(path) || REFUSE?.test(normalizedPath)) {
+  const normalizedPath = routePath(posix.normalize(decodeURIComponent(path)));
+  const trimmedPath = normalizedPath.replace(/\/+$/, '') || '/';
+  if (REFUSE?.test(path) || REFUSE?.test(normalizedPath) || REFUSE?.test(trimmedPath)) {
     json(res, 403, { error: { type: 'forbidden', message: 'stub: route refused (STUB_REFUSE)' } });
     return record({ ...entry, answered: 'refused' });
   }

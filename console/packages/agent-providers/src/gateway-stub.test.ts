@@ -176,4 +176,76 @@ describe('gateway-stub', () => {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('enforces STUB_REFUSE on percent-encoded and token-prefixed routes while allowing non-matching routes', async () => {
+    const port = await getFreePort();
+    const child = spawn(process.execPath, [STUB_PATH], {
+      env: {
+        ...process.env,
+        STUB_PORT: String(port),
+        STUB_HOST: '127.0.0.1',
+        STUB_LOG: '',
+        STUB_REFUSE: '^/foundation-models$',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const getRaw = (path: string) =>
+      new Promise<{ status: number; body: string }>((resolveReq, rejectReq) => {
+        const req = httpRequest(
+          {
+            host: '127.0.0.1',
+            port,
+            method: 'GET',
+            path,
+          },
+          (res) => {
+            let data = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk) => {
+              data += chunk;
+            });
+            res.on('end', () => resolveReq({ status: res.statusCode ?? 0, body: data }));
+          }
+        );
+        req.on('error', rejectReq);
+        req.end();
+      });
+
+    try {
+      await new Promise<void>((resolveReady, rejectReady) => {
+        let stderr = '';
+        child.once('exit', (code) => {
+          rejectReady(new Error(`stub exited early with code ${code}: ${stderr}`));
+        });
+        child.stderr.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString('utf8');
+          if (stderr.includes('gateway stub on http://')) resolveReady();
+        });
+      });
+
+      for (const refusedPath of [
+        '/foundation-models',
+        '/%66oundation-models',
+        '/foundation-%6dodels',
+        '/foundation-models/',
+        '/%66oundation-models/',
+        '/t/stubkey-token/%66oundation-models',
+        '/%74/stubkey-token/%66oundation-models',
+      ]) {
+        const res = await getRaw(refusedPath);
+        expect(res.status, refusedPath).toBe(403);
+        const parsed = JSON.parse(res.body) as { error?: { type?: string } };
+        expect(parsed.error?.type).toBe('forbidden');
+      }
+
+      const allowedModels = await getRaw('/v1/models');
+      expect(allowedModels.status).toBe(200);
+
+      const allowedProfiles = await getRaw('/%69nference-profiles');
+      expect(allowedProfiles.status).toBe(200);
+    } finally {
+      child.kill('SIGTERM');
+    }
+  });
 });
