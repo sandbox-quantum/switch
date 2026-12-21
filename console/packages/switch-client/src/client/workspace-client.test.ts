@@ -80,6 +80,14 @@ describe('WorkspaceClient path encoding', () => {
       amount_limit: 100,
       period_hours: 24,
     });
+    await workspace.updateBudget('current', 'b1', {
+      amount_limit: 200,
+      period_hours: 24,
+    });
+    await workspace.updateBudget('current', '../../other-service/resource', {
+      amount_limit: 200,
+      period_hours: 24,
+    });
     await workspace.updateBudget('../other', '../budget', {
       amount_limit: 200,
       period_hours: 24,
@@ -94,6 +102,8 @@ describe('WorkspaceClient path encoding', () => {
       '/tenants/t1/budgets',
       '/tenants/..%2Fglobal/budgets',
       '/tenants/..%2Fother/budgets',
+      '/tenants/current/budgets/b1',
+      '/tenants/current/budgets/..%2F..%2Fother-service%2Fresource',
       '/tenants/..%2Fother/budgets/..%2Fbudget',
       '/tenants/..%2Fother/budgets/..%2Fbudget',
     ]);
