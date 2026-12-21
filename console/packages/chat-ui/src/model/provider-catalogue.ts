@@ -1,5 +1,12 @@
-import type { ModelKeySupport, ModelProvider } from './model-key-login';
+import type {
+  GivenLoginKind,
+  ModelProvider,
+  ServedProviderSupport,
+} from '@switch-console/switch-client/contracts/providers';
+import type { ModelKeySupport } from './model-key-login';
 import type { VertexFrom } from './vertex-login';
+
+export type { GivenLoginKind, ServedProviderSupport };
 
 /**
  * The AI providers an app offers, as one list both apps draw from: which
@@ -19,15 +26,6 @@ export type LoginKind =
   | 'model-key'
   | 'bedrock';
 export type LoginKindOption = { value: LoginKind; label: string };
-
-/** A kind of login Switch can give a machine, sealed to it: switch-core's `LoginKind`. */
-export type GivenLoginKind =
-  | 'setup-token'
-  | 'api-key'
-  | 'auth-json'
-  | 'vertex'
-  | 'model-key'
-  | 'bedrock';
 
 /**
  * What Switch can do for a provider beyond running it, as both apps read it:
@@ -68,26 +66,6 @@ export type ProviderSupport = {
     browserSignIn: boolean;
     loginKinds: readonly GivenLoginKind[];
     modelProviders: readonly ModelProvider[];
-  } | null;
-};
-
-/** A provider's support as the server serves it (`GET /gateway/management/providers`). */
-export type ServedProviderSupport = {
-  id: string;
-  login_kinds: readonly GivenLoginKind[];
-  local_sign_in: boolean;
-  model_key: {
-    providers: readonly ModelProvider[];
-    model: 'required' | 'optional' | 'none';
-    base_url: boolean;
-  } | null;
-  browser_sign_in: { account: string; cloud_only?: boolean } | null;
-  cloud: {
-    login: 'gateway' | 'kept';
-    browser_sign_in: boolean;
-    login_kinds: readonly GivenLoginKind[];
-    /** Absent from a server older than model keys on a box. */
-    model_providers?: readonly ModelProvider[];
   } | null;
 };
 

@@ -4,7 +4,7 @@ import { LIST_PAGE_WIDTH } from "@switch-console/chat-ui/components/list-toolbar
 import { ServerPage } from "@switch-console/chat-ui/components/server-page";
 import { AppInReviewNotice } from "@switch-console/chat-ui/components/connector-profile";
 import { type ConnectorsHost, type ConnectorsTab } from "@switch-console/chat-ui/contracts/connectors";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
@@ -15,14 +15,8 @@ import { useNavigate } from "react-router";
 import { matchesQuery } from "../../components/connectors/CatalogueGrid";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
-import {
-  type ConnectLevel,
-  type ServiceConnection,
-  connectCustomConnector,
-  fetchServiceConnections,
-  fetchWorkspaceServices,
-  setWorkspaceService,
-} from "../../data/api";
+import type { ConnectLevel, ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import { CUSTOM_CONNECTORS } from "../../data/featureFlags";
 import ConnectorIcon from "./ConnectorIcon";
@@ -112,7 +106,7 @@ export default function ConnectorsPage() {
 
   const load = useCallback(async () => {
     try {
-      setConnections(await fetchServiceConnections());
+      setConnections(await connectorsClient.serviceConnections());
       setError(null);
     } catch (err) {
       setError(errorText(err));
@@ -127,7 +121,7 @@ export default function ConnectorsPage() {
   // can't be read, the catalogue still shows, and says the counts are missing.
   useEffect(() => {
     if (!admin) return;
-    fetchWorkspaceServices().then(
+    connectorsClient.workspaceServices().then(
       (data) => setPeople(new Map(data.services.map((s) => [s.slug, s.connected_members ?? 0]))),
       (err: unknown) => setPeopleError(errorText(err)),
     );
@@ -158,7 +152,7 @@ export default function ConnectorsPage() {
   ): Promise<void> | undefined => {
     const way = connectWay(connection);
     if (way === "none") {
-      return connectCustomConnector(connection.slug).then(
+      return connectorsClient.connectCustomConnector(connection.slug).then(
         () => connected(connection.slug, `Connected ${connection.name}.`, null),
         (err: unknown) => setConnectError(errorText(err)),
       );
@@ -192,7 +186,7 @@ export default function ConnectorsPage() {
     setTurningOn((now) => new Set(now).add(connection.slug));
     setConnectError(null);
     try {
-      const { warning } = await setWorkspaceService(connection.slug, true);
+      const { warning } = await connectorsClient.setWorkspaceService(connection.slug, true);
       setToast(`${connection.name} is on in ${workspaceName}.`);
       setNotice(warning);
       await load();

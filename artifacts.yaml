@@ -94,6 +94,17 @@ artifacts:
     version: 0.8.8
     declared_in: console/packages/switch-agent-runtime/package.json
 
+  switch-client:
+    description: >-
+      The client library web apps use to talk to Switch: rooms, agents,
+      settings, live updates and the stores that hold them. The dashboard and
+      Switch Console use its sources in the repo; outside it, such as the
+      design playground plug-in, it ships as a package attached to its GitHub
+      release.
+    version: 0.2.0
+    declared_in: console/packages/switch-client/package.json
+    published_as: "@sandboxaq/switch-client"
+
   sidecar:
     description: >-
       The remote runtime Switch Console deploys to an agent host. Deployed rather
@@ -327,7 +338,11 @@ contracts:
     # `SecretScope` they carry), and records `SealedLogin` where it now lives,
     # unchanged.
     #
-    # Revision 21 adds the account Kiro's browser sign-in signs in with
+    # Revision 21 adds running a plug-in's action (`RunActionRequest`: its
+    # `params`), behind the `plugins` feature flag. A new route: a server
+    # without it answers 404, and `accepts` is unchanged.
+    #
+    # Revision 22 adds the account Kiro's browser sign-in signs in with
     # (`StartBrowserLoginRequest`, with its `KiroSignInChoice`). A client
     # sends a body only for Kiro, with an account chosen; every other browser
     # sign-in starts with none, as before.
@@ -336,8 +351,8 @@ contracts:
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 21, accepts: 2 }
-      switch-console: { speaks: 21, accepts: 1 }
+      switch-core: { speaks: 22, accepts: 2 }
+      switch-console: { speaks: 22, accepts: 1 }
 
   stack-compose:
     description: >-

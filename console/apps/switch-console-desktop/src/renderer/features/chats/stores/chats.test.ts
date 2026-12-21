@@ -1,5 +1,5 @@
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
-import { chatSummarySchema } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
+import { chatSummarySchema } from '@switch-console/switch-client/contracts/chats';
 import { QueryClient } from '@tanstack/react-query';
 import { runInAction } from 'mobx';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';

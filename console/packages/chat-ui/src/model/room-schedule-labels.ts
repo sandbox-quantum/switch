@@ -1,4 +1,4 @@
-import type { RoomSchedule } from '../contracts/room-settings';
+import type { RoomSchedule } from '@switch-console/switch-client/contracts/room-settings';
 import { MONTH_LABELS, ordinal, parseCron, WEEKDAY_LABELS } from './cron';
 
 function clock(hour: number, minute: number): string {

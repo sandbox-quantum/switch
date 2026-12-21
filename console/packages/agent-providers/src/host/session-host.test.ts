@@ -1979,6 +1979,58 @@ it('tells the room a turn that never reached the provider failed', async () => {
   );
 });
 
+it('scrubs service tokens from room fallback replies', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sdk-host-test-'));
+  roots.push(dir);
+  const fixture = setup('cursor');
+  const redactions = new Redactions();
+  const secret = 'secret-service-token-12345';
+  redactions.add(secret);
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const host = await startHost(
+    dir,
+    { ...fixture.config, replyToRoom: reply, redactions },
+    fixture.adapter
+  );
+  hosts.push(host);
+  await until(() => expect(host.snapshot().session.status).toBe('ready'));
+
+  await host.command(roomMessage('provider-err', 'thread'));
+  await until(() => expect(fixture.adapter.sendTurn).toHaveBeenCalledTimes(1));
+  fixture.emit({
+    type: 'turn.completed',
+    turnId: 'provider-err',
+    outcome: 'error',
+    message: `401 Unauthorized: Bearer ${secret}`,
+    usage: [],
+  });
+  await until(() => expect(reply).toHaveBeenCalledTimes(1));
+  expect(reply.mock.calls[0]![0].body).not.toContain(secret);
+  expect(reply.mock.calls[0]![0].body).toContain('Bearer [REDACTED]');
+
+  vi.mocked(fixture.adapter.sendTurn).mockRejectedValueOnce(
+    new Error(`stage failed with ${'x'.repeat(960)}${secret} tail long`)
+  );
+  await host.command(roomMessage('host-err', null));
+  await until(() => expect(reply).toHaveBeenCalledTimes(2));
+  expect(reply.mock.calls[1]![0].body).not.toContain(secret.slice(0, 5));
+  expect(reply.mock.calls[1]![0].body).toContain('[REDACTED]');
+
+  await host.command(roomMessage('post-refused', null));
+  await until(() => expect(fixture.adapter.sendTurn).toHaveBeenCalledTimes(3));
+  host.agentPostFailed(`rejected token ${secret}`);
+  fixture.emit({
+    type: 'turn.completed',
+    turnId: 'post-refused',
+    outcome: 'completed',
+    usage: [],
+  });
+  await until(() => expect(reply).toHaveBeenCalledTimes(3));
+  expect(reply.mock.calls[2]![0].body).toBe(
+    "I couldn't post my reply here: rejected token [REDACTED]"
+  );
+});
+
 it('posts nothing for a turn no room message started', async () => {
   const reply = vi.fn(async (_reply: RoomReply) => {});
   const { host, emit, adapter } = await startReplying(reply);

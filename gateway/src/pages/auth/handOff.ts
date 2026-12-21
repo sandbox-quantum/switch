@@ -1,4 +1,4 @@
-import type { AuthConfig, OidcLoginOption } from "../../data/api";
+import type { AuthConfig, OidcLoginOption } from "@switch-console/switch-client/contracts/account";
 
 /** A sign-in button for the identity provider. `id` is the login option it
  * starts, or null for the single button that leaves the choice to the

@@ -1,4 +1,4 @@
-import type { ChatCommand } from '../contracts/chats';
+import type { ChatCommand } from '@switch-console/switch-client/contracts/chats';
 
 /**
  * The room command being typed: a `!` that starts the message, and the name so

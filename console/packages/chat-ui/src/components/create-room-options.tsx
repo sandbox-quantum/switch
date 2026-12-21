@@ -1,7 +1,7 @@
+import { failureText } from '@switch-console/switch-client/model/failures';
 import { useState } from 'react';
 import type { RemoteBridge, RoomAccess } from '../contracts/switch-servers';
 import { cn } from '../model/cn';
-import { failureText } from '../model/failures';
 import {
   ACCESS_HELPERS,
   ACCESS_LABELS,

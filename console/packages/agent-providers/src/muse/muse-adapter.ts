@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { ModelChoice, SessionContext } from '@switch-console/shared/session-v1';
 import {
   type McpServerSpec,
@@ -29,6 +29,7 @@ import type {
   UserInputAnswers,
   UserInputQuestion,
 } from '../events';
+import { withinDirectory } from '../host/device-policy';
 import { linkHomeAsset } from '../host/provider-home';
 import {
   JsonRpcError,
@@ -102,6 +103,8 @@ type EmittableEvent<T = ProviderRuntimeEvent> = T extends ProviderRuntimeEvent
 
 interface MuseSessionState {
   sessionId: string;
+  cwd: string;
+  attachmentRoots: string[];
   nativeSessionId: string;
   client: StdioJsonRpcClient;
   runtimeMode: RuntimeMode;
@@ -244,35 +247,33 @@ function reasoningEffortOf(model: ModelSelection | undefined): MuseReasoningEffo
   return undefined;
 }
 
-async function buildTurnInput(
-  text: string,
-  attachments: readonly TurnAttachment[] | undefined
-): Promise<MuseTurnInputPart[]> {
-  const parts: MuseTurnInputPart[] = [];
-  const nonImagePaths: string[] = [];
+/** A path runs through a symbolic link whose target does not exist, so where it leads cannot be told. */
+class DanglingLinkError extends Error {}
 
-  for (const attachment of attachments ?? []) {
-    if (attachment.mimeType.startsWith('image/')) {
-      const data = await readFile(attachment.path);
-      parts.push({
-        type: 'image',
-        base64Data: data.toString('base64'),
-        mediaType: attachment.mimeType,
+/**
+ * `path` with every symbolic link resolved, as far as it exists: the real path
+ * of its nearest existing ancestor, with the missing rest joined on. A link
+ * whose target is missing is refused rather than taken for a missing file,
+ * since its target could be created anywhere.
+ */
+async function realpathOfNearest(path: string): Promise<string> {
+  const missing: string[] = [];
+  let current = path;
+  for (;;) {
+    try {
+      return join(await realpath(current), ...missing.reverse());
+    } catch (error) {
+      const parent = dirname(current);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === current) throw error;
+      const entry = await lstat(current).catch((statError: NodeJS.ErrnoException) => {
+        if (statError.code === 'ENOENT') return null;
+        throw statError;
       });
-    } else {
-      nonImagePaths.push(attachment.path);
+      if (entry) throw new DanglingLinkError(`${current} is a symbolic link to nothing.`);
+      missing.push(basename(current));
+      current = parent;
     }
   }
-
-  const fullText =
-    nonImagePaths.length > 0
-      ? `${text}\n\nAttached files:\n${nonImagePaths.map((p) => `- ${p}`).join('\n')}`
-      : text;
-
-  if (fullText.length > 0 || parts.length === 0) {
-    parts.unshift({ type: 'text', text: fullText });
-  }
-  return parts;
 }
 
 function isConversationMissingError(error: unknown): boolean {
@@ -421,6 +422,13 @@ export class MuseAdapter implements ProviderAdapter {
         { cause }
       );
     }
+
+    const cwd = await realpathOfNearest(resolve(input.cwd));
+    const attachmentRoots = [cwd];
+    if (input.attachmentRoot) {
+      attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
+    }
+
     const stateRef: { current?: MuseSessionState } = {};
     const client = new StdioJsonRpcClient({
       command: this.binaryPath,
@@ -445,6 +453,8 @@ export class MuseAdapter implements ProviderAdapter {
 
     const state: MuseSessionState = {
       sessionId: input.sessionId,
+      cwd,
+      attachmentRoots,
       nativeSessionId: '',
       client,
       runtimeMode: input.runtimeMode,
@@ -575,7 +585,7 @@ export class MuseAdapter implements ProviderAdapter {
 
   async sendTurn(input: ProviderSendTurnInput): Promise<ProviderTurnStartResult> {
     const session = this.requireSession(input.sessionId);
-    const parts = await buildTurnInput(input.text, input.attachments);
+    const parts = await this.buildTurnInput(session, input.text, input.attachments);
     const requestedEffort = reasoningEffortOf(input.model);
 
     const steerTargetNative = input.expectedTurnId
@@ -803,6 +813,72 @@ export class MuseAdapter implements ProviderAdapter {
       throw new ProviderSessionError(PROVIDER, sessionId, 'Session is not running');
     }
     return session;
+  }
+
+  private async resolveAttachmentPath(
+    session: MuseSessionState,
+    attachmentPath: string
+  ): Promise<string> {
+    if (!attachmentPath || typeof attachmentPath !== 'string' || attachmentPath.includes('\0')) {
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Invalid attachment path: ${String(attachmentPath)}`
+      );
+    }
+    let real: string;
+    try {
+      real = await realpathOfNearest(resolve(session.cwd, attachmentPath));
+    } catch (error) {
+      if (!(error instanceof DanglingLinkError)) throw error;
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' leads through a symbolic link to nothing.`,
+        { cause: error }
+      );
+    }
+    if (!session.attachmentRoots.some((root) => withinDirectory(root, real))) {
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' is outside the session workspace and its staged attachments.`
+      );
+    }
+    return real;
+  }
+
+  private async buildTurnInput(
+    session: MuseSessionState,
+    text: string,
+    attachments: readonly TurnAttachment[] | undefined
+  ): Promise<MuseTurnInputPart[]> {
+    const parts: MuseTurnInputPart[] = [];
+    const nonImagePaths: string[] = [];
+
+    for (const attachment of attachments ?? []) {
+      const path = await this.resolveAttachmentPath(session, attachment.path);
+      if (attachment.mimeType.startsWith('image/')) {
+        const data = await readFile(path);
+        parts.push({
+          type: 'image',
+          base64Data: data.toString('base64'),
+          mediaType: attachment.mimeType,
+        });
+      } else {
+        nonImagePaths.push(path);
+      }
+    }
+
+    const fullText =
+      nonImagePaths.length > 0
+        ? `${text}\n\nAttached files:\n${nonImagePaths.map((p) => `- ${p}`).join('\n')}`
+        : text;
+
+    if (fullText.length > 0 || parts.length === 0) {
+      parts.unshift({ type: 'text', text: fullText });
+    }
+    return parts;
   }
 
   private bindTurn(

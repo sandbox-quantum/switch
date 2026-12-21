@@ -12,6 +12,7 @@ from collections.abc import Coroutine, Generator
 from typing import Any
 
 import pytest
+from starlette.datastructures import URL
 
 from switch_core.bridges.agent.api.operations import (
     BadArgumentsError,
@@ -390,7 +391,9 @@ async def test_a_post_while_the_agents_client_is_not_running_yet_is_a_503(
 
     monkeypatch.setattr(api_operations, "call_operation", not_yet)
     monkeypatch.setattr(api_operations, "resolve_caller", caller)
-    request = type("Request", (), {"scope": {}})()
+    request = type(
+        "Request", (), {"scope": {}, "url": URL("http://switch.test/agents")}
+    )()
     with pytest.raises(HTTPException) as excinfo:
         await api_operations.post_operation(
             request=request,  # type: ignore[arg-type]

@@ -3,12 +3,12 @@ import {
   addEach,
   addLabel,
 } from '@switch-console/chat-ui/components/add-participants-panel';
-import { type ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import {
   agentParticipant,
   type Participant,
   personParticipant,
 } from '@switch-console/chat-ui/model/participant-search';
+import { type ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';

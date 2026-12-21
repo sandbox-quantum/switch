@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from switch_core.bridges.collaboration.lifecycle_service import (
         CollaborationBridgeLifecycleService,
     )
+    from switch_core.plugins.urls import InstalledAppUrls
 
 logger = logging.getLogger(__name__)
 
@@ -177,6 +178,15 @@ async def get_system_session() -> AsyncIterator[AsyncSession]:
 
 def get_session_factory() -> Any:
     return _state["session_factory"]
+
+
+def set_app_urls(urls: InstalledAppUrls) -> None:
+    _state["app_urls"] = urls
+
+
+def get_app_urls() -> InstalledAppUrls:
+    """Every URL an installed app is served at, in any workspace."""
+    return _state["app_urls"]  # type: ignore[no-any-return]
 
 
 def get_room_yaml_service() -> RoomYamlService:

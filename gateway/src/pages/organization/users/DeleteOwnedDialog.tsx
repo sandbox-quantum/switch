@@ -1,6 +1,6 @@
 import { Box, Stack, Typography } from "@mui/material";
 import ConfirmDialog from "../../../components/ConfirmDialog";
-import type { OwnedBelongings } from "../../../data/api";
+import type { OwnedBelongings } from "@switch-console/switch-client/contracts/workspace";
 import { handedOverSummary } from "../../workspace/memberRemoval";
 
 interface Props {

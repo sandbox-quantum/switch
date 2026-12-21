@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TenantMembership } from "./api";
+import type { TenantMembership } from "@switch-console/switch-client/contracts/workspace";
 import {
   type OrganizationName,
   countsLabel,

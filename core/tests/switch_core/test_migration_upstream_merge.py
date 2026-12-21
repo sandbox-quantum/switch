@@ -157,6 +157,10 @@ _AFTER_SEVENTEENTH = (
     "a4d8e2f19c3b",  # skill_blobs storage column for optional S3
     "e7a41c9d2b63",  # the index for clearing a deleted client from messages
     "b5d2e8f1c7a4",  # session activity description, tool, tokens and background
+    "1700cccdd565",  # plugins and room_items
+    "c4a1e7d2b9f3",  # apps
+    "a8f3c6d1e2b7",  # plugins absorb apps
+    "e3b9d4a7c612",  # plugins: what the relay needs to reach a store
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

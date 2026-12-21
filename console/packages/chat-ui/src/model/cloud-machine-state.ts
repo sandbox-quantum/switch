@@ -1,4 +1,7 @@
-import type { CloudMachine } from '../contracts/switch-servers';
+import type {
+  CloudMachine,
+  MachineAtRest,
+} from '@switch-console/switch-client/contracts/cloud-machines';
 import type { Tone } from '../primitives/tone-pill';
 
 export const LOW_DISK_FRACTION = 0.1;
@@ -20,20 +23,7 @@ export type MachinePresentation = {
   actions: MachineAction[];
 };
 
-/**
- * What telling a machine asleep or waking needs of it. Looser than
- * `CloudMachine` (plain strings), so Switch Console's own machine type, read
- * from the wire, is taken as it is.
- */
-export type MachineAtRest = Pick<
-  CloudMachine,
-  'sleeping' | 'stopped_by_admin' | 'error_code' | 'retain_until'
-> & {
-  state: string;
-  desired_state: string;
-  backend?: string;
-  start?: { kind: string; waiting_for_room?: boolean } | null;
-};
+export type { MachineAtRest };
 
 function isRetained(machine: MachineAtRest): boolean {
   return (

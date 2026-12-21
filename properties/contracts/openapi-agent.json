@@ -682,6 +682,11 @@
           },
           {
             "in": "query",
+            "name": "cli_commands",
+            "required": false
+          },
+          {
+            "in": "query",
             "name": "destructive_tiers",
             "required": false
           },

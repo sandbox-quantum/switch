@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Member } from "../data/api";
+import type { Member } from "@switch-console/switch-client/contracts/workspace";
 import { transferCandidates } from "./TransferOwnershipSection";
 
 const member = (user_id: string, can_receive_transfer = true): Member =>

@@ -1,6 +1,5 @@
 import { focusComposerWhenOpened } from '@switch-console/chat-ui/components/chat-composer';
 import { introduceChat } from '@switch-console/chat-ui/components/chat-entrance';
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import {
   buddyHandoffRequestId,
   buddyHandoffSpace,
@@ -15,6 +14,7 @@ import {
   buddyWelcomeMessage,
   isBuddyWelcomeChatName,
 } from '@switch-console/chat-ui/model/buddy-welcome-message';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { chatsStore, chatTitler } from '@renderer/features/chats/stores/chats';
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import { failureText } from '@renderer/lib/errors/describe-failure';

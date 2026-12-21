@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CloudMachine, Controller, ProviderStatus } from "../../data/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
+import type { Controller, ProviderStatus } from "@switch-console/switch-client/contracts/management";
 import { ALL_OFF } from "../../data/featureFlags";
 import { answer, signedInAs } from "../../test/signedIn";
 import AIProvidersPage, { cloudRestLabel } from "./AIProvidersPage";

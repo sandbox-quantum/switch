@@ -27,27 +27,22 @@ import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate } from "react-router";
-import {
-  type AgentDetail,
-  ApiError,
-  fetchGitHubConnection,
-  fetchServiceConnections,
-  fetchServiceGrants,
-  fetchToolLevels,
-  type GitHubConnection,
-  type GitHubInstallation,
-  OWNER_ONLY_POLICY,
-  removeServiceGrant,
-  type ServiceConnection,
-  type ServiceGrant,
-  type ServiceGrants,
-  setServiceGrant,
-  updateAgentAddressingPolicy,
-  githubThroughApp,
-} from "../../data/api";
+import type {
+  GitHubConnection,
+  GitHubInstallation,
+  ServiceConnection,
+  ServiceGrant,
+  ServiceGrants,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
+import { OWNER_ONLY_POLICY } from "@switch-console/switch-client/contracts/addressing";
+import { agentDirectory } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { useAuth } from "../../data/AuthContext";
 import { cardWarning, reachWarning } from "../connectors/ConnectorAgents";
 import { AccountChangedDialog, FixAccessDialog, GrantStatus, reachNames, RepositoryChips } from "../connectors/GrantReach";
+import { githubThroughApp } from "@switch-console/switch-client/contracts/connectors";
 
 type Access = "read" | "write";
 
@@ -127,7 +122,7 @@ export default function ServiceAccessSection({
   // whose grants are its owner's business, and the section then hides.
   const load = useCallback(async (): Promise<boolean> => {
     try {
-      setGrants(await fetchServiceGrants(agent.id));
+      setGrants(await connectorsClient.serviceGrants(agent.id));
       return true;
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) setHidden(true);
@@ -138,7 +133,7 @@ export default function ServiceAccessSection({
 
   const loadServices = useCallback(async (): Promise<ServiceConnection[] | null> => {
     try {
-      const list = await fetchServiceConnections();
+      const list = await connectorsClient.serviceConnections();
       setServices(list);
       return list;
     } catch (err) {
@@ -155,7 +150,7 @@ export default function ServiceAccessSection({
       if (!own) return;
       const list = await loadServices();
       if (list?.find((service) => service.slug === "github")?.server_setup_needed) return;
-      fetchGitHubConnection().then(setGitHub, (err: unknown) => setGitHubError(errorText(err)));
+      connectorsClient.gitHubConnection().then(setGitHub, (err: unknown) => setGitHubError(errorText(err)));
     });
   }, [load, loadServices]);
 
@@ -222,7 +217,7 @@ export default function ServiceAccessSection({
                 disabled={busy}
                 onClick={() =>
                   void act(async () => {
-                    await updateAgentAddressingPolicy(agent.id, OWNER_ONLY_POLICY);
+                    await agentDirectory.setAddressingPolicy(agent.id, OWNER_ONLY_POLICY);
                     onAgentUpdated();
                   })
                 }
@@ -287,7 +282,7 @@ export default function ServiceAccessSection({
                 title={REMOVED_NOTE}
                 onClick={() =>
                   void act(async () => {
-                    const { warning } = await removeServiceGrant(agent.id, grant.service);
+                    const { warning } = await connectorsClient.removeServiceGrant(agent.id, grant.service);
                     return { warning: [warning, REMOVED_NOTE].filter(Boolean).join(" ") };
                   })
                 }
@@ -348,9 +343,9 @@ export default function ServiceAccessSection({
                 busy={busy}
                 canTurnOn={canGrant}
                 onTurnOn={() =>
-                  void act(() => setServiceGrant(agent.id, service.slug, { access: null, resources: {} }))
+                  void act(() => connectorsClient.setServiceGrant(agent.id, service.slug, { access: null, resources: {} }))
                 }
-                onTurnOff={() => void act(() => removeServiceGrant(agent.id, service.slug))}
+                onTurnOff={() => void act(() => connectorsClient.removeServiceGrant(agent.id, service.slug))}
               />
             );
           })}
@@ -372,7 +367,7 @@ export default function ServiceAccessSection({
             onCancel={githubGrant ? () => setEditing(false) : null}
             onSave={(access, resources) =>
               void act(async () => {
-                const result = await setServiceGrant(agent.id, "github", { access, resources });
+                const result = await connectorsClient.setServiceGrant(agent.id, "github", { access, resources });
                 setEditing(false);
                 return result;
               })
@@ -394,13 +389,13 @@ export default function ServiceAccessSection({
             const chosen = regranting;
             setRegranting(null);
             if (chosen.service === "github") setEditing(true);
-            else void act(() => setServiceGrant(agent.id, chosen.service, { access: null, resources: {} }));
+            else void act(() => connectorsClient.setServiceGrant(agent.id, chosen.service, { access: null, resources: {} }));
           }}
           onRemove={() => {
             const chosen = regranting;
             setRegranting(null);
             void act(async () => {
-              const { warning } = await removeServiceGrant(agent.id, chosen.service);
+              const { warning } = await connectorsClient.removeServiceGrant(agent.id, chosen.service);
               return { warning: [warning, REMOVED_NOTE].filter(Boolean).join(" ") };
             });
           }}
@@ -579,17 +574,17 @@ function TieredGrantRow({
           busy={busy}
           onTurnOn={(access) =>
             void act(
-              () => setServiceGrant(agentId, service.slug, { access, resources: {} }),
+              () => connectorsClient.setServiceGrant(agentId, service.slug, { access, resources: {} }),
               service.slug,
             )
           }
           onTurnOff={() =>
-            void act(() => removeServiceGrant(agentId, service.slug), service.slug)
+            void act(() => connectorsClient.removeServiceGrant(agentId, service.slug), service.slug)
           }
           onSetDestructive={(mode, allowedTools) =>
             void act(
               () =>
-                setServiceGrant(agentId, service.slug, {
+                connectorsClient.setServiceGrant(agentId, service.slug, {
                   access: "write",
                   resources: {},
                   destructive_mode: mode,
@@ -601,7 +596,7 @@ function TieredGrantRow({
           onReconnect={() => navigate(`/connectors/${encodeURIComponent(service.slug)}`)}
           onReconnectNeeded={onReconnectNeeded}
           reconnectRequired={reconnectRequired}
-          readToolLevels={() => fetchToolLevels(service.slug)}
+          readToolLevels={() => connectorsClient.toolLevels(service.slug)}
         />
       </div>
     </QueryClientProvider>

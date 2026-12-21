@@ -1,9 +1,9 @@
+import { failureText } from '@switch-console/switch-client/model/failures';
 import { useQuery } from '@tanstack/react-query';
 import { Pencil, RotateCw, X } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { agentAvatarUrlForNewAgent, isThirdPartyAvatarUrl } from '../model/agent-avatar';
 import { cn } from '../model/cn';
-import { failureText } from '../model/failures';
 import { Input } from '../primitives/input';
 import { Popover, PopoverContent, PopoverTrigger } from '../primitives/popover';
 import { SegmentedControl } from '../primitives/segmented-control';

@@ -12,7 +12,9 @@ import { useCallback } from "react";
 import { Link as RouterLink } from "react-router";
 import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
-import { fetchMembers, loadAgents, loadRooms } from "../../data/api";
+import { workspaceClient } from "../../data/clients";
+import { agentDirectory } from "../../data/clients";
+import { roomsClient } from "../../data/clients";
 import { buddySetupOffered } from "../../data/capabilities";
 import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { type ListScope, agentsInScope, listScopeOf, roomsInScope } from "../../data/listScope";
@@ -23,6 +25,11 @@ import { ROOMS_LIST_PATH } from "../rooms/roomsListPath";
 import { useLoad } from "../workspace/useLoad";
 import { BuddyHome } from "./BuddyHome";
 import { report } from "../../telemetry/report";
+
+const listAgentEntries = () => agentDirectory.listEntries();
+
+/** Module-level, so `useLoad` gets the same loader on every render. */
+const listRooms = () => roomsClient.list({ includeArchived: false });
 
 interface Count {
   value: number | null;
@@ -106,9 +113,9 @@ function Counts({
   scope: ListScope;
   setupOffered: boolean;
 }) {
-  const agents = useLoad(loadAgents);
-  const rooms = useLoad(loadRooms);
-  const loadMembers = useCallback(() => fetchMembers(tenantId), [tenantId]);
+  const agents = useLoad(listAgentEntries);
+  const rooms = useLoad(listRooms);
+  const loadMembers = useCallback(() => workspaceClient.members(tenantId), [tenantId]);
   const members = useLoad(loadMembers);
   const caption = scope === "yours" ? "Yours" : null;
   // Get started ends with the person's first agent, as a first visit decides.

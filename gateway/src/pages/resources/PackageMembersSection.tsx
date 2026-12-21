@@ -13,22 +13,16 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import SearchablePickerDialog, {
   type PickerOption,
 } from "../../components/SearchablePickerDialog";
-import {
-  addDocumentToPackage,
-  addReferenceToPackage,
-  loadDocuments,
-  loadPackageDocuments,
-  loadPackageReferences,
-  loadReferences,
-  removeDocumentFromPackage,
-  removeReferenceFromPackage,
-  type PackageMemberRemoveResult,
-} from "../../data/api";
+import type { PackageMemberRemoveResult } from "@switch-console/switch-client/contracts/resources";
+import { resourcesClient } from "../../data/clients";
 import { LockedMark, OpensMark } from "../../components/RowAccess";
 import { REQUESTS_AT_ONCE, settleAtMost } from "../../data/inBatches";
 import { useLoad } from "../workspace/useLoad";
 import { privateRoomsLabel } from "./privateRooms";
 import { referenceTypeLabel } from "./ReferencesTab";
+
+const listDocuments = () => resourcesClient.documents();
+const listReferences = () => resourcesClient.references();
 
 interface Props {
   packageId: string;
@@ -71,8 +65,8 @@ async function addEach(ids: string[], add: (id: string) => Promise<unknown>, ref
 }
 
 export default function PackageMembersSection({ packageId, canMutate }: Props) {
-  const loadRefs = useCallback(() => loadPackageReferences(packageId), [packageId]);
-  const loadDocs = useCallback(() => loadPackageDocuments(packageId), [packageId]);
+  const loadRefs = useCallback(() => resourcesClient.packageReferences(packageId), [packageId]);
+  const loadDocs = useCallback(() => resourcesClient.packageDocuments(packageId), [packageId]);
   const refs = useLoad(loadRefs);
   const docs = useLoad(loadDocs);
   const [picker, setPicker] = useState<MemberKind | null>(null);
@@ -87,8 +81,8 @@ export default function PackageMembersSection({ packageId, canMutate }: Props) {
     setRemoveWarning(null);
     const result =
       removing.kind === "reference"
-        ? await removeReferenceFromPackage(packageId, removing.id)
-        : await removeDocumentFromPackage(packageId, removing.id);
+        ? await resourcesClient.removeReferenceFromPackage(packageId, removing.id)
+        : await resourcesClient.removeDocumentFromPackage(packageId, removing.id);
     setRemoveWarning(lostVisibilityWarning(result));
     void (removing.kind === "reference" ? refs.refetch() : docs.refetch());
   };
@@ -126,14 +120,14 @@ export default function PackageMembersSection({ packageId, canMutate }: Props) {
         <ReferencePicker
           memberIds={refIds}
           onClose={() => setPicker(null)}
-          onSubmit={(ids) => addEach(ids, (rid) => addReferenceToPackage(packageId, rid), refs.refetch)}
+          onSubmit={(ids) => addEach(ids, (rid) => resourcesClient.addReferenceToPackage(packageId, rid), refs.refetch)}
         />
       )}
       {picker === "document" && (
         <DocumentPicker
           memberIds={docIds}
           onClose={() => setPicker(null)}
-          onSubmit={(ids) => addEach(ids, (did) => addDocumentToPackage(packageId, did), docs.refetch)}
+          onSubmit={(ids) => addEach(ids, (did) => resourcesClient.addDocumentToPackage(packageId, did), docs.refetch)}
         />
       )}
 
@@ -267,7 +261,7 @@ function ReferencePicker({
   onClose: () => void;
   onSubmit: (ids: string[]) => Promise<void>;
 }) {
-  const { data, error, loading } = useLoad(loadReferences);
+  const { data, error, loading } = useLoad(listReferences);
   const options = useMemo<PickerOption[]>(
     () =>
       (data ?? [])
@@ -303,7 +297,7 @@ function DocumentPicker({
   onClose: () => void;
   onSubmit: (ids: string[]) => Promise<void>;
 }) {
-  const { data, error, loading } = useLoad(loadDocuments);
+  const { data, error, loading } = useLoad(listDocuments);
   const options = useMemo<PickerOption[]>(
     () =>
       (data ?? [])

@@ -282,7 +282,9 @@ async def take_request_for(
 
 
 ANSWER_IN_CONSOLE = "answer, in Switch Console or the dashboard."
-ANSWER_HERE = "answer: press Answer to give it here, or use Switch Console or the dashboard."
+ANSWER_HERE = (
+    "answer: press Answer to give it here, or use Switch Console or the dashboard."
+)
 
 
 def requested_text(agent_label: str, owner_name: str) -> str:

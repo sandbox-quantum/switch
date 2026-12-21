@@ -1,10 +1,13 @@
-import type { ChatActivityItem, ChatApproval } from '@switch-console/chat-ui/contracts/activity';
+import type {
+  ChatActivityItem,
+  ChatApproval,
+} from '@switch-console/switch-client/contracts/activity';
 import type {
   ChatMessage,
   ChatRemovalReason,
   ChatStreamState,
   ChatSummary,
-} from '@switch-console/chat-ui/contracts/chats';
+} from '@switch-console/switch-client/contracts/chats';
 import { defineEvent } from '@shared/lib/ipc/events';
 
 /**

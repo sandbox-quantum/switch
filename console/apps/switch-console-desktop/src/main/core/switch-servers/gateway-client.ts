@@ -8,13 +8,6 @@ import {
   defaultRoutingFromJson,
   type DefaultRoutingJson,
 } from '@switch-console/chat-ui/client/decision-routing-wire';
-import {
-  roomRouting,
-  type RoomAutoRouteJson,
-  type RoomRoutingJson,
-  roomRoutingState,
-  roomTriageState,
-} from '@switch-console/chat-ui/client/room-settings-client';
 import type {
   AgentSecret,
   AgentSecretDelivery,
@@ -31,12 +24,6 @@ import type {
   DefaultRouting,
 } from '@switch-console/chat-ui/contracts/decision-routing';
 import type { BrowserSignInOptions } from '@switch-console/chat-ui/contracts/machine-logins';
-import type {
-  DefaultRoutingMode,
-  RoomRoutingChange,
-  RoomRoutingState,
-  RoomTriageState,
-} from '@switch-console/chat-ui/contracts/room-settings';
 import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
   type CloudUpdateOutcome,
@@ -58,11 +45,24 @@ import type {
 } from '@switch-console/chat-ui/model/custom-connectors';
 import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
 import { roomAccessForChannel } from '@switch-console/chat-ui/model/room-access';
+import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
+import {
+  roomRouting,
+  type RoomAutoRouteJson,
+  type RoomRoutingJson,
+  roomRoutingState,
+  roomTriageState,
+} from '@switch-console/switch-client/client/room-settings-client';
+import type {
+  DefaultRoutingMode,
+  RoomRoutingChange,
+  RoomRoutingState,
+  RoomTriageState,
+} from '@switch-console/switch-client/contracts/room-settings';
 import type {
   RoomAgentSettings,
   RoomSettingField,
-} from '@switch-console/chat-ui/model/room-agent-settings';
-import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
+} from '@switch-console/switch-client/contracts/room-settings';
 import { z } from 'zod';
 import type { KnownAgentType } from '@main/core/agents/known-agent-type';
 import {

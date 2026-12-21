@@ -2,7 +2,7 @@ import {
   reasoningLabel,
   reasoningListSchema,
   type ReasoningTurn,
-} from '@switch-console/chat-ui/contracts/reasoning';
+} from '@switch-console/switch-client/contracts/reasoning';
 import { expect, it } from 'vitest';
 
 const turn = (startedAt: string | null, completedAt: string | null): ReasoningTurn => ({
