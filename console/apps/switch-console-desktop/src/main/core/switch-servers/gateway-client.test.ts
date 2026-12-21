@@ -1548,7 +1548,7 @@ describe('GitHub connection transport', () => {
       { code: 'SYNTHETIC-CODE', completion_secret: input.completion_secret },
     ]);
   });
-  it('only accepts authorization URLs on the authenticated server', async () => {
+  it('only accepts authorization URLs on the authenticated server, naming both addresses', async () => {
     fetchMock.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -1565,6 +1565,28 @@ describe('GitHub connection transport', () => {
         state: 'a'.repeat(43),
         completion_secret: 'b'.repeat(43),
       })
+    ).rejects.toThrow(
+      'Console reaches this server at https://switch.example.com, but GitHub returns its ' +
+        'sign-ins to https://other.example.com. Ask whoever runs Switch to have GitHub ' +
+        'return sign-ins to https://switch.example.com.'
+    );
+  });
+  it.each([
+    ['over plain HTTP', 'http://other.example.com', 'a'.repeat(43)],
+    ['with another path', 'https://other.example.com/elsewhere?state=', 'a'.repeat(43)],
+    ['for another flow', 'https://other.example.com', 'wrong'],
+    ['carrying credentials', 'https://user:pass@other.example.com', 'a'.repeat(43)],
+  ])('calls a link on another host %s invalid, not misplaced', async (_, base, state) => {
+    const url = base.includes('?')
+      ? base + state
+      : `${base}/gateway/provider-connections/github/authorize?state=${state}`;
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ id: 'a'.repeat(43), url })));
+    await expect(
+      startGitHubConnection(SERVER, {
+        port: 12345,
+        state: 'a'.repeat(43),
+        completion_secret: 'b'.repeat(43),
+      })
     ).rejects.toThrow('invalid GitHub authorization URL');
   });
   it('accepts the server’s own address on an older server that keeps its dashboard apart', async () => {
@@ -1574,6 +1596,25 @@ describe('GitHub connection transport', () => {
         JSON.stringify({
           id: state,
           url: `https://switch-api.example.com/gateway/provider-connections/github/authorize?state=${state}`,
+        })
+      )
+    );
+    const split = {
+      ...(SERVER as object),
+      url: 'https://switch-api.example.com',
+      dashboardUrl: 'https://switch.example.com',
+    } as never;
+    await expect(
+      startGitHubConnection(split, { port: 12345, state, completion_secret: 'b'.repeat(43) })
+    ).resolves.toMatchObject({ id: state });
+  });
+  it('accepts the dashboard’s address on an older server that keeps its dashboard apart', async () => {
+    const state = 'a'.repeat(43);
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: state,
+          url: `https://switch.example.com/gateway/provider-connections/github/authorize?state=${state}`,
         })
       )
     );

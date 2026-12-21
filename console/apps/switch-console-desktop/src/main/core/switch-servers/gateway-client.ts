@@ -6075,19 +6075,29 @@ export async function startGitHubConnection(
     ).json()
   );
   const url = new URL(value.url);
-  // Core names its public address, which on an older server whose dashboard
-  // has a host of its own is not where Console opens dashboard pages.
   if (
     !isHttpsOrLoopback(url) ||
-    ![server.url, server.dashboardUrl].some(
-      (own) => own !== null && new URL(own).origin === url.origin
-    ) ||
     url.pathname !== '/gateway/provider-connections/github/authorize' ||
     url.searchParams.get('state') !== value.id ||
     url.username ||
     url.password
   )
     throw new Error('The server returned an invalid GitHub authorization URL.');
+  // Core names its public address, which on an older server whose dashboard
+  // has a host of its own is not where Console opens dashboard pages. A GitHub
+  // App set up in a file keeps the address it was set up with, which can be
+  // neither: say so, rather than call the link invalid.
+  if (
+    ![server.url, server.dashboardUrl].some(
+      (own) => own !== null && new URL(own).origin === url.origin
+    )
+  ) {
+    const here = new URL(server.url).origin;
+    throw new Error(
+      `Console reaches this server at ${here}, but GitHub returns its sign-ins to ${url.origin}. ` +
+        `Ask whoever runs Switch to have GitHub return sign-ins to ${here}.`
+    );
+  }
   return value;
 }
 export async function getGitHubFlow(server: SwitchServer, id: string) {
