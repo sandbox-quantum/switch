@@ -31,6 +31,7 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import re
 import secrets
 import time
@@ -643,7 +644,9 @@ class ZulipAdapter(PlatformAdapter):
         # messages whose relay failed (`_relay_state`).
         self._stored_position: tuple[str, int] | None = None
         self._stored_relay: tuple[dict[str, int], int | None] = ({}, None)
-        self._position_saved_at = 0.0
+        # Never saved: monotonic time starts at boot, so 0.0 would throttle the
+        # first save of a host up for less than `position_save_seconds`.
+        self._position_saved_at = -math.inf
         self._save_lock = asyncio.Lock()
         # Polls Switch posted, by message id: where each is, its options and
         # question, whether it is settled, and the votes handled on it.

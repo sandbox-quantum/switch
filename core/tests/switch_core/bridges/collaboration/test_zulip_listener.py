@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Callable
 
 import httpx
@@ -767,7 +768,9 @@ async def test_a_position_that_failed_to_save_is_saved_at_the_next_chance(
 ) -> None:
     adapter, heard = make_adapter(listened_before(), listening=False)
     await start(adapter, heard)
-    adapter.position_save_seconds = 3600.0
+    # Longer than the host has been up, so a first save the throttle held
+    # back on a freshly booted host shows here.
+    adapter.position_save_seconds = time.monotonic() + 3600.0
     _refusing_saves(adapter, heard, times=1)
     adapter._queue_id = "queue-read"
     adapter._last_event_id = 7
