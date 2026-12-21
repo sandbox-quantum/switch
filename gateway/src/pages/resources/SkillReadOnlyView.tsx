@@ -1,19 +1,29 @@
-import { ArrowLeft, Copy, Lock, Plus, Snowflake } from "lucide-react";
-import { Alert, Box, Button, Chip, Divider, Stack, TextField, Typography } from "@mui/material";
-import { useMemo, useState } from "react";
-import { useNavigate } from "react-router";
-import PageHeader from "../../components/PageHeader";
+import {
+  SkillAgentsPanel,
+  type SkillMenuAction,
+  SkillPageHeader,
+  SkillPageShell,
+} from "@switch-console/chat-ui/components/skill-page-layout";
+import type { SkillPanelAgent } from "@switch-console/chat-ui/model/skill-page";
+import { Button as ChatButton } from "@switch-console/chat-ui/primitives/button";
+import { Copy, Lock, Snowflake, Trash2 } from "lucide-react";
+import { Alert, Stack, TextField, Typography } from "@mui/material";
+import { useMemo, useRef, useState } from "react";
+import { Link as RouterLink, useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
+import { agentPath } from "../../data/agentPaths";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
-import type { SkillAttachedAgent, SkillDetail } from "@switch-console/switch-client/contracts/skills";
+import type { SkillDetail } from "@switch-console/switch-client/contracts/skills";
 import { skillsClient } from "../../data/clients";
 import { MONO_SX } from "../../theme/format";
+import { WEB_PARTICIPANT_MARKS } from "../chats/WebChatHost";
+import { WEB_SERVER_ID } from "../chats/webServer";
 import AttachSkillDialog from "./AttachSkillDialog";
-import SkillAttachChip from "./SkillAttachChip";
 import { ReadOnlyBanner } from "./detailParts";
 import SkillFilesEditor, { webRowsFromFilesMap } from "./SkillFilesEditor";
 import { formatSkillApiError } from "./skillFiles";
 import {
+  DELETE_FOR_EVERYONE_LABEL,
   HIDDEN_PAGE_TEXT,
   SKILLS_PATH,
   type SkillPageState,
@@ -28,14 +38,14 @@ import {
 } from "./skillSharing";
 import {
   detachKeptQuestion,
-  RemoveFromWorkspaceButton,
+  removeFromAgentQuestion,
   SkillAccessChip,
-  SkillAgentChips,
   SkillCallout,
   SkillWhen,
-  useNarrow,
+  useRemoveFromWorkspace,
 } from "./skillSharingParts";
 import { useSkillLimits } from "./useSkillLimits";
+import { useSkillPanelAgents } from "./useSkillPanelAgents";
 
 interface Props {
   skill: SkillDetail;
@@ -46,7 +56,7 @@ interface Props {
   /** The skill turned out to be deleted or no longer shared. */
   onGone: () => void;
   /** The viewer's agents that have it changed. */
-  onChanged: () => void;
+  onChanged: () => void | Promise<void>;
   /** Why reading the skill again after such a change failed. */
   refreshError?: string | null;
 }
@@ -70,43 +80,31 @@ export default function SkillReadOnlyView({
 }: Props) {
   const navigate = useNavigate();
   const limits = useSkillLimits();
-  const narrow = useNarrow();
+  const panelRef = useRef<HTMLElement>(null);
   const [attachOpen, setAttachOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [duplicating, setDuplicating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The agent whose kept copy the viewer is being asked about detaching.
-  const [detaching, setDetaching] = useState<SkillAttachedAgent | null>(null);
+  const [detaching, setDetaching] = useState<SkillPanelAgent | null>(null);
+  const [removingAgentId, setRemovingAgentId] = useState<string | null>(null);
+  const [removeAgentError, setRemoveAgentError] = useState<string | null>(null);
   const kept = skill.kept ?? null;
   // Seen only because the viewer is an admin and sharing is off: Remove is all.
   const hidden = skill.hidden_by_sharing_off === true;
-  const removeButton = admin && !kept && (
-    <RemoveFromWorkspaceButton
-      key="remove"
-      skillId={skill.id}
-      fullWidth={narrow}
-      onError={setError}
-      onRemoved={(message) => {
-        const state: SkillPageState = { notice: message };
-        navigate(SKILLS_PATH, { replace: true, state });
-      }}
-    />
-  );
   const owner = skillOwnerName(kept ?? skill);
-  const attachChip =
-    !kept && !hidden ? (
-      <SkillAttachChip
-        skill={skill}
-        onAttached={(message) => {
-          setNotice(message);
-          onChanged();
-        }}
-        onGone={onGone}
-        onOpenPicker={() => setAttachOpen(true)}
-      />
-    ) : undefined;
+  const { agents: panelAgents, detailsError } = useSkillPanelAgents(skill.attached_agents);
   const files = useMemo(() => webRowsFromFilesMap(skill.files ?? {}), [skill.files]);
   const back = kept && fromAgent ? fromAgent : null;
+
+  const removeFromWorkspace = useRemoveFromWorkspace({
+    skillId: skill.id,
+    onRemoved: (message) => {
+      const state: SkillPageState = { notice: message };
+      navigate(SKILLS_PATH, { replace: true, state });
+    },
+    onError: setError,
+  });
 
   const duplicate = async () => {
     setDuplicating(true);
@@ -122,162 +120,190 @@ export default function SkillReadOnlyView({
     }
   };
 
-  const duplicateButton = (
-    <Button
-      key="duplicate"
-      variant={kept ? "contained" : "outlined"}
-      startIcon={<Copy size="1em" />}
-      loading={duplicating}
-      loadingPosition="start"
-      fullWidth={narrow}
-      onClick={() => void duplicate()}
-    >
-      {duplicating ? "Duplicating…" : "Duplicate to my Library"}
-    </Button>
-  );
-  const attachButton = !kept && !hidden && (
-    <Button
-      key="attach"
-      variant="contained"
-      startIcon={<Plus size="1em" />}
-      fullWidth={narrow}
-      onClick={() => setAttachOpen(true)}
-    >
-      Attach to agent…
-    </Button>
-  );
+  const handleDetachAgent = async (agent: SkillPanelAgent) => {
+    setRemoveAgentError(null);
+    setRemovingAgentId(agent.id);
+    try {
+      await skillsClient.detachFromAgent(agent.id, skill.id);
+      await onChanged();
+    } catch (err) {
+      setRemoveAgentError(formatSkillApiError(err, `Could not remove from ${agent.name}.`));
+    } finally {
+      setRemovingAgentId(null);
+    }
+  };
+
+  const menuActions: SkillMenuAction[] =
+    admin && !kept
+      ? [
+          {
+            id: "remove-everyone",
+            label: DELETE_FOR_EVERYONE_LABEL,
+            icon: <Trash2 className="size-4" />,
+            destructive: true,
+            disabled: removeFromWorkspace.loading,
+            onSelect: () => void removeFromWorkspace.open(),
+          },
+        ]
+      : [];
 
   return (
-    <Stack spacing={3} sx={{ maxWidth: 920 }}>
-      <Box>
-        <Button
-          startIcon={<ArrowLeft size="1em" />}
-          onClick={() => navigate(back ? back.path : SKILLS_PATH)}
-          sx={{ mb: 1 }}
-        >
-          {back ? `Back to ${back.name}` : "Back to skills"}
-        </Button>
-        <PageHeader
-          title={
-            <Stack direction="row" spacing={1.5} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
-              <Typography variant="h5">{skill.title}</Typography>
-              <Chip label={skill.slug} size="small" sx={MONO_SX} />
-              {!kept && <SkillAccessChip shared={isShared(skill)} />}
-            </Stack>
-          }
-          description={
-            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
-              {kept ? (
-                keptVersionText(kept, skill.updated_at)
+    <>
+      <SkillPageShell
+        header={
+          <SkillPageHeader
+            backLabel={back ? `Back to ${back.name}` : "Skills"}
+            onBack={() => navigate(back ? back.path : SKILLS_PATH)}
+            title={skill.title}
+            slug={skill.slug}
+            badges={!kept ? <SkillAccessChip shared={isShared(skill)} /> : undefined}
+            meta={
+              kept ? (
+                <span>{keptVersionText(kept, skill.updated_at)}</span>
               ) : (
-                <>
-                  Owned by {owner} · updated <SkillWhen iso={skill.updated_at} />
-                </>
-              )}
-            </Typography>
-          }
-          // Beside the heading the main action comes last; stacked under it, first.
-          actions={narrow ? undefined : [removeButton, hidden ? null : duplicateButton, attachButton]}
-        />
-        {narrow && (
-          <Stack spacing={1} sx={{ mt: 2 }}>
-            {attachButton}
-            {!hidden && duplicateButton}
-            {removeButton}
-          </Stack>
-        )}
-      </Box>
-
-      {hidden ? (
-        <SkillCallout icon={Lock}>{HIDDEN_PAGE_TEXT}</SkillCallout>
-      ) : kept ? (
-        <SkillCallout icon={Snowflake} tone="warning">
-          <strong>No longer updated.</strong> {keptPageText(kept)}
-        </SkillCallout>
-      ) : (
-        <ReadOnlyBanner
-          whose={`Only ${owner} can change this skill. Your agents get the updates automatically. To make your own version, duplicate it.`}
-        />
-      )}
-      {error && <Alert severity="error">{error}</Alert>}
-      {refreshError && <Alert severity="error">{refreshError}</Alert>}
-
-      <Stack spacing={2.5}>
-        {/* The viewer can't fix it, but it is why their agent may not load the skill. */}
-        {skill.delivery_warning && <Alert severity="warning">{readerDeliveryWarning(skill)}</Alert>}
-        <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-          <TextField label="Title" value={skill.title} fullWidth slotProps={READ_ONLY} />
-          <TextField
-            label="Short name"
-            value={skill.slug}
-            fullWidth
-            slotProps={{ htmlInput: { readOnly: true, style: { fontFamily: "monospace" } } }}
-          />
-        </Stack>
-        <TextField
-          label="When should an agent use this skill?"
-          value={skill.description}
-          fullWidth
-          slotProps={READ_ONLY}
-        />
-        <TextField
-          label="SKILL.md"
-          value={skill.content}
-          multiline
-          minRows={14}
-          fullWidth
-          slotProps={READ_ONLY}
-          sx={{ "& textarea": MONO_SX }}
-        />
-        {files.length > 0 && (
-          <SkillFilesEditor
-            rows={files}
-            mainContent={skill.content}
-            limits={limits}
-            unchangedFiles={skill.files}
-            readOnly
-            note={
-              skill.has_scripts && (
-                <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                  Includes scripts that run on agents it&apos;s attached to.
-                </Typography>
+                <span>
+                  By {owner} · updated <SkillWhen iso={skill.updated_at} />
+                  {skill.has_scripts && (
+                    <>
+                      {" · "}
+                      <strong className="font-medium text-foreground">includes scripts</strong>
+                    </>
+                  )}
+                </span>
               )
             }
-            onChange={noChange}
+            attachedCount={panelAgents.length}
+            onJumpToAgents={() =>
+              panelRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" })
+            }
+            actions={
+              !hidden ? (
+                <ChatButton
+                  type="button"
+                  variant={kept ? "default" : "outline"}
+                  size="sm"
+                  disabled={duplicating}
+                  onClick={() => void duplicate()}
+                >
+                  <Copy className="size-3.5" />
+                  {duplicating ? "Duplicating…" : "Duplicate to my Library"}
+                </ChatButton>
+              ) : undefined
+            }
+            menuActions={menuActions}
           />
-        )}
-      </Stack>
-
-      <Divider />
-
-      <Stack spacing={1.5}>
-        <Typography variant="h6">{kept ? "Your agents with this version" : "Your agents with this skill"}</Typography>
-        {skill.attached_agents.length === 0 ? (
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", alignItems: "center" }}>
-            <Typography variant="body2" sx={{ color: "text.secondary" }}>
-              None of your agents yet.
-            </Typography>
-            {attachChip}
+        }
+        details={
+          <Stack spacing={2.5}>
+            {hidden ? (
+              <SkillCallout icon={Lock}>{HIDDEN_PAGE_TEXT}</SkillCallout>
+            ) : kept ? (
+              <SkillCallout icon={Snowflake} tone="warning">
+                <strong>No longer updated.</strong> {keptPageText(kept)}
+              </SkillCallout>
+            ) : (
+              <ReadOnlyBanner
+                whose={`Only ${owner} can change this skill. Your agents get the updates automatically. To make your own version, duplicate it.`}
+              />
+            )}
+            {error && <Alert severity="error">{error}</Alert>}
+            {refreshError && <Alert severity="error">{refreshError}</Alert>}
+            {/* The viewer can't fix it, but it is why their agent may not load the skill. */}
+            {skill.delivery_warning && <Alert severity="warning">{readerDeliveryWarning(skill)}</Alert>}
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+              <TextField label="Title" value={skill.title} fullWidth slotProps={READ_ONLY} />
+              <TextField
+                label="Short name"
+                value={skill.slug}
+                fullWidth
+                slotProps={{ htmlInput: { readOnly: true, style: { fontFamily: "monospace" } } }}
+              />
+            </Stack>
+            <TextField
+              label="When should an agent use this skill?"
+              value={skill.description}
+              fullWidth
+              slotProps={READ_ONLY}
+            />
+            <TextField
+              label="SKILL.md"
+              value={skill.content}
+              multiline
+              rows={14}
+              fullWidth
+              slotProps={READ_ONLY}
+              sx={{ "& textarea": MONO_SX }}
+            />
+            {files.length > 0 && (
+              <SkillFilesEditor
+                rows={files}
+                mainContent={skill.content}
+                limits={limits}
+                unchangedFiles={skill.files}
+                readOnly
+                note={
+                  skill.has_scripts && (
+                    <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                      Includes scripts that run on agents it&apos;s attached to.
+                    </Typography>
+                  )
+                }
+                onChange={noChange}
+              />
+            )}
           </Stack>
-        ) : (
-          <SkillAgentChips
-            agents={skill.attached_agents}
-            onDetach={kept ? setDetaching : undefined}
-            trailing={attachChip}
+        }
+        panel={
+          <SkillAgentsPanel
+            panelRef={panelRef}
+            heading={kept ? "Your agents with this version" : "Agents with this skill"}
+            agents={panelAgents}
+            canAttach={!kept && !hidden}
+            onOpenAttach={() => setAttachOpen(true)}
+            onRemoveAgent={setDetaching}
+            renderAgentName={(agent) => (
+              <RouterLink
+                to={agentPath(agent.id)}
+                className="truncate text-[13.5px] text-foreground hover:underline"
+              >
+                {agent.name}
+              </RouterLink>
+            )}
+            removingAgentId={removingAgentId}
+            removeError={removeAgentError}
+            detailsError={detailsError}
+            emptyText={
+              kept || hidden
+                ? "None of your agents have this skill."
+                : `None of your agents have this skill yet. Attach it and they get ${owner}'s updates automatically.`
+            }
+            serverId={WEB_SERVER_ID}
+            vocabulary="device"
+            marks={WEB_PARTICIPANT_MARKS}
           />
-        )}
-      </Stack>
+        }
+      />
+
+      {removeFromWorkspace.dialog}
 
       {detaching && (
         <ConfirmDialog
           open
-          {...detachKeptQuestion({ ...skill, attached_agents_count: skill.attached_agents.length })}
+          {...(kept
+            ? detachKeptQuestion({ ...skill, attached_agents_count: skill.attached_agents.length })
+            : removeFromAgentQuestion(skill, detaching.name))}
           onConfirm={async () => {
-            await skillsClient.detachFromAgent(detaching.id, skill.id);
-            setDetaching(null);
-            // Off its last agent the copy is gone, and so is this page.
-            if (skill.attached_agents.length <= 1) navigate(SKILLS_PATH, { replace: true });
-            else onChanged();
+            const target = detaching;
+            if (kept) {
+              await skillsClient.detachFromAgent(target.id, skill.id);
+              setDetaching(null);
+              // Off its last agent the copy is gone, and so is this page.
+              if (skill.attached_agents.length <= 1) navigate(SKILLS_PATH, { replace: true });
+              else onChanged();
+            } else {
+              setDetaching(null);
+              await handleDetachAgent(target);
+            }
           }}
           onClose={() => setDetaching(null)}
         />
@@ -292,12 +318,13 @@ export default function SkillReadOnlyView({
               onGone();
               return;
             }
+            setRemoveAgentError(null);
             if (message) setNotice(message);
-            onChanged();
+            void onChanged();
           }}
         />
       )}
       <SuccessSnackbar message={notice} onClose={() => setNotice(null)} />
-    </Stack>
+    </>
   );
 }

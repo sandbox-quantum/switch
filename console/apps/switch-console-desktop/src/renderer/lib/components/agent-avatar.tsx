@@ -1,7 +1,7 @@
 import { agentInitials, resolveAgentAvatarSrc } from '@switch-console/chat-ui/model/agent-avatar';
 import { isBuddyIconUrl } from '@switch-console/chat-ui/model/switch-buddy';
 import { observer } from 'mobx-react-lite';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import buddyAvatar from '@/assets/images/switch-buddy/avatar.png';
 import { isOwnBuddy } from '@renderer/features/switch-buddy/own-buddies';
 import { useAvatarSettings } from '@renderer/lib/stores/use-avatar-settings';
@@ -93,6 +93,8 @@ export const AgentAvatar = observer(function AgentAvatar({
 }) {
   const avatarSettings = useAvatarSettings(serverId);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
   const src = agentAvatarSrc(
     iconUrl,
     name,
@@ -101,6 +103,13 @@ export const AgentAvatar = observer(function AgentAvatar({
   );
   const [attempt, setAttempt] = useState({ src, count: 0 });
   const tries = attempt.src === src ? attempt.count : 0;
+
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (src !== null && img?.complete && img.naturalWidth > 0) {
+      setLoadedSrc(src);
+    }
+  }, [src, tries]);
 
   // After a failed load, try again later; the initials show in the meantime.
   useEffect(() => {
@@ -134,15 +143,29 @@ export const AgentAvatar = observer(function AgentAvatar({
     );
   }
 
+  const ready = loadedSrc === src;
   return (
-    <span className={shape} style={{ width: size, height: size }}>
+    <span
+      className={cn(
+        shape,
+        'relative overflow-hidden',
+        !ready && 'bg-background-tertiary font-medium text-foreground-muted emdark:bg-background-3'
+      )}
+      style={{ width: size, height: size, fontSize: Math.max(8, Math.round(size * 0.4)) }}
+    >
+      {!ready && agentInitials(name)}
       <img
+        ref={imgRef}
         key={tries}
         src={src}
         alt=""
         width={size}
         height={size}
-        className="size-full rounded-full object-cover"
+        className={cn(
+          'absolute inset-0 size-full rounded-full object-cover',
+          !ready && 'opacity-0'
+        )}
+        onLoad={() => setLoadedSrc(src)}
         onError={() => setFailedSrc(src)}
       />
     </span>
