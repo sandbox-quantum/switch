@@ -513,6 +513,11 @@ describe("attaching from the skill page", () => {
     openSkill();
     const attachBtn = await screen.findByRole("button", { name: /Attach to agents/ });
     expect(screen.getByText("None of your agents have this skill yet.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        /This is the only text an agent reads to decide whether to use this skill, so say when it should be used\./,
+      ),
+    ).toBeTruthy();
     fireEvent.click(attachBtn);
 
     const dialog = await screen.findByRole("dialog");
@@ -534,6 +539,18 @@ describe("attaching from the skill page", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/agents/a-old/skills/s1")).toBe(true));
     await screen.findByText(
       "Attached to Ops helper. Ops helper gets it once Switch Console on Studio Mac is updated.",
+    );
+
+    cleanup();
+    answer({
+      "GET /skills/s1": [200, skill({ has_scripts: true })],
+      "GET /management/agents": [200, []],
+    });
+    openSkill();
+    fireEvent.click(await screen.findByRole("button", { name: /Attach to agents/ }));
+    const scriptsDialog = await screen.findByRole("dialog");
+    expect(scriptsDialog.textContent).toContain(
+      "Includes scripts. Agents you pick get this skill, and every change you save after that.",
     );
   });
 

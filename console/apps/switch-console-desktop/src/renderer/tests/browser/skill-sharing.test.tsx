@@ -705,6 +705,9 @@ describe('attaching your own skill from the skill page', () => {
     await mount(page('sk-own'));
 
     expect(container.textContent).toContain('None of your agents have this skill yet.');
+    expect(container.textContent).toContain(
+      'This is the only text an agent reads to decide whether to use this skill, so say when it should be used.'
+    );
     expect(container.textContent).not.toContain("Open an agent's Skills section");
     await act(async () => button(/Attach to agent/)?.click());
     expect(showModal.mock.lastCall?.[0]).toBe('attachSkillModal');
@@ -768,6 +771,23 @@ describe('attaching your own skill from the skill page', () => {
       description: 'Ops helper gets it once Switch Console on Studio Mac is updated.',
     });
     expect(onSuccess).toHaveBeenCalledWith('attached');
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await mount(
+      <Dialog open>
+        <AttachSkillModal
+          serverId="srv"
+          workspaceId="ws"
+          skill={{ ...own, hasScripts: true }}
+          onSuccess={onSuccess}
+          onClose={onClose}
+        />
+      </Dialog>
+    );
+    expect(container.textContent).toContain(
+      'Includes scripts. Agents you pick get this skill, and every change you save after that.'
+    );
   });
 });
 
