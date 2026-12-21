@@ -391,8 +391,8 @@ export function presentTool(
           const crossLabel =
             tool === 'send_attachment'
               ? running
-                ? `Switch: sending attachment to ${where}`
-                : `Switch: sent attachment in ${where}`
+                ? `Switch: sending an attachment to ${where}`
+                : `Switch: sent an attachment to ${where}`
               : running
                 ? `Switch: posting in ${where}`
                 : `Switch: posted in ${where}`;

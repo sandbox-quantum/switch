@@ -1247,13 +1247,18 @@ async def test_http_message_refreshes_connections_before_live_in_room(
 async def test_session_activity_stores_and_exposes_target_room_id(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Session activity records target_room_id on tool-activity rows and
-    exposes it via ActivityItemView with empty text (no details fetch needed)."""
+    """Session activity records target_room_id on tool-activity rows only when
+    the agent is a member of that room (otherwise stores None without refusing
+    the row), enforces the 200-char id bound, and exposes target_room_id via
+    ActivityItemView with empty text."""
     from datetime import UTC, datetime
 
     from switch_core.db.models import AgentSessionActivityItem
     from switch_core.gateway.chats import ActivityItemView
-    from switch_core.session_activity.service import AgentSessionActivityService
+    from switch_core.session_activity.service import (
+        AgentSessionActivityService,
+        SessionError,
+    )
 
     async with session_factory() as session:
         owner = await _seed_user(session, TENANT_ZERO_ID, "owner")
@@ -1262,6 +1267,7 @@ async def test_session_activity_stores_and_exposes_target_room_id(
         )
         room_a = await _seed_room(session, TENANT_ZERO_ID, owner.id, "Room A")
         room_b = await _seed_room(session, TENANT_ZERO_ID, owner.id, "Room B")
+        room_secret = await _seed_room(session, TENANT_ZERO_ID, owner.id, "Secret")
         await _join_agent(session, TENANT_ZERO_ID, room_a, agent, client_row)
         await _join_agent(session, TENANT_ZERO_ID, room_b, agent, client_row)
         await session.commit()
@@ -1290,6 +1296,73 @@ async def test_session_activity_stores_and_exposes_target_room_id(
         )
         assert recorded is True
 
+        # Non-member target room: row is still accepted, target_room_id stored as None.
+        recorded_nonmember = await svc.report_item(
+            agent.id,
+            "sess-1",
+            turn_id="turn-1",
+            item_id="tool-nonmember",
+            kind="tool-activity",
+            revision=1,
+            status="completed",
+            title="mcp__switch__post_message",
+            text="",
+            command_id=None,
+            room_id=room_a.id,
+            thread_id=None,
+            message_id="sw_msg_1",
+            occurred_at=now,
+            usage=[],
+            tool="mcp__switch__post_message",
+            target_room_id=room_secret.id,
+        )
+        assert recorded_nonmember is True
+
+        # Unknown target room: row is still accepted, target_room_id stored as None.
+        recorded_unknown = await svc.report_item(
+            agent.id,
+            "sess-1",
+            turn_id="turn-1",
+            item_id="tool-unknown",
+            kind="tool-activity",
+            revision=1,
+            status="completed",
+            title="mcp__switch__post_message",
+            text="",
+            command_id=None,
+            room_id=room_a.id,
+            thread_id=None,
+            message_id="sw_msg_1",
+            occurred_at=now,
+            usage=[],
+            tool="mcp__switch__post_message",
+            target_room_id="nonexistent-room-id",
+        )
+        assert recorded_unknown is True
+
+        # Length bound matches route's 200-char _Id limit.
+        with pytest.raises(SessionError) as exc_info:
+            await svc.report_item(
+                agent.id,
+                "sess-1",
+                turn_id="turn-1",
+                item_id="tool-long",
+                kind="tool-activity",
+                revision=1,
+                status="completed",
+                title="mcp__switch__post_message",
+                text="",
+                command_id=None,
+                room_id=room_a.id,
+                thread_id=None,
+                message_id="sw_msg_1",
+                occurred_at=now,
+                usage=[],
+                tool="mcp__switch__post_message",
+                target_room_id="x" * 201,
+            )
+        assert exc_info.value.code == "INVALID_EVENT"
+
     async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
         row = await session.scalar(
             select(AgentSessionActivityItem).where(
@@ -1297,8 +1370,27 @@ async def test_session_activity_stores_and_exposes_target_room_id(
                 AgentSessionActivityItem.item_id == "tool-cross",
             )
         )
+        nonmember_row = await session.scalar(
+            select(AgentSessionActivityItem).where(
+                AgentSessionActivityItem.agent_id == agent.id,
+                AgentSessionActivityItem.item_id == "tool-nonmember",
+            )
+        )
+        unknown_row = await session.scalar(
+            select(AgentSessionActivityItem).where(
+                AgentSessionActivityItem.agent_id == agent.id,
+                AgentSessionActivityItem.item_id == "tool-unknown",
+            )
+        )
         assert row is not None
         assert row.text == ""
         assert row.target_room_id == room_b.id
         view = ActivityItemView.of(row)
         assert view.target_room_id == room_b.id
+
+        assert nonmember_row is not None
+        assert nonmember_row.target_room_id is None
+        assert ActivityItemView.of(nonmember_row).target_room_id is None
+
+        assert unknown_row is not None
+        assert unknown_row.target_room_id is None

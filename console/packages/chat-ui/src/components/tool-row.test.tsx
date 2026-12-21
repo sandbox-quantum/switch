@@ -1,0 +1,71 @@
+import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ChatHostProvider } from '../host';
+import { stubChatHost } from '../testing';
+import { ToolRow } from './tool-row';
+
+function crossRoomItem(
+  targetRoomId: string,
+  title = 'mcp__switch__post_message'
+): ChatActivityItem {
+  return {
+    agentId: 'agent-1',
+    sessionId: 'sess-1',
+    turnId: 'turn-1',
+    itemId: 'item-1',
+    kind: 'tool-activity',
+    revision: 1,
+    status: 'completed',
+    title,
+    text: '',
+    commandId: null,
+    roomId: 'room-a',
+    threadId: null,
+    messageId: 'msg-1',
+    subagent: false,
+    delivery: null,
+    targetRoomId,
+    occurredAt: '2026-12-21T00:00:00Z',
+    createdAt: '2026-12-21T00:00:00Z',
+    updatedAt: '2026-12-21T00:00:00Z',
+  };
+}
+
+describe('ToolRow cross-room room name lookup', () => {
+  afterEach(cleanup);
+
+  it('uses host.roomName for bridged rooms not present in host.chats, and falls back to another room', () => {
+    const rooms = new Map([['room-mm', 'town-square']]);
+    const host = stubChatHost({
+      chats: { chat: () => undefined } as never,
+      roomName: (id) => rooms.get(id) ?? null,
+    });
+
+    const { rerender } = render(
+      <ChatHostProvider host={host}>
+        <ToolRow item={crossRoomItem('room-mm')} state="done" detail={null} serverId="srv-1" />
+      </ChatHostProvider>
+    );
+    expect(screen.getByText('Switch: posted in town-square')).toBeTruthy();
+
+    rerender(
+      <ChatHostProvider host={host}>
+        <ToolRow
+          item={crossRoomItem('room-mm', 'mcp__switch__send_attachment')}
+          state="done"
+          detail={null}
+          serverId="srv-1"
+        />
+      </ChatHostProvider>
+    );
+    expect(screen.getByText('Switch: sent an attachment to town-square')).toBeTruthy();
+
+    rerender(
+      <ChatHostProvider host={host}>
+        <ToolRow item={crossRoomItem('room-unknown')} state="done" detail={null} serverId="srv-1" />
+      </ChatHostProvider>
+    );
+    expect(screen.getByText('Switch: posted in another room')).toBeTruthy();
+  });
+});

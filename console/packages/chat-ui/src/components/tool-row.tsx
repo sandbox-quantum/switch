@@ -154,7 +154,9 @@ export const ToolRow = observer(function ToolRow({
   const host = useChatHost();
   const connectorName = host.useConnectorName(serverId, customConnectorSlug(item, detail));
   const targetRoomId = crossRoomPostTarget(item, item.roomId);
-  const targetRoomName = targetRoomId ? (host.chats.chat(targetRoomId)?.name ?? null) : null;
+  const targetRoomName = targetRoomId
+    ? (host.roomName?.(targetRoomId) ?? host.chats.chat(targetRoomId)?.name ?? null)
+    : null;
   const presentation = presentTool(item, detail, connectorName, targetRoomName);
   const { details, truncated } = presentation;
   const failed = state === 'failed';

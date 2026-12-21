@@ -1370,6 +1370,72 @@ it('retries a tool call without its tool name once Switch refuses it, and leaves
   }
 }, 20000);
 
+it('drops target_room_id first on 422 so later tool rows keep their tool name and description', async () => {
+  const host = await start({ rooms: true });
+  host.switchCore.state.refusesTargetRoom = true;
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Post an update') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+    host.emit({
+      type: 'item.started',
+      turnId,
+      item: {
+        id: 'call-cross',
+        type: 'mcp_tool_call',
+        status: 'in_progress',
+        title: 'mcp__switch__post_message',
+        tool: 'mcp__switch__post_message',
+        description: 'Post status to another room',
+        payload: { room_id: 'room-b', body: 'hi' },
+      },
+    });
+    await until(() =>
+      expect(
+        activity().filter(
+          (row) => row.title === 'mcp__switch__post_message' && !('target_room_id' in row)
+        ).length
+      ).toBeGreaterThan(0)
+    );
+    const retried = activity()
+      .filter((row) => row.title === 'mcp__switch__post_message' && !('target_room_id' in row))
+      .at(-1);
+    expect(retried).toMatchObject({
+      tool: 'mcp__switch__post_message',
+      description: 'Post status to another room',
+    });
+
+    host.emit({
+      type: 'item.started',
+      turnId,
+      item: {
+        id: 'call-next',
+        type: 'command_execution',
+        status: 'in_progress',
+        title: 'npm test',
+        tool: 'Bash',
+        description: 'Run the unit tests',
+      },
+    });
+    await until(() =>
+      expect(activity().filter((row) => row.title === 'npm test').length).toBeGreaterThan(0)
+    );
+    const later = activity()
+      .filter((row) => row.title === 'npm test')
+      .at(-1);
+    expect(later).toMatchObject({
+      tool: 'Bash',
+      description: 'Run the unit tests',
+    });
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
 it('tells the session to rejoin its room once a reset asked for there has applied', async () => {
   const host = await start({ resettable: true });
   try {

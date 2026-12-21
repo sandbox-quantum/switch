@@ -655,6 +655,13 @@ export async function runSharedHost(
               `Switch refused how message ${row.item_id} was delivered, so platforms do not say it was ${delivery}: ${error.message}`
             );
             report = { kind: 'activity', row };
+          } else if (report.row.target_room_id !== undefined) {
+            const { target_room_id: _targetRoomId, ...row } = report.row;
+            refusesTargetRoom = true;
+            console.warn(
+              `Switch refused the target room of ${row.item_id}, so cross-room post rows are omitted: ${error.message}`
+            );
+            report = { kind: 'activity', row };
           } else if (report.row.description !== undefined) {
             const { description: _description, ...row } = report.row;
             refusesDescription = true;
@@ -667,13 +674,6 @@ export async function runSharedHost(
             refusesTool = true;
             console.warn(
               `Switch refused the name of the tool ${row.item_id} called, so platforms show none: ${error.message}`
-            );
-            report = { kind: 'activity', row };
-          } else if (report.row.target_room_id !== undefined) {
-            const { target_room_id: _targetRoomId, ...row } = report.row;
-            refusesTargetRoom = true;
-            console.warn(
-              `Switch refused the target room of ${row.item_id}, so cross-room post rows are omitted: ${error.message}`
             );
             report = { kind: 'activity', row };
           } else if (report.row.output_tokens !== undefined) {

@@ -230,10 +230,13 @@ describe('presentTool on cross-room Switch posts', () => {
       targetRoomId: 'room-b',
     };
     expect(presentTool(attachment, null, null, 'team-updates').verb).toBe(
-      'Switch: sent attachment in team-updates'
+      'Switch: sent an attachment to team-updates'
     );
+    expect(
+      presentTool({ ...attachment, status: 'in-progress' }, null, null, 'team-updates').verb
+    ).toBe('Switch: sending an attachment to team-updates');
     expect(presentTool(attachment, null, null, null).verb).toBe(
-      'Switch: sent attachment in another room'
+      'Switch: sent an attachment to another room'
     );
   });
 

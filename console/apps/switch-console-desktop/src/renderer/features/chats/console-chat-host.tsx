@@ -9,6 +9,7 @@ import { ChatSecretRequest } from '@renderer/features/managed-agents/chat-secret
 import { isOwnBuddy } from '@renderer/features/switch-buddy/own-buddies';
 import { useAskBuddy } from '@renderer/features/switch-buddy/use-ask-buddy';
 import { navigateHome } from '@renderer/features/switch-servers/home-target';
+import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { useAgentAccent } from '@renderer/lib/components/agent-accent';
@@ -80,6 +81,8 @@ export const consoleChatHost: ChatHost = {
   useChatPeople,
   useGroupChats: (serverId) => useFeatureFlags(serverId).group_chats,
   useConnectorName,
+  // Reads only from already-loaded chat and room lists; never fetches by id.
+  roomName: (roomId) => chatsStore.chat(roomId)?.name ?? switchRoomsStore.roomNameById(roomId),
   useDarkMode: () => useTheme().effectiveTheme === 'emdark',
   useAgentAccent,
   AgentAvatar,
