@@ -365,6 +365,7 @@ export {
   keepsSignInFiles,
   loginVariables,
   mantleModelId,
+  qwenMantleModel,
   supportWire,
   GIVEN_LOGIN_KINDS,
   GIVEN_LOGIN_VARIABLES,

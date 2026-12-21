@@ -3185,6 +3185,12 @@ describe('the words for a given key its provider refused', () => {
     );
   });
 
+  it("says a model Bedrock doesn't serve in the login's region is the trouble, not the key", () => {
+    const said = loginRejected('qwen', 'no_model', 'Amazon Bedrock');
+    expect(said).toContain("isn't served in this login's region");
+    expect(said).not.toContain("didn't accept this key");
+  });
+
   it('says why a sign-in Pi or Cline was given is not used when it holds no ChatGPT sign-in', () => {
     for (const provider of ['pi', 'cline'])
       expect(unusableLoginMessage({ provider, kind: 'auth-json', credential: '{}' })).toContain(

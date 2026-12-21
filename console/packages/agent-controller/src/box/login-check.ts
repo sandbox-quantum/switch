@@ -1,7 +1,7 @@
 import {
   defaultModel,
   type GoogleCredentials,
-  mantleModelId,
+  qwenMantleModel,
   type ModelKeyLogin,
   parseBedrockLogin,
   parseModelKeyLogin,
@@ -43,6 +43,9 @@ import { TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
  * - `rejected`: Google refused the key, or it can't be used to ask at all.
  * - `unsubscribed`: the key is good, but its account lacks the subscription
  *   the login needs (OpenCode Go answers 403).
+ * - `no_model`: Amazon Bedrock (or its Mantle API) has no such model in the
+ *   login's region (404), so the key could not be tried on it; refused like
+ *   `rejected`, but saying the model is the trouble.
  * - `unreachable`: no answer from Google (or a passing error on its side), so
  *   nothing is known about the key: never reported as ok.
  *
@@ -64,7 +67,7 @@ import { TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
  * `keyVerdict` say `rejected`; the reason each answer gave is already read,
  * as `KeyAnswer.reason`.)
  */
-export type LoginVerdict = 'ok' | 'rejected' | 'unsubscribed' | 'unreachable';
+export type LoginVerdict = 'ok' | 'rejected' | 'unsubscribed' | 'no_model' | 'unreachable';
 
 export type LoginCheck = (login: GivenLogin) => Promise<LoginVerdict>;
 
@@ -262,7 +265,7 @@ export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk {
             'anthropic-version': '2023-06-01',
           },
           body: JSON.stringify({
-            model: mantleModelId(model),
+            model: qwenMantleModel(key.model),
             max_tokens: 1,
             messages: [{ role: 'user', content: ONE_TOKEN_PROMPT }],
           }),
@@ -305,7 +308,9 @@ export async function modelKeyVerdict(
   if (status >= 200 && status < 300) return 'ok';
   if (status === 401 || status === 403) return 'rejected';
   if (passing(status)) return 'unreachable';
-  if (modelProvider === 'amazon-bedrock' && (status === 400 || status === 404)) return 'rejected';
+  // Bedrock's or Mantle's 404: the login's model isn't served in its region, whatever the key.
+  if (modelProvider === 'amazon-bedrock' && status === 404) return 'no_model';
+  if (modelProvider === 'amazon-bedrock' && status === 400) return 'rejected';
   if (modelProvider === 'google' && status === 400 && reason === 'API_KEY_INVALID')
     return 'rejected';
   // xAI answers a key it doesn't take with 400 `invalid-argument` ("Incorrect API key provided"):

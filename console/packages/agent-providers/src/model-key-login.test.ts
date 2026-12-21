@@ -767,8 +767,9 @@ describe("each CLI's variables for a model provider key", () => {
       GEMINI_MODEL: defaultModel('google'),
       [QWEN_AUTH_TYPE_ENV]: 'gemini',
     });
+    // Mantle serves no Claude 5.5 model: Sonnet 5, which it does.
     expect(box('amazon-bedrock', 'eu-west-1')).toMatchObject({
-      ANTHROPIC_MODEL: 'anthropic.claude-opus-5-5',
+      ANTHROPIC_MODEL: 'anthropic.claude-sonnet-5',
       [QWEN_AUTH_TYPE_ENV]: 'anthropic',
     });
     for (const provider of ['xai', 'openrouter', 'groq'] as const)

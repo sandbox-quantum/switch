@@ -40,7 +40,7 @@ export type OperationDeps = {
     provider: Provider,
     sealed: unknown
   ) => Promise<
-    | { verdict: 'ok' | 'rejected' | 'unsubscribed' | 'unreachable' }
+    | { verdict: 'ok' | 'rejected' | 'unsubscribed' | 'no_model' | 'unreachable' }
     | { problem: { code: string; message: string } }
   >;
   /**
@@ -91,7 +91,7 @@ export type OperationDeps = {
       id: string,
       sealed: unknown
     ) => Promise<
-      | { verdict: 'ok' | 'rejected' | 'unsubscribed' | 'unreachable' }
+      | { verdict: 'ok' | 'rejected' | 'unsubscribed' | 'no_model' | 'unreachable' }
       | { problem: { code: string; message: string } }
     >;
   };
@@ -252,8 +252,8 @@ export async function executeOperation(
       if (checked.verdict === 'ok') return { outcome: 'succeeded', output: { verdict: 'ok' } };
       if (checked.verdict === 'rejected')
         return failed('login_rejected', `The provider didn't accept this ${provider} login.`);
-      if (checked.verdict === 'unsubscribed')
-        return failed('login_rejected', loginRejected(provider, 'unsubscribed'));
+      if (checked.verdict === 'unsubscribed' || checked.verdict === 'no_model')
+        return failed('login_rejected', loginRejected(provider, checked.verdict));
       return failed(
         'login_not_checked',
         `Couldn't reach the provider to check this ${provider} login.`

@@ -495,6 +495,26 @@ describe('the given-login check of a model provider key', () => {
     );
   });
 
+  it("tries Qwen's Bedrock key that names no model on a model Mantle serves", async () => {
+    const { asked, check } = asking({ status: 200, reason: null });
+    expect(
+      await check(modelKey('amazon-bedrock', 'qwen', { region: 'eu-west-1', model: '' }))
+    ).toBe('ok');
+    expect(JSON.parse(asked[0]!.body!)).toMatchObject({ model: 'anthropic.claude-sonnet-5' });
+  });
+
+  it("says a model Bedrock or Mantle doesn't serve in the region is no refusal of the key", async () => {
+    const { check } = asking({ status: 404, reason: 'not_found_error' });
+    expect(
+      await check(
+        modelKey('amazon-bedrock', 'qwen', {
+          region: 'eu-west-1',
+          model: 'eu.anthropic.claude-opus-5-5',
+        })
+      )
+    ).toBe('no_model');
+  });
+
   it('tries a Bedrock key that names no model on the model its agents run on', async () => {
     const { asked, check } = asking({ status: 404, reason: 'ResourceNotFoundException' });
     const login = (region: string) =>
@@ -505,15 +525,15 @@ describe('the given-login check of a model provider key', () => {
         kind: 'bedrock',
         credential: bedrockLoginCredential({ key: KEY, region }),
       }) as GivenLogin;
-    expect(await check(login('ap-northeast-1'))).toBe('rejected');
-    expect(await check(login('eu-west-1'))).toBe('rejected');
+    expect(await check(login('ap-northeast-1'))).toBe('no_model');
+    expect(await check(login('eu-west-1'))).toBe('no_model');
     await check(modelKey('amazon-bedrock', 'qwen', { region: 'ap-southeast-2', model: '' }));
     expect(asked.map((each) => each.url)).toEqual([
       'https://bedrock-runtime.ap-northeast-1.amazonaws.com/model/jp.anthropic.claude-opus-5-5/converse',
       'https://bedrock-runtime.eu-west-1.amazonaws.com/model/eu.anthropic.claude-opus-5-5/converse',
       'https://bedrock-mantle.ap-southeast-2.api.aws/anthropic/v1/messages',
     ]);
-    expect(JSON.parse(asked[2]!.body!)).toMatchObject({ model: 'anthropic.claude-opus-5-5' });
+    expect(JSON.parse(asked[2]!.body!)).toMatchObject({ model: 'anthropic.claude-sonnet-5' });
   });
 
   it('refuses a Bedrock or Vertex AI key in a region the gateway has no host for, asking nothing', async () => {

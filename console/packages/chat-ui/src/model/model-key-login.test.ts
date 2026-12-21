@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as agentHostBedrock from '../../../agent-providers/src/bedrock-login';
 import * as agentHost from '../../../agent-providers/src/model-key-login';
 import { defaultModel } from '../../../agent-providers/src/providers/default-models';
+import { qwenMantleModel } from '../../../agent-providers/src/providers/support';
 import { bedrockLoginCredential } from './bedrock-login';
 import {
   bedrockDefaultModel,
@@ -190,5 +191,11 @@ describe('the model a Bedrock login with no model runs on', () => {
   it('is not said before the region is an AWS region', () => {
     expect(bedrockDefaultModel('')).toBeNull();
     expect(bedrockDefaultModel('eu-west')).toBeNull();
+    expect(bedrockDefaultModel('eu-west', 'qwen')).toBeNull();
+  });
+
+  it("names Qwen Code's own, a model Bedrock's Mantle API serves, as Qwen gets it", () => {
+    expect(bedrockDefaultModel('eu-west-1', 'qwen')).toBe(qwenMantleModel(undefined));
+    expect(bedrockDefaultModel('eu-west-1', 'pi')).toBe('eu.anthropic.claude-opus-5-5');
   });
 });

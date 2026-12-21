@@ -1109,6 +1109,18 @@ export function mantleModelId(model: string): string {
 }
 
 /**
+ * The model Qwen Code runs on through Bedrock's Mantle API, for a Bedrock
+ * login that names `model` or none. Mantle serves fewer models than Bedrock's
+ * runtime: no Claude 5.5 model, so not the Bedrock default
+ * (`anthropic.claude-opus-5-5` is "not found" there). With none named, Claude
+ * Sonnet 5, which Mantle lists in its regions and Qwen Code runs on (checked
+ * in eu-west-1).
+ */
+export function qwenMantleModel(model: string | undefined): string {
+  return model ? mantleModelId(model) : 'anthropic.claude-sonnet-5';
+}
+
+/**
  * Qwen Code takes Anthropic's or OpenAI's key, each with its own endpoint
  * and model variables. Left to itself it picks its provider from the key it
  * finds only when the key, the model and the endpoint are all set, and only
@@ -1187,7 +1199,7 @@ export const QWEN_SUPPORT: ProviderSupport = {
         ...cleared,
         ANTHROPIC_API_KEY: token,
         ANTHROPIC_BASE_URL: `${endpoint}/anthropic`,
-        ANTHROPIC_MODEL: mantleModelId(model),
+        ANTHROPIC_MODEL: qwenMantleModel(login.model),
         [QWEN_AUTH_TYPE_ENV]: 'anthropic',
       };
     const path = QWEN_OPENAI_PATHS[login.provider];

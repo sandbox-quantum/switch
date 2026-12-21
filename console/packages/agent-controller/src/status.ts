@@ -407,9 +407,11 @@ export function unusableLoginMessage(
  */
 export function loginRejected(
   provider: Provider,
-  verdict: 'rejected' | 'unsubscribed',
+  verdict: 'rejected' | 'unsubscribed' | 'no_model',
   checker: string | null = null
 ): string {
+  if (verdict === 'no_model')
+    return `The model this login runs on isn't served in this login's region, so ${checker ?? 'the model provider'} couldn't try the key on it. Name a model it serves there.`;
   // An OpenCode Go key, OpenCode's or Pi's: only OpenCode Go says `unsubscribed`.
   if (
     checker === 'OpenCode Go' ||
@@ -919,7 +921,7 @@ export class ProviderStatuses {
       // Expired only once it has worked here: a login that never signed in
       // was not accepted, which the person who gave it is told as such.
       const workedBefore = this.accepted.get(provider) === given.login.revision;
-      if (verdict === 'rejected' || verdict === 'unsubscribed') {
+      if (verdict === 'rejected' || verdict === 'unsubscribed' || verdict === 'no_model') {
         const rejected = loginRejected(provider, verdict, loginChecker(given.login));
         problem = { code: 'login_rejected', message: rejected };
         status = workedBefore
@@ -1199,7 +1201,7 @@ export class ProviderStatuses {
       }
       if (verdict !== 'unreachable') this.chosenVerdicts.set(key, verdict);
     }
-    if (verdict === 'rejected' || verdict === 'unsubscribed')
+    if (verdict === 'rejected' || verdict === 'unsubscribed' || verdict === 'no_model')
       return failed(loginRejected(provider, verdict, loginChecker(login)));
     return verdict === 'ok' ? { login } : null;
   }

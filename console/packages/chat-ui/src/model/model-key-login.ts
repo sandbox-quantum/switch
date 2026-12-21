@@ -102,12 +102,15 @@ const BEDROCK_AP_GEOGRAPHIES: Readonly<Record<string, string>> = {
  * The model a Bedrock login that names none runs on, by the login's region:
  * the region's Claude inference profile (`us.`, `eu.`, `jp.` for Tokyo, `au.`
  * for Sydney and Melbourne, `global.` everywhere else), as
- * `@switch-console/agent-providers`' `defaultModel` gives it (a test holds
- * the two equal). Null until `region` is an AWS region.
+ * `@switch-console/agent-providers`' `defaultModel` gives it, or for Qwen
+ * Code (`cli`), which reaches Bedrock only through its Mantle API, the Claude
+ * model Mantle serves that `qwenMantleModel` gives it (tests hold each pair
+ * equal). Null until `region` is an AWS region.
  */
-export function bedrockDefaultModel(region: string): string | null {
+export function bedrockDefaultModel(region: string, cli?: string): string | null {
   const trimmed = region.trim();
   if (!AWS_REGION.test(trimmed)) return null;
+  if (cli === 'qwen') return 'anthropic.claude-sonnet-5';
   const geography = trimmed.startsWith('us-')
     ? 'us'
     : trimmed.startsWith('eu-')

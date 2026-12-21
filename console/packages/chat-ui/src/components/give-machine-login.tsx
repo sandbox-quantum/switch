@@ -678,6 +678,7 @@ export function GiveMachineLogin({
           )}
           {kind === 'model-key' && modelKey && modelLogin && (
             <ModelKeyDetails
+              cli={provider}
               support={modelKey}
               draft={modelLogin}
               disabled={waiting}

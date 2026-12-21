@@ -980,6 +980,21 @@ describe('a model provider key on a box, for every CLI and model provider it fro
       ANTHROPIC_BASE_URL: `${ENDPOINT}/anthropic`,
       ANTHROPIC_MODEL: 'anthropic.claude-sonnet-5',
     });
+    // With no model, a Claude model Mantle serves: none of the 5.5 models is there.
+    expect(
+      gatewayPlanFor(
+        login({
+          provider: 'qwen',
+          kind: 'model-key',
+          credential: modelKeyLoginCredential({
+            provider: 'amazon-bedrock',
+            key: KEY_OF('amazon-bedrock'),
+            region: 'eu-west-1',
+          }),
+        }),
+        quietCache()
+      )!.env(ENDPOINT, TOKEN, ROOT).ANTHROPIC_MODEL
+    ).toBe('anthropic.claude-sonnet-5');
     // Cline: its provider settings, which hold the gateway and never a key.
     const cline = env('cline', 'amazon-bedrock');
     expect(cline).toMatchObject({ CLINE_PROVIDER: 'bedrock', CLINE_API_KEY: TOKEN });
