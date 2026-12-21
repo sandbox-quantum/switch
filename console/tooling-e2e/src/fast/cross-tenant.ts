@@ -196,7 +196,13 @@ export async function probeAgentCrossTenant(
   other: OtherTenant
 ): Promise<AgentCrossTenantProbe> {
   const result: AgentCrossTenantProbe = { refused: 0, wrong: [] };
-  const foreign = [other.tenantId, other.room.id, other.room.name, other.agent.id, other.agent.name];
+  const foreign = [
+    other.tenantId,
+    other.room.id,
+    other.room.name,
+    other.agent.id,
+    other.agent.name,
+  ];
 
   const httpCalls: {
     label: string;

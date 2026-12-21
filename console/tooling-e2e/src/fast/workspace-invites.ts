@@ -13,7 +13,10 @@ import { WRITABLE, type FastScenario } from './scenario.ts';
 export const workspaceInvites: FastScenario = {
   header: {
     id: 'workspace-invites',
-    covers: ['invite_to_workspace', 'DELETE /gateway/tenants/{tenant_id}/invitations/{invitation_id}'],
+    covers: [
+      'invite_to_workspace',
+      'DELETE /gateway/tenants/{tenant_id}/invitations/{invitation_id}',
+    ],
     lane: 'fast',
     environments: WRITABLE,
     owner: 'platform',
@@ -58,7 +61,9 @@ export const workspaceInvites: FastScenario = {
     const byId = new Map(listed.map((row) => [row.id, row]));
     expect(byId.get(link.id)?.uses_remaining, 'the link is listed with its uses').toBe(3);
     if (addressedId !== null) {
-      expect(byId.get(addressedId)?.email, 'the addressed invitation is listed').toBe(addressedEmail);
+      expect(byId.get(addressedId)?.email, 'the addressed invitation is listed').toBe(
+        addressedEmail
+      );
     }
 
     const refusal = async (
@@ -69,7 +74,8 @@ export const workspaceInvites: FastScenario = {
       try {
         await switchClient.callOperation(agent, 'invite_to_workspace', args);
       } catch (error) {
-        if (error instanceof SwitchHttpError && error.status === status) return errorDetail(error.body);
+        if (error instanceof SwitchHttpError && error.status === status)
+          return errorDetail(error.body);
         throw error;
       }
       throw new Error(`invite_to_workspace ${JSON.stringify(args)} was accepted`);

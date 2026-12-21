@@ -152,7 +152,10 @@ describe('run naming', () => {
     expect(names.at(-1)).toBe('e2e-abc12399-role');
     expect(names.every(isValidMattermostUsername)).toBe(true);
     expect(names.every((name) => run.owns(name))).toBe(true);
-    expect(scopes.map((scope) => scope.wipeable)).toEqual([...Array(26).fill(true), ...Array(110).fill(false)]);
+    expect(scopes.map((scope) => scope.wipeable)).toEqual([
+      ...Array(26).fill(true),
+      ...Array(110).fill(false),
+    ]);
     expect(names.map(isHarnessArtifact)).toEqual(scopes.map((scope) => scope.wipeable));
     expect(() => run.scope()).toThrow(/ran out of name scopes/);
   });
@@ -298,12 +301,12 @@ describe('replica faults', () => {
       haproxyAdmin: '127.0.0.1:9999',
     });
     expect(loadEnv('fast', BASE, {}).replicas).toBe(null);
-    expect(() =>
-      loadEnv('fast', BASE, { SWITCH_E2E_HAPROXY_ADMIN: '127.0.0.1:9999' })
-    ).toThrow(/SWITCH_E2E_REPLICAS_DIR/);
-    expect(() =>
-      loadEnv('fast', BASE, { ...given, SWITCH_E2E_NO_REPLICAS: '1' })
-    ).toThrow(/Unset one/);
+    expect(() => loadEnv('fast', BASE, { SWITCH_E2E_HAPROXY_ADMIN: '127.0.0.1:9999' })).toThrow(
+      /SWITCH_E2E_REPLICAS_DIR/
+    );
+    expect(() => loadEnv('fast', BASE, { ...given, SWITCH_E2E_NO_REPLICAS: '1' })).toThrow(
+      /Unset one/
+    );
   });
 });
 

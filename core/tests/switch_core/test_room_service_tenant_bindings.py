@@ -41,14 +41,13 @@ import uuid
 from collections.abc import Callable, Collection
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import insert, select, text
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core import room_service
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -61,7 +60,6 @@ from switch_core.db.models import (
     Tenant,
     TenantNotBoundError,
     User,
-    require_tenant_id,
     room_agents,
 )
 from switch_core.db.session_scope import tenant_session
