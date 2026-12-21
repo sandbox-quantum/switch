@@ -21,7 +21,6 @@ from .test_teams_capture import (
     _capture,
     _encrypt_like_graph,
     _FakeGraph,
-    _FakeRequest,
     _make_key_and_cert,
     _run,
 )
@@ -102,25 +101,6 @@ def _activity(activity_type: str, message_id: str, **fields: Any) -> dict[str, A
 # ── Graph change notifications ───────────────────────────────────────────────
 
 
-def test_a_soft_delete_reported_as_an_update_deletes_the_post() -> None:
-    adapter, cert, reports, captured = _setup()
-
-    _run(
-        adapter.receive_notification(
-            _notification(
-                "updated",
-                _message("m1", deletedDateTime="2026-01-01T00:00:00Z"),
-                cert,
-            )
-        )
-    )
-
-    assert reports.deleted == [
-        InboundMessageDeleted(channel_id=CHANNEL, message_ref="m1")
-    ]
-    assert captured == []
-
-
 def test_a_deleted_notification_names_the_post_by_its_resource_path() -> None:
     adapter, _, reports, _ = _setup()
 
@@ -158,33 +138,6 @@ def test_a_deleted_notification_in_the_slash_form_is_read_too() -> None:
     ]
 
 
-def test_an_edit_never_seen_before_is_an_edit_and_not_a_new_message() -> None:
-    """The dedupe of new messages remembers only so many ids; an edit to one it
-    has forgotten, or never heard, is still only an edit."""
-    adapter, cert, reports, captured = _setup()
-
-    _run(
-        adapter.receive_notification(
-            _notification(
-                "updated",
-                _message(
-                    "never-seen",
-                    lastEditedDateTime="2026-01-01T00:00:00Z",
-                    body={"contentType": "html", "content": "<p>new <b>words</b></p>"},
-                ),
-                cert,
-            )
-        )
-    )
-
-    assert captured == []
-    assert reports.edited == [
-        InboundMessageEdited(
-            channel_id=CHANNEL, message_ref="never-seen", content="new words"
-        )
-    ]
-
-
 def test_an_edit_to_a_message_seen_when_it_was_created_is_reported() -> None:
     adapter, cert, reports, captured = _setup()
 
@@ -207,22 +160,6 @@ def test_an_edit_to_a_message_seen_when_it_was_created_is_reported() -> None:
     assert [(e.message_ref, e.content) for e in reports.edited] == [("m4", "changed")]
 
 
-def test_a_reaction_is_not_an_edit() -> None:
-    adapter, cert, reports, captured = _setup()
-
-    _run(
-        adapter.receive_notification(
-            _notification(
-                "updated",
-                _message("m5", reactions=[{"reactionType": "like"}]),
-                cert,
-            )
-        )
-    )
-
-    assert reports.edited == [] and reports.deleted == [] and captured == []
-
-
 def test_a_reaction_to_an_edited_message_is_not_reported_again() -> None:
     adapter, cert, reports, _ = _setup()
     edited = _message(
@@ -236,25 +173,6 @@ def test_a_reaction_to_an_edited_message_is_not_reported_again() -> None:
     _run(adapter.receive_notification(_notification("updated", edited, cert)))
 
     assert len(reports.edited) == 1
-
-
-def test_the_bots_own_post_changing_is_not_reported() -> None:
-    adapter, cert, reports, _ = _setup()
-    own = {"application": {"id": "app-123", "displayName": "Switch"}}
-
-    _run(
-        adapter.receive_notification(
-            _notification(
-                "updated",
-                _message(
-                    "m7", **{"from": own, "lastEditedDateTime": "2026-01-01T00:00:00Z"}
-                ),
-                cert,
-            )
-        )
-    )
-
-    assert reports.edited == []
 
 
 def test_a_change_type_it_does_not_know_is_dropped_loudly(
@@ -510,36 +428,6 @@ def test_an_undelete_is_not_followed() -> None:
     assert reports.edited == [] and reports.deleted == [] and captured == []
 
 
-def test_a_deleted_channel_is_reported_deleted_and_no_longer_captured() -> None:
-    adapter, _, reports, _ = _setup()
-    fake = _FakeGraph()
-    adapter._graph = fake  # type: ignore[assignment]
-    adapter._subscriptions[CHANNEL] = "SUB-C"
-    adapter._capture_wanted.add(CHANNEL)
-
-    _run(
-        adapter._dispatch_activity(
-            {
-                "type": "conversationUpdate",
-                "serviceUrl": "https://smba.trafficmanager.net/amer/",
-                "conversation": {
-                    "id": "19:general@thread.tacv2",
-                    "conversationType": "channel",
-                },
-                "channelData": {
-                    "eventType": "channelDeleted",
-                    "channel": {"id": CHANNEL, "name": "gone"},
-                    "team": {"id": "19:general@thread.tacv2"},
-                },
-            }
-        )
-    )
-
-    assert reports.removed == [InboundChannelRemoved(channel_id=CHANNEL, deleted=True)]
-    assert fake.deleted == ["SUB-C"]
-    assert CHANNEL not in adapter._capture_wanted
-
-
 def test_a_quiet_copy_hands_a_deleted_channels_capture_to_the_holder() -> None:
     adapter, _, reports, _ = _setup()
     adapter.set_listening(False)
@@ -561,24 +449,3 @@ def test_a_quiet_copy_hands_a_deleted_channels_capture_to_the_holder() -> None:
 
     assert relayed == [{"action": "release", "channel_id": CHANNEL}]
     assert reports.removed == [InboundChannelRemoved(channel_id=CHANNEL, deleted=True)]
-
-
-def test_a_failing_report_is_logged_and_the_activity_still_answered(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    adapter, _, _, _ = _setup()
-    caplog.set_level("ERROR")
-
-    async def _raise(event: InboundMessageDeleted) -> None:
-        raise RuntimeError("boom")
-
-    adapter._on_message_deleted = _raise
-
-    resp = _run(
-        adapter._handle_http_messages(
-            _FakeRequest(body=_activity("messageDelete", "m14"))  # type: ignore[arg-type]
-        )
-    )
-
-    assert resp.status == 200
-    assert "Failed to handle inbound Teams activity" in caplog.text

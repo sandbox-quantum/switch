@@ -179,6 +179,13 @@ version of their own to them without also giving them a release of their own.
   images on each merge to `main` that touches the box or its workers, tagged
   `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
   `switch-box-v` releases for pilot and production are unchanged.
+- **A WorkOS user carries their Switch account's id.** A sign-in through
+  AuthKit writes it onto the WorkOS user as `metadata.switch_user_id`, and
+  `switch-link-workos user-ids --apply` writes it for the accounts that have
+  not signed in since. switch-core's logs name a person by that id, so
+  whoever looks someone up in WorkOS can go from there to their log lines.
+  The API key has to be allowed to update users; a write WorkOS refuses is
+  logged and never fails a sign-in.
 
 #### Changed
 - **A turn's Slack status is one flat list of its steps again.** The collapsed

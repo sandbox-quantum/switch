@@ -99,7 +99,8 @@ def _access_token(session_id: str) -> str:
 
 
 class _WorkOS:
-    """Stands in for WorkOS's authenticate endpoint."""
+    """Stands in for WorkOS's authenticate endpoint, and for updating a
+    user."""
 
     def __init__(self) -> None:
         self.user = {
@@ -119,6 +120,9 @@ class _WorkOS:
         # Each invitation token WorkOS knows, and the organization it is to.
         self.invitations: dict[str, str | None] = {}
         self.invitation_status = 200
+        # Each update of a user: their WorkOS id and the body sent.
+        self.updates: list[tuple[str, dict[str, object]]] = []
+        self.update_status = 200
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         invitation = request.url.path.removeprefix(
@@ -136,6 +140,11 @@ class _WorkOS:
                     "organization_id": self.invitations[invitation],
                 },
             )
+        updated = request.url.path.removeprefix("/user_management/users/")
+        if updated != request.url.path:
+            assert request.method == "PUT"
+            self.updates.append((updated, json.loads(request.content)))
+            return httpx.Response(self.update_status, json={"id": updated})
         assert request.url.path == "/user_management/authenticate"
         body = json.loads(request.content)
         self.exchanged.append(body)
@@ -439,6 +448,65 @@ class TestCompletingASignIn:
         assert challenge == authorize["code_challenge"]
         assert exchange["code"] == "the-code"
         assert exchange["client_id"] == CLIENT_ID
+
+    async def test_a_first_sign_in_writes_the_account_onto_the_workos_user(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        workos = _WorkOS()
+        app = _app(session_factory, workos, _config())
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client))
+        user, _ = await _signed_in_as(session_factory, response)
+        assert workos.updates == [
+            ("user_ADA", {"metadata": {"switch_user_id": user.id}})
+        ]
+
+    async def test_a_workos_user_carrying_the_account_already_is_not_written_again(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        workos = _WorkOS()
+        app = _app(session_factory, workos, _config())
+        async with _client(app) as client:
+            first = await _come_back(client, await _start(client))
+            user, _ = await _signed_in_as(session_factory, first)
+            workos.user = {**workos.user, "metadata": {"switch_user_id": user.id}}
+            workos.updates.clear()
+            again = await _come_back(client, await _start(client))
+        assert again.status_code == 303 and _sign_in_error(again) is None
+        assert workos.updates == []
+
+    async def test_a_workos_user_carrying_another_account_is_corrected(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        workos = _WorkOS()
+        workos.user = {**workos.user, "metadata": {"switch_user_id": "someone-else"}}
+        app = _app(session_factory, workos, _config())
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client))
+        user, _ = await _signed_in_as(session_factory, response)
+        assert workos.updates == [
+            ("user_ADA", {"metadata": {"switch_user_id": user.id}})
+        ]
+
+    async def test_a_write_workos_refuses_does_not_fail_the_sign_in(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        workos = _WorkOS()
+        workos.update_status = 403
+        app = _app(session_factory, workos, _config())
+        with caplog.at_level(logging.WARNING, logger=authkit_sign_in.__name__):
+            async with _client(app) as client:
+                response = await _come_back(client, await _start(client))
+        assert response.status_code == 303 and _sign_in_error(response) is None
+        user, _ = await _signed_in_as(session_factory, response)
+        assert len(workos.updates) == 1
+        assert any(
+            f"Could not write Switch user {user.id} onto WorkOS user user_ADA"
+            in record.getMessage()
+            for record in caplog.records
+        )
 
     async def test_signing_in_again_on_the_same_session_is_the_same_record(
         self, session_factory: async_sessionmaker[AsyncSession]
