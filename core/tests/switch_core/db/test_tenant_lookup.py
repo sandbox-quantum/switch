@@ -154,6 +154,7 @@ _ADDED_SINCE = {
     "tenants_with_custom_connectors": "82b2eb7cd84f",
     "tenant_of_plugin": "1700cccdd565",
     "tenant_of_room_item": "1700cccdd565",
+    "tenants_with_wake_deliveries_open": "e9a4c7d21b58",
 }
 
 # A third kind of change, and the quietest: a lookup whose body a later

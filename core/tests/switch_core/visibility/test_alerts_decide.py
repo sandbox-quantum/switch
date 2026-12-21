@@ -19,12 +19,15 @@ from switch_core.visibility.alerts import (
     CLUSTER_REPORT_TARGET,
     DETAIL,
     Condition,
+    OpenAlert,
+    TargetType,
     Verdict,
     _valid_target,
     alert_title,
     box_verdicts,
     cluster_report_verdict,
     cluster_verdicts,
+    event_alert_verdicts,
     turn_off_target,
 )
 from switch_core.visibility.box_facts import MAX_TIMES, with_box_facts
@@ -283,6 +286,8 @@ class TestWords:
             Condition.BOX_UPDATE_MOVED_BACK: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
             Condition.BOX_UPDATE_STUCK: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
             Condition.BOX_UPDATE_NOT_MOVED: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
+            Condition.WAKE_DELIVERY_TIMEOUT: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
+            Condition.AGENT_NOT_BOUND: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
             Condition.OPERATOR_BULK_ACTIONS: KEY.keyed_id(
                 KeyedIdKind.USER, "operator-1"
             ),
@@ -457,3 +462,60 @@ class TestBulkAlert:
         assert alert_title(Condition.OPERATOR_BULK_ACTIONS, operator, 6) == (
             f"Operator `{operator}` made 6 actions in the last 10 minutes"
         )
+
+
+class TestEventAlertsNeverStickOpen:
+    """A21 and A22 are raised by what happened; the evaluator clears them
+    only after 24 hours or when the box is gone (`event_alert_verdicts`)."""
+
+    def _row(self, reported_at: datetime | None) -> MachineRow:
+        heartbeat = (
+            {"controllers": {"w1": {"at": reported_at.isoformat()}}}
+            if reported_at is not None
+            else {}
+        )
+        return MachineRow(
+            id=MACHINE,
+            state="ready",
+            desired_state="running",
+            heartbeat=heartbeat,
+            heartbeat_at=reported_at,
+            box_generation=0,
+        )
+
+    def _open(self, condition: Condition, raised_at: datetime) -> OpenAlert:
+        return OpenAlert(
+            event_id="e1",
+            condition=condition,
+            target_type=TargetType.BOX,
+            target_id=KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
+            raised_at=raised_at,
+            figure=1.0,
+        )
+
+    def test_kept_while_nothing_has_happened_since(self) -> None:
+        alert = self._open(Condition.WAKE_DELIVERY_TIMEOUT, NOW - timedelta(minutes=5))
+        [verdict] = event_alert_verdicts(
+            [self._row(NOW - timedelta(minutes=10))], [alert], KEY, NOW
+        )
+        assert verdict.true_now
+
+    def test_a_report_from_the_box_clears_neither(self) -> None:
+        """The box's controller reporting again says nothing about whether a
+        message reached its agent, or the agent was bound."""
+        for condition in (Condition.WAKE_DELIVERY_TIMEOUT, Condition.AGENT_NOT_BOUND):
+            alert = self._open(condition, NOW - timedelta(minutes=5))
+            [verdict] = event_alert_verdicts(
+                [self._row(NOW - timedelta(minutes=1))], [alert], KEY, NOW
+            )
+            assert verdict.true_now
+
+    def test_both_clear_after_a_day(self) -> None:
+        for condition in (Condition.WAKE_DELIVERY_TIMEOUT, Condition.AGENT_NOT_BOUND):
+            alert = self._open(condition, NOW - timedelta(hours=25))
+            [verdict] = event_alert_verdicts([self._row(None)], [alert], KEY, NOW)
+            assert not verdict.true_now
+
+    def test_a_gone_box_gets_no_verdict_so_it_is_cleared(self) -> None:
+        alert = self._open(Condition.WAKE_DELIVERY_TIMEOUT, NOW - timedelta(minutes=5))
+        assert event_alert_verdicts([], [alert], KEY, NOW) == []

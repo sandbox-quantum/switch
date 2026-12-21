@@ -73,6 +73,7 @@ from sqlalchemy import (
     literal,
     select,
     text,
+    update,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
@@ -95,6 +96,10 @@ from switch_core.bridges.agent.protocol.positions import (
 )
 from switch_core.bridges.agent.protocol.types import AgentEvent
 from switch_core.clients.admin_messages import platform_replies_in_channel
+from switch_core.db.agent_event_notify_ddl import (
+    AGENT_EVENT_CHANNEL,
+    agent_event_announcement,
+)
 from switch_core.db.models import TICKET_FLOOR as TICKET_FLOOR
 from switch_core.db.models import (
     Agent,
@@ -837,6 +842,50 @@ class EventBuffer:
                 agent_id,
                 room_id,
             )
+
+    async def requeue_at_head(
+        self, session: AsyncSession, *, tenant_id: str, agent_id: str, seq: int
+    ) -> int | None:
+        """Move own event `seq` to the agent's head, in the caller's
+        transaction, and return its new number; None when there is no such
+        event (the agent left its room, or the message was deleted).
+
+        For an event a reader was attached past without being sent it, which
+        it would otherwise never get: a reader that keeps its own position
+        (an agent controller's relay) drops anything numbered at or below
+        what it has already seen, so the event has to come after that. It
+        is the same row, so it keeps its source and goes when its message
+        does. The new number is the next one the head hands out, taken under
+        the head's lock as `store` takes one, and the row is stamped now, so
+        a higher number is never older than a lower one. The old number is
+        left as a hole, which every reader passes as it passes the events
+        `forget_room` deletes. The notification is sent with the commit."""
+        savepoint = await session.begin_nested()
+        try:
+            new_seq = (
+                await session.execute(self._claim(tenant_id, agent_id))
+            ).scalar_one()
+            moved = await session.scalar(
+                update(AgentEventRow)
+                .where(AgentEventRow.agent_id == agent_id, AgentEventRow.seq == seq)
+                .values(seq=new_seq, created_at=func.clock_timestamp())
+                .returning(AgentEventRow.seq)
+            )
+        except BaseException:
+            await savepoint.rollback()
+            raise
+        if moved is None:
+            await savepoint.rollback()
+            return None
+        await savepoint.commit()
+        await session.execute(
+            select(
+                func.pg_notify(
+                    AGENT_EVENT_CHANNEL, agent_event_announcement(agent_id, new_seq)
+                )
+            )
+        )
+        return int(new_seq)
 
     async def enqueue(
         self,

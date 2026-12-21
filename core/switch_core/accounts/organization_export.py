@@ -257,6 +257,7 @@ EXCLUDED_TABLES: dict[str, str] = {
     "bridge_message_map": "Which platform post each message became, to carry edits and deletions across; the platforms' copies are listed under not_included.",
     "approval_request_posts": "The cards an approval request was posted as on a messaging platform, and their answer tokens; the requests are in approval_requests.",
     "steered_message_marks": "Reactions marking messages an agent took mid-turn on a messaging platform: display bookkeeping.",
+    "wake_deliveries": "Messages held for an agent while its cloud device woke, and whether it took them: plumbing over agent_events, and the messages are in messages.",
     "turn_status_posts": "Status reactions and posts showing an agent's turn on a messaging platform: display bookkeeping.",
     "chat_reads": "How far each person has read each chat: plumbing.",
     "chat_operations": "Records of chat requests, to recognise a retry: plumbing.",

@@ -79,6 +79,7 @@ from switch_core.delivery.restart_notice import (
     RESTART_NOTICE_TEXT,
     restart_notice_key,
 )
+from switch_core.delivery.wake_deliveries import WakeDeliveries
 from switch_core.management import reason_codes, socket_calls
 from switch_core.management.auth import ManagementAuthenticator
 from switch_core.management.dependencies import (
@@ -820,6 +821,11 @@ async def open_connection(
         tenant_id=principal.tenant_id,
         controller_id=principal.controller_id,
         resume_cursors=resume_cursors,
+        # An agent bound here that the controller didn't name (its saved
+        # assignment unreadable after an update, or the agent placed while it
+        # slept): given what arrived since the controller went down, never
+        # from an older cursor, rather than attached past what it missed.
+        unnamed=presence.agents_of(principal.controller_id) - set(resume_cursors),
         now=datetime.now(UTC),
     )
     # Recorded before it is held: a read of the row in between would find the
@@ -924,6 +930,7 @@ async def attach_stream(
         nudges=nudges,
         opening=opening,
         rooms_of=_rooms_reader(protocol),
+        held=WakeDeliveries(session_factory, protocol.event_buffer),
         idle_seconds=IDLE_INTERVAL_SECONDS,
     )
 

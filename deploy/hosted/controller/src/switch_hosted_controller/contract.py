@@ -2034,6 +2034,11 @@ LOG_LINES: list[dict[str, Any]] = [
     # A threat-list hit the network reporter beside squid couldn't have Core halt (squid's pod carries the
     # egress proxy's service tag). Core's own security event pages for every hit it records.
     {"service": "switch-egress-proxy", "words": "Egress threat ALERT", "source": "network_report.py", "pages": True},
+    # Core's own, about the boxes: a source with a folder in it is from the repository's root.
+    {"service": "switch-core", "words": "Core ALERT: a message held while a box woke wasn't taken",
+     "source": "core/switch_core/delivery/wake_deliveries.py", "pages": True},
+    {"service": "switch-core", "words": "Core ALERT: an agent placed on a connected box isn't bound",
+     "source": "core/switch_core/delivery/wake_deliveries.py", "pages": True},
 ]  # fmt: skip
 
 
@@ -2049,7 +2054,12 @@ def _covers(line: dict[str, Any], found: str) -> bool:
 def log_lines_problems(src: Path) -> list[str]:
     problems = []
     for line in LOG_LINES:
-        if line["words"] not in (src / line["source"]).read_text():
+        source = (
+            src.resolve().parents[4] / line["source"]
+            if "/" in line["source"]
+            else src / line["source"]
+        )
+        if line["words"] not in source.read_text():
             problems.append(
                 f"{line['service']}: {line['words']!r} isn't logged in {line['source']} any more"
             )

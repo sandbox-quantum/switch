@@ -4483,6 +4483,89 @@ class AgentEventRow(TenantScoped, Base):
     )
 
 
+class WakeDelivery(TenantScoped, Base):
+    """A message held for an agent whose cloud device is waking, starting or
+    reconnecting (`delivery/wake_deliveries.py`), until the agent takes it or
+    the room is told it couldn't.
+
+    The message itself is the agent's own event in `agent_events`, found by
+    `message_key`; this row says it is owed. `pending` until the agent's
+    controller stream attaches the agent, which either sends the own event as
+    it is or moves it to the agent's head first (`delivered`); `notifying`
+    while the room's line saying the agent couldn't get to it is posted. A
+    row is deleted as soon as it is settled: the agent took the message, the
+    room was told (its own event deleted with it, so it is never delivered
+    late), or there was nothing left to deliver or nobody left to tell. Ids
+    only: the message stays in `messages`.
+    """
+
+    __tablename__ = "wake_deliveries"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "agent_id", "room_id", "message_key", name="uq_wake_deliveries"
+        ),
+        CheckConstraint(
+            "state IN ('pending', 'delivered', 'notifying', 'done', 'expired', 'cancelled')",
+            name="ck_wake_deliveries_state",
+        ),
+        Index(
+            "ix_wake_deliveries_open",
+            "tenant_id",
+            "agent_id",
+            "created_at",
+            postgresql_where=text("state IN ('pending', 'delivered', 'notifying')"),
+        ),
+        Index("ix_wake_deliveries_room", "tenant_id", "room_id"),
+        Index("ix_wake_deliveries_sender_user", "sender_user_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "agent_id"],
+            ["agents.tenant_id", "agents.id"],
+            name="fk_wake_deliveries_agent",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "room_id"],
+            ["rooms.tenant_id", "rooms.id"],
+            name="fk_wake_deliveries_room",
+            ondelete="CASCADE",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    room_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # The own event's source, as `agent_events.message_key` names it, and the
+    # room row it came from.
+    message_key: Mapped[str] = mapped_column(Text, nullable=False)
+    room_seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Where the room is told, if it has to be: the thread the waking line went to.
+    reply_thread_root: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The person who asked, while they are a member of the room: gone with
+    # their account, and no longer owed anything once they leave the room.
+    sender_client_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sender_user_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
+    controller_id: Mapped[str] = mapped_column(Text, nullable=False)
+    machine_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Why it was held: `waking`, `starting` or `reconnecting`.
+    cause: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False, default="pending")
+    # The own event's number once moved to the agent's head, so a controller
+    # that had skipped it gets it.
+    delivered_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    settled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class AgentEventHead(TenantScoped, Base):
     """The first and the latest `agent_events.seq` given out for one agent.
 

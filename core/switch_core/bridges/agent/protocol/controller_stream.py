@@ -86,6 +86,17 @@ IDLE: ControllerFrame = {"event": "idle", "data": {}}
 CREDENTIAL_REVOKED = "credential.revoked"
 
 
+class HeldMessages(Protocol):
+    """Messages held for an agent while its cloud device woke
+    (`delivery/wake_deliveries.WakeDeliveries`)."""
+
+    async def deliver_on_attach(
+        self, tenant_id: str, agent_id: str, cursor: int
+    ) -> dict[int, str]: ...
+
+    async def mark_sent(self, tenant_id: str, delivery_id: str) -> None: ...
+
+
 class ControllerNudges(Protocol):
     """Management's pending signals for one open stream, opaque to Core."""
 
@@ -116,6 +127,9 @@ class _Attached:
     # `agent_room_reads`. Each delivery pass calls it only for rooms not in
     # this set, so it does not write to the database for every room each time.
     counted: set[str] = field(default_factory=set)
+    # Held messages this stream owes the agent, by the number it sends each
+    # under: marked delivered once sent (`HeldMessages.mark_sent`).
+    held: dict[int, str] = field(default_factory=dict)
 
 
 def _retry_wait(failures: int) -> float:
@@ -142,6 +156,7 @@ def controller_event_stream(
     nudges: ControllerNudges,
     opening: dict[str, Any],
     rooms_of: Callable[[str], Awaitable[set[str]]],
+    held: HeldMessages,
     idle_seconds: float,
 ) -> AsyncGenerator[ControllerFrame]:
     """The stream for an open controller connection whose stream was just
@@ -154,6 +169,7 @@ def controller_event_stream(
         approvals=approvals,
         nudges=nudges,
         rooms_of=rooms_of,
+        held=held,
         idle_seconds=idle_seconds,
     ).run(opening)
 
@@ -169,9 +185,11 @@ class _ControllerStream:
         approvals: ApprovalOutcomes | None,
         nudges: ControllerNudges,
         rooms_of: Callable[[str], Awaitable[set[str]]],
+        held: HeldMessages,
         idle_seconds: float,
     ) -> None:
         self._conn = conn
+        self._held = held
         self._token = stream_token
         self._presence = presence
         self._buffer = buffer
@@ -268,6 +286,7 @@ class _ControllerStream:
                     for attached, head in await self._due():
                         for raw in await self._deliver(attached, head):
                             yield raw
+                            await self._sent(attached, raw)
                         # A delivery stops at `CATCH_UP_BATCH` events or at a
                         # gap, and no doorbell rings for events already there.
                         behind = behind or attached.cursor < head
@@ -419,6 +438,25 @@ class _ControllerStream:
             await self._buffer.ensure_counting_rooms(
                 self._tenant, agent_id, reader_id, rooms
             )
+            # Messages held while its cloud device woke, sent by this stream
+            # from `cursor` or moved past it first: before anything is sent.
+            held: dict[int, str] = {}
+            try:
+                held = await self._held.deliver_on_attach(
+                    self._tenant, agent_id, cursor
+                )
+            except Exception as exc:
+                if transient_failure(exc):
+                    raise
+                # The agent is attached all the same: what it is owed stays
+                # owed, and the sweep tells the room if it never arrives.
+                logger.error(
+                    "[CONTROLLER] controller=%s agent=%s: could not deliver the "
+                    "messages held while its device woke",
+                    conn.controller_id,
+                    agent_id,
+                    exc_info=True,
+                )
             conn.resume_cursors[agent_id] = cursor
             conn.sent_cursors[agent_id] = cursor
             attached = _Attached(
@@ -426,6 +464,7 @@ class _ControllerStream:
                 reader_id=reader_id,
                 cursor=cursor,
                 counted=set(rooms),
+                held=held,
             )
             self._subscribe_outcomes(attached)
             self._attached[agent_id] = attached
@@ -436,6 +475,26 @@ class _ControllerStream:
             )
             for gap in gaps:
                 yield frame("agent.gap", gap)
+
+    async def _sent(self, attached: _Attached, raw: ControllerFrame) -> None:
+        """A frame has gone out: a held message in it is now delivered. Never
+        fails the stream; a mark not written leaves the message pending, and
+        the next attach looks at it again."""
+        if not attached.held or raw.get("event") != "agent.event":
+            return
+        delivery_id = attached.held.pop(raw["data"]["seq"], None)
+        if delivery_id is None:
+            return
+        try:
+            await self._held.mark_sent(self._tenant, delivery_id)
+        except Exception:
+            logger.warning(
+                "[CONTROLLER] agent=%s: a held message was sent but not marked "
+                "delivered (delivery %s)",
+                attached.agent_id,
+                delivery_id,
+                exc_info=True,
+            )
 
     def _subscribe_outcomes(self, attached: _Attached) -> None:
         if self._approvals is None or self._tenant_id is None:
