@@ -10,6 +10,7 @@ import time
 from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -1056,6 +1057,75 @@ async def test_a_dm_to_an_agents_bot_is_answered_with_where_it_listens(
     assert heard.messages == []
 
 
+async def test_a_process_that_lost_the_bridge_leaves_dms_to_agents_bots_alone(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    adapter, heard = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    zulip.dm_to(PERSON, (bot_id,), "are you there?")
+    heard.holds = False
+    adapter.agent_dm_seconds = 0.01
+    adapter.set_listening(False)
+    adapter.set_listening(True)
+    await asyncio.sleep(0.1)
+    await adapter.stop()
+    assert zulip.dm_unread.get(bot_id)
+    assert not [
+        m
+        for m in zulip.messages.values()
+        if m["sender_id"] == bot_id and m["type"] == "private"
+    ]
+
+
+async def test_a_process_that_lost_the_bridge_tries_no_agent_bot_again(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    zulip.fail(
+        "POST",
+        "/api/v1/bots",
+        lambda: error("INTERNAL_SERVER_ERROR", "Server error", status=500),
+    )
+    adapter, heard = await _holding(zulip)
+    adapter.agent_bots_retry_seconds = 0.0
+    await adapter.sync_agent_identities([NOTES])
+    heard.holds = False
+    adapter.agent_dm_seconds = 0.01
+    adapter.set_listening(False)
+    adapter.set_listening(True)
+    await asyncio.sleep(0.1)
+    await adapter.stop()
+    assert NOTES.agent_id not in adapter._kept_agent_bots
+    assert len(zulip.sent("POST", "/api/v1/bots")) == 1
+
+
+async def test_a_process_that_loses_the_bridge_mid_round_answers_no_more_dms(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    adapter, heard = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    zulip.dm_to(PERSON, (bot_id,), "are you there?")
+
+    def lost_while_retrying() -> httpx.Response:
+        heard.holds = False
+        return error("INTERNAL_SERVER_ERROR", "Server error", status=500)
+
+    zulip.fail(
+        "POST", "/api/v1/bots", lambda: error("INTERNAL_SERVER_ERROR", "", status=500)
+    )
+    adapter.agent_bots_retry_seconds = 0.0
+    await adapter.sync_agent_identities([NOTES, DEPLOYER])
+    zulip.fail("POST", "/api/v1/bots", lost_while_retrying)
+    adapter.agent_dm_seconds = 0.01
+    adapter.set_listening(False)
+    adapter.set_listening(True)
+    await until(lambda: not heard.holds)
+    await asyncio.sleep(0.1)
+    await adapter.stop()
+    assert zulip.dm_unread.get(bot_id)
+
+
 async def test_a_bot_deactivated_in_zulip_is_let_go_of_by_the_dm_watch(
     zulip: FakeZulip, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1493,6 +1563,42 @@ async def test_deleting_an_agent_leaves_a_bot_someone_else_owns_active(
     await adapter.stop()
     assert zulip.users[bot_id]["is_active"]
     assert zulip.sent("DELETE", f"/api/v1/bots/{bot_id}") == []
+
+
+async def test_deleting_an_agent_asks_again_who_owns_the_bot_switch_took_up(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """A bot a Zulip admin gave to someone else after Switch took it up is
+    theirs: deleting its agent stops Switch posting as it, and leaves it
+    active."""
+    ops = zulip.add_stream("ops")
+    zulip.add_user(12, "Someone Else")
+    zulip.users[OWNER_ID]["role"] = ADMIN
+    adapter, _ = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    zulip.users[bot_id]["bot_owner_id"] = 12
+    await adapter.remove_agent_identity(NOTES)
+    ref = await adapter.send_message(str(ops), NOTES.name, "gone")
+    await adapter.stop()
+    assert zulip.users[bot_id]["is_active"]
+    assert zulip.sent("DELETE", f"/api/v1/bots/{bot_id}") == []
+    assert ref is not None and zulip.messages[int(ref)]["sender_id"] == BOT_ID
+
+
+async def test_deleting_an_agent_whose_bot_zulip_deactivated_only_lets_go_of_it(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    zulip.users[bot_id]["is_active"] = False
+    await adapter.remove_agent_identity(NOTES)
+    ref = await adapter.send_message(str(ops), NOTES.name, "gone")
+    await adapter.stop()
+    assert zulip.sent("DELETE", f"/api/v1/bots/{bot_id}") == []
+    assert ref is not None and zulip.messages[int(ref)]["sender_id"] == BOT_ID
 
 
 async def test_a_turn_whose_bot_zulip_no_longer_takes_is_said_to_be_stuck_once(

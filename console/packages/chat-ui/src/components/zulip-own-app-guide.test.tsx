@@ -97,7 +97,11 @@ const MAKING_FIELDS = [
 
 /** The connect form around the guide: it holds what the guide fills in and what is typed into it. */
 function renderGuide(host: ZulipGuideHost, fields: readonly BridgeConfigField[] = FIELDS) {
-  const config: { current: Record<string, string | boolean> } = { current: {} };
+  const client = new QueryClient();
+  const config: { current: Record<string, string | boolean>; client: QueryClient } = {
+    current: {},
+    client,
+  };
   function Form() {
     const [values, setValues] = useState<Record<string, string | boolean>>({});
     config.current = values;
@@ -114,7 +118,7 @@ function renderGuide(host: ZulipGuideHost, fields: readonly BridgeConfigField[] 
     );
   }
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <Form />
     </QueryClientProvider>
   );
@@ -142,6 +146,16 @@ async function withBotChecked(host: ZulipGuideHost) {
   paste(ZULIPRC);
   expect(await screen.findByText(/works, owned by/, {}, SETTLED)).toBeTruthy();
   return config;
+}
+
+/** Every query key the guide left in the cache, as one string. */
+function cachedKeys(client: QueryClient): string {
+  return JSON.stringify(
+    client
+      .getQueryCache()
+      .getAll()
+      .map((query) => query.queryKey)
+  );
 }
 
 /** A check that answers for the agent bots owner as `owner` says, and for the bot alone as usual. */
@@ -395,6 +409,49 @@ describe('ZulipOwnAppGuide', () => {
     expect(config.current.server_url).toBe('https://zulip.example.com');
   });
 
+  it('stops counting the bot as working when a check asked again fails', async () => {
+    const refusal = 'The bot was deactivated.';
+    const host = hostWith({
+      checkBot: vi.fn().mockResolvedValueOnce(CHECKED).mockRejectedValue(new Error(refusal)),
+    });
+    const config = await withBotChecked(host);
+    expect(config.current.server_url).toBe('https://zulip.example.com');
+
+    await act(async () => {
+      await config.client.refetchQueries();
+    });
+
+    expect(await screen.findByText(refusal)).toBeTruthy();
+    expect(screen.queryByText(/works, owned by/)).toBeNull();
+    expect(screen.queryByText('Give each agent its own bot (optional)')).toBeNull();
+    expect(config.current.server_url).toBeUndefined();
+  });
+
+  it('keeps the keys out of the query cache, and checks again when a key changes', async () => {
+    const host = hostWith({
+      checkBot: checkingOwner(() =>
+        Promise.resolve({ ...CHECKED, agentBotsOwnerName: 'Grace Hopper' })
+      ),
+    });
+    const config = await withBotChecked(host);
+    pasteOwner(OWNER_ZULIPRC);
+    expect(await screen.findByText(/Agent bots will be made by/)).toBeTruthy();
+
+    expect(cachedKeys(config.client)).not.toContain(KEY);
+    expect(cachedKeys(config.client)).not.toContain(OWNER_KEY);
+
+    const otherKey = 'NotARealKeyEither0123456789abcde';
+    fireEvent.change(screen.getByLabelText('Bot API key'), { target: { value: otherKey } });
+    await waitFor(
+      () =>
+        expect(host.checkBot).toHaveBeenCalledWith(
+          expect.objectContaining({ apiKey: otherKey, owner: null })
+        ),
+      SETTLED
+    );
+    expect(cachedKeys(config.client)).not.toContain(otherKey);
+  });
+
   it('drops the bot’s key when the address changes, so it never goes to another host', async () => {
     const host = hostWith({
       checkServer: vi.fn((serverUrl: string) =>
@@ -541,6 +598,28 @@ describe('ZulipOwnAppGuide', () => {
         api_key: KEY,
       });
       expect(screen.getByLabelText("The account's zuliprc")).toBeTruthy();
+    });
+
+    it('takes the account out of the form when a check asked again fails', async () => {
+      const refusal = 'That account was deactivated.';
+      const owner = vi
+        .fn()
+        .mockResolvedValueOnce({ ...CHECKED, agentBotsOwnerName: 'Grace Hopper' })
+        .mockRejectedValue(new Error(refusal));
+      const config = await withBotChecked(hostWith({ checkBot: checkingOwner(owner) }));
+      pasteOwner(OWNER_ZULIPRC);
+      expect(await screen.findByText(/Agent bots will be made by/)).toBeTruthy();
+      expect(config.current.owner_api_key).toBe(OWNER_KEY);
+
+      await act(async () => {
+        await config.client.refetchQueries({ queryKey: ['zulip-own-app-owner'] });
+      });
+
+      expect(await screen.findByText(refusal)).toBeTruthy();
+      expect(screen.queryByText(/Agent bots will be made by/)).toBeNull();
+      expect(config.current.owner_email).toBeUndefined();
+      expect(config.current.owner_api_key).toBeUndefined();
+      expect(config.current.server_url).toBeUndefined();
     });
 
     it("shows Zulip's refusal, keeps the account out of the form, and waits until it is removed", async () => {
@@ -709,6 +788,26 @@ describe('ZulipOwnAppGuide, with Switch making the bot', () => {
 
     expect(await screen.findByText('Grace Hopper')).toBeTruthy();
     expect(config.current.server_url).toBe('https://zulip.example.com');
+  });
+
+  it('keeps the account key out of the query cache, and checks again when the key changes', async () => {
+    const host = hostWith();
+    const config = await withAccountChecked(host);
+    expect(cachedKeys(config.client)).not.toContain(OWNER_KEY);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Use another account' }));
+    const otherKey = 'NotARealOwnerKeyEither0123456789';
+    pasteAccount(OWNER_ZULIPRC.replace(OWNER_KEY, otherKey));
+
+    await waitFor(() =>
+      expect(host.checkAccount).toHaveBeenLastCalledWith({
+        serverUrl: 'https://zulip.example.com',
+        email: 'grace@zulip.example.com',
+        apiKey: otherKey,
+      })
+    );
+    expect(host.checkAccount).toHaveBeenCalledTimes(2);
+    expect(cachedKeys(config.client)).not.toContain(otherKey);
   });
 
   it('refuses a zuliprc for another organization without asking the server', async () => {

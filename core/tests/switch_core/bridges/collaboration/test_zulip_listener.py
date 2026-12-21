@@ -17,6 +17,7 @@ from switch_core.bridges.collaboration.models import InboundMessage, PendingFile
 from switch_core.bridges.collaboration.zulip import adapter as zulip_adapter
 from switch_core.bridges.collaboration.zulip.adapter import EVENT_TYPES, ZulipAdapter
 from switch_core.bridges.collaboration.zulip.text import UPLOAD_PATH
+from switch_core.outbound import OutboundHostUnresolved
 
 from .zulip_fakes import (
     BOT_ID,
@@ -63,6 +64,10 @@ def _content(heard: Heard) -> list[str]:
 
 def _dropped() -> httpx.Response:
     raise httpx.ConnectError("the connection to Zulip dropped")
+
+
+def _unresolved() -> httpx.Response:
+    raise OutboundHostUnresolved("zulip.example.com does not resolve")
 
 
 # ── Registering ──────────────────────────────────────────────────────────────
@@ -721,6 +726,60 @@ async def test_zulip_is_told_only_of_the_position_saved(zulip: FakeZulip) -> Non
     assert acknowledged <= saved, f"told Zulip of {acknowledged}, saved {saved}"
 
 
+def _refusing_saves(adapter: ZulipAdapter, heard: Heard, times: int) -> None:
+    """Refuse the next `times` saves of the bridge's state, as a database out
+    of reach would, and keep the ones after."""
+    left = [times]
+
+    async def persist(saved: dict[str, object]) -> None:
+        if left[0] > 0:
+            left[0] -= 1
+            raise RuntimeError("the database is out of reach")
+        heard.saved.append(saved)
+
+    adapter.set_adapter_state_persister(persist)
+
+
+async def test_a_new_queue_is_told_of_nothing_before_its_position_is_saved(
+    zulip: FakeZulip,
+) -> None:
+    """What happened while the queue was registered is in what Zulip answered
+    with, but Zulip is told of it only once the queue's position is saved."""
+    zulip.events_while_registering = 3
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    _refusing_saves(adapter, heard, times=1)
+    await start(adapter, heard)
+    await until(lambda: adapter._queue_id in zulip.queues and bool(heard.saved))
+    await adapter.stop()
+    polls = [
+        int(r.url.params["last_event_id"])
+        for r in zulip.sent("GET", "/api/v1/events")
+        if r.url.params["queue_id"] == adapter._queue_id
+    ]
+    assert polls[0] == -1
+    assert heard.saved[0]["queue_id"] == adapter._queue_id
+    assert heard.saved[0]["last_event_id"] == 2
+
+
+async def test_a_position_that_failed_to_save_is_saved_at_the_next_chance(
+    zulip: FakeZulip,
+) -> None:
+    adapter, heard = make_adapter(listened_before(), listening=False)
+    await start(adapter, heard)
+    adapter.position_save_seconds = 3600.0
+    _refusing_saves(adapter, heard, times=1)
+    adapter._queue_id = "queue-read"
+    adapter._last_event_id = 7
+    with pytest.raises(zulip_adapter._StateNotSaved):
+        await adapter._save_position(force=False)
+    adapter._last_event_id = 8
+    await adapter._save_position(force=False)
+    assert [(s["queue_id"], s["last_event_id"]) for s in heard.saved] == [
+        ("queue-read", 8)
+    ]
+    await adapter.stop()
+
+
 async def test_a_holder_that_lost_the_bridge_unsaved_leaves_the_queue_resumable(
     zulip: FakeZulip,
 ) -> None:
@@ -940,11 +999,13 @@ async def test_a_dead_bot_attention_clears_once_a_new_queue_is_registered(
     [
         ("/api/v1/users/me", lambda: html(502)),
         ("/api/v1/users/me", _dropped),
+        ("/api/v1/users/me", _unresolved),
         ("/api/v1/server_settings", lambda: html(502)),
     ],
     ids=[
         "the bot, a bad gateway",
         "the bot, no connection",
+        "the bot, its name not resolving",
         "the server, a bad gateway",
     ],
 )
@@ -1300,27 +1361,50 @@ async def test_a_linked_upload_is_relayed_and_a_quoted_one_is_not(
     )
 
 
-async def test_a_message_names_each_upload_once_and_fetches_none_itself(
+async def test_a_message_names_its_upload_once_and_fetches_none_itself(
     zulip: FakeZulip,
 ) -> None:
     ops = zulip.add_stream("ops")
     zulip.uploads["2/ab/cd/big.bin"] = (b"x" * 64, "application/octet-stream")
-    zulip.uploads["2/ab/cd/log.txt"] = (b"log body", "text/plain")
     adapter, heard = await _listening(zulip, listened_before())
     big = "[big.bin](/user_uploads/2/ab/cd/big.bin) "
-    zulip.post(
-        PERSON, ops, "deploys", big * 50 + "[log](/user_uploads/2/ab/cd/log.txt)"
-    )
+    zulip.post(PERSON, ops, "deploys", big * 50)
     zulip.dm(PERSON, big * 50)
     await until(lambda: len(heard.messages) == 2)
     await adapter.stop()
     in_channel, in_dm = heard.messages
-    assert [f.source for f in in_channel.pending_files] == [
-        "2/ab/cd/big.bin",
-        "2/ab/cd/log.txt",
-    ]
+    assert [f.source for f in in_channel.pending_files] == ["2/ab/cd/big.bin"]
     assert [f.source for f in in_dm.pending_files] == ["2/ab/cd/big.bin"]
     assert in_channel.attachments == [] and in_dm.attachments == []
+    assert _upload_calls(zulip) == []
+
+
+async def test_uploads_of_which_zulip_attached_some_are_none_of_them_fetched(
+    zulip: FakeZulip,
+) -> None:
+    """Zulip says only whether it attached any of a message's uploads, so it
+    can't vouch for one the sender can't open linked beside one they can."""
+    ops = zulip.add_stream("ops")
+    zulip.uploads["2/ab/cd/mine.txt"] = (b"mine", "text/plain")
+    zulip.uploads["2/ab/cd/secret.txt"] = (b"secret", "text/plain")
+    zulip.withheld_uploads.add("2/ab/cd/secret.txt")
+    adapter, heard = await _listening(zulip, listened_before())
+    posted = zulip.post(
+        PERSON,
+        ops,
+        "deploys",
+        "[mine.txt](/user_uploads/2/ab/cd/mine.txt) "
+        "[secret.txt](/user_uploads/2/ab/cd/secret.txt)",
+    )
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    message = heard.messages[0]
+    assert posted in zulip.attached
+    assert message.pending_files == [] and message.attachments == []
+    assert [(f.filename, f.reason) for f in message.attachment_failures] == [
+        ("mine.txt", zulip_adapter._SEVERAL_UPLOADS),
+        ("secret.txt", zulip_adapter._SEVERAL_UPLOADS),
+    ]
     assert _upload_calls(zulip) == []
 
 

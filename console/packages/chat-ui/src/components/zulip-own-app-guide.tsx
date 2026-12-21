@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { ExternalLink } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type {
   BridgeConfigField,
   ZulipAccount,
@@ -133,6 +133,21 @@ type StepsProps = Pick<ZulipOwnAppGuideProps, 'config' | 'fields' | 'setField' |
  * address changes, as an account belongs to one organization. */
 const MAKE_FIELDS = ['server_url', 'owner_email', 'owner_api_key', 'new_bot_name'] as const;
 const OWN_FIELDS = ['server_url', 'bot_email', 'api_key', 'owner_email', 'owner_api_key'] as const;
+
+/**
+ * What a query key holds in place of a secret, so the query cache never holds
+ * the secret itself: one per guide, changing whenever the secret does.
+ */
+function useSecretRevision(secret: string): string {
+  const guide = useId();
+  const [seen, setSeen] = useState({ secret, revision: 0 });
+  let revision = seen.revision;
+  if (seen.secret !== secret) {
+    revision = seen.revision + 1;
+    setSeen({ secret, revision });
+  }
+  return `${guide}:${revision}`;
+}
 
 function useClearedOnLeaving(
   keys: readonly string[],
@@ -365,8 +380,9 @@ function MakeBotSteps({ host, realm, setField, setInput, readFile }: StepsProps)
   useClearedOnLeaving(MAKE_FIELDS, setField);
 
   const given = account?.kind === 'read' ? account.account : null;
+  const givenKey = useSecretRevision(given?.apiKey ?? '');
   const accountCheck = useQuery({
-    queryKey: ['zulip-own-app-account', host.scope, realm.realmUrl, given?.email, given?.apiKey],
+    queryKey: ['zulip-own-app-account', host.scope, realm.realmUrl, given?.email, givenKey],
     queryFn: () =>
       host.checkAccount({
         serverUrl: realm.realmUrl,
@@ -519,8 +535,9 @@ function OwnBotSteps({ host, realm, config, fields, setField, setInput, readFile
   // What is checked is what the form holds, not what it held a moment ago.
   const settling = email !== liveEmail || key !== liveKey;
   const ready = email !== '' && key !== '' && !settling;
+  const botKey = useSecretRevision(key);
   const check = useQuery({
-    queryKey: ['zulip-own-app-check', host.scope, realm.realmUrl, email, key],
+    queryKey: ['zulip-own-app-check', host.scope, realm.realmUrl, email, botKey],
     queryFn: () =>
       host.checkBot({ serverUrl: realm.realmUrl, botEmail: email, apiKey: key, owner: null }),
     enabled: ready,
@@ -528,18 +545,20 @@ function OwnBotSteps({ host, realm, config, fields, setField, setInput, readFile
     gcTime: 0,
     staleTime: Infinity,
   });
-  const works = ready && !!check.data;
+  // A check asked again keeps the answer before it, so a failed or running one is no answer.
+  const works = ready && !check.isError && !check.isFetching && !!check.data;
 
   const owner = agentBotsOwner?.kind === 'read' ? agentBotsOwner.account : null;
+  const ownerKey = useSecretRevision(owner?.apiKey ?? '');
   const ownerCheck = useQuery({
     queryKey: [
       'zulip-own-app-owner',
       host.scope,
       realm.realmUrl,
       email,
-      key,
+      botKey,
       owner?.email,
-      owner?.apiKey,
+      ownerKey,
     ],
     queryFn: () =>
       host.checkBot({ serverUrl: realm.realmUrl, botEmail: email, apiKey: key, owner }),
@@ -548,7 +567,10 @@ function OwnBotSteps({ host, realm, config, fields, setField, setInput, readFile
     gcTime: 0,
     staleTime: Infinity,
   });
-  const ownerName = works && owner !== null ? (ownerCheck.data?.agentBotsOwnerName ?? null) : null;
+  const ownerName =
+    works && owner !== null && !ownerCheck.isError && !ownerCheck.isFetching
+      ? (ownerCheck.data?.agentBotsOwnerName ?? null)
+      : null;
   const ownerRefusal =
     owner === null || ownerCheck.isFetching
       ? null
@@ -561,7 +583,7 @@ function OwnBotSteps({ host, realm, config, fields, setField, setInput, readFile
   // agent posting through the bot.
   const connectTo = works && (owner === null || ownerName !== null) ? realm.realmUrl : null;
   const ownerEmail = ownerName !== null && owner !== null ? owner.email : null;
-  const ownerKey = ownerName !== null && owner !== null ? owner.apiKey : null;
+  const ownerApiKey = ownerName !== null && owner !== null ? owner.apiKey : null;
 
   useEffect(() => {
     setField('server_url', connectTo);
@@ -569,8 +591,8 @@ function OwnBotSteps({ host, realm, config, fields, setField, setInput, readFile
 
   useEffect(() => {
     setField('owner_email', ownerEmail);
-    setField('owner_api_key', ownerKey);
-  }, [ownerEmail, ownerKey, setField]);
+    setField('owner_api_key', ownerApiKey);
+  }, [ownerEmail, ownerApiKey, setField]);
 
   const takeZuliprc = (text: string) => {
     if (text.trim() === '') return;
@@ -652,14 +674,6 @@ function OwnBotSteps({ host, realm, config, fields, setField, setInput, readFile
           <p className="flex items-center gap-1.5 text-xs text-foreground-muted">
             <Spinner className="size-3" /> Checking the bot with Zulip…
           </p>
-        ) : check.data ? (
-          <>
-            <GuideStatus ok>
-              <b>{check.data.botFullName}</b> ({check.data.botEmail}) works
-              {check.data.ownerName !== null && <>, owned by {check.data.ownerName}</>}.
-            </GuideStatus>
-            <p className="text-xs">{TURN_MODE_TEXT[check.data.turnMode]}</p>
-          </>
         ) : check.isError ? (
           <>
             <GuideStatus ok={false}>
@@ -668,6 +682,14 @@ function OwnBotSteps({ host, realm, config, fields, setField, setInput, readFile
             <Button size="sm" variant="outline" onClick={() => void check.refetch()}>
               Check the bot again
             </Button>
+          </>
+        ) : check.data ? (
+          <>
+            <GuideStatus ok>
+              <b>{check.data.botFullName}</b> ({check.data.botEmail}) works
+              {check.data.ownerName !== null && <>, owned by {check.data.ownerName}</>}.
+            </GuideStatus>
+            <p className="text-xs">{TURN_MODE_TEXT[check.data.turnMode]}</p>
           </>
         ) : null}
       </GuideStep>

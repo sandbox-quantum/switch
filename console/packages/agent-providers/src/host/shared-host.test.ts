@@ -689,6 +689,9 @@ it('passes a room message into the running turn as context, once, and leaves it 
     await until(() => expect(host.turns).toHaveLength(1));
     const asked = host.turns[0]!.turnId;
 
+    expect(
+      await host.parent.ask({ ...context('$other', 'in another room'), roomId: 'elsewhere' })
+    ).toMatchObject({ ok: true, value: { taken: false } });
     const passed = context('$said', 'the README moved to docs/');
     expect(await host.parent.ask(passed)).toMatchObject({ ok: true, value: { taken: true } });
     expect(await host.parent.ask(passed)).toMatchObject({ ok: true, value: { taken: true } });

@@ -1102,6 +1102,9 @@ export class HostedSession {
     // Into a turn the provider has, and that waits on nobody: a turn waiting
     // on a question or an approval would read it as the answer.
     if (running === null || !this.dispatched.has(running) || this.awaitingAnswer()) return false;
+    // Only into a turn the same room asked for: a room's talk is no business
+    // of a turn for another room, or of a private one.
+    if (this.originOf(running)?.roomId !== input.origin.roomId) return false;
     let result: ProviderTurnStartResult;
     try {
       result = await this.adapter.sendTurn({

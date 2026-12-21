@@ -372,29 +372,32 @@ class AgentBots:
         )
 
     async def retire(self, agent_id: str) -> None:
-        """Deactivate the agent's bot, known or not, where the owner owns it:
-        one a Zulip admin gave to someone else is theirs, and an owner who is
-        an admin could deactivate it anyway. Its posts stay, under its name."""
+        """Deactivate the agent's bot, known or not, where the owner owns it
+        now: one a Zulip admin gave to someone else, even after Switch took
+        it up, is theirs, and an owner who is an admin could deactivate it
+        anyway. Its posts stay, under its name."""
         async with self._lock:
             bot = self._bots.get(agent_id)
             if bot is not None:
-                user_id = bot.user_id
+                found = await call(self._owner, "GET", f"/api/v1/users/{bot.user_id}")
+                user: dict[str, Any] | None = found["user"]
             else:
                 user = (await self._roster()).of_short_name(short_name(agent_id))
-                if user is None or not user.get("is_active", True):
-                    return
-                if self._owner_id is None:
-                    await self.owner_account()
-                if not user.get("is_bot") or user.get("bot_owner_id") != self._owner_id:
-                    logger.warning(
-                        "The Zulip bot of deleted agent %s (%s) isn't the agent "
-                        "bots owner's, so Switch leaves it active",
-                        agent_id,
-                        user["email"],
-                    )
-                    return
-                user_id = int(user["user_id"])
-            await call(self._owner, "DELETE", f"/api/v1/bots/{user_id}")
+            if user is None or not user.get("is_active", True):
+                await self._forget(agent_id)
+                return
+            if self._owner_id is None:
+                await self.owner_account()
+            if not user.get("is_bot") or user.get("bot_owner_id") != self._owner_id:
+                logger.warning(
+                    "The Zulip bot of deleted agent %s (user %s) isn't the agent "
+                    "bots owner's, so Switch leaves it active",
+                    agent_id,
+                    user["user_id"],
+                )
+                await self._forget(agent_id)
+                return
+            await call(self._owner, "DELETE", f"/api/v1/bots/{int(user['user_id'])}")
             logger.info("Deactivated the Zulip bot of agent %s", agent_id)
             await self._forget(agent_id)
 

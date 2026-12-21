@@ -166,6 +166,10 @@ class FakeZulip:
         # The organization's default channels, which Zulip puts every new
         # member in, by id.
         self.default_streams: list[int] = []
+        # Events that happen while a queue is registered: already in the
+        # state the registration answers with, so it answers the last one's
+        # id, and still in the queue until a poll acknowledges them.
+        self.events_while_registering = 0
         self.messages: dict[int, dict[str, Any]] = {}
         self.unread: set[int] = set()
         self.reactions: dict[int, set[tuple[int, str]]] = {}
@@ -1048,11 +1052,15 @@ class FakeZulip:
         if not capabilities.get("notification_settings_null"):
             return error("BAD_REQUEST", "notification_settings_null is required")
         queue_id = f"queue-{next(self._queue_ids)}"
-        self.queues[queue_id] = Queue(event_types=json.loads(data["event_types"]))
+        queue = Queue(event_types=json.loads(data["event_types"]))
+        for _ in range(self.events_while_registering):
+            queue.events.append({"type": "heartbeat", "id": queue.next_id})
+            queue.next_id += 1
+        self.queues[queue_id] = queue
         fetched = json.loads(data.get("fetch_event_types", data["event_types"]))
         answer: dict[str, Any] = {
             "queue_id": queue_id,
-            "last_event_id": -1,
+            "last_event_id": queue.next_id - 1,
             "zulip_feature_level": self.feature_level,
         }
         if self.feature_level >= 481:

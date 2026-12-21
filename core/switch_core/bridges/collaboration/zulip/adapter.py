@@ -161,7 +161,11 @@ from switch_core.bridges.collaboration.zulip.text import (
     EDIT_CUT_MARKER,
     NEW_CONVERSATION_TOPIC,
 )
-from switch_core.outbound import OutboundPolicy, OutboundURLRefused
+from switch_core.outbound import (
+    OutboundHostUnresolved,
+    OutboundPolicy,
+    OutboundURLRefused,
+)
 from switch_core.ui_spec import (
     UI_POSITION_PREFIX,
     CardProps,
@@ -269,6 +273,11 @@ _GUEST_REFUSED = "Not allowed for guest users"
 # How many numbered names a new topic tries before a random one.
 _TOPIC_SUFFIXES = 5
 _DM_PREFIX = "dm:"
+# Why a message linking several uploads comes through without them.
+_SEVERAL_UPLOADS = (
+    "Switch can check only one file a message links with Zulip, so send each "
+    "file in a message of its own"
+)
 
 KEY_NEEDED = (
     "Changing the bot's email needs the bot's API key too. Paste the bot's "
@@ -971,6 +980,10 @@ class ZulipAdapter(PlatformAdapter):
         self._http = zulip_client.api_client(self._config, self.outbound_policy)
         try:
             await self._identify()
+        except OutboundHostUnresolved as exc:
+            # Unlike the outbound policy's other refusals, a name that does
+            # not resolve may resolve in a moment.
+            logger.warning("Zulip could not confirm the bot as it started: %s", exc)
         except (OutboundURLRefused, BridgeCredentialError):
             await self._http.aclose()
             raise
@@ -1574,7 +1587,8 @@ class ZulipAdapter(PlatformAdapter):
             )
         self._queue_id = queue_id
         self._last_event_id = last_event_id
-        self._acked_event_id = last_event_id
+        # Nothing in a new queue is acknowledged until its position is saved.
+        self._acked_event_id = -1
         await self._save_position(force=True)
         if stored is None:
             await self._join_default_channels(registered)
@@ -2034,8 +2048,8 @@ class ZulipAdapter(PlatformAdapter):
             and time.monotonic() - self._position_saved_at < self.position_save_seconds
         ):
             return
-        self._position_saved_at = time.monotonic()
         await self._save_state()
+        self._position_saved_at = time.monotonic()
 
     async def _save_state(self) -> None:
         """Store the whole state as it is now, while this process holds the
@@ -2307,11 +2321,12 @@ class ZulipAdapter(PlatformAdapter):
     async def _uploads(
         self, message_id: int, content: str
     ) -> tuple[list[PendingFile], list[AttachmentFailure]]:
-        """The files a message attaches itself, each once however often it
-        links it, for the bridge to download once it admits the message
-        (`download_inbound_file`). A link that is not a Zulip upload, or one
-        Zulip didn't attach or would not say whether it attached, is reported
-        rather than dropped, so the room says what it is missing."""
+        """The file a message attaches itself, once however often it links
+        it, for the bridge to download once it admits the message
+        (`download_inbound_file`). A link that is not a Zulip upload, one
+        Zulip didn't attach or would not say whether it attached, or one of
+        several uploads (`_attached_any`), is reported rather than dropped,
+        so the room says what it is missing."""
         pending: list[PendingFile] = []
         failures: list[AttachmentFailure] = []
         seen: set[str] = set()
@@ -2337,6 +2352,12 @@ class ZulipAdapter(PlatformAdapter):
             )
         if not pending:
             return pending, failures
+        if len(pending) > 1:
+            failures.extend(
+                AttachmentFailure(filename=file.filename, reason=_SEVERAL_UPLOADS)
+                for file in pending
+            )
+            return [], failures
         try:
             attached = await self._attached_any(message_id)
         except ZulipError as exc:
@@ -2364,8 +2385,9 @@ class ZulipAdapter(PlatformAdapter):
     async def _attached_any(self, message_id: int) -> bool:
         """Whether Zulip attached any upload to a message. Zulip attaches only
         the uploads its sender can open, but says only whether it attached
-        any: this keeps out a message whose links it attached none of, not
-        one link the sender can't open beside one they can."""
+        any, so this vouches for a message's one upload and never for one of
+        several: beside one the sender can open, it would vouch for another
+        they can't, which the bot may."""
         answer = await self._call(
             "GET",
             "/api/v1/messages",
@@ -3507,9 +3529,12 @@ class ZulipAdapter(PlatformAdapter):
         """Answer what people write to an agent's bot directly, which nobody
         hears: Switch listens through its own bot alone. Each is told where
         the agent answers, once in a while for each sender, and marked read
-        so it is answered once."""
+        so it is answered once. Only while this process holds the bridge:
+        whoever holds it next does the same."""
         while True:
             await asyncio.sleep(self.agent_dm_seconds)
+            if not self.still_holds():
+                continue
             try:
                 await self._retry_agent_bots()
             except asyncio.CancelledError:
@@ -3517,6 +3542,8 @@ class ZulipAdapter(PlatformAdapter):
             except Exception as exc:
                 logger.warning("Could not try the agents' Zulip bots again: %s", exc)
             for bot in self._agent_bots.known() if self._agent_bots else []:
+                if not self.still_holds():
+                    break
                 try:
                     await self._answer_agent_dms(bot)
                 except asyncio.CancelledError:

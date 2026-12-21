@@ -151,6 +151,10 @@ function message(commandId: string, delivery: 'queue' | 'steer'): Command {
   };
 }
 
+function fromRoom(command: Command, roomId: string): Command {
+  return { ...command, origin: { ...command.origin, surface: 'switch-web', roomId } };
+}
+
 describe('mid-turn steering', () => {
   const roots: string[] = [];
   const hosts: HostedSession[] = [];
@@ -613,7 +617,7 @@ describe('mid-turn steering', () => {
 
     it('joins the running turn, shown there without a delivery', async () => {
       const { host, sent, complete } = await start({ steering: true });
-      await host.command(message('first', 'queue'));
+      await host.command(fromRoom(message('first', 'queue'), 'room'));
       await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
 
       expect(await offer(host)).toBe(true);
@@ -633,13 +637,30 @@ describe('mid-turn steering', () => {
       expect(sent).toEqual(['first', 'context-1']);
     });
 
+    it('is dropped from a turn another room asked for, or a private one', async () => {
+      const elsewhere = await start({ steering: true });
+      await elsewhere.host.command(fromRoom(message('first', 'queue'), 'another-room'));
+      await until(() => expect(elsewhere.host.snapshot().turns[0]?.status).toBe('running'));
+      expect(await offer(elsewhere.host)).toBe(false);
+      expect(elsewhere.sent).toEqual(['first']);
+
+      const own = await start({ steering: true });
+      await own.host.command(message('first', 'queue'));
+      await until(() => expect(own.host.snapshot().turns[0]?.status).toBe('running'));
+      expect(await offer(own.host)).toBe(false);
+      expect(own.sent).toEqual(['first']);
+      expect(own.host.snapshot().items.some((item) => item.itemId.startsWith('context-'))).toBe(
+        false
+      );
+    });
+
     it('is dropped when no turn is running or the provider cannot steer', async () => {
       const idle = await start({ steering: true });
       expect(await offer(idle.host)).toBe(false);
       expect(idle.sent).toEqual([]);
 
       const cannot = await start({ steering: false });
-      await cannot.host.command(message('first', 'queue'));
+      await cannot.host.command(fromRoom(message('first', 'queue'), 'room'));
       await until(() => expect(cannot.host.snapshot().turns[0]?.status).toBe('running'));
       expect(await offer(cannot.host)).toBe(false);
       expect(cannot.sent).toEqual(['first']);
@@ -647,7 +668,7 @@ describe('mid-turn steering', () => {
 
     it('is dropped while the turn waits on an answer, which it would read as one', async () => {
       const { host, emit, sent } = await start({ steering: true });
-      await host.command(message('first', 'queue'));
+      await host.command(fromRoom(message('first', 'queue'), 'room'));
       await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
       emit({
         type: 'user-input.requested',
@@ -672,14 +693,14 @@ describe('mid-turn steering', () => {
 
     it('is dropped quietly when the turn refuses it, and said when nobody knows', async () => {
       const refused = await start({ steering: true, steerMode: 'refuse' });
-      await refused.host.command(message('first', 'queue'));
+      await refused.host.command(fromRoom(message('first', 'queue'), 'room'));
       await until(() => expect(refused.host.snapshot().turns[0]?.status).toBe('running'));
       expect(await offer(refused.host)).toBe(false);
       expect(refused.host.snapshot().notices).toEqual([]);
       expect(refused.host.snapshot().turns).toHaveLength(1);
 
       const unknown = await start({ steering: true, steerMode: 'unknown' });
-      await unknown.host.command(message('first', 'queue'));
+      await unknown.host.command(fromRoom(message('first', 'queue'), 'room'));
       await until(() => expect(unknown.host.snapshot().turns[0]?.status).toBe('running'));
       expect(await offer(unknown.host)).toBe(false);
       expect(unknown.host.snapshot().notices.map((notice) => notice.code)).toEqual([
@@ -690,9 +711,9 @@ describe('mid-turn steering', () => {
 
     it('is not counted among the unread messages a stopped turn asks to have sent again', async () => {
       const { host, emit } = await start({ steering: true });
-      await host.command(message('first', 'queue'));
+      await host.command(fromRoom(message('first', 'queue'), 'room'));
       await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
-      await host.command(message('correction', 'steer'));
+      await host.command(fromRoom(message('correction', 'steer'), 'room'));
       expect(await offer(host)).toBe(true);
 
       // The provider reads oldest first: of two unread, one was sent by someone.
@@ -713,9 +734,9 @@ describe('mid-turn steering', () => {
 
     it('says nothing to send again when only context went unread', async () => {
       const { host, emit } = await start({ steering: true });
-      await host.command(message('first', 'queue'));
+      await host.command(fromRoom(message('first', 'queue'), 'room'));
       await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
-      await host.command(message('correction', 'steer'));
+      await host.command(fromRoom(message('correction', 'steer'), 'room'));
       expect(await offer(host)).toBe(true);
 
       emit({
