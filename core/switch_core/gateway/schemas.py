@@ -567,6 +567,10 @@ class AgentSummary(BaseModel):
     # exactly that, and per-agent reads would make it a request storm.
     addressing_policy: AddressingPolicy | None = None
     mid_turn_delivery: Literal["steer", "queue"] = "steer"
+    # Whether the agent's CLI can take a message into a running turn at all:
+    # false where `mid_turn_delivery` changes nothing (every such message
+    # waits for the turn to end), null for an agent of no known provider.
+    steers_mid_turn: bool | None = None
 
 
 class AgentToolSummary(BaseModel):
@@ -2303,6 +2307,12 @@ class AuthConfigResponse(BaseModel):
     # can tell Switch Cloud from a server someone runs.
     telemetry_enabled: bool
     deployment_kind: DeploymentKind
+    # The web apps besides the dashboard that a single sign-on started with
+    # `next` set to an address under one of them lands back in: every URL an
+    # plug-in installed in any workspace is served at (`plugins/urls.py`), so an app
+    # not listed can say signing in that way lands on the dashboard. Where
+    # each app is served, not secret.
+    client_app_urls: list[str]
 
 
 class ContractRangeResponse(BaseModel):
@@ -3088,7 +3098,9 @@ class OrganizationGuardrailsResponse(BaseModel):
     """The Switch Trust policy the organization connected, as its admins see
     it: never the API key, only its last four characters, None when it can't
     be read. `policy_name` is Switch Trust's name for the policy when it gave
-    one; `policy_url` where Switch Trust shows it, when Switch knows."""
+    one; `policy_url` where Switch Trust shows it, when Switch knows.
+    `share_agent_instructions` is whether the agent inventory sent to Switch
+    Trust carries managed agents' instructions; false when not connected."""
 
     connected: bool
     policy_id: str | None
@@ -3097,6 +3109,7 @@ class OrganizationGuardrailsResponse(BaseModel):
     api_key_last4: str | None
     connected_by_name: str | None
     connected_at: str | None
+    share_agent_instructions: bool
 
 
 class WorkspaceGuardrails(BaseModel):
@@ -3123,6 +3136,13 @@ class OrganizationGuardrailsConnectRequest(BaseModel):
     api_key: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
     ]
+
+
+class OrganizationGuardrailsUpdateRequest(BaseModel):
+    """What can change about a connected policy without connecting it again:
+    whether the agent inventory carries managed agents' instructions."""
+
+    share_agent_instructions: bool
 
 
 # ── Feature flags ────────────────────────────────────────────────────────────

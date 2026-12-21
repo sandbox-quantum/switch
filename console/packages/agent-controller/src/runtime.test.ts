@@ -613,6 +613,18 @@ describe('box mode (InProcessBox)', () => {
     expect(parseRelayCredentials(forged, 'agent-1')).toEqual(RELAY);
   });
 
+  it('round-trips the controller that opens secrets over the hub, and writes none when there is none', () => {
+    const named = relayCredentialsBody('agent-1', { ...RELAY, controllerId: 'controller-1' });
+    expect(JSON.parse(named).env.SWITCH_CONTROLLER_ID).toBe('controller-1');
+    expect(parseRelayCredentials(named, 'agent-1')).toEqual({
+      ...RELAY,
+      controllerId: 'controller-1',
+    });
+    const plain = relayCredentialsBody('agent-1', RELAY);
+    expect(JSON.parse(plain).env).not.toHaveProperty('SWITCH_CONTROLLER_ID');
+    expect(parseRelayCredentials(plain, 'agent-1')).toEqual(RELAY);
+  });
+
   it('answers a provider check the same way, in its own process group', async () => {
     expect(
       await probeProvider(bundle, 'claude', '/usr/bin/claude', '/tmp', process.env, { box: true })

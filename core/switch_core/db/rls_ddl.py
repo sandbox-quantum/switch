@@ -169,6 +169,13 @@ ORGANIZATION_POLICY_NAME = "organization_isolation"
 # section) — a policy that varied per tenant would be a new scoped table, not
 # a row here.
 #
+# `trust_inventory_targets` and `trust_inventory_sent` are where the agent
+# inventory (`trust/inventory.py`) was sent and what each workspace's last did
+# there. One process sends it for every organization, and a row has to outlive
+# the organization settings, organization or workspace it was sent for, since
+# it is how the sync knows to withdraw their agents. A row holds a key to
+# withdraw with and digests, no workspace's data.
+#
 # `service_oauth_clients` holds the OAuth client Core registered for itself at
 # a vendor that offers no other way to have one. The vendor sees one Switch,
 # so there is one client per deployment and service, shared by every tenant's
@@ -210,7 +217,8 @@ ORGANIZATION_POLICY_NAME = "organization_isolation"
 # id, state, times and the operator's template revision.
 # `box_update_records` is what Core did about a box's pending image update
 # (told its owner, stopped it), one row per box and image, as global as the
-# `cloud_machines` row it belongs to.
+# `cloud_machines` row it belongs to, and `box_update_requests` each press of
+# Update on a cloud device by its owner, as global for the same reason.
 # `hosted_operator_reports` is the box operator's last word about itself (its
 # template revision and what it can do), one row for the whole deployment.
 #
@@ -223,6 +231,7 @@ GLOBAL_TABLES = frozenset(
         "server_settings",
         "cloud_machines",
         "box_update_records",
+        "box_update_requests",
         "hosted_migrations",
         "hosted_operator_reports",
         "hosted_pool_boxes",
@@ -236,6 +245,8 @@ GLOBAL_TABLES = frozenset(
         "ownership_leases",
         "directory_event_cursors",
         "trust_settings",
+        "trust_inventory_targets",
+        "trust_inventory_sent",
         "service_oauth_clients",
         "schema_expand_only_revisions",
         "service_app_credentials",

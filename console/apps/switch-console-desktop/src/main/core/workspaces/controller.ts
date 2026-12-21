@@ -159,19 +159,27 @@ import {
 } from '@main/core/switch-servers/service-browser-flow';
 import {
   recordPickedSkillFolderPath,
-  recordPickedSkillZipPath,
+  recordPickedSkillFilePath,
 } from '@main/core/switch-servers/skill-fs-picker';
 import {
   attachSkillToAgent,
   createSkill,
   deleteSkill,
   detachSkillFromAgent,
+  dismissSkillRemovalNotice,
+  duplicateSkill,
   fetchAgentSkills,
   fetchSkill,
   fetchSkillLimits,
+  fetchSkillRemovalNotices,
+  fetchSkillRemovalPreview,
+  fetchSkillSharingSetting,
   fetchSkills,
   importSkill,
   reimportSkill,
+  removeSkillFromWorkspace,
+  shareSkill,
+  unshareSkill,
   updateSkill,
 } from '@main/core/switch-servers/skills-client';
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
@@ -230,6 +238,11 @@ import type {
   SkillImportSource,
   SkillLimits,
   SkillReimportOutcome,
+  SkillListScope,
+  SkillRemovalNotice,
+  SkillRemovalPreview,
+  SkillRemovalResult,
+  SkillSharingSetting,
 } from '@shared/core/switch-servers/skills';
 import type {
   BridgeInstallState,
@@ -1378,8 +1391,16 @@ export const workspacesController = createRPCController({
       fetchRoomDocument(server, params.roomId, params.documentId)
     ),
 
-  listSkills: (params: { workspaceId: string }): Promise<LibrarySkillSummary[]> =>
-    withWorkspaceSession(params.workspaceId, (server) => fetchSkills(server)),
+  listSkills: (params: {
+    workspaceId: string;
+    /** Only for a server that can share skills; without it, the caller's own. */
+    scope?: SkillListScope;
+    /** With the copies the caller keeps of skills no longer shared: the Library list only. */
+    includeKept?: boolean;
+  }): Promise<LibrarySkillSummary[]> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchSkills(server, params.scope, params.includeKept === true)
+    ),
 
   getSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
     withWorkspaceSession(params.workspaceId, (server) => fetchSkill(server, params.skillId)),
@@ -1404,6 +1425,48 @@ export const workspacesController = createRPCController({
   deleteSkill: (params: { workspaceId: string; skillId: string }): Promise<void> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       deleteSkill(server, params.skillId)
+    ),
+
+  shareSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      shareSkill(server, params.skillId)
+    ),
+
+  unshareSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      unshareSkill(server, params.skillId)
+    ),
+
+  duplicateSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      duplicateSkill(server, params.skillId)
+    ),
+
+  getSkillSharingSetting: (params: { workspaceId: string }): Promise<SkillSharingSetting> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkillSharingSetting(server)),
+
+  previewSkillRemoval: (params: {
+    workspaceId: string;
+    skillId: string;
+  }): Promise<SkillRemovalPreview> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchSkillRemovalPreview(server, params.skillId)
+    ),
+
+  removeSkillFromWorkspace: (params: {
+    workspaceId: string;
+    skillId: string;
+  }): Promise<SkillRemovalResult> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      removeSkillFromWorkspace(server, params.skillId)
+    ),
+
+  listSkillRemovalNotices: (params: { workspaceId: string }): Promise<SkillRemovalNotice[]> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkillRemovalNotices(server)),
+
+  dismissSkillRemovalNotice: (params: { workspaceId: string; noticeId: string }): Promise<void> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      dismissSkillRemovalNotice(server, params.noticeId)
     ),
 
   getSkillLimits: (params: { workspaceId: string }): Promise<SkillLimits> =>
@@ -1451,12 +1514,12 @@ export const workspacesController = createRPCController({
     return picked;
   },
 
-  pickSkillZip: async (): Promise<string | undefined> => {
-    const picked = await appService.openSelectZipFileDialog({
-      title: 'Choose a skill .zip archive',
-      message: 'Select a .zip archive containing SKILL.md',
+  pickSkillFile: async (): Promise<string | undefined> => {
+    const picked = await appService.openSelectSkillFileDialog({
+      title: 'Choose a skill file',
+      message: 'Select a .zip archive or a skill .md file',
     });
-    if (picked) recordPickedSkillZipPath(picked);
+    if (picked) recordPickedSkillFilePath(picked);
     return picked;
   },
 
@@ -2137,11 +2200,15 @@ export const workspacesController = createRPCController({
     service: string;
     access: 'read' | 'write' | null;
     resources: Record<string, unknown>;
+    destructive_mode?: 'off' | 'allow';
+    allowed_destructive_tools?: string[];
   }): Promise<string | null> =>
     withWorkspaceSession(params.workspaceId, (server) =>
       setServiceGrant(server, params.agentId, params.service, {
         access: params.access,
         resources: params.resources,
+        destructive_mode: params.destructive_mode,
+        allowed_destructive_tools: params.allowed_destructive_tools,
       })
     ),
 

@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentDetail } from "../../data/api";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
 import MidTurnDeliverySection from "./MidTurnDeliverySection";
 
 const agent: AgentDetail = {
@@ -129,6 +129,25 @@ describe("MidTurnDeliverySection", () => {
       await screen.findByText(
         /Claude Code after the tool call or answer in progress/,
       ),
+    ).toBeTruthy();
+  });
+
+  it("shows the setting off and fixed for an agent whose CLI can't steer, and says why", async () => {
+    mockServer();
+    render(
+      <MidTurnDeliverySection
+        agent={{ ...agent, steers_mid_turn: false }}
+        canEdit
+        onUpdated={() => {}}
+      />,
+    );
+    const toggle = await screen.findByRole("switch", {
+      name: "Steer into the running turn",
+    });
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    expect((toggle as HTMLInputElement).disabled).toBe(true);
+    expect(
+      screen.getByText(/This agent's CLI can't take a message into a running turn/),
     ).toBeTruthy();
   });
 

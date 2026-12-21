@@ -1,5 +1,6 @@
 import { CircleAlert } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
+import { type ModelProvider, modelProviderLabel } from '../model/model-key-login';
 import { Button } from '../primitives/button';
 import {
   Dialog,
@@ -13,9 +14,10 @@ import { Spinner } from '../primitives/spinner';
 
 /**
  * Asks before a provider's login is taken off a machine: its agents there stop
- * until the provider is given a login again, and a key still works at the
- * provider until it is revoked there. The login is removed only once
- * confirmed; a failure keeps the dialog open, saying so.
+ * until the provider is given a login again, or move to a box model login that
+ * fits it, and a key still works at the provider until it is revoked there.
+ * The login is removed only once confirmed; a failure keeps the dialog open,
+ * saying so.
  */
 export function RemoveProviderLoginDialog({
   open,
@@ -86,11 +88,34 @@ export function RemoveProviderLoginDialog({
   );
 }
 
-/** What removing `providerName`'s login from `machineName` does, for the dialog above. */
-export function removeLoginDescription(providerName: string, machineName: string): string {
+/**
+ * What removing `providerName`'s login from `machineName` does, for the dialog
+ * above: its agents switch to the box model login that takes over
+ * (`takeover`, `boxLoginTakeover`), or stop where none does.
+ */
+export function removeLoginDescription(
+  providerName: string,
+  machineName: string,
+  takeover: ModelProvider | null = null
+): string {
+  const effect = takeover
+    ? `${providerName} agents on ${machineName} switch to the box’s ${modelProviderLabel(takeover)} login. `
+    : `${providerName} agents on ${machineName} stop working until you give it a login again. `;
   return (
-    `${providerName} agents on ${machineName} stop working until you give it a login again. ` +
+    effect +
     `This doesn’t delete an API key or sign you out at the provider; revoke it there if it may have leaked.`
+  );
+}
+
+/**
+ * What Remove does when Switch gave `providerName` a login beside a sign-in
+ * `machineName` keeps for it and uses (Antigravity's Google sign-in on Switch
+ * Cloud): it takes back only the login Switch gave, which nothing is using.
+ */
+export function removeGivenLoginDescription(providerName: string, machineName: string): string {
+  return (
+    `This takes back the login Switch gave ${providerName}, which it isn’t using. ` +
+    `${providerName} keeps its own sign-in on ${machineName}, so its agents keep working; Remove again to sign that out.`
   );
 }
 

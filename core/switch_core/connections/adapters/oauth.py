@@ -37,6 +37,7 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -70,6 +71,7 @@ from switch_core.connections.adapters import (
     ReauthorizationRequiredError,
     ServiceAdapterError,
     ServiceUnavailableError,
+    ToolAnnotation,
 )
 from switch_core.connections.adapters.api_key import (
     checked_fields,
@@ -184,6 +186,9 @@ class AuthorizationEndpoints:
     # says to omit it.
     resource: str | None
     client_authentication: ClientAuthentication
+    # Whether the authorization server advertises Client ID Metadata Document
+    # support (`client_id_metadata_document_supported: true`).
+    cimd_supported: bool = False
 
 
 def client_fields(
@@ -279,6 +284,21 @@ def _https(url: object, what: str) -> str:
     return url
 
 
+def _same_origin(first: str, second: str) -> bool:
+    try:
+        origins = [
+            (
+                parts.scheme.lower(),
+                parts.hostname,
+                443 if parts.port is None else parts.port,
+            )
+            for parts in (urlsplit(first), urlsplit(second))
+        ]
+    except ValueError:
+        return False
+    return origins[0] == origins[1]
+
+
 def _resource_covers(resource: str, url: str) -> bool:
     """Whether `resource` is the MCP server at `url` or a parent path of it
     on the same origin.
@@ -291,23 +311,10 @@ def _resource_covers(resource: str, url: str) -> bool:
 
     RFC 8707 forbids a fragment, and Core takes no query either.
     """
-    if "?" in resource or "#" in resource:
+    if "?" in resource or "#" in resource or not _same_origin(resource, url):
         return False
     advertised = urlsplit(resource)
     server = urlsplit(url)
-    try:
-        origins = [
-            (
-                parts.scheme.lower(),
-                parts.hostname,
-                443 if parts.port is None else parts.port,
-            )
-            for parts in (advertised, server)
-        ]
-    except ValueError:
-        return False
-    if origins[0] != origins[1]:
-        return False
     return f"{server.path.rstrip('/')}/".startswith(f"{advertised.path.rstrip('/')}/")
 
 
@@ -837,6 +844,8 @@ class OAuthAdapter:
             client_authentication=(
                 "client_secret_basic" if basic_only else "client_secret_post"
             ),
+            cimd_supported=metadata.get("client_id_metadata_document_supported")
+            is True,
         )
 
     def _initialize(self, mcp_url: str, headers: Mapping[str, str]) -> httpx.Request:
@@ -866,7 +875,14 @@ class OAuthAdapter:
         match = re.search(
             r'resource_metadata="([^"]+)"', response.headers.get("www-authenticate", "")
         )
-        return None if match is None else _https(match.group(1), "resource metadata")
+        if match is None:
+            return None
+        url = _https(match.group(1), "resource metadata")
+        if not _same_origin(url, mcp_url):
+            raise ServiceAdapterError(
+                f"{self._name}'s MCP server names resource metadata on another origin."
+            )
+        return url
 
     def current_client_id(self, choices: Mapping[str, str]) -> str | None:
         return self._client.known_client_id(choice_key(choices))
@@ -926,10 +942,10 @@ class OAuthAdapter:
             )
         )
         if response.status_code == 200:
-            return TokenAnswer(
-                self._json(response, "token response", MAX_METADATA_BYTES),
-                client.client_id,
-            )
+            body = self._json(response, "token response", MAX_METADATA_BYTES)
+            if self._oauth.token_expiry == "introspection":
+                body = await self._dated(body, endpoints, client)
+            return TokenAnswer(body, client.client_id)
         try:
             error = response.json().get("error")
         except (ValueError, AttributeError):
@@ -942,6 +958,54 @@ class OAuthAdapter:
             f"{self._name} refused Switch's token request "
             f"(HTTP {response.status_code}{f', {error}' if isinstance(error, str) else ''})."
         )
+
+    async def _dated(
+        self,
+        body: dict[str, Any],
+        endpoints: AuthorizationEndpoints,
+        client: OAuthClientCredentials,
+    ) -> dict[str, Any]:
+        """A token answer that names no expiry, with the one the vendor's
+        introspection endpoint gives for its access token (RFC 7662 `exp`)."""
+        if "expires_in" in body:
+            raise ServiceAdapterError(
+                f"{self._name}'s token answer says when its access token expires, "
+                f"which is not the kind of token Switch takes from {self._name}. "
+                "Whoever set up its app must check the app's token settings."
+            )
+        access_token = body.get("access_token")
+        url = self._oauth.introspection_url
+        if not isinstance(access_token, str) or not access_token or url is None:
+            raise ServiceAdapterError(f"{self._name} returned no access token.")
+        identifying, headers = client_fields(endpoints, client)
+        response = await self._send(
+            self._http.build_request(
+                "POST",
+                url,
+                data={
+                    "token": access_token,
+                    "token_type_hint": "access_token",
+                    **identifying,
+                },
+                headers={"Accept": "application/json", **headers},
+            )
+        )
+        if response.status_code != 200:
+            raise ServiceAdapterError(
+                f"{self._name} would not say when its access token expires "
+                f"(HTTP {response.status_code})."
+            )
+        answer = self._json(response, "token introspection", MAX_METADATA_BYTES)
+        if answer.get("active") is not True:
+            raise ReauthorizationRequiredError(
+                f"{self._name} says the token it just issued is not active."
+            )
+        expires = answer.get("exp")
+        if type(expires) is not int:
+            raise ServiceAdapterError(
+                f"{self._name} did not say when its access token expires."
+            )
+        return {**body, "expires_in": expires - int(time.time())}
 
     def _credentials(
         self, body: dict[str, Any], previous: dict[str, Any]
@@ -1088,17 +1152,29 @@ class OAuthAdapter:
         self, signed_in: SignIn, choices: Mapping[str, str]
     ) -> Identity:
         """The account a sign-in just made acts as: named in its token
-        response, for an entry that reads it there, or asked of the vendor."""
+        response, for an entry that reads it there, verified via MCP for an
+        opaque-identity server, or asked of the vendor."""
+        checked = self._checked(choices)
+        if self._identity.opaque:
+            assert self._mcp_url is not None
+            await self._verify_mcp_token(
+                signed_in.secret.access_token or "", render(self._mcp_url, checked)
+            )
+            return self._in_tenant(
+                Identity(
+                    f"{self._definition.slug}:{secrets.token_urlsafe(16)}",
+                    self._identity.label,
+                ),
+                checked,
+            )
         if not self._identity.token_response:
             return await self.identify(signed_in.secret.access_token or "", choices)
-        return self._in_tenant(
-            self._identity_of(signed_in.answer), self._checked(choices)
-        )
+        return self._in_tenant(self._identity_of(signed_in.answer), checked)
 
     async def identify(self, access_token: str, choices: Mapping[str, str]) -> Identity:
         """The account the token acts as, as the catalog says to read it."""
         checked = self._checked(choices)
-        if self._identity.token_response:
+        if self._identity.token_response or self._identity.opaque:
             raise ServiceAdapterError(
                 f"{self._name} names its user only when a sign-in is made, so "
                 "Switch cannot ask whose this token is."
@@ -1163,6 +1239,10 @@ class OAuthAdapter:
     def _identity_of(self, body: dict[str, Any] | list[Any]) -> Identity:
         """The account an identity answer's body names."""
         paths = self._identity.account_id
+        if paths is None:
+            raise ServiceAdapterError(
+                f"{self._name} has no account_id path for its identity."
+            )
         try:
             parts = (
                 [_path_value(body, path) for path in paths]
@@ -1227,6 +1307,49 @@ class OAuthAdapter:
             f"{self._name}'s authorization server offers no token "
             "introspection, so Switch cannot tell whose sign-in this is."
         )
+
+    async def _verify_mcp_token(self, access_token: str, mcp_url: str) -> None:
+        """Confirm a freshly issued token completes an MCP initialize handshake
+        for a vendor that offers no caller-identity endpoint."""
+        http = self._http
+        if not isinstance(http, GuardedAsyncClient):
+            raise ServiceAdapterError(
+                f"{self._name} was not checked: Core's HTTP client is not held "
+                "to its outbound policy."
+            )
+        deadline = asyncio.timeout(MCP_IDENTITY_SECONDS)
+        budget = _McpBudget(MCP_RESPONSE_BYTES, MCP_IDENTITY_BYTES, deadline)
+        failure: ServiceAdapterError | None = None
+        diagnostics = MCP_IDENTITY_DIAGNOSTICS.set(True)
+        try:
+            async with deadline:
+                transport = StreamableHttpTransport(
+                    mcp_url,
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    httpx_client_factory=functools.partial(
+                        _mcp_http_client,
+                        budget=budget,
+                        policy=http.policy,
+                        verify=http.verify,
+                    ),
+                )
+                async with Client(
+                    transport,
+                    timeout=MCP_IDENTITY_SECONDS,
+                    init_timeout=MCP_IDENTITY_SECONDS,
+                    log_handler=_drop_vendor_log,
+                ):
+                    pass
+        except Exception as error:
+            failure = self._mcp_failure(error, budget)
+        except BaseExceptionGroup as group:
+            if not (budget.tripped or deadline.expired()):
+                raise
+            failure = self._mcp_failure(group, budget)
+        finally:
+            MCP_IDENTITY_DIAGNOSTICS.reset(diagnostics)
+        if failure is not None:
+            raise failure
 
     async def _mcp_identity(self, access_token: str, mcp_url: str) -> dict[str, Any]:
         if self._identity.mcp_tool is None:
@@ -1329,11 +1452,12 @@ class OAuthAdapter:
     async def _all_tools(self, client: Client) -> list[Tool]:
         return await _all_tools(client, self._name)
 
-    async def tool_labels(self, access_token: str, mcp_url: str) -> dict[str, bool]:
-        """Each tool the vendor's MCP server at `mcp_url` lists, and whether
-        the vendor annotates it read-only (`readOnlyHint: true`), read with
-        the owner's own token. For showing what each level offers; nothing
-        is called. Under the identity call's limits."""
+    async def tool_annotations(
+        self, access_token: str, mcp_url: str
+    ) -> dict[str, ToolAnnotation]:
+        """Each tool the vendor's MCP server at `mcp_url` lists, with its
+        read-only (`readOnlyHint`) and destructive (`destructiveHint`) hints,
+        read with the owner's own token. Under the identity call's limits."""
         try:
             tools = await list_mcp_tools(
                 self._http,
@@ -1341,13 +1465,35 @@ class OAuthAdapter:
                 mcp_url,
                 {"Authorization": f"Bearer {access_token}"},
             )
+        except ReauthorizationRequiredError:
+            reauth = True
+            failed = False
         except ServiceAdapterError:
+            reauth = False
             failed = True
         else:
+            reauth = False
             failed = False
+        if reauth:
+            raise ReauthorizationRequiredError(f"{self._name} rejected your sign-in.")
         if failed:
             raise ServiceAdapterError(f"Switch could not read {self._name}'s tools.")
-        return {tool.name: read_only(tool) for tool in tools}
+        return {
+            tool.name: ToolAnnotation(
+                read_only=read_only(tool),
+                destructive=tool.annotations is not None
+                and tool.annotations.destructiveHint is True,
+            )
+            for tool in tools
+        }
+
+    async def tool_labels(self, access_token: str, mcp_url: str) -> dict[str, bool]:
+        """Each tool the vendor's MCP server at `mcp_url` lists, and whether
+        the vendor annotates it read-only (`readOnlyHint: true`), read with
+        the owner's own token. For showing what each level offers; nothing
+        is called. Under the identity call's limits."""
+        annotations = await self.tool_annotations(access_token, mcp_url)
+        return {name: hint.read_only for name, hint in annotations.items()}
 
     def _mcp_failure(
         self, error: BaseException, budget: _McpBudget

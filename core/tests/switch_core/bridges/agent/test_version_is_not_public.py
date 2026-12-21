@@ -45,4 +45,8 @@ def test_the_unauthenticated_allowlist_has_not_grown() -> None:
         # a credential of ours. Nothing under it discloses a version, and each
         # route checks the platform's signature before it acts.
         "/messaging",
+        # Plugins telling Switch one of their items changed. Public because
+        # a plugin holds no credential of Switch's; the one route under it
+        # checks the plugin's signature before it acts and carries no version.
+        "/plugins",
     }

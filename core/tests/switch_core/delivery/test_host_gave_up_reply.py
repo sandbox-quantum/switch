@@ -83,7 +83,8 @@ async def test_any_other_failure_names_no_cure_but_says_the_message_is_kept() ->
 
     assert send_message.calls[0]["body"] == (
         "@louisa I can't reply right now. I'm not running on my machine. "
-        "My owner (@owner) can see why in Your Agents in Switch Console. I've kept "
+        "My owner (@owner) can see why on "
+        f"[my page](switchdash://open/agent/{fake.agent.id}?tab=settings). I've kept "
         "your message, so there's no need to send it again. I'll answer when I'm back."
     )
 

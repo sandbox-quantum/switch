@@ -11,7 +11,7 @@ import type {
   ConnectorAppField,
   ConnectorAppImpact,
   ConnectorAppScope,
-} from "../../data/api";
+} from "@switch-console/switch-client/contracts/connectors";
 
 export type CardState = "ready" | "not_set_up" | "configured" | "attention";
 
@@ -36,6 +36,24 @@ export type MenuAction = "update_secret" | "switch_app" | "remove";
 
 export type Audience = "internal" | "external";
 
+export interface InstructionDownload {
+  filename: string;
+  label: string;
+  content: string;
+  /** Short reassurance shown beneath the download button. */
+  note?: string;
+}
+
+export interface ManualSetupFallback {
+  title: string;
+  redirectHeading: string;
+  redirectText: string;
+  redirectUris: string[];
+  scopesHeading: string;
+  scopesText: string;
+  scopes: string[];
+}
+
 export interface Instruction {
   text: string;
   /** Values to paste at the vendor, each offered with a copy button. */
@@ -48,6 +66,8 @@ export interface Instruction {
   fields: SetupField[];
   /** The step as an action, shown above its text; absent where the text says it all. */
   title?: string;
+  /** Optional locally generated file download (e.g. a vendor app manifest JSON). */
+  download?: InstructionDownload;
   /** Said after the step's link and values: what to do once they are in, or a limit to know. */
   after?: string;
 }
@@ -67,16 +87,21 @@ export interface SecretField {
 }
 
 const GOOGLE = "google-workspace";
+const GMAIL = "gmail";
 const AIRTABLE = "airtable";
 const BIGQUERY = "bigquery";
 const GITLAB = "gitlab";
 const SALESFORCE = "salesforce";
 const ASANA = "asana";
 const SNOWFLAKE = "snowflake";
+const HUBSPOT = "hubspot";
+const PAGERDUTY = "pagerduty";
+const BOX = "box";
+const ZOOM = "zoom";
 
 export function vendorName(app: Pick<ConnectorApp, "slug" | "kind" | "name">): string {
   if (app.kind === "github_app") return "GitHub";
-  if (app.slug === GOOGLE || app.slug === BIGQUERY) return "Google";
+  if (app.slug === GOOGLE || app.slug === GMAIL || app.slug === BIGQUERY) return "Google";
   return app.name;
 }
 
@@ -295,7 +320,7 @@ export function readOnlySentence(app: Pick<ConnectorApp, "read_only" | "lacks_wr
 
 /** Google's choice of who may connect; it changes only the instructions. */
 export function asksWhoConnects(app: Pick<ConnectorApp, "slug">): boolean {
-  return app.slug === GOOGLE || app.slug === BIGQUERY;
+  return app.slug === GOOGLE || app.slug === GMAIL || app.slug === BIGQUERY;
 }
 
 /** Whether step 1 offers to turn its Setup steps into links to the person's own org. */
@@ -310,8 +335,17 @@ export function readsAllOfDrive(app: Pick<ConnectorApp, "scopes">): boolean {
   );
 }
 
+/**
+ * What a sign-in reaches that Google reviews with a security assessment: all
+ * of Drive (`drive` or `drive.readonly`), or Gmail. Null when nothing does.
+ */
+export function assessedData(app: Pick<ConnectorApp, "scopes">): string | null {
+  if (app.scopes.some((scope) => scope.includes("/auth/gmail."))) return "Gmail";
+  return readsAllOfDrive(app) ? "all of Drive" : null;
+}
+
 /** Google's Audience step: Internal, or External with test users until Google verifies the app. */
-export function audienceStep(audience: Audience, allOfDrive: boolean): Instruction {
+export function audienceStep(audience: Audience, assessed: string | null): Instruction {
   const link = { label: "Open Audience", href: `${GOOGLE_CLOUD}/auth/audience` };
   if (audience === "internal")
     return {
@@ -323,8 +357,8 @@ export function audienceStep(audience: Audience, allOfDrive: boolean): Instructi
       items: [],
       fields: [],
     };
-  const review = allOfDrive
-    ? " Because Switch reads all of Drive, Google's review includes a security assessment renewed every year."
+  const review = assessed
+    ? ` Because Switch reads ${assessed}, Google's review includes a security assessment renewed every year.`
     : " To let anyone connect, publish the app and submit it for Google's verification.";
   return {
     title: "Set the audience",
@@ -339,7 +373,7 @@ export function audienceStep(audience: Audience, allOfDrive: boolean): Instructi
 
 /** Step 1's heading: what is made at the vendor. */
 export function createStepTitle(app: Pick<ConnectorApp, "slug" | "name" | "kind">): string {
-  return app.slug === GOOGLE || app.slug === BIGQUERY
+  return app.slug === GOOGLE || app.slug === GMAIL || app.slug === BIGQUERY
     ? "Create an OAuth app"
     : `Create the app at ${vendorName(app)}`;
 }
@@ -461,13 +495,7 @@ export function setupInstructions(
     const setup = salesforceSetupBase(salesforceAddress);
     return [
       {
-        text: "This needs a Developer Edition or paid org: a trial has no SObject Mutations. In Setup, type MCP in Quick Find, open the MCP page it finds, and activate SObject Mutations. Leave SObject All and SObject Deletes off: they delete records.",
-        copy: [],
-        link: salesforceLink(setup, "Open the MCP page", "McpServer/home"),
-        items: [], fields: [],
-      },
-      {
-        text: "In Setup, type external client in Quick Find, open External Client App Manager, and choose New External Client App. Connected Apps don't work with Salesforce's hosted MCP.",
+        text: "In Setup, type external client in Quick Find, open External Client App Manager, and choose New External Client App.",
         copy: [],
         link: salesforceLink(setup, "Open New External Client App", "ManageExternalClientApplication/create"),
         items: [], fields: [],
@@ -489,13 +517,7 @@ export function setupInstructions(
         items: scopeRows(app.scopes), fields: [],
       },
       {
-        text: "Under Security, tick Require Secret for Web Server Flow and Issue JSON Web Token (JWT)-based access tokens for named users. PKCE is already on. Fill in Contact Email and create the app.",
-        copy: [],
-        link: null,
-        items: [], fields: [],
-      },
-      {
-        text: "On the app's Policies tab, choose Edit. Under OAuth Policies, App Authorization, Named User JWT-Based Access Token Settings, choose Set app-specific token timeout and pick 2 Hours. Switch never hands an agent a Salesforce token that lasts longer, so a longer org default would stop agents from reaching Salesforce.",
+        text: "Under Security, tick Require Secret for Web Server Flow, and leave Issue JSON Web Token (JWT)-based access tokens for named users unticked: Salesforce's command-line tool, which agents use, takes only the other kind. PKCE is already on. Fill in Contact Email and create the app.",
         copy: [],
         link: null,
         items: [], fields: [],
@@ -529,7 +551,7 @@ export function setupInstructions(
         items: [],
         fields: [],
       },
-      audienceStep(audience, false),
+      audienceStep(audience, null),
       {
         title: "Create an OAuth client",
         text: "Select Web application as the application type.",
@@ -646,7 +668,7 @@ export function setupInstructions(
         items: [], fields: [],
       },
     ];
-  if (app.slug === GOOGLE)
+  if (app.slug === GOOGLE || app.slug === GMAIL)
     return [
       {
         title: "Select a Google Cloud project",
@@ -667,7 +689,7 @@ export function setupInstructions(
         items: [],
         fields: [],
       },
-      audienceStep(audience, readsAllOfDrive(app)),
+      audienceStep(audience, assessedData(app)),
       {
         title: "Create an OAuth client",
         text: "Select Web application as the application type.",
@@ -687,7 +709,10 @@ export function setupInstructions(
       },
       {
         title: "Enable the APIs",
-        text: "Enable the Google Drive, Docs, Sheets, Slides and Calendar APIs for the project.",
+        text:
+          app.slug === GMAIL
+            ? "Enable the Gmail API for the project."
+            : "Enable the Google Drive, Docs, Sheets, Slides and Calendar APIs for the project.",
         copy: [],
         link: { label: "Open the API Library", href: `${GOOGLE_CLOUD}/apis/library` },
         items: [],
@@ -702,6 +727,117 @@ export function setupInstructions(
         fields: [],
       },
     ];
+  if (app.slug === HUBSPOT)
+    return [
+      {
+        title: "Create an MCP Connector in HubSpot",
+        text: "In your HubSpot account, open Development → MCP Connectors and click Create MCP connector (do not use Legacy Apps — HubSpot's remote MCP server requires an MCP Connector).",
+        copy: [],
+        link: { label: "Open HubSpot MCP Guide", href: "https://developers.hubspot.com/mcp" },
+        items: [],
+        fields: [],
+      },
+      redirectStep("Name the connector Switch and add this under Redirect URL:", app.redirect_uris),
+      {
+        title: "Copy the Client ID and Client Secret",
+        text: "MCP Connectors don't set scopes on the app — users choose their maximum access (View-only, All, or specific permissions) at HubSpot, and narrow access per agent in Switch. Save and copy the Client ID and Client Secret.",
+        copy: [],
+        link: null,
+        items: [],
+        fields: [],
+      },
+    ];
+  if (app.slug === PAGERDUTY)
+    return [
+      {
+        title: "Register a Scoped OAuth app in PagerDuty",
+        text: "In PagerDuty, open Integrations → App Registration → New App, name it Switch, enable OAuth 2.0, choose Scoped OAuth (not Classic User OAuth), and leave Confidential client checked.",
+        copy: [],
+        link: { label: "Open PagerDuty App Registration Guide", href: "https://developer.pagerduty.com/docs/register-an-app" },
+        items: [],
+        fields: [],
+      },
+      redirectStep("Under Redirect URL, add this one:", app.redirect_uris),
+      {
+        title: "Select Permission Scopes and copy credentials",
+        text: "Minimal scopes required — adding extra scopes is optional and up to you. Use Search Resource to tick these:",
+        copy: [],
+        link: null,
+        items: scopeRows(app.scopes),
+        fields: [],
+        after: "Click Register App and copy the Client ID and Client Secret (the secret is shown only once).",
+      },
+    ];
+  if (app.slug === BOX)
+    return [
+      {
+        title: "Create a User app in Box",
+        text: "In the Box Developer Console, click Create a New App, name it Switch, and choose App Type: User. If your Box enterprise blocks unpublished apps, ask a Box admin to allow it under Admin Console → Integrations → MCP.",
+        copy: [],
+        link: { label: "Open Box Developer Console", href: "https://app.box.com/developers/console" },
+        items: [],
+        fields: [],
+      },
+      redirectStep(
+        "Under Configuration → OAuth 2.0 Redirect URI, add this exact address:",
+        app.redirect_uris,
+      ),
+      {
+        title: "Select Application Scopes and copy credentials",
+        text: "Minimal scopes required — adding extra scopes is optional and up to you. Under Application Scopes, tick Read all files and folders stored in Box (root_readonly) and Write all files and folders stored in Box (root_readwrite):",
+        copy: [],
+        link: null,
+        items: app.scopes,
+        fields: [],
+        after: "Click Save Changes, then copy the Client ID and Client Secret from Configuration.",
+      },
+    ];
+  if (app.slug === ZOOM) {
+    const redirect = app.redirect_uris[0] ?? app.redirect_uri;
+    const manifestJson = JSON.stringify(
+      {
+        display_information: {
+          display_name: "Switch",
+          description: "Connect Zoom meetings, recordings, notes, and docs to Switch.",
+        },
+        oauth_information: {
+          usage: "USER_OPERATION",
+          development_redirect_uri: redirect,
+          production_redirect_uri: redirect,
+          oauth_allow_list: app.redirect_uris,
+          strict_mode: true,
+          scopes: app.scopes.map((scope) => ({ scope, optional: false })),
+        },
+      },
+      null,
+      2,
+    );
+    return [
+      {
+        title: "Download the manifest",
+        text: "Pre-fills User-managed mode, redirect URL, and minimal scopes.",
+        copy: [],
+        link: null,
+        items: [],
+        fields: [],
+        download: {
+          filename: "switch-zoom-manifest.json",
+          label: "Download manifest",
+          content: manifestJson,
+          note: "Generated locally — no secrets included.",
+        },
+      },
+      {
+        title: "Upload in Zoom & copy credentials",
+        text: "Open Develop → Build from an app manifest, upload the file, and click Create.",
+        copy: [],
+        link: { label: "Open Zoom App Marketplace", href: "https://marketplace.zoom.us/develop/create" },
+        items: [],
+        fields: [],
+        after: "Stay on Development (no review needed), then copy Client ID and Client Secret.",
+      },
+    ];
+  }
   const steps = [
     redirectStep(
       `Register an OAuth client for Switch at ${app.name}, with ${app.redirect_uris.length > 1 ? "these redirect URIs" : "this redirect URI"}:`,
@@ -712,6 +848,20 @@ export function setupInstructions(
   if (app.scopes.length > 0)
     steps.push({ text: "Give it exactly these scopes:", copy: [], link: null, items: app.scopes, fields: [] });
   return steps;
+}
+
+/** Optional collapsible manual fallback shown beneath manifest-based setup steps. */
+export function manualSetupFallback(app: ConnectorApp): ManualSetupFallback | null {
+  if (app.slug !== ZOOM) return null;
+  return {
+    title: "Set up manually instead",
+    redirectHeading: "Redirect URL (OAuth & Allow List)",
+    redirectText: "Open Develop → Build App → General App → User-managed (Development tab).",
+    redirectUris: app.redirect_uris,
+    scopesHeading: `Scopes (${app.scopes.length})`,
+    scopesText: "Minimal scopes required — adding extra scopes is optional and up to you.",
+    scopes: app.scopes,
+  };
 }
 
 export const UPDATE_SECRET_NOTE = "Nobody is disconnected.";
@@ -854,6 +1004,10 @@ const HELM_VALUES: Record<string, string> = {
   [GITLAB]: "switchCore.gitlabClientSecret",
   [SALESFORCE]: "switchCore.salesforceClientSecret",
   [ASANA]: "switchCore.asanaClientSecret",
+  [HUBSPOT]: "switchCore.hubspotClientSecret",
+  [PAGERDUTY]: "switchCore.pagerdutyClientSecret",
+  [BOX]: "switchCore.boxClientSecret",
+  [ZOOM]: "switchCore.zoomClientSecret",
 };
 
 /** Moving off configuration: copy in, remove the configuration, restart. */

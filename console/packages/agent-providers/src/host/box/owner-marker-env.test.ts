@@ -82,6 +82,7 @@ async function preparedInput(
         null,
         {},
         () => {},
+        {},
         { withOwnerMarker, withoutPlantedMarkers }
       )
     ).input;

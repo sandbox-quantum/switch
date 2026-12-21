@@ -1614,6 +1614,10 @@ class TelegramAdapter(PlatformAdapter):
         first = sent[0] if sent else None
         return overflow_ref or (self._ref(first) if first is not None else None)
 
+    def invite_may_follow_the_add(self) -> bool:
+        # "Add to a group" posts `/start invite-<agent>` after the bot joins.
+        return True
+
     def slash_invite_hint(self, channel_id: str) -> str:
         # Telegram hands a command's whole tail through as message text, so the
         # invocation reads exactly like the `!` form.
@@ -3879,8 +3883,7 @@ class TelegramAdapter(PlatformAdapter):
         key = (str(message.chat.id), int(replied.message_id))
         return self._awaiting_args.pop(key, None)
 
-    @staticmethod
-    def _parse_command(text: str) -> tuple[str, str] | None:
+    def _parse_command(self, text: str) -> tuple[str, str] | None:
         """Split an in-room command out of a message, or None if it is not one.
 
         Telegram's native command convention is `/name`: the client renders it
@@ -3894,9 +3897,15 @@ class TelegramAdapter(PlatformAdapter):
             return None
         parts = text.split(None, 1)
         # Picked from Telegram's autocomplete in a group, a command arrives
-        # addressed to the bot: `/invite-agent@acme_switch_bot`.
-        name = parts[0][1:].split("@", 1)[0]
+        # addressed to the bot: `/invite-agent@acme_switch_bot`. With privacy
+        # mode off or as a group admin, this bot also sees commands addressed
+        # to other bots in the chat, which are not ours to run or swallow.
+        name, at, addressee = parts[0][1:].partition("@")
         if not name:
+            return None
+        if at and (
+            not self._bot_username or addressee.lower() != self._bot_username.lower()
+        ):
             return None
         # Telegram will not register a command containing a hyphen, so the menu
         # publishes `invite_agent` for `invite-agent`. Only the `/` form needs

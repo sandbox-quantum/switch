@@ -11,16 +11,14 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import InfoTip from "../../components/InfoTip";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { useAuth } from "../../data/AuthContext";
-import {
-  type UnavailableCode,
-  type WorkspaceService,
-  type WorkspaceServices,
-  clearWorkspaceService,
-  fetchWorkspaceServices,
-  setWorkspaceService,
-} from "../../data/api";
+import type {
+  UnavailableCode,
+  WorkspaceService,
+  WorkspaceServices,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import ConnectorIcon from "../connectors/ConnectorIcon";
-import { UNAVAILABLE } from "../connectors/connectorProfile";
+import { UNAVAILABLE, cardViewer, setUpPath } from "../connectors/connectorProfile";
 import { useLoad } from "./useLoad";
 
 function plural(count: number, one: string, many: string): string {
@@ -136,7 +134,7 @@ interface Change {
 export default function WorkspaceConnectorsPage() {
   const { session, capabilities } = useAuth();
   const navigate = useNavigate();
-  const load = useCallback(() => fetchWorkspaceServices(), []);
+  const load = useCallback(() => connectorsClient.workspaceServices(), []);
   const { data, error, loading, refetch } = useLoad<WorkspaceServices>(load);
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState<string | null>(null);
@@ -148,6 +146,8 @@ export default function WorkspaceConnectorsPage() {
   const workspace = session?.tenant?.name ?? "this workspace";
   const organization = data?.organization_name ?? "your organization";
   const administers = data?.can_change ?? capabilities.administersWorkspace;
+  const canSetUpApp = Boolean(capabilities.canManageConnectorApps || capabilities.administersOrganization);
+  const viewer = cardViewer(capabilities);
 
   // Rethrows, so the confirmation shows a refusal in place; the page is read
   // again either way. A change that leaves something still usable says so on
@@ -183,10 +183,10 @@ export default function WorkspaceConnectorsPage() {
   };
 
   const switchTo = (service: WorkspaceService, enabled: boolean) =>
-    request({ service, enabled, run: () => setWorkspaceService(service.slug, enabled) });
+    request({ service, enabled, run: () => connectorsClient.setWorkspaceService(service.slug, enabled) });
 
   const goBackToDefault = (service: WorkspaceService, enabled: boolean) =>
-    request({ service, enabled, run: () => clearWorkspaceService(service.slug) });
+    request({ service, enabled, run: () => connectorsClient.clearWorkspaceService(service.slug) });
 
   const confirmation = confirming && offConfirmation(confirming.service, confirming.enabled, workspace);
 
@@ -238,11 +238,12 @@ export default function WorkspaceConnectorsPage() {
                       ? defaultOf(service, data)
                       : null;
                   return (
-                    <div className={SHARED_UI_CLASS}>
+                    <div className={`${SHARED_UI_CLASS} h-full`}>
                       <ConnectorTile
                         Icon={ConnectorIcon}
                         slug={service.slug}
                         name={service.name}
+                        ariaLabel={service.name}
                         iconUrl={null}
                         inert={false}
                         onOpen={() =>
@@ -268,6 +269,16 @@ export default function WorkspaceConnectorsPage() {
                                 }
                               />
                             </Stack>
+                            {service.unavailable_code === "app_not_set_up" && canSetUpApp && (
+                              <Link
+                                component={RouterLink}
+                                to={setUpPath(service.slug, viewer)}
+                                variant="caption"
+                                underline="hover"
+                              >
+                                Set up app →
+                              </Link>
+                            )}
                             {fallback && (
                               <Tooltip title={`Use ${fallback.whose} default: ${fallback.enabled ? "on" : "off"}`}>
                                 {/* A disabled button fires no events, so the tooltip listens on this. */}
@@ -289,7 +300,7 @@ export default function WorkspaceConnectorsPage() {
                           </Stack>
                         }
                       >
-                        <span className="mt-1 line-clamp-2 block text-sm text-foreground-muted">
+                        <span className="mt-1 line-clamp-2 text-sm text-foreground-muted">
                           {service.description}
                         </span>
                         <span className="mt-2 block text-xs text-foreground-muted">

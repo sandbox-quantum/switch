@@ -69,7 +69,6 @@ _OS_INVALID_CHARS_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
 _FRONTMATTER_RE = re.compile(
     r"^---[ \t]*(\r?\n)(?:([\s\S]*?)(\r?\n))?---[ \t]*(?:\r?\n|$)"
 )
-_KEY_LINE_RE = re.compile(r"""^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\s*:(.*)$""")
 
 
 def validate_skill_name(value: str) -> str:
@@ -106,9 +105,21 @@ def validate_skill_title(value: str | None) -> str | None:
     return cleaned
 
 
+def _refuse_lone_surrogates(value: str, what: str) -> None:
+    """Half of a surrogate pair is not a character, and can't be stored as
+    text: refuse it in words a person can act on, before anything tries to
+    encode it."""
+    if any("\ud800" <= ch <= "\udfff" for ch in value):
+        raise ValueError(
+            f"skill {what} contains a character that isn't valid text "
+            "(half of a surrogate pair); remove it and try again"
+        )
+
+
 def validate_skill_description(value: str) -> str:
     if "\x00" in value:
         raise ValueError("skill description must not contain NUL bytes")
+    _refuse_lone_surrogates(value, "description")
     cleaned = value.strip()
     if len(cleaned) > MAX_SKILL_DESCRIPTION_CHARS:
         raise ValueError(
@@ -120,6 +131,7 @@ def validate_skill_description(value: str) -> str:
 def validate_skill_content(value: str, *, max_bytes: int | None = None) -> str:
     if "\x00" in value:
         raise ValueError("binary skill files are not supported yet")
+    _refuse_lone_surrogates(value, "content")
     limit = max_bytes if max_bytes is not None else get_skill_limits().max_skill_bytes
     if len(value.encode()) > limit:
         raise ValueError(f"skill content must be at most {limit} bytes")
@@ -315,7 +327,8 @@ def validate_skill_files(
     )
     file_cap = max_file_bytes if max_file_bytes is not None else limits.max_file_bytes
     if len(value) > extra_cap:
-        raise ValueError(f"skill files must contain at most {extra_cap} extra files")
+        noun = "extra file" if extra_cap == 1 else "extra files"
+        raise ValueError(f"skill files must contain at most {extra_cap} {noun}")
     existing = allowed_existing_paths or set()
     unchanged = unchanged_existing_files or {}
     normalized_files: dict[str, str] = {}
@@ -323,6 +336,7 @@ def validate_skill_files(
     for rel_path, file_content in value.items():
         if "\x00" in file_content:
             raise ValueError(f"binary skill file {rel_path!r} is not supported yet")
+        _refuse_lone_surrogates(file_content, f"file {rel_path!r}")
         safe_path = normalize_skill_file_path(
             rel_path, allow_main=False, enforce_allowlist=False
         )
@@ -436,25 +450,38 @@ def _compose_and_verify_frontmatter(
 ) -> dict[str, str]:
     """Parse ``raw_header`` once with CSafeLoader, enforcing size, depth, mapping shape,
     no duplicate/complex keys, and optional ``expected_slug``. Returns top-level scalar strings."""
+    return _verify_header(raw_header, expected_slug=expected_slug)[0]
+
+
+def _verify_header(
+    raw_header: str, *, expected_slug: str | None = None
+) -> tuple[dict[str, str], frozenset[str]]:
+    """`_compose_and_verify_frontmatter`, also giving every top-level key,
+    whatever its value."""
     if not raw_header.strip():
         if expected_slug is not None:
             raise ValueError("Rendered SKILL.md frontmatter is empty")
-        return {}
+        return {}, frozenset()
     _check_frontmatter_bounds(raw_header)
     limits = get_skill_limits()
+    # Read as it stands in the file, where a line break follows its last
+    # line: a `|` value there (`name: |` and the name below) ends with one,
+    # as an agent reading the file sees it, so it is not taken for the bare
+    # name.
+    as_in_the_file = raw_header + "\n"
     try:
-        for event in yaml.parse(raw_header, Loader=_YAML_LOADER):
+        for event in yaml.parse(as_in_the_file, Loader=_YAML_LOADER):
             if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None):
                 raise ValueError(
                     "SKILL.md frontmatter cannot use YAML anchors or aliases"
                 )
-        node = yaml.compose(raw_header, Loader=_YAML_LOADER)
+        node = yaml.compose(as_in_the_file, Loader=_YAML_LOADER)
     except (yaml.YAMLError, RecursionError) as exc:
         raise ValueError(f"Invalid YAML frontmatter in SKILL.md: {exc}") from exc
     if node is None:
         if expected_slug is not None:
             raise ValueError("Rendered SKILL.md frontmatter is empty")
-        return {}
+        return {}, frozenset()
     if (
         not isinstance(node, yaml.MappingNode)
         or node.flow_style
@@ -505,7 +532,7 @@ def _compose_and_verify_frontmatter(
         raise ValueError(
             f"SKILL.md frontmatter name must match skill slug {expected_slug!r}"
         )
-    return scalars
+    return scalars, frozenset(seen_keys)
 
 
 def _parse_frontmatter_dict(content: str) -> dict[str, str]:
@@ -534,6 +561,90 @@ def extract_frontmatter_description(content: str) -> str:
     return val.strip() if isinstance(val, str) else ""
 
 
+# A skill reaches an agent whose owner didn't write it with only `name` and
+# `description` in its header. Other keys can change what the agent may do
+# while the skill is in use (Claude Code's `allowed-tools` pre-approves tools,
+# `hooks` runs commands), so someone sharing a skill must not be able to set
+# them on other people's agents.
+_DOUBLE_QUOTED_ESCAPES = {
+    "\\": "\\\\",
+    '"': '\\"',
+    "\0": "\\0",
+    "\a": "\\a",
+    "\b": "\\b",
+    "\t": "\\t",
+    "\n": "\\n",
+    "\v": "\\v",
+    "\f": "\\f",
+    "\r": "\\r",
+    "\x1b": "\\e",
+    "\x85": "\\N",
+    "\xa0": "\\_",
+    "\u2028": "\\L",
+    "\u2029": "\\P",
+}
+
+
+def _yaml_double_quoted(value: str) -> str:
+    """``value`` as a YAML double-quoted scalar, written without asking a YAML
+    library anything. Every character YAML wouldn't print as it is (control
+    characters, line and paragraph separators, a byte-order mark, a lone
+    surrogate) is escaped, so the result is always one valid line that loads
+    back as exactly ``value`` (a lone surrogate as U+FFFD), and no run of
+    three dashes appears in it."""
+    out = ['"']
+    dashes = 0
+    for ch in value:
+        code = ord(ch)
+        # Claude Code ends a header at the first `---` anywhere, even inside
+        # a quoted value: the third `-` of a run is written escaped.
+        dashes = dashes + 1 if ch == "-" else 0
+        if dashes == 3:
+            out.append("\\x2D")
+            dashes = 0
+        elif ch in _DOUBLE_QUOTED_ESCAPES:
+            out.append(_DOUBLE_QUOTED_ESCAPES[ch])
+        elif 0x20 <= code <= 0x7E:
+            out.append(ch)
+        elif 0xD800 <= code <= 0xDFFF:
+            out.append("\\uFFFD")
+        elif code < 0xA0 or code == 0xFEFF or 0xFFFE <= code <= 0xFFFF:
+            out.append(f"\\u{code:04X}" if code > 0xFF else f"\\x{code:02X}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def frontmatter_for_others(content: str, *, name: str, description: str) -> str:
+    """``content`` as a skill written by someone else reaches an agent: its
+    own YAML header replaced by one the server writes, holding only ``name``
+    and ``description`` (from the skill's row), then the body.
+
+    An allowlist, not a denylist, so a key no client knows about yet can't get
+    through either. The header that was there is never loaded: a tag or key
+    that won't construct can neither break delivery nor make this fall back to
+    the body alone, where a second ``---`` block could pass for the header.
+    Whatever follows the server's header is body text.
+    """
+    text = content.lstrip("\ufeff")
+    match = _FRONTMATTER_RE.match(text)
+    body = (text[match.end() :] if match else text).lstrip("\r\n")
+    # A row with no description of its own falls back to the header's, read
+    # as save reads it (composed and checked, nothing constructed): only the
+    # one string is taken, never the header itself.
+    if not description.strip():
+        try:
+            description = extract_frontmatter_description(text)
+        except Exception:  # noqa: BLE001 - a header that can't be read just has none
+            description = ""
+    header = (
+        f"---\nname: {_yaml_double_quoted(name)}\n"
+        f"description: {_yaml_double_quoted(description)}\n---\n"
+    )
+    return f"{header}\n{body}" if body else header
+
+
 def _needs_yaml_quoting(value: str) -> bool:
     if (
         not value
@@ -548,7 +659,9 @@ def _needs_yaml_quoting(value: str) -> bool:
         return True
     try:
         parsed = yaml.safe_load(value)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
+        # ValueError: YAML took it for a date with no such day, or a number
+        # with no digits (`2001-02-30`, `0x_`). Quoted, it is text.
         return True
     return not isinstance(parsed, str) or parsed != value
 
@@ -556,6 +669,10 @@ def _needs_yaml_quoting(value: str) -> bool:
 def _yaml_scalar(value: str) -> str:
     """Format a single-line YAML scalar cleanly, quoting whenever YAML would
     misparse the scalar (special chars, booleans, numbers, dates, etc.)."""
+    if "---" in value:
+        # Claude Code ends a header at the first `---`, even mid-line: write
+        # it as the server's own header does, with the third dash escaped.
+        return _yaml_double_quoted(value)
     if _needs_yaml_quoting(value):
         escaped = (
             value.replace("\\", "\\\\")
@@ -567,105 +684,123 @@ def _yaml_scalar(value: str) -> str:
     return value
 
 
-def _match_top_level_key(line: str) -> tuple[str, str] | None:
-    if line.startswith((" ", "\t")):
-        return None
-    m = _KEY_LINE_RE.match(line)
-    if not m:
-        return None
-    key = m.group(1) or m.group(2) or m.group(3)
-    return (key, m.group(4)) if key is not None else None
+#: A block scalar's header, `|` or `>` with an optional chomping sign and an
+#: optional indentation digit, in either order. YAML puts the node's start at
+#: its tag when it has one (`!!str |2`), so a tag before it is skipped.
+_BLOCK_INDENT_INDICATOR = re.compile(r"(?:![^\s]*[ \t]+)?[|>][+-]?([1-9])?")
 
 
-def _is_unclosed_quoted_scalar(raw_val: str) -> str | None:
-    """Return the opening quote char (`"` or `'`) if `raw_val` begins a
-    quoted scalar that does not close on the same line, else None."""
-    s = raw_val.lstrip(" \t")
-    if not s or s[0] not in ('"', "'"):
-        return None
-    quote = s[0]
-    i = 1
-    while i < len(s):
-        ch = s[i]
-        if quote == '"' and ch == "\\":
-            i += 2
-            continue
-        if ch == quote:
-            if quote == "'" and i + 1 < len(s) and s[i + 1] == "'":
-                i += 2
-                continue
-            return None
-        i += 1
-    return quote
+def _value_end(lines: list[str], node: yaml.Node) -> int:
+    """The line after the last one `node` holds, without the blank lines
+    and comments that follow it.
+
+    A block list or mapping ends where its last item does, so that is
+    followed down to the last value in it. A plain, quoted or flow value
+    (a flow list or mapping too, closing bracket and all) ends exactly
+    where YAML says, even when its last line starts with `#`. A `|` or `>`
+    value runs on to the next key; of the lines before that, a `#` line
+    indented as deep as its text is its text, and one less deep is a
+    comment. How deep its text is comes from an indentation indicator
+    (`|2`, `>-3`) where it has one, counted from the list or mapping it is
+    in, as YAML counts it, and otherwise from its first line of text."""
+    # The column of the list or mapping the value is in: the header's own
+    # keys are at the margin.
+    parent_column = 0
+    while (
+        isinstance(node, yaml.SequenceNode | yaml.MappingNode)
+        and node.value
+        and not node.flow_style
+    ):
+        parent_column = node.start_mark.column
+        last = node.value[-1]
+        node = last[1] if isinstance(node, yaml.MappingNode) else last
+    end_mark = node.end_mark
+    end: int = end_mark.line + (1 if end_mark.column > 0 else 0)
+    if not (isinstance(node, yaml.ScalarNode) and node.style in ("|", ">")):
+        return end
+    first: int = node.start_mark.line + 1
+    text = [line for line in lines[first:end] if line.strip()]
+    if not text:
+        return first
+    indicator = _BLOCK_INDENT_INDICATOR.match(
+        lines[node.start_mark.line], node.start_mark.column
+    )
+    if indicator and indicator.group(1):
+        indent = parent_column + int(indicator.group(1))
+    else:
+        indent = len(text[0]) - len(text[0].lstrip())
+    while end > first and (
+        not lines[end - 1].strip()
+        or (
+            lines[end - 1].lstrip().startswith("#")
+            and len(lines[end - 1]) - len(lines[end - 1].lstrip()) < indent
+        )
+    ):
+        end -= 1
+    return end
 
 
-def _line_closes_quote(line: str, quote: str) -> bool:
-    i = 0
-    while i < len(line):
-        ch = line[i]
-        if quote == '"' and ch == "\\":
-            i += 2
-            continue
-        if ch == quote:
-            if quote == "'" and i + 1 < len(line) and line[i + 1] == "'":
-                i += 2
-                continue
-            return True
-        i += 1
-    return False
+def _top_level_entries(lines: list[str]) -> list[tuple[str | None, int, int]]:
+    """Each top-level entry of a header as ``(key, first line, end line)``,
+    the end exclusive, read from where YAML itself puts the key and its value.
+
+    Taken from YAML rather than from how a line looks, so that a line inside
+    another key's value (a quoted string or a flow collection carried over to
+    the margin, a list written at the margin) is never mistaken for a key.
+    Comments and blank lines after a value, before the next key, are left
+    out of it. For a header `_compose_and_verify_frontmatter` accepted
+    (within the size and depth limits, with no anchors or aliases), or that
+    header after one edit: the edit can put a line where YAML takes no key
+    (above a `---` or a byte order mark inside the header), and that is
+    refused as invalid YAML, as the verification would."""
+    try:
+        root = yaml.compose("\n".join(lines), Loader=_YAML_LOADER)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML frontmatter in SKILL.md: {exc}") from exc
+    if not isinstance(root, yaml.MappingNode):
+        return []
+    entries: list[tuple[str | None, int, int]] = []
+    for key_node, value_node in root.value:
+        start = key_node.start_mark.line
+        end = max(_value_end(lines, value_node), start + 1)
+        key = key_node.value if isinstance(key_node, yaml.ScalarNode) else None
+        entries.append((key, start, end))
+    return entries
 
 
 def _set_frontmatter_key_in_place(lines: list[str], key: str, value: str) -> list[str]:
     """Replace a top-level YAML key in-place, preserving comments and key order."""
     formatted = f"{key}: {_yaml_scalar(value)}"
-    out: list[str] = []
-    found = False
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        matched = _match_top_level_key(line)
-        if matched and matched[0] == key:
-            if not found:
-                out.append(formatted)
-                found = True
-            open_quote = _is_unclosed_quoted_scalar(matched[1])
-            i += 1
-            if open_quote is not None:
-                # Consume continuation lines (even unindented) until the quoted scalar closes.
-                while i < len(lines):
-                    closed = _line_closes_quote(lines[i], open_quote)
-                    i += 1
-                    if closed:
-                        break
-            else:
-                # Skip indented continuation lines belonging to this key (multiline scalar).
-                while i < len(lines) and (
-                    lines[i].startswith((" ", "\t")) or lines[i].strip() == ""
-                ):
-                    if lines[i].strip() == "":
-                        # Keep blank line if next non-blank line is another top-level key/comment.
-                        j = i + 1
-                        while j < len(lines) and lines[j].strip() == "":
-                            j += 1
-                        if j >= len(lines) or not lines[j].startswith((" ", "\t")):
-                            break
-                    i += 1
-            continue
-        out.append(line)
-        i += 1
-    if not found:
-        if key == "name":
-            out.insert(0, formatted)
-        else:
-            # Insert right after `name:` if present, else at the start.
-            insert_at = 0
-            for idx, line in enumerate(out):
-                matched = _match_top_level_key(line)
-                if matched and matched[0] == "name":
-                    insert_at = idx + 1
-                    break
-            out.insert(insert_at, formatted)
-    return out
+    entries = _top_level_entries(lines)
+    for found, start, end in entries:
+        if found == key:
+            return [*lines[:start], formatted, *lines[end:]]
+    if key == "name":
+        return [formatted, *lines]
+    # Insert right after `name:` if present, else at the start.
+    after_name = next((end for found, _, end in entries if found == "name"), 0)
+    return [*lines[:after_name], formatted, *lines[after_name:]]
+
+
+def _require_room_for_delivery(header_lines: list[str], nl: str, slug: str) -> None:
+    """A header saved with an empty description has the skill's name written
+    in as its description when it is delivered. Refuse one that would then be
+    past the header limit, rather than save a skill that is never delivered."""
+    # As delivery writes it: the name line again, which may come out longer
+    # (`a---b` is written quoted, its third dash escaped), then the
+    # description.
+    delivered_lines = _set_frontmatter_key_in_place(header_lines, "name", slug)
+    delivered_lines = _set_frontmatter_key_in_place(
+        delivered_lines, "description", slug
+    )
+    delivered = nl.join(delivered_lines)
+    limit = get_skill_limits().max_frontmatter_bytes
+    if len(delivered.encode("utf-8")) > limit:
+        raise ValueError(
+            f"SKILL.md frontmatter header must be at most {limit} bytes, with room "
+            "for the description line agents are sent: with no description, "
+            "it is filled in with the skill's name"
+        )
 
 
 def render_skill_markdown(
@@ -678,31 +813,48 @@ def render_skill_markdown(
     """Ensure SKILL.md starts with valid YAML frontmatter whose `name` matches
     `slug` and whose `description` is populated, preserving any other keys,
     key order, and YAML comments in-place."""
+    _refuse_lone_surrogates(content, "content")
+    _refuse_lone_surrogates(description, "description")
     content = content.removeprefix("\ufeff")
     match = _FRONTMATTER_RE.match(content)
     if match:
         nl = match.group(1)
         raw_header = match.group(2) or ""
-        scalars = _compose_and_verify_frontmatter(raw_header)
+        scalars, keys = _verify_header(raw_header)
         existing_desc = scalars.get("description", "").strip()
         if fallback_to_frontmatter:
             effective_desc = description.strip() or (existing_desc or slug)
         else:
             effective_desc = description.strip()
-        # Fast path: header already has canonical `name` and `description`.
-        if scalars.get("name") == slug and existing_desc == effective_desc:
-            body = content[match.end() :].lstrip("\r\n")
-            if body:
-                return f"---{nl}{raw_header}{nl}---{nl}{nl}{body}"
-            return f"---{nl}{raw_header}{nl}---{nl}"
         header_lines = raw_header.splitlines() if raw_header else []
+        # `splitlines` drops a line break that ends the header, and with it a
+        # blank last line, which a `|+` value there holds as its own.
+        if raw_header.endswith(("\n", "\r")):
+            header_lines.append("")
+        body = content[match.end() :].lstrip("\r\n")
+        # Fast path: header already has canonical `name` and `description`.
+        # A description that is not text (a list, a number, nothing at all)
+        # reads as empty here, and a save that clears the description still
+        # has to write over it. A header with no `description` key at all
+        # already says nothing, so a save that clears it leaves it as it is.
+        if scalars.get("name") == slug and existing_desc == effective_desc:
+            kept = "description" in scalars or (
+                not effective_desc and "description" not in keys
+            )
+            if kept:
+                if not effective_desc:
+                    _require_room_for_delivery(header_lines, nl, slug)
+                if body:
+                    return f"---{nl}{raw_header}{nl}---{nl}{nl}{body}"
+                return f"---{nl}{raw_header}{nl}---{nl}"
         header_lines = _set_frontmatter_key_in_place(header_lines, "name", slug)
         header_lines = _set_frontmatter_key_in_place(
             header_lines, "description", effective_desc
         )
         new_header = nl.join(header_lines)
         _compose_and_verify_frontmatter(new_header, expected_slug=slug)
-        body = content[match.end() :].lstrip("\r\n")
+        if not effective_desc:
+            _require_room_for_delivery(header_lines, nl, slug)
         if body:
             return f"---{nl}{new_header}{nl}---{nl}{nl}{body}"
         return f"---{nl}{new_header}{nl}---{nl}"

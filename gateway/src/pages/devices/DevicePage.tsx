@@ -1,11 +1,12 @@
 import "@switch-console/chat-ui/theme.css";
 import { Alert, Box, CircularProgress, Stack } from "@mui/material";
 import { Card } from "@switch-console/chat-ui/components/detail-card";
+import { CloudUpdateSection } from "@switch-console/chat-ui/components/cloud-update";
 import { DeviceDetails } from "@switch-console/chat-ui/components/device-details";
 import { type MachineProviderRow, MachineProvidersTable } from "@switch-console/chat-ui/components/machine-providers";
-import type { DeviceDetail } from "@switch-console/chat-ui/contracts/devices";
+import type { DeviceCloudUpdate, DeviceDetail } from "@switch-console/chat-ui/contracts/devices";
 import { type MachineAction, machinePresentation } from "@switch-console/chat-ui/model/cloud-machine-state";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import type { ProviderSupport } from "@switch-console/chat-ui/model/provider-catalogue";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Button } from "@switch-console/chat-ui/primitives/button";
@@ -17,7 +18,9 @@ import { Link, useNavigate, useParams } from "react-router";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { useAuth } from "../../data/AuthContext";
 import { ADDITIONAL_AGENT_PROVIDERS } from "../../data/featureFlags";
-import { type CloudMachine, cloudMachineLifecycle, providerSupport } from "../../data/management";
+import { providerSupport } from "../../data/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
+import { managementClient } from "../../data/clients";
 import { listScopeOf } from "../../data/listScope";
 import { absoluteTitle, formatRelative } from "../../theme/format";
 import { DeviceProviders, providersQueryClient } from "../ai-providers/DeviceProviders";
@@ -87,7 +90,14 @@ function Device({
           owner={device.owner}
           host={host}
           cloudMachine={
-            device.cloud && <CloudMachinePanel machine={device.cloud} setNotice={setNotice} refresh={data.refresh} />
+            device.cloud && (
+              <CloudMachinePanel
+                machine={device.cloud}
+                update={host.cloudUpdate(device.detail)}
+                setNotice={setNotice}
+                refresh={data.refresh}
+              />
+            )
           }
           providers={
             <ProvidersCard
@@ -200,8 +210,10 @@ export function reportedRows(device: DeviceDetail, label: (provider: string) => 
         ? { label: formatRelative(provider.checkedAt), title: absoluteTitle(provider.checkedAt) }
         : null,
       canGive: false,
+      givesOwnLogin: false,
       canRecheck: false,
       canRemove: false,
+      removesGivenOnly: false,
     };
   });
 }
@@ -214,15 +226,19 @@ const CLOUD_ACTIONS: Record<MachineAction, { label: string; done: string }> = {
 
 /**
  * The person's Switch Cloud device as Switch runs it: what it is doing, its
- * disk, and stopping, starting or retrying it. One change at a time: another
- * sent before it answers would name the revision it had before, and be refused.
+ * disk, stopping, starting or retrying it, and its version and updating it.
+ * One change at a time: another sent before it answers would name the
+ * revision it had before, and be refused.
  */
 function CloudMachinePanel({
   machine,
+  update,
   setNotice,
   refresh,
 }: {
   machine: CloudMachine;
+  /** Its version and updating it; null where its server says nothing of its version. */
+  update: DeviceCloudUpdate | null;
   setNotice: (notice: Notice) => void;
   refresh: () => Promise<void>;
 }) {
@@ -230,10 +246,12 @@ function CloudMachinePanel({
   const { session } = useAuth();
   const workspace = session?.tenant?.name ?? null;
   const shown = machinePresentation(machine, Date.now());
+  // While it restarts onto a new version it is neither stopped nor started by hand.
+  const restarting = machine.version?.update?.state === "restarting" || machine.version?.update?.state === "starting";
   const act = async (action: MachineAction) => {
     setBusy(true);
     try {
-      await cloudMachineLifecycle(machine.machine_id, action, machine.revision);
+      await managementClient.cloudMachineLifecycle(machine.machine_id, action, machine.revision);
       setNotice({ severity: "success", text: CLOUD_ACTIONS[action].done });
     } catch (err) {
       setNotice({ severity: "error", text: failureText(err, "Couldn't change your cloud device.") });
@@ -246,16 +264,20 @@ function CloudMachinePanel({
     <Card title="Switch Cloud">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1 space-y-1 text-[13px]">
-          <TonePill
-            tone={shown.problem ? "warning" : shown.label === "Ready" ? "ok" : "idle"}
-            label={shown.label}
-            title={shown.problem ?? undefined}
-          />
+          {restarting ? (
+            <TonePill tone="warning" label="Updating" />
+          ) : (
+            <TonePill
+              tone={shown.problem ? "warning" : shown.label === "Ready" ? "ok" : "idle"}
+              label={shown.label}
+              title={shown.problem ?? undefined}
+            />
+          )}
           {shown.problem && <p className="text-foreground-warning">{shown.problem}</p>}
-          {/* Each workspace has its own cloud box: say whose this one is. */}
+          {/* Each workspace has its own cloud device: say whose this one is. */}
           {workspace && (
             <p className="text-[var(--fg-dim)]">
-              This cloud box belongs to {workspace}. Its files stay in this workspace.
+              This cloud device belongs to {workspace}. Its files stay in this workspace.
             </p>
           )}
           {shown.disk && (
@@ -270,8 +292,14 @@ function CloudMachinePanel({
               key={action}
               size="sm"
               variant="outline"
-              disabled={busy}
-              title={busy ? "Waiting for your cloud device to answer." : undefined}
+              disabled={busy || restarting}
+              title={
+                busy
+                  ? "Waiting for your cloud device to answer."
+                  : restarting
+                    ? "Your cloud device is updating. This takes about a minute."
+                    : undefined
+              }
               onClick={() => void act(action)}
             >
               {CLOUD_ACTIONS[action].label}
@@ -279,6 +307,11 @@ function CloudMachinePanel({
           ))}
         </div>
       </div>
+      {update && (
+        <div className="mt-4">
+          <CloudUpdateSection {...update} layout="panel" />
+        </div>
+      )}
     </Card>
   );
 }

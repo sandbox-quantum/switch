@@ -131,7 +131,7 @@ from switch_core.db.stores.erasure_store import FORMER_MEMBER_NAME, ErasureStore
 from switch_core.db.stores.hosted_machine_store import lock_claims
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.retention_store import RetentionStore
-from switch_core.db.stores.skill_blob_store import PostgresSkillBlobStore
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.invitation_revocation import revoke_invitations_made_by
 from switch_core.organization_admin_notices import (
@@ -139,6 +139,11 @@ from switch_core.organization_admin_notices import (
     AdminChangeKind,
     OrganizationAdminNotices,
     Person,
+)
+from switch_core.skill_delivery import restart_agents_on_commit
+from switch_core.skill_storage import (
+    best_effort_delete_workspace_skill_objects,
+    get_skill_blob_store,
 )
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.hosted_migration import (
@@ -181,12 +186,21 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     # Torn down first (`tear_down_machines`), then deleted with the account.
     ("cloud_machines", "owner_id"): "deleted",
     ("hosted_migrations", "owner_id"): "database cascades",
+    # A person's own updates of their cloud device go with them (and with the
+    # machine, torn down above); each press's audit row (`hosted.box_update_now`)
+    # names the box by keyed id and stays, as every audit row does.
+    ("box_update_requests", "requested_by"): "database cascades",
     ("machine_workspaces", "owner_id"): "deleted",
     ("invitations", "created_by"): "handed over",
     ("tenant_join_domains", "created_by"): "handed over",
     ("agents", "owner_id"): "deleted",
     ("skills", "created_by"): "cleared",
     ("user_skills", "owner_id"): "deleted",
+    # A copy somebody else kept of this person's shared skill stays theirs; the
+    # pointer back to the original owner goes with the account.
+    ("user_skills", "kept_from_owner_id"): "database clears",
+    # What they were told about a skill a workspace admin removed goes with them.
+    ("skill_removal_notices", "user_id"): "database cascades",
     ("rooms", "created_by"): "cleared",
     ("rooms", "owner_id"): "cleared",
     ("rooms", "frozen_by"): "database clears",
@@ -203,6 +217,8 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("agent_controller_operations", "created_by"): "deleted",
     ("sealed_provider_logins", "sealed_by"): "deleted",
     ("service_grants", "created_by"): "deleted",
+    ("agent_secrets", "owner_user_id"): "database cascades",
+    ("agent_secret_grants", "granted_by"): "database cascades",
     ("workspace_service_settings", "updated_by"): "handed over",
     ("service_app_credentials", "updated_by"): "handed over",
     ("provider_connections", "user_id"): "database cascades",
@@ -219,6 +235,9 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("chat_reads", "user_id"): "database cascades",
     ("service_connections", "user_id"): "database cascades",
     ("custom_connectors", "owner_id"): "database cascades",
+    # A plugin, an item and an app stay the workspace's, by a former member.
+    ("plugins", "created_by"): "database clears",
+    ("room_items", "created_by"): "database clears",
     ("sign_in_flows", "user_id"): "database cascades",
     ("browser_handoffs", "user_id"): "database cascades",
     # A schedule speaks for its author, so it goes with them.
@@ -1553,6 +1572,7 @@ class AccountDeletion:
                 )
                 return
             await session.commit()
+        await best_effort_delete_workspace_skill_objects(tenant_id)
         for key_hash in key_hashes:
             self.protocol.api_key_cache.invalidate(key_hash)
         await self.clients.reconcile_tenant(tenant_id)
@@ -1690,6 +1710,10 @@ class AccountDeletion:
             .values(created_by=None)
         )
         tenant_id = require_tenant_id()
+        # Other people whose agents use a skill of theirs keep a copy of it
+        # before the skills go; those agents carry on as they were.
+        restart = await SkillStore().stop_sharing_for_owner(session, user_id, "deleted")
+        await restart_agents_on_commit(session, tenant_id, restart)
         skill_blob_rows = await session.execute(
             select(SkillFile.content_sha256)
             .join(Skill, Skill.id == SkillFile.skill_id)
@@ -1705,7 +1729,7 @@ class AccountDeletion:
         )
         if candidate_skill_blobs:
             await session.flush()
-            await PostgresSkillBlobStore().delete_unreferenced_blobs(
+            await get_skill_blob_store().delete_unreferenced_blobs(
                 session, candidate_skill_blobs
             )
 

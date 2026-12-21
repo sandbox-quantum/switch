@@ -47,6 +47,7 @@ from switch_core.box_cluster import require_box_cluster_here
 from switch_core.bridges.agent.auth import ControllerPrincipal
 from switch_core.bridges.agent.commands import RESET_NOT_SENT
 from switch_core.bridges.agent.dependencies import get_protocol, get_session
+from switch_core.bridges.agent.operations.callctx import switch_url_of
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.controller_presence import (
     ConnectionNotLetGoError,
@@ -63,6 +64,10 @@ from switch_core.connections.broker import ServiceBroker, get_service_broker
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import AuditEvent, ServiceTokenIssuance, Tenant
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.skill_blob_store import (
+    clear_storage_omissions,
+    consume_storage_omissions,
+)
 from switch_core.delivery.rest_notice import (
     MAX_REST_KEY_LENGTH,
     MAX_STOPPED,
@@ -387,7 +392,13 @@ async def get_assignment(
     session: Session,
     if_none_match: Annotated[str | None, Header()] = None,
 ) -> Response:
+    clear_storage_omissions(session)
     assignment = await management.assignment(session, principal)
+    if consume_storage_omissions(session):
+        # A skill was omitted due to a missing or corrupt object in storage.
+        # Omit the ETag and never return 304 so the controller re-pulls in full
+        # on its next sync and heals once the object is readable again.
+        return JSONResponse(assignment)
     revision = assignment["revision"]
     headers = {"ETag": _etag(revision)}
     if _etag_matches(if_none_match, revision):
@@ -1296,6 +1307,7 @@ async def _receive(
                 principal=principal,
                 protocol=protocol,
                 authenticator=authenticator,
+                switch_url=switch_url_of(websocket.url.scheme, websocket.url.netloc),
             )
             continue
         if kind != "pong":
@@ -1336,6 +1348,7 @@ def _start_call(
     principal: ControllerPrincipal,
     protocol: AgentCore,
     authenticator: ManagementAuthenticator,
+    switch_url: str,
 ) -> None:
     """Answer a call from a task of its own, so that a slow call holds up
     neither the others nor the beat."""
@@ -1360,6 +1373,7 @@ def _start_call(
                 principal=principal,
                 protocol=protocol,
                 authenticator=authenticator,
+                switch_url=switch_url,
             )
         )
 

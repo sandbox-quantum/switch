@@ -1,3 +1,4 @@
+import type { CustomConnectorFacts } from '@switch-console/switch-client/contracts/connectors';
 import type { ComponentProps, ComponentType } from 'react';
 
 /** The one fix a card or profile offers: set the app up, or turn it on for the workspace. */
@@ -41,8 +42,14 @@ export type ConnectorCardView = {
   description: string;
   /** The muted line beside its badge: its category, or more. */
   meta: string;
+  /** Raw catalog category used for grouping/filtering (falls back to `meta` when absent). */
+  category?: string | null;
   /** Not built yet: listed in a section of its own, and opening nothing. */
   comingSoon: boolean;
+  /** Active behind `beta_connectors`: shows a subtle Beta badge. */
+  beta?: boolean;
+  /** Added by someone in the workspace rather than built into Switch. */
+  custom?: boolean;
   /** Can't be used here as things stand: listed after the usable ones in its section. */
   blocked: boolean;
   /** Its state, where the control does not already say it. */
@@ -64,20 +71,7 @@ export type ConnectorCardView = {
  * catalogue connector). Its icon is inline, so no app needs an authenticated
  * image request to draw it.
  */
-export type CustomConnectorFacts = {
-  /** `personal`: the one who added it alone; `workspace`: everyone in it. */
-  audience: 'personal' | 'workspace';
-  added_by: { id: string; name: string };
-  added_at: string;
-  url: string;
-  header_name: string | null;
-  header_prefix: string | null;
-  icon_data_url: string | null;
-  /** The person looking added it or administers the workspace. */
-  can_edit: boolean;
-  /** The person looking administers the workspace. */
-  can_change_audience: boolean;
-};
+export type { CustomConnectorFacts };
 
 /** "Custom", then who can use it: "Only you" for one person's own, "Shared" for everyone's. */
 export function customTags(custom: Pick<CustomConnectorFacts, 'audience'>): ConnectorTag[] {
@@ -121,6 +115,7 @@ export function customCardView(
     iconUrl: custom.icon_data_url,
     badge: card.badge?.tone === 'problem' ? card.badge : null,
     tags: customTags(custom),
+    custom: true,
     detail: card.detail ?? `Added by ${custom.added_by.name}`,
   };
 }

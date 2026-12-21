@@ -53,6 +53,39 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Gmail connector (beta).** Agents can read and search a person's mail and,
+  at Read and write, send, reply and forward as them. No level deletes,
+  archives or relabels mail, saves a draft, or changes a filter or forwarding
+  address. Gmail signs in through a Google client of its own, not Google
+  Workspace's: its scopes are restricted, so a server offers it only once an
+  operator saves a client whose app may ask for them (an Internal app in the
+  organization's own Google Workspace, or one Google has assessed), under
+  Connector apps or in `GMAIL_CLIENT_CONFIG_PATH`. Elsewhere it shows as not
+  set up. Offered with `beta_connectors` on.
+- **Antigravity runs on Vertex AI on Switch Cloud.** It can be given a
+  Vertex AI login at location `global`, or use the box's own Vertex AI login,
+  beside its Google sign-in. The dashboard offers it only for a box whose
+  controller says it can run it (`antigravity_vertex` on the controller), and
+  holds the login's region to `global`, where Google serves its Gemini
+  models. The box's Vertex AI login is offered to Antigravity only with
+  `additional_agent_providers` on, and its form says Antigravity uses it only
+  at `global`. A provider signed in through a box model login offers **Use
+  its own login** there, rather than a Sign in beside "Signed in". Removing
+  the Vertex AI login given to Antigravity takes back that login alone, and
+  leaves a Google sign-in the box keeps; only a Remove with no given login
+  left signs it out. The Remove dialog says which it does: taking back an
+  unused login no longer warns that agents stop working.
+- **One Slack app can serve a whole Enterprise org.** A Switch app made
+  org-ready in Slack and installed across the org works in every workspace it
+  is added to: Switch names the workspace on the Slack calls that need one,
+  lists people across all of them, and makes new channels and agent user
+  groups in the connection's new **Home workspace**. An app in one workspace
+  needs no change.
+- **Adding a Switch app to a channel another Switch app in the same Slack org
+  serves moves the room over.** Its agents, history, threads and people come
+  with it, people keep their linked accounts, and a room named after the old
+  app's channel takes the new app's name. This is how channels move off an
+  app before it is deleted.
 - **Switch can create Google Chat spaces and add people, signed in as a
   person.** A Chat app can do neither with its own credentials. A connection
   that holds a person's sign-in (the optional OAuth step, with three more
@@ -126,6 +159,50 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Changed
+- **A turn's Slack status is one flat list of its steps again.** The collapsed
+  line names the newest step still running and how long the whole turn has
+  run, with no count of other tasks. Opened, it lists every step in the order
+  it happened: each tool call, what the agent said between them, and each
+  subagent. A step still running spins; a finished one says how it ended
+  (`OK`, `Failed`, `Stopped`) and, from 5 seconds, how long it took. A step is
+  named by the agent's description where it gave one and otherwise by what it
+  called (the command, file or query); a step is one line and opens to
+  nothing. Token counts, the "N running" and "N completed" cards, the "Waiting"
+  wording and the hiding of quick Switch calls are gone, and the status is
+  redrawn on each change of a step, not at most every ten seconds. A channel
+  now sees the agent's commands and remarks in the status, as it did before.
+- **Salesforce through Salesforce's command-line tool.** Agents reach
+  Salesforce by running `sf`, pinned and held to seven commands (query,
+  search, get, create and update a record, describe and list objects), in
+  place of Salesforce's hosted MCP server, whose scope not every org offers.
+  It still cannot delete. The External Client App now takes the scopes `api`,
+  `refresh_token` and `openid`, with JWT-based access tokens left off; see
+  `docs/old/salesforce-setup.md`. Existing Salesforce connections have to be
+  connected again, and agents need an up-to-date Switch Console or agent
+  controller, on macOS or Linux.
+- **Every Vertex AI login form offers both ways to sign in**: a service
+  account key, which it recommends, or your own Google Cloud sign-in. In the
+  dashboard (AI providers and Get started) your own sign-in is the file
+  `gcloud auth application-default login` writes, pasted or picked, with the
+  warning that it gives the device all of your Google Cloud access. Each form
+  refuses a sign-in given as a key, or a key given as a sign-in, and says
+  which to choose. Get started takes a pasted key too, not only a file.
+- **Beta connectors are gated behind `beta_connectors`.** Stripe, Marketo,
+  Snowflake, Grafana, and LaunchDarkly are offered only when `beta_connectors`
+  is in `FEATURE_FLAGS_ENABLED`; without it they show as Coming soon, and
+  existing connections are kept and return when the flag is on. Vercel, Canva,
+  Calendly, Miro, Intercom, Box, PagerDuty, HubSpot, and Zoom are generally
+  available (with Box, PagerDuty, HubSpot, and Zoom configurable via server or
+  organization OAuth apps). Destructive tools on Write grants are Off by
+  default and must be allowed per tool.
+- **A message that tags nobody is told when the agent it reached cannot
+  answer.** A message that reaches an agent without naming it (auto-route, a
+  follow-up, a room with one agent) used to get nothing when the agent was
+  unavailable: a sleeping Switch Cloud machine was woken silently, and a
+  stopped, offline or removed one left the message unanswered with no word.
+  It now gets the notice a mention gets ("My device … was asleep and is
+  starting now", and the others). A sender the agent's policy or budget
+  refuses is still told only when they named the agent.
 - **A Slack turn shows its progress from the start, under the agent's own
   messages.** The progress line (what the agent is doing, with Stop) appears as
   soon as the turn starts, on its own until the agent posts, then under the
@@ -332,6 +409,43 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **An answered card the platform won't take back is no longer asked for
+  without end.** Where answered request cards are removed (Slack, Teams,
+  Telegram), a card the platform refused to delete and to redraw set two waits
+  each round, so the attempts doubled until the platform rate-limited the
+  whole bridge. A round now waits once, and the wait keeps widening while the
+  removal is refused. A refusal the platform calls final is given up on at
+  once: the outcome is posted as a reply under the card, which stays. Slack's
+  `cant_update_message`, `cant_delete_message` and `edit_window_closed` count
+  as final.
+- **One stuck box removal no longer holds up every other.** The box operator
+  lets go of a removal that hasn't moved on for 15 minutes and logs
+  `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the
+  namespace or the persistent volumes still left. Core then offers the
+  removals nobody has claimed first, so account deletions and resets waiting
+  on other boxes go through. The stuck-removal alert (A13) fires after an hour
+  instead of a day, or after 15 minutes when an account deletion or reset is
+  waiting on the removal. A volume the cluster kept is still deleted by hand.
+- **A Slack slash command that fails is answered.** A room command that
+  failed partway left the person with no reply at all, as Slack never sends a
+  slash command again. They are now told Switch couldn't process it, as a
+  failed `/link-account` already was.
+- **A Slack slash command that reaches the wrong Switch app says what to do.**
+  Slack gives a slash command to the Switch app installed most recently,
+  whichever app is in the channel. Where that app isn't in the channel, its
+  reply now says so and suggests typing the `!` command instead, which every
+  app in the channel receives.
+- **A workspace with more than 32,767 clients no longer stops the server from
+  starting.** As it starts, Core reads the agent behind every agent client of
+  a workspace in one query, with one bind parameter per client, and Postgres
+  refuses a statement with more than 32,767. Past that the read failed and
+  the pods never became ready. The ids now go as one array, as do the other
+  lists of agent ids that grow with a workspace.
+- **Deleting a client no longer scans every message.** Deleting a client
+  clears it from the messages it sent, and no index covered that lookup, so
+  each one read the whole table: about 2.5 s a client at 4.9 million
+  messages. A new index on `messages (tenant_id, sender_client_id)`, built
+  without blocking writes, serves it.
 - **The dashboard's Agents page shows your agents online once your Switch
   Cloud device is awake.** The page read the agent list once, while the
   device slept, so its agents went from "Waking up" to "Offline" and stayed
@@ -2246,6 +2360,26 @@ version of their own to them without also giving them a release of their own.
   Renovate keeps the digests current.
 
 #### Added
+- **Switch Trust lists your agents.** When an organization connects a Switch
+  Trust policy, Switch sends Switch Trust the agents of each of its
+  workspaces, under the policy's API key, so they appear in its AI
+  inventory: each agent's coding agent, model, tools (with their parameter
+  schemas, so a tool matches the same tool in checked traffic), granted
+  services, permission settings, who may address it, and its owner. Changes
+  reach it within a minute or two, and a deleted agent or workspace leaves the
+  inventory. Disconnecting, or connecting a policy under another key,
+  removes the organization's agents from the Switch Trust they were sent to.
+  A managed agent's instructions are included only when an organization
+  admin turns on **Share agent instructions** under Organization settings ›
+  Guardrails (`PATCH /organizations/current/guardrails`, off by default);
+  the choice is kept when another policy is connected. Listing agents does
+  not count toward guardrails usage.
+- **Guardrail checks name the agent that sent the message.** A message an
+  agent sends is checked as that agent, the one the inventory lists, instead
+  of as one shared "Switch Rooms Agents" identity. A person's message is
+  still checked under the shared identity. Each agent whose messages are
+  checked now counts toward Switch Trust's agents under management on its
+  own, where all of an organization's checks counted as one agent before.
 - **The decision service can use open-weights models on Amazon Bedrock.**
   `DECISION_BACKEND=bedrock_openai` (or a request's `X-Decision-Backend:
   bedrock_openai` with `DECISION_BEDROCK_OPENAI_ENABLED=1`) asks Qwen3 235B
@@ -7309,7 +7443,23 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **Antigravity can be given a Vertex AI login on Switch Cloud**, at
+  location `global` only, which the form fixes and says why, switch-buddy's
+  Switch Cloud setup included. It is offered
+  only for a box that says it can run it. The box's model login form says
+  Antigravity uses a Vertex AI login only at `global`, and a provider signed
+  in through a box model login offers **Use its own login** rather than Sign
+  in. Removing a login Switch gave beside a Google sign-in the box keeps says
+  it takes back only that login, and that agents keep working.
+
 #### Changed
+- **The Vertex AI login form names its two ways the same everywhere**:
+  "Service account key (recommended)" or "Your Google Cloud sign-in", read
+  from this computer, switch-buddy's setup included. It refuses a sign-in
+  given as a key, or a key given as a sign-in, and says which to choose.
+- **The Sign in form shows the commands and files its hints name as code**,
+  not between backticks.
 - **The note before Google's unverified-app warning names the link to
   choose, not where it sits**, matching Google's current page, where "Go to …
   (unsafe)" is no longer under Advanced.
@@ -10688,6 +10838,23 @@ tags; see RELEASING.md.
 ### [Unreleased]
 
 #### Added
+- **Antigravity runs on a Vertex AI login on a Switch Cloud box**, its own or
+  the box's, fronted by the box's provider gateway: agy runs in its
+  enterprise gateway mode with the gateway as its endpoint and an opaque
+  token, so the login never reaches the agents. Only location `global` is
+  taken. agy gives up on an answer whose headers take 60 seconds, so the
+  gateway starts a slow Gemini answer itself after 45 and keeps it open with
+  SSE comments until Vertex AI answers. A Google sign-in kept on the box
+  still comes first, and stays what agents use when one check of it can't
+  tell. The controller reports `provider.antigravity_vertex`. A login moved
+  to another Google Cloud project is swapped in place, with no restart. The
+  sign-in check sends one tiny prompt through the gateway, so a service
+  account Vertex AI refuses shows as not signed in. A model chosen before
+  Antigravity ran on the gateway fails its session saying which models it
+  can choose from. A sign-out of Antigravity running on the box's Vertex AI
+  login is refused, saying where that login is removed. A success the
+  gateway can't pass on in a kept-alive answer is counted and logged as a
+  refusal.
 - **A Switch Cloud box offers the experimental providers only where its server
   turns on `additional_agent_providers`.** The box image carries GitHub
   Copilot, Factory Droid, Cline, Junie, Goose, Qwen Code and Pi, but the box
@@ -10710,6 +10877,12 @@ tags; see RELEASING.md.
   pasted would be. A request for a code GitHub refuses is asked once more.
 
 #### Fixed
+- **A Vertex AI login Google stopped accepting reads as a refused sign-in on
+  a box.** When Google refuses the gateway's token exchange (a revoked key or
+  sign-in), or OpenAI the renewal of a ChatGPT sign-in, the gateway answers
+  401 `credential_refused` rather than a generic 502, so the agent's failed
+  turn has the login checked again and the provider stops showing as signed
+  in. Google or OpenAI unreachable or failing is still a 502.
 - **Antigravity runs again when it signs in through Vertex AI.** agy 1.5.30
   asks Google for its model list first, billed to the Vertex project, and
   Google refuses an account that may not use the project

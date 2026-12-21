@@ -94,6 +94,17 @@ artifacts:
     version: 0.8.8
     declared_in: console/packages/switch-agent-runtime/package.json
 
+  switch-client:
+    description: >-
+      The client library web apps use to talk to Switch: rooms, agents,
+      settings, live updates and the stores that hold them. The dashboard and
+      Switch Console use its sources in the repo; outside it, such as the
+      design playground plug-in, it ships as a package attached to its GitHub
+      release.
+    version: 0.2.0
+    declared_in: console/packages/switch-client/package.json
+    published_as: "@sandboxaq/switch-client"
+
   sidecar:
     description: >-
       The remote runtime Switch Console deploys to an agent host. Deployed rather
@@ -309,12 +320,34 @@ contracts:
     # confirmation), configurable skill limits (`GET /skills/limits`), and
     # source_kind/edited_since_import/delivery_warning fields on skills.
     #
+    # Revision 18 adds sharing a Library skill with the workspace: the
+    # `share`, `unshare` and `duplicate` routes of a skill, the `scope` of
+    # the skills list, and the owner, sharing and kept-copy fields on a skill.
+    # It also adds `destructive_mode` and `allowed_destructive_tools` to
+    # `GrantBody` for 3-tier Read / Write / Destructive connector grants.
+    #
+    # Revision 19 adds an owner updating their cloud device now
+    # (`MachineUpdateRequest`: `mode`, `seen_busy`, `keep_waiting`, `target`).
+    # A new route: a server without it answers 404, and the apps then show the
+    # version without the button; `accepts` is unchanged, so an older Switch
+    # Console is never refused.
+    #
+    # Revision 20 adds a person's own secrets and their grants to that
+    # person's agents (`CreateSecretRequest`, `PutSecretGrantRequest`,
+    # `SecretExpiryRequest`, `SecretNoteRequest`, with the `SealedSecret` and
+    # `SecretScope` they carry), and records `SealedLogin` where it now lives,
+    # unchanged.
+    #
+    # Revision 21 adds running a plug-in's action (`RunActionRequest`: its
+    # `params`), behind the `plugins` feature flag. A new route: a server
+    # without it answers 404, and `accepts` is unchanged.
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 17, accepts: 2 }
-      switch-console: { speaks: 17, accepts: 1 }
+      switch-core: { speaks: 21, accepts: 2 }
+      switch-console: { speaks: 21, accepts: 1 }
 
   stack-compose:
     description: >-

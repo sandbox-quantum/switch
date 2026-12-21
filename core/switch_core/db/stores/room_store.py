@@ -1546,6 +1546,64 @@ class RoomStore:
         )
         return result.scalar_one_or_none()
 
+    async def get_by_channel_elsewhere(
+        self,
+        session: AsyncSession,
+        bridge_id: str,
+        external_channel_id: str,
+    ) -> list[Room]:
+        """The rooms bound to `external_channel_id` through any bridge of the
+        bound tenant but `bridge_id`, oldest first. Whether the id names the
+        same channel there is the caller's to decide: on most platforms two
+        connections' channel ids say nothing about each other."""
+        result = await session.execute(
+            select(Room)
+            .where(
+                Room.tenant_id == require_tenant_id(),
+                Room.external_channel_id == external_channel_id,
+                Room.bridge_id.is_not(None),
+                Room.bridge_id != bridge_id,
+            )
+            .order_by(Room.created_at, Room.id)
+        )
+        return list(result.scalars().all())
+
+    async def follow_connection_name(
+        self,
+        session: AsyncSession,
+        room_id: str,
+        *,
+        old_display_name: str,
+        new_display_name: str,
+    ) -> bool:
+        """Rename a room that moved to another connection of its channel from
+        "<old>: <channel>" to "<new>: <channel>", the name a room made for the
+        channel on the new connection would have had. Only while it still
+        carries the name it was given for the channel (`NAME_SOURCE_KEY`
+        "channel", or none from before that was kept): a name someone chose
+        stays. Its description follows the same way. True when it was renamed.
+        """
+        room = (
+            await session.execute(
+                select(Room).where(Room.id == room_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if room is None:
+            return False
+        source = (room.metadata_ or {}).get(NAME_SOURCE_KEY)
+        old_prefix = f"{old_display_name}: "
+        if source not in (None, "channel") or not room.name.startswith(old_prefix):
+            return False
+        room.name = f"{new_display_name}: {room.name[len(old_prefix) :]}"
+        old_description = f"Auto-bridged from {old_display_name} channel "
+        if room.description.startswith(old_description):
+            room.description = (
+                f"Auto-bridged from {new_display_name} channel "
+                f"{room.description[len(old_description) :]}"
+            )
+        await session.flush()
+        return True
+
     async def update_external_channel(
         self, session: AsyncSession, room_id: str, external_channel_id: str
     ) -> None:
@@ -1782,14 +1840,15 @@ class RoomStore:
         admin (`require_group_filing`, raising ``PermissionError``); making
         it standalone, or leaving it where it is, does not. Authorizing the
         room itself is the caller's job."""
+        tenant_id = require_tenant_id()
         room = await session.get(Room, room_id)
-        if room is None:
+        if room is None or getattr(room, "tenant_id", None) != tenant_id:
             raise ValueError(f"Room not found: {room_id}")
         if group_id is not None and group_id != room.group_id:
             require_group_filing(acting_is_admin)
         if group_id is not None:
             group = await session.get(RoomGroup, group_id)
-            if group is None:
+            if group is None or getattr(group, "tenant_id", None) != tenant_id:
                 raise ValueError(f"Room group not found: {group_id}")
         room.group_id = group_id
         await session.flush()
@@ -1805,15 +1864,21 @@ class RoomStore:
         """Assign many rooms to a group (or `None` for standalone) in one UPDATE.
 
         Putting rooms in a group needs a workspace admin
-        (`require_group_filing`). The caller is responsible for validating the
-        group and authorizing the rooms. Returns the number of rows updated.
+        (`require_group_filing`). The caller is responsible for authorizing the
+        rooms. Returns the number of rows updated.
         """
+        tenant_id = require_tenant_id()
         if group_id is not None:
             require_group_filing(acting_is_admin)
+            group = await session.get(RoomGroup, group_id)
+            if group is None or getattr(group, "tenant_id", None) != tenant_id:
+                raise ValueError(f"Room group not found: {group_id}")
         if not room_ids:
             return 0
         result = await session.execute(
-            update(Room).where(Room.id.in_(room_ids)).values(group_id=group_id)
+            update(Room)
+            .where(Room.tenant_id == tenant_id, Room.id.in_(room_ids))
+            .values(group_id=group_id)
         )
         await session.flush()
         return result.rowcount or 0  # type: ignore[attr-defined]

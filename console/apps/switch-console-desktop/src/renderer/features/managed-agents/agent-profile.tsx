@@ -4,7 +4,16 @@ import {
   ProfileButton,
 } from '@switch-console/chat-ui/components/agent-page';
 import type { MachineRest } from '@switch-console/chat-ui/model/cloud-machine-state';
-import { Cloud, Laptop, type LucideIcon, Plug, ServerOff, Settings, Sparkles } from 'lucide-react';
+import {
+  Cloud,
+  KeyRound,
+  Laptop,
+  type LucideIcon,
+  Plug,
+  ServerOff,
+  Settings,
+  Sparkles,
+} from 'lucide-react';
 import type { ReactNode } from 'react';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import type { AgentSection } from './agent-sections';
@@ -12,6 +21,7 @@ import { managedAgentState } from './managed-agent-state';
 
 const SECTION_BUTTONS = [
   { section: 'connections', label: 'Connectors', icon: Plug },
+  { section: 'secrets', label: 'Secrets', icon: KeyRound },
   { section: 'skills', label: 'Skills', icon: Sparkles },
   { section: 'settings', label: 'Agent settings', icon: Settings },
 ] as const satisfies readonly { section: AgentSection; label: string; icon: LucideIcon }[];

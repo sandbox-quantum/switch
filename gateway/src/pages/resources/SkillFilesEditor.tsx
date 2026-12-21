@@ -12,7 +12,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { MONO_SX } from "../../theme/format";
 import {
   DEFAULT_SKILL_LIMITS,
@@ -24,6 +24,10 @@ import {
   utf8ByteLength,
   validateCompanionFilePath,
 } from "./skillFiles";
+
+function hasDraggedFiles(dataTransfer: DataTransfer): boolean {
+  return Array.from(dataTransfer.types ?? []).includes("Files");
+}
 
 export interface EditableCompanionFile {
   id: string;
@@ -110,6 +114,10 @@ interface Props {
   limits?: SkillLimits;
   unchangedFiles?: Record<string, string>;
   disabled?: boolean;
+  /** Shows the files without any way to add, rename, remove or edit one. */
+  readOnly?: boolean;
+  /** A line above the files, such as a warning that some of them run. */
+  note?: ReactNode;
   onChange: (next: EditableCompanionFile[]) => void;
 }
 
@@ -119,6 +127,8 @@ export default function SkillFilesEditor({
   limits = DEFAULT_SKILL_LIMITS,
   unchangedFiles,
   disabled,
+  readOnly = false,
+  note,
   onChange,
 }: Props) {
   const [openIds, setOpenIds] = useState<Set<string>>(
@@ -131,6 +141,7 @@ export default function SkillFilesEditor({
   const [pendingReplaces, setPendingReplaces] = useState<PendingReplace[]>([]);
   const [menuAnchor, setMenuAnchor] = useState<{ el: HTMLElement; rowId: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [fileDragOver, setFileDragOver] = useState(false);
   const rowFocusRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
 
   const activeRows = rows.filter((r) => !r.removed);
@@ -143,6 +154,7 @@ export default function SkillFilesEditor({
     (limits.maxExtraFiles > 0 && activeCount >= Math.floor(limits.maxExtraFiles * 0.8)) ||
     totalBytes >= Math.floor(limits.maxTotalBytes * 0.8);
   const isFull = activeCount >= limits.maxExtraFiles || totalBytes >= limits.maxTotalBytes;
+  const dropBlocked = Boolean(disabled) || isFull;
   const fullTooltip = `${activeCount} of ${limits.maxExtraFiles} · ${formatSkillBytes(totalBytes)} of ${totalCapLabel} in total. Remove a file to add another.`;
 
   const toggleOpen = (id: string) => {
@@ -234,7 +246,14 @@ export default function SkillFilesEditor({
         });
         continue;
       }
-      const buf = await file.arrayBuffer();
+      let buf: ArrayBuffer;
+      try {
+        buf = await file.arrayBuffer();
+      } catch {
+        // A dropped folder, or a file that went away.
+        refused.push({ name, reason: "it couldn't be read." });
+        continue;
+      }
       let text: string;
       try {
         text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
@@ -299,61 +318,35 @@ export default function SkillFilesEditor({
 
   return (
     <Stack spacing={1.25}>
-      <Stack direction="row" spacing={1} sx={{ alignItems: "center", justifyContent: "space-between" }}>
+      <Box>
         <Typography variant="subtitle2">More files</Typography>
-        <Stack direction="row" spacing={1}>
-          <Tooltip title={isFull ? fullTooltip : ""}>
-            <span>
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={<Plus size="1em" />}
-                disabled={disabled || isFull}
-                onClick={handleNewFile}
-              >
-                New file
-              </Button>
-            </span>
-          </Tooltip>
-          <Tooltip title={isFull ? fullTooltip : ""}>
-            <span>
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={<Upload size="1em" />}
-                disabled={disabled || isFull}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                Add files…
-              </Button>
-            </span>
-          </Tooltip>
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            style={{ display: "none" }}
-            onChange={(e) => void handleAddFiles(e.target.files)}
-          />
-        </Stack>
-      </Stack>
-
-      {rows.length === 0 ? (
-        <Typography variant="caption" sx={{ color: "text.secondary" }}>
-          None yet. Add reference notes, templates or examples the agent can read when it needs them.
+        {readOnly ? (
+          <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+            Other files the agent can read when it needs them.
+          </Typography>
+        ) : (
+          <>
+        <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+          Notes, templates or examples the agent opens when it needs them.
         </Typography>
-      ) : (
         <Typography
           variant="caption"
           sx={{
+            display: "block",
             color: isFull ? "error.main" : isNearLimit ? "warning.main" : "text.secondary",
           }}
         >
-          {isFull
-            ? fullTooltip
-            : `Other files the agent can read when it needs them. ${activeCount} of ${limits.maxExtraFiles} · ${formatSkillBytes(totalBytes)} of ${totalCapLabel} in total`}
+          {rows.length === 0
+            ? `Up to ${limits.maxExtraFiles} files, ${totalCapLabel} in total.`
+            : isFull
+              ? fullTooltip
+              : `${activeCount} of ${limits.maxExtraFiles} · ${formatSkillBytes(totalBytes)} of ${totalCapLabel} in total`}
         </Typography>
-      )}
+          </>
+        )}
+      </Box>
+
+      {note}
 
       {pendingReplaces.length > 0 && (
         <Alert
@@ -543,7 +536,7 @@ export default function SkillFilesEditor({
                         direction="row"
                         spacing={0.5}
                         className="row-actions"
-                        sx={{ display: { xs: "none", sm: "flex" } }}
+                        sx={{ display: readOnly ? "none" : { xs: "none", sm: "flex" } }}
                       >
                         {!isRenaming && (
                           <Button
@@ -579,7 +572,7 @@ export default function SkillFilesEditor({
                         size="small"
                         disabled={disabled}
                         aria-label={`Actions for ${row.path || "file"}`}
-                        sx={{ display: { xs: "inline-flex", sm: "none" } }}
+                        sx={{ display: readOnly ? "none" : { xs: "inline-flex", sm: "none" } }}
                         onClick={(e) => {
                           e.stopPropagation();
                           setMenuAnchor({ el: e.currentTarget, rowId: row.id });
@@ -618,7 +611,8 @@ export default function SkillFilesEditor({
                       multiline
                       minRows={6}
                       fullWidth
-                      placeholder="Write the file here…"
+                      placeholder={readOnly ? undefined : "Write the file here…"}
+                      slotProps={{ htmlInput: { readOnly } }}
                       onChange={(e) =>
                         onChange(
                           rows.map((r) =>
@@ -634,6 +628,83 @@ export default function SkillFilesEditor({
             );
           })}
         </Box>
+      )}
+
+
+      {!readOnly && (
+      <Tooltip title={isFull ? fullTooltip : ""}>
+        <Box
+          role="group"
+          aria-label="Drop files to add them"
+          aria-disabled={dropBlocked}
+          onDragOver={(e) => {
+            if (!hasDraggedFiles(e.dataTransfer)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = dropBlocked ? "none" : "copy";
+            if (!dropBlocked) setFileDragOver(true);
+          }}
+          onDragLeave={() => setFileDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setFileDragOver(false);
+            if (dropBlocked) return;
+            void handleAddFiles(e.dataTransfer.files);
+          }}
+          sx={{
+            border: "1px dashed",
+            borderColor: fileDragOver ? "primary.main" : "divider",
+            borderRadius: 2,
+            bgcolor: fileDragOver ? "action.selected" : "action.hover",
+            p: rows.length === 0 ? 3 : 1.25,
+            textAlign: "center",
+            opacity: dropBlocked ? 0.6 : 1,
+          }}
+        >
+          {rows.length === 0 && <Upload size={20} />}
+          <Stack
+            direction={rows.length === 0 ? "column" : "row"}
+            spacing={1}
+            sx={{ alignItems: "center", justifyContent: "center", flexWrap: "wrap" }}
+          >
+            <Typography
+              variant={rows.length === 0 ? "body2" : "caption"}
+              sx={{
+                fontWeight: rows.length === 0 ? 500 : undefined,
+                color: rows.length === 0 ? undefined : "text.secondary",
+              }}
+            >
+              {rows.length === 0 ? "Drop files here" : "Drop more files here, or"}
+            </Typography>
+            <Stack direction="row" spacing={1} sx={{ justifyContent: "center" }}>
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<Plus size="1em" />}
+                disabled={dropBlocked}
+                onClick={handleNewFile}
+              >
+                New file
+              </Button>
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<Upload size="1em" />}
+                disabled={dropBlocked}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                Add files…
+              </Button>
+            </Stack>
+          </Stack>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            style={{ display: "none" }}
+            onChange={(e) => void handleAddFiles(e.target.files)}
+          />
+        </Box>
+      </Tooltip>
       )}
 
       <Menu

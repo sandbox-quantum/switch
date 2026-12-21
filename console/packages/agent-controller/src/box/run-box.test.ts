@@ -6,6 +6,7 @@ import { UsageError } from '../errors';
 import { silentLogger } from '../log';
 import { dataLayout } from '../paths';
 import { ProviderRechecks } from '../provider-rechecks';
+import { forgetGatewayProxy } from './gateway-proxy';
 import { boxRunFlags, boxStatusFlags, checkBoxRunFlags, prepareBoxRun } from './run-box';
 
 let dir: string;
@@ -13,6 +14,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'run-box-'));
 });
 afterEach(() => {
+  forgetGatewayProxy();
   rmSync(dir, { recursive: true, force: true });
 });
 

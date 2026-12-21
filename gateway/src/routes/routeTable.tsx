@@ -13,6 +13,7 @@ import {
   everyone,
   organizationAdmins,
   organizationAdminsOnly,
+  plugins,
   skills,
   workspaceAdmins,
 } from "../data/capabilities";
@@ -47,7 +48,6 @@ import DevicePage from "../pages/devices/DevicePage";
 import DevicesPage from "../pages/devices/DevicesPage";
 import WorkspaceGuardrailsPage from "../pages/guardrails/WorkspaceGuardrailsPage";
 import GroupsPage from "../pages/rooms/GroupsPage";
-import RoomDetailPage from "../pages/rooms/RoomDetailPage";
 import RoomsPage from "../pages/rooms/RoomsPage";
 import RoomScopedDocumentView from "../pages/rooms/RoomScopedDocumentView";
 import TemplatesPage from "../pages/templates/TemplatesPage";
@@ -55,6 +55,7 @@ import PrivateChannelRoomsPage from "../pages/workspace/PrivateChannelRoomsPage"
 import WorkspaceConnectorsPage from "../pages/workspace/WorkspaceConnectorsPage";
 import WorkspaceGeneralPage from "../pages/workspace/WorkspaceGeneralPage";
 import WorkspaceUsersPage from "../pages/workspace/WorkspaceUsersPage";
+import PluginsPage from "../pages/workspace/PluginsPage";
 import MessageRoutingPage from "../pages/workspace/MessageRoutingPage";
 import { BuddyFrameBackdrop } from "../pages/onboarding/BuddyFrame";
 
@@ -194,7 +195,7 @@ export const ROUTES: readonly AppRoute[] = [
   redirect("/rooms/new", "/rooms?new=room"),
   redirect("/rooms/groups", "/settings/room-groups"),
   redirect("/rooms/graph", "/settings"),
-  page("/rooms/:roomId/manage", everyone, <RoomDetailPage />),
+  redirect("/rooms/:roomId/manage", "/chats/rooms/:roomId?tab=configuration"),
   redirect("/rooms/:roomId", "/chats/rooms/:roomId"),
   page("/rooms/:roomId/documents/:documentId", everyone, <RoomScopedDocumentView />),
 
@@ -266,6 +267,7 @@ export const ROUTES: readonly AppRoute[] = [
   settingsPage("/settings/room-groups", "workspace", "Room groups", everyone, <GroupsPage />),
   settingsPage("/settings/guardrails", "workspace", "Guardrails", everyone, <WorkspaceGuardrailsPage />),
   settingsPage("/settings/message-routing", "workspace", "Message routing", workspaceAdmins, <MessageRoutingPage />),
+  settingsPage("/settings/plugins", "workspace", "Plug-ins", plugins, <PluginsPage />),
   // Usage & budget (pages/usage) is off until it is offered.
   redirect("/usage", "/settings"),
   personalSettingsPage("/settings/account", "Your account", everyone, <AccountPage />),

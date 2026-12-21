@@ -1,3 +1,7 @@
+import {
+  MODEL_PROVIDERS,
+  type ModelProvider,
+} from '@switch-console/switch-client/contracts/providers';
 import { checkGcpProject, googleCredentialsOf } from './vertex-login';
 
 /**
@@ -12,18 +16,7 @@ import { checkGcpProject, googleCredentialsOf } from './vertex-login';
  * machine. A test holds the two to the same shape.
  */
 
-/** The model providers a `model-key` login can be for. */
-export const MODEL_PROVIDERS = [
-  'anthropic',
-  'openai',
-  'google',
-  'openrouter',
-  'amazon-bedrock',
-  'xai',
-  'groq',
-  'vertex',
-] as const;
-export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
+export { MODEL_PROVIDERS, type ModelProvider };
 
 /** How a provider's CLI takes a `model-key` login, as the server and Console's registry say. */
 export type ModelKeySupport = {
@@ -98,6 +91,24 @@ export function modelKeyHint(provider: ModelProvider, endpoint = false): string 
 const PRINTABLE = /^[\x21-\x7e]+$/;
 /** An AWS region: `eu-central-1`, `us-gov-west-1`. */
 export const AWS_REGION = /^[a-z]{2}(-[a-z]+)+-\d$/;
+/**
+ * The model a Bedrock login that names none runs on, by the login's region:
+ * the region's Claude inference profile (`eu.`, `us.`, `apac.`, `global.`),
+ * as `@switch-console/agent-providers`' `defaultModel` gives it (a test
+ * holds the two equal). Null until `region` is an AWS region.
+ */
+export function bedrockDefaultModel(region: string): string | null {
+  const trimmed = region.trim();
+  if (!AWS_REGION.test(trimmed)) return null;
+  const geography = trimmed.startsWith('us-')
+    ? 'us'
+    : trimmed.startsWith('eu-')
+      ? 'eu'
+      : trimmed.startsWith('ap-')
+        ? 'apac'
+        : 'global';
+  return `${geography}.anthropic.claude-opus-5-5`;
+}
 /** A Google Cloud region Vertex AI is called in: `global`, the `us` and `eu` multi-regions, `europe-west1`. */
 export const GCP_REGION = /^(global|us|eu|[a-z]+-[a-z]+\d+)$/;
 

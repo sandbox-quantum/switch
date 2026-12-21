@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import math
 import sys
+import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -52,6 +53,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessageEdited,
     InboundPostRefused,
     InboundReaction,
+    InboundSecretAnswer,
     InboundUserJoin,
     InboundUserLeave,
     KnownUserLabel,
@@ -59,6 +61,7 @@ from switch_core.bridges.collaboration.models import (
     PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
+    SecretForm,
     WebhookDeliveryUnsupported,
 )
 from switch_core.bridges.collaboration.session.renderers import (
@@ -124,6 +127,22 @@ class AgentIdentity:
     name: str
     description: str
     display_name: str | None
+
+
+def failure_without_message(error: BaseException) -> str:
+    """An exception's type and where it was raised, without its message.
+
+    Logged for a press or an account command that failed. Its message is left
+    out because it can carry what the person sent: a link code, a prompt's
+    token, or a database error quoting either as a bound parameter.
+    """
+    # Where each frame is, not its source line, which a test (or a line that
+    # builds a message) could quote the value in.
+    frames = " <- ".join(
+        f"{frame.filename}:{frame.lineno} in {frame.name}"
+        for frame in reversed(traceback.extract_tb(error.__traceback__))
+    )
+    return f"{type(error).__name__} at {frames}"
 
 
 def agent_identity(agent: Agent) -> AgentIdentity:
@@ -223,6 +242,9 @@ class TurnActivity:
     # without this a status reads as running the very thing it is waiting to
     # be allowed to run.
     awaiting: Literal["approval", "answer"] | None = None
+    # How long each tool call has run, or ran, by item id, measured when this
+    # was drawn. Empty where nobody measured.
+    step_seconds: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1034,6 +1056,11 @@ class PlatformAdapter(ABC):
         self._on_interaction: Callable[[InboundInteraction], Awaitable[None]] | None = (
             None
         )
+        # Set by set_secret_answer_handler: a submitted `SecretForm`. Only a
+        # platform that `opens_secret_forms` calls it.
+        self._on_secret_answer: (
+            Callable[[InboundSecretAnswer], Awaitable[None]] | None
+        ) = None
         # Set by set_activity_resolver. Asked what turn is being shown in the
         # message at (channel, reference), for a platform that offers a reader
         # the activity behind a status rather than printing it. None is the
@@ -1675,6 +1702,21 @@ class PlatformAdapter(ABC):
         `admin_card` to draw them says so."""
         return False
 
+    def opens_secret_forms(self) -> bool:
+        """Whether an agent's secret request notice gets an Answer button
+        here, whose press opens `open_secret_form`: a native form the value
+        is typed into. Elsewhere the owner answers in Switch Console only."""
+        return False
+
+    async def open_secret_form(
+        self, interaction: InboundInteraction, form: SecretForm
+    ) -> None:
+        """Open `form` for whoever made the press `interaction`, as the
+        answer to that press. Its submission comes back through
+        `set_secret_answer_handler`. Only a platform that `opens_secret_forms`
+        is asked."""
+        raise NotImplementedError(f"{self.platform_name} opens no forms")
+
     async def update_admin_card(
         self,
         channel_id: str,
@@ -1800,6 +1842,12 @@ class PlatformAdapter(ABC):
         ("tag @agent when you need me") by default; a platform where tagging
         an agent does not reach it in this channel says what does."""
         return greeting
+
+    def invite_may_follow_the_add(self) -> bool:
+        """Whether adding the app to a channel can invite an agent in the same
+        step, with the invite arriving after the join (Telegram's one-tap add).
+        There the notice that a new room has no agents waits to see."""
+        return False
 
     def replies_and_commands_hint(self) -> str:
         """How to get a message to an agent in a channel that hands the bot
@@ -2553,6 +2601,31 @@ class PlatformAdapter(ABC):
         """
         return None
 
+    def channel_scope(self) -> frozenset[str]:
+        """The platform's ids for where this connection's channel ids come
+        from, as far as it knows them now.
+
+        Two connections whose scopes share an id see the same channel under
+        the same id, so a room another of them is bound to is a room for
+        this connection's channel too: two Slack apps in one Enterprise org,
+        say. A bridge added to such a channel takes that room over rather
+        than making a second one (`CollaborationCore._create_room_for_channel`).
+
+        Empty by default: channel ids on that platform say nothing about
+        whether two connections share them, and every bridge keeps its own
+        rooms.
+        """
+        return frozenset()
+
+    @classmethod
+    def configured_channel_scope(
+        cls, connection_config: Mapping[str, object]
+    ) -> frozenset[str]:
+        """`channel_scope` for a connection that is not running here, read
+        from its saved configuration. Empty by default, like `channel_scope`.
+        """
+        return frozenset()
+
     async def check_channel_usable(self, channel_id: str) -> None:
         """Refuse an existing channel a room cannot use, before it is bound.
 
@@ -3149,6 +3222,12 @@ class PlatformAdapter(ABC):
         platforms with interactive message controls ever call it, and an adapter
         that never does needs no change to go on working."""
         self._on_interaction = handler
+
+    def set_secret_answer_handler(
+        self, handler: Callable[[InboundSecretAnswer], Awaitable[None]]
+    ) -> None:
+        """Install the callback for a submitted `SecretForm`."""
+        self._on_secret_answer = handler
 
     def set_user_left_handler(
         self, handler: Callable[[InboundUserLeave], Awaitable[None]]

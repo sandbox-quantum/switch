@@ -7,9 +7,8 @@ import {
   type OwnedBelongings,
   type RemovalHeir,
   ownedRefusal,
-  previewOrganizationWorkspaceRemoval,
-  removeFromOrganizationWorkspace,
-} from "../../../data/api";
+} from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../../data/clients";
 import { removalDescription, removalNotice } from "../../workspace/memberRemoval";
 
 interface Props {
@@ -42,7 +41,7 @@ export default function RemoveFromWorkspaceDialog({ member, selfId, onRemoved, o
     let current = true;
     setHeir(null);
     setPreviewError(null);
-    previewOrganizationWorkspaceRemoval(workspaceId, member.user_id).then(
+    workspaceClient.previewOrganizationWorkspaceRemoval(workspaceId, member.user_id).then(
       (preview) => current && setHeir({ for: workspaceId, heir: preview.handed_over_to }),
       (err: unknown) =>
         current && setPreviewError(err instanceof Error ? err.message : String(err)),
@@ -57,7 +56,7 @@ export default function RemoveFromWorkspaceDialog({ member, selfId, onRemoved, o
     if (workspace === undefined) return;
     let result;
     try {
-      result = await removeFromOrganizationWorkspace(workspace.id, member.user_id, false);
+      result = await workspaceClient.removeFromOrganizationWorkspace(workspace.id, member.user_id, false);
     } catch (err) {
       const owned = ownedRefusal(err);
       if (owned === null) throw err;

@@ -162,15 +162,21 @@ class TestSpecs:
             "google-workspace": "oauth_client",
             "airtable": "oauth_client",
             "bigquery": "oauth_client",
+            "box": "oauth_client",
             "gitlab": "oauth_client",
+            "gmail": "oauth_client",
+            "hubspot": "oauth_client",
+            "pagerduty": "oauth_client",
             "salesforce": "oauth_client",
             "asana": "oauth_client",
             "snowflake": "oauth_client",
+            "zoom": "oauth_client",
         }
         assert specs["google-workspace"].variables == (GOOGLE_VARIABLE,)
         assert specs["airtable"].variables == ("AIRTABLE_CLIENT_CONFIG_PATH",)
         assert specs["bigquery"].variables == ("BIGQUERY_CLIENT_CONFIG_PATH",)
         assert specs["gitlab"].variables == ("GITLAB_CLIENT_CONFIG_PATH",)
+        assert specs["gmail"].variables == ("GMAIL_CLIENT_CONFIG_PATH",)
         assert specs["salesforce"].variables == ("SALESFORCE_CLIENT_CONFIG_PATH",)
         assert specs["asana"].variables == ("ASANA_CLIENT_CONFIG_PATH",)
         assert specs["github"].secret_names == {"client_secret", "private_key"}

@@ -1,4 +1,12 @@
-import type { ModelKeySupport, ModelProvider } from './model-key-login';
+import type {
+  GivenLoginKind,
+  ModelProvider,
+  ServedProviderSupport,
+} from '@switch-console/switch-client/contracts/providers';
+import type { ModelKeySupport } from './model-key-login';
+import type { VertexFrom } from './vertex-login';
+
+export type { GivenLoginKind, ServedProviderSupport };
 
 /**
  * The AI providers an app offers, as one list both apps draw from: which
@@ -18,15 +26,6 @@ export type LoginKind =
   | 'model-key'
   | 'bedrock';
 export type LoginKindOption = { value: LoginKind; label: string };
-
-/** A kind of login Switch can give a machine, sealed to it: switch-core's `LoginKind`. */
-export type GivenLoginKind =
-  | 'setup-token'
-  | 'api-key'
-  | 'auth-json'
-  | 'vertex'
-  | 'model-key'
-  | 'bedrock';
 
 /**
  * What Switch can do for a provider beyond running it, as both apps read it:
@@ -63,26 +62,6 @@ export type ProviderSupport = {
     browserSignIn: boolean;
     loginKinds: readonly GivenLoginKind[];
     modelProviders: readonly ModelProvider[];
-  } | null;
-};
-
-/** A provider's support as the server serves it (`GET /gateway/management/providers`). */
-export type ServedProviderSupport = {
-  id: string;
-  login_kinds: readonly GivenLoginKind[];
-  local_sign_in: boolean;
-  model_key: {
-    providers: readonly ModelProvider[];
-    model: 'required' | 'optional' | 'none';
-    base_url: boolean;
-  } | null;
-  browser_sign_in: { account: string } | null;
-  cloud: {
-    login: 'gateway' | 'kept';
-    browser_sign_in: boolean;
-    login_kinds: readonly GivenLoginKind[];
-    /** Absent from a server older than model keys on a box. */
-    model_providers?: readonly ModelProvider[];
   } | null;
 };
 
@@ -215,7 +194,7 @@ const MODEL_KEY_HINTS: Record<string, string> = {
   'deepseek-harness':
     'DeepSeek Harness runs on the model provider and model you pick instead of DeepSeek’s own, with that provider’s own API key.',
   cline:
-    'Cline runs on the model provider you pick, with that provider’s own API key. Name a model as Cline lists it for that provider, or leave it blank for Cline’s default: Cline runs a model it does not list on its default instead, and the sign-in check says so.',
+    'Cline runs on the model provider you pick, with that provider’s own API key. Name a model as Cline lists it for that provider, or leave it blank: Amazon Bedrock then uses its region’s Claude model, and other model providers Cline’s default. Cline runs a model it does not list on its default instead, and the sign-in check says so.',
 };
 
 /**
@@ -255,18 +234,52 @@ export function providerLoginKinds(
 }
 
 /**
- * What a Switch Cloud card says, in place of "Coming soon", of a provider no
- * box runs and none is planned to for now: Kiro, and DeepSeek Harness while
- * it is a 0.x preview, which stay on people's own computers.
+ * Whether no Switch Cloud box runs the provider (Kiro, Hermes, Mistral Vibe,
+ * DeepSeek Harness while it is a 0.x preview…), so Switch Cloud's setup cards
+ * and New agent leave it out rather than show a card that can't be picked.
  */
-const OFF_CLOUD: Record<string, string> = {
-  kiro: 'Runs on your own computer',
-  'deepseek-harness': 'Runs on your own computer',
-};
+export function keptOffCloud(provider: ProviderSupport): boolean {
+  return provider.cloud === null;
+}
 
-/** The Switch Cloud card's words for a provider kept off Switch Cloud (`OFF_CLOUD`); else null. */
-export function offCloudTag(provider: ProviderSupport): string | null {
-  return provider.cloud === null ? (OFF_CLOUD[provider.id] ?? null) : null;
+/**
+ * `provider` as a Switch Cloud box runs it, by what its controller reported
+ * it can do: Antigravity's Vertex AI login, its own and the box's, only on a
+ * box that says it runs one (the server's `antigravity_vertex`), as an older
+ * box can't use it.
+ */
+export function cloudSupportOn(
+  provider: ProviderSupport,
+  box: { antigravityVertex: boolean | null | undefined }
+): ProviderSupport {
+  if (provider.id !== 'antigravity' || provider.cloud === null || box.antigravityVertex === true)
+    return provider;
+  return {
+    ...provider,
+    cloud: {
+      ...provider.cloud,
+      loginKinds: provider.cloud.loginKinds.filter((kind) => kind !== 'vertex'),
+      modelProviders: provider.cloud.modelProviders.filter((model) => model !== 'vertex'),
+    },
+  };
+}
+
+/**
+ * The one Vertex AI region a Vertex AI login for `provider` may name on a
+ * machine, and why; null where it may name any. Antigravity on a Switch Cloud
+ * box reaches Vertex AI through the box's gateway at `global` alone, the only
+ * location Google serves its Gemini models at.
+ */
+export function fixedVertexRegion(
+  provider: string,
+  cloud: boolean
+): { region: string; why: string } | null {
+  return cloud && provider === 'antigravity'
+    ? {
+        region: 'global',
+        why: 'Antigravity on Switch Cloud runs on Vertex AI at location global only, where Google serves its Gemini models.',
+      }
+    : null;
 }
 
 /**
@@ -379,13 +392,15 @@ export function loginHint(
   provider: string,
   name: string,
   kind: LoginKind,
-  vertexFrom: 'key' | 'this-computer',
+  vertexFrom: VertexFrom,
   endpoint = false
 ): string {
   if (kind === 'vertex')
     return vertexFrom === 'key'
       ? `${name} signs in to Google Vertex AI with a service account key. Make one for a service account that can use only Vertex AI (roles/aiplatform.user), and paste its JSON or pick its file.`
-      : `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` made on this computer.`;
+      : vertexFrom === 'this-computer'
+        ? `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` made on this computer.`
+        : `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` makes. Paste or pick the file it writes: application_default_credentials.json, in ~/.config/gcloud (%APPDATA%\\gcloud on Windows).`;
   if (kind === 'bedrock')
     return `${name} signs in to Amazon Bedrock with a Bedrock API key, made in the Bedrock console, and the AWS region it was made in. The model is optional: a Claude model or inference profile id available there.`;
   if (kind === 'browser')

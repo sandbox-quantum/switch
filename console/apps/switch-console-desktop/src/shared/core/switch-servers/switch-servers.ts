@@ -21,11 +21,11 @@ import type {
   DefaultRoutingMode,
   RoomRouting,
   RoomRoutingChange,
-} from '@switch-console/chat-ui/contracts/room-settings';
+} from '@switch-console/switch-client/contracts/room-settings';
 import type {
   RoomAgentSettings,
   RoomSettingField,
-} from '@switch-console/chat-ui/model/room-agent-settings';
+} from '@switch-console/switch-client/contracts/room-settings';
 import { WORKSPACE_PARAM } from './dashboard-pages';
 
 /**
@@ -424,6 +424,10 @@ export type RemoteAgentSummary = {
    * server older than the field, which reads the same as open. */
   addressingPolicy: AddressingPolicy | null;
   midTurnDelivery?: 'steer' | 'queue';
+  /** Whether the agent's CLI can take a message into a running turn at all:
+   * false where `midTurnDelivery` changes nothing, null for an agent of no
+   * known provider or a server older than the field. */
+  steersMidTurn?: boolean | null;
   /** Absolute URL of the agent's own icon, or null when it has none. Null is
    * the ordinary state rather than an error: the display layer draws a
    * name-derived avatar instead, so the fallback can change without every

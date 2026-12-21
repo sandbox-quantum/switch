@@ -36,6 +36,7 @@ function definition(id: string, consoleSignIn: boolean, loginCommand: string) {
     supportsAutoMode: true,
     newAgentAutoMode: true,
     newAgentAutoApprove: false,
+    newAgentAutoApproveOnCloud: false,
     support: {
       id,
       loginKinds: ['api-key'],

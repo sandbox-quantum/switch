@@ -63,10 +63,16 @@ class ConnectionSecret:
 class AccessToken:
     """The owner's access token for a connection, fresh, and when it expires:
     None for a credential the owner pasted, which its vendor ends on a date
-    Switch is not told."""
+    Switch is not told.
+
+    `fields` are the connection's own values an oauth entry's tool names
+    beside the token (`ConnectionDefinition.oauth_tool_fields`), none for any
+    other entry: the session host is then handed the token with them, as
+    fields."""
 
     token: str = field(repr=False)
     expires_at: datetime | None
+    fields: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -184,6 +190,14 @@ class GrantResources:
     truncated: bool = False
 
 
+@dataclass(frozen=True)
+class ToolAnnotation:
+    """MCP annotations a vendor reports for one tool."""
+
+    read_only: bool
+    destructive: bool
+
+
 @runtime_checkable
 class ToolLabelAdapter(Protocol):
     """An adapter that can read which of a vendor's MCP tools the vendor
@@ -192,6 +206,17 @@ class ToolLabelAdapter(Protocol):
     async def tool_labels(self, access_token: str, mcp_url: str) -> dict[str, bool]:
         """Each tool the MCP server at `mcp_url` lists, and whether it is
         annotated `readOnlyHint: true`."""
+        ...
+
+
+@runtime_checkable
+class ToolAnnotationAdapter(Protocol):
+    """An adapter that can read both read-only and destructive MCP hints."""
+
+    async def tool_annotations(
+        self, access_token: str, mcp_url: str
+    ) -> dict[str, ToolAnnotation]:
+        """Each tool the MCP server at `mcp_url` lists with its MCP hints."""
         ...
 
 

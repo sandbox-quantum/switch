@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
+import {
+  ChatTimeline,
+  type TimelineApi,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ChatMessage } from '../contracts/chats';
 import { ChatHostProvider } from '../host';
-import { ChatTimeline, type TimelineApi } from '../stores/chat-timeline-store';
 import { stubChatHost } from '../testing';
 import { AGENT_CHANGE_ANSWER_MS } from './agent-change-buttons';
 import { NO_ENTRANCE } from './chat-entrance';
@@ -52,6 +55,7 @@ function systemNotice(seq: number, body: string, sentAt = new Date().toISOString
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    secretRequest: null,
     ui: null,
     uiAnswer: null,
     uiPress: null,

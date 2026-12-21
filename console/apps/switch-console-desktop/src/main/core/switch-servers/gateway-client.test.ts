@@ -1,5 +1,6 @@
 import { ownerOnlyPolicy } from '@switch-console/chat-ui/model/owner-policy';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cloudVersionSchema } from '@shared/core/cloud-agents/cloud-agents';
 import {
   type LocalServerPhase,
   ManagedServerStoppedError,
@@ -50,6 +51,7 @@ vi.mock('./console-identity', () => ({
 const {
   cloudMachineLifecycle,
   listCloudMachines,
+  updateCloudMachine,
   getConnectionCatalog,
   fetchConnectionAgents,
   fetchServiceGrants,
@@ -145,6 +147,7 @@ const {
   startMachineBrowserSignIn,
   fetchMachineBrowserSignIn,
   sendMachineSignInCode,
+  setAgentSecretExpiry,
   fetchAgentManagementAccess,
   updateCanManageAgents,
   updateManagedAgent,
@@ -1678,6 +1681,7 @@ describe('GitHub connection transport', () => {
         custom: null,
         sign_in_app: null,
         app_in_review: false,
+        beta: false,
       },
       expect.objectContaining({ slug: 'jira', status: 'coming_soon', unavailable_reason: null }),
       expect.objectContaining({
@@ -4942,6 +4946,49 @@ describe('agent management calls', () => {
     ]);
   });
 
+  it("changes a secret's expiry and answers how many grants that revoked", async () => {
+    fetchMock.mockImplementation(async () =>
+      respond(200, { secret: {}, revoked_grants: 2, message: '2 grants were revoked.' })
+    );
+    expect(await setAgentSecretExpiry(SERVER, 'secret-1', null)).toEqual({
+      revoked_grants: 2,
+      message: '2 grants were revoked.',
+    });
+    const [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/agent-secrets/secret-1/expiry');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(String(init.body))).toEqual({ expires_at: null });
+  });
+
+  it('reads whether a machine delivers secrets from the features its controller last reported', async () => {
+    const base = {
+      description: null,
+      kind: 'daemon',
+      state: 'online',
+      last_seen_at: null,
+      revoked_at: null,
+    };
+    const features = (list: unknown) => ({ controller: { features: list } });
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        {
+          ...base,
+          id: 'in-process',
+          name: 'a',
+          status: features(['provider.login.browser', 'agent.secrets']),
+        },
+        { ...base, id: 'separate-users', name: 'b', status: features(['provider.login.browser']) },
+        { ...base, id: 'never-reported', name: 'c', status: null },
+      ])
+    );
+    const machines = await fetchManagementControllers(SERVER);
+    expect(machines.map((machine) => [machine.id, machine.deliversSecrets])).toEqual([
+      ['in-process', true],
+      ['separate-users', false],
+      ['never-reported', false],
+    ]);
+  });
+
   it('reads whether a box takes model logins, and not knowing from a server that does not say', async () => {
     const base = {
       description: null,
@@ -4959,6 +5006,29 @@ describe('agent management calls', () => {
     );
     const machines = await fetchManagementControllers(SERVER);
     expect(machines.map((machine) => [machine.id, machine.modelLogins])).toEqual([
+      ['new', true],
+      ['old-box', false],
+      ['old-server', null],
+    ]);
+  });
+
+  it('reads whether a box runs Antigravity on Vertex AI, and not knowing from a server that does not say', async () => {
+    const base = {
+      description: null,
+      kind: 'ec2',
+      state: 'online',
+      last_seen_at: null,
+      revoked_at: null,
+    };
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        { ...base, id: 'new', name: 'new', antigravity_vertex: true },
+        { ...base, id: 'old-box', name: 'old-box', antigravity_vertex: false },
+        { ...base, id: 'old-server', name: 'old-server' },
+      ])
+    );
+    const machines = await fetchManagementControllers(SERVER);
+    expect(machines.map((machine) => [machine.id, machine.antigravityVertex])).toEqual([
       ['new', true],
       ['old-box', false],
       ['old-server', null],
@@ -5538,5 +5608,88 @@ describe('fetchTenants', () => {
     const tenants = await fetchTenants(SERVER);
 
     expect(tenants.map((t) => t.role)).toEqual(['admin', 'member']);
+  });
+});
+
+describe('updateCloudMachine', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    getSessionCookie.mockResolvedValue(makeJwt(2 * 60 * 60));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const version = {
+    current: '0.3.0',
+    target: '0.4.0',
+    update_available: true,
+    can_update: true,
+    busy_agents: 0,
+    update: {
+      mode: 'now',
+      state: 'waiting',
+      started_at: '2026-12-15T10:00:00Z',
+      wait_until: null,
+      error: null,
+    },
+  };
+
+  it('posts the choice and answers the version as it now stands', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ version, downgraded: true }));
+
+    await expect(
+      updateCloudMachine(SERVER, 'm 1', { mode: 'now', seen_busy: true })
+    ).resolves.toEqual({ kind: 'started', version, downgraded: true });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/hosted-machines/m%201/update');
+    expect(init.method).toBe('POST');
+    expect(bodyOf(fetchMock.mock.calls[0])).toEqual({ mode: 'now', seen_busy: true });
+  });
+
+  it.each([
+    [403, '{"detail":"Not yours.","code":"not_owner"}', 'not_owner'],
+    [409, '{"detail":"Nothing to install.","code":"not_available"}', 'not_available'],
+    [409, '{"detail":"Already updating.","code":"in_progress"}', 'in_progress'],
+    [429, '{"detail":"Five today.","code":"limit"}', 'limit'],
+    [429, '{"detail":"Twenty at once.","code":"busy"}', 'busy'],
+    [409, '{"detail":"Something new."}', 'unknown'],
+  ])('names a %i refusal rather than throwing it (%s)', async (status, body, refusal) => {
+    fetchMock.mockResolvedValueOnce(errorResponse(status, body));
+
+    await expect(
+      updateCloudMachine(SERVER, 'm-1', { mode: 'when_idle', seen_busy: false })
+    ).resolves.toEqual({ kind: 'refused', refusal });
+  });
+
+  it('throws any other failure', async () => {
+    fetchMock.mockResolvedValueOnce(errorResponse(500, '{"detail":"boom"}'));
+
+    await expect(
+      updateCloudMachine(SERVER, 'm-1', { mode: 'now', seen_busy: false })
+    ).rejects.toMatchObject({ status: 500 });
+  });
+});
+
+describe('a cloud version from a newer server', () => {
+  it('reads an update state it does not know as no update, and keeps the list', () => {
+    const parsed = cloudVersionSchema.parse({
+      current: '0.3.0',
+      target: '0.4.0',
+      update_available: true,
+      can_update: true,
+      busy_agents: 0,
+      update: {
+        mode: 'now',
+        state: 'some_new_state',
+        started_at: '2026-12-15T10:00:00Z',
+        wait_until: null,
+        error: null,
+      },
+    });
+    expect(parsed.update).toBeNull();
+    expect(parsed.current).toBe('0.3.0');
   });
 });

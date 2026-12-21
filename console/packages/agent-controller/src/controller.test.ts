@@ -10,12 +10,13 @@ import {
   type DeviceConsentNeed,
   emptyDevicePolicy,
   openHubStream,
+  sealAgentSecret,
   sealProviderLogin,
   writeDevicePolicy,
 } from '@switch-console/agent-providers';
 import { writeNodeCli } from '@switch-console/agent-providers/testing';
 import { grokBuildEnabled, setGrokBuildEnabled } from '@switch-console/shared';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type ControllerDeps,
   type ControllerExit,
@@ -29,7 +30,7 @@ import { silentLogger } from './log';
 import { ProviderRechecks } from './provider-rechecks';
 import type { LocalRelay } from './relay';
 import type { AgentAssignment, StatusReport } from './schemas';
-import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore } from './secrets';
+import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore, SEALING_KEY } from './secrets';
 import { type ReleaseInstaller, SelfUpdater, type UpdateAttempt } from './self-update';
 import { PathProviderLocator } from './status';
 import { ControllerStore } from './store';
@@ -210,6 +211,7 @@ afterEach(async () => {
   for (const blocker of blockers) blocker.close();
   stop.abort();
   await running?.catch(() => {});
+  vi.useRealTimers();
   await core.stop();
   store.close();
   // maxRetries/retryDelay: Windows can hold a just-closed database or watcher
@@ -219,6 +221,121 @@ afterEach(async () => {
 });
 
 describe('runController', () => {
+  it('reports it delivers secrets wherever it keeps a sealing key, its agents in process or not', async () => {
+    const features = async (overrides: Partial<ControllerDeps>) => {
+      core.statusReports.length = 0;
+      stop = new AbortController();
+      running = runController({ ...deps(), ...overrides }, stop.signal);
+      await waitFor(() => core.statusReports.length > 0, 'a status report');
+      const reported = core.statusReports.at(-1)!.controller.features;
+      stop.abort();
+      await running;
+      running = null;
+      return reported;
+    };
+    const withSecrets = [
+      'provider.login.browser',
+      'skills.isolated',
+      'agent.secrets',
+      'controller.unsupervised',
+    ];
+    expect(await features({})).toEqual(withSecrets);
+    runtime.hubSecrets = true;
+    expect(await features({})).toEqual(withSecrets);
+    // A credential handed over with no sealing key: nothing to open secrets with.
+    const memory = new MemorySecretStore(
+      { [CONTROLLER_CREDENTIAL]: core.credential },
+      'handed over on stdin'
+    );
+    expect(await features({ secrets: memory })).toEqual([
+      'provider.login.browser',
+      'skills.isolated',
+      'controller.unsupervised',
+    ]);
+  });
+
+  it('opens a secret over the hub for the agent the hub connection is signed for', async () => {
+    runtime.hubSecrets = true;
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(deps(), stop.signal);
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    const { publicKey } = JSON.parse((await secrets.get(SEALING_KEY))!) as { publicKey: string };
+    const credentials = runtime.credentials.get('agent-1')!;
+    // A runtime whose hosts open secrets over the hub is told which controller does.
+    expect(credentials.controllerId).toBe(core.controllerId);
+    const scope = {
+      controllerId: core.controllerId,
+      agentId: 'agent-1',
+      secretId: 'secret-1',
+      name: 'EXAMPLE_API_KEY',
+      delivery: 'env' as const,
+      expiresAt: null,
+    };
+    const value = 'example-secret-value';
+    const host = new AbortController();
+    const openStream = openHubStream(credentials.hub, undefined, {
+      controllerId: credentials.controllerId!,
+    });
+    openStream({
+      creds: { agentId: 'agent-1', apiEndpoint: credentials.endpoint, token: credentials.token },
+      connectionId: 'hub-host',
+      scope: 'all',
+      filter: 'addressed',
+      rooms: [],
+      onEvent: async () => {},
+      onGap: async () => {},
+      onEvicted: () => {},
+      log: quiet,
+      signal: host.signal,
+    }).start();
+    watchers.push(host);
+    const openSecret = openStream.openSecret!;
+    await waitFor(() => reportsFor('agent-1').at(-1)?.attached === true, 'the host on the hub');
+    expect(await openSecret({ scope, sealed: sealAgentSecret({ publicKey, scope, value }) })).toBe(
+      value
+    );
+    const other = { ...scope, agentId: 'agent-2' };
+    await expect(
+      openSecret({ scope: other, sealed: sealAgentSecret({ publicKey, scope: other, value }) })
+    ).rejects.toThrow(/another agent \(agent-2\)/);
+  });
+
+  it("opens an agent's secret with this machine's key only for this controller and that agent", async () => {
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(deps(), stop.signal);
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    const { publicKey } = JSON.parse((await secrets.get(SEALING_KEY))!) as { publicKey: string };
+    const openSecret = runtime.openStream!('agent-1').openSecret!;
+    const scope = {
+      controllerId: core.controllerId,
+      agentId: 'agent-1',
+      secretId: 'secret-1',
+      name: 'EXAMPLE_API_KEY',
+      delivery: 'env' as const,
+      expiresAt: null,
+    };
+    const value = 'example-secret-value';
+    const sealedFor = (sealedScope: typeof scope) => ({
+      scope: sealedScope,
+      sealed: sealAgentSecret({ publicKey, scope: sealedScope, value }),
+    });
+    expect(await openSecret(sealedFor(scope))).toBe(value);
+    // Its sessions' secret files are kept under this controller's own id.
+    expect(openSecret.controllerId).toBe(core.controllerId);
+    // Switch naming another agent or machine is refused before anything is opened.
+    await expect(openSecret(sealedFor({ ...scope, agentId: 'agent-2' }))).rejects.toThrow(
+      /another agent \(agent-2\)/
+    );
+    await expect(
+      openSecret(sealedFor({ ...scope, controllerId: 'controller-other' }))
+    ).rejects.toThrow(/another machine \(controller-other\)/);
+    await expect(runtime.openStream!('agent-2').openSecret!(sealedFor(scope))).rejects.toThrow(
+      /another agent \(agent-1\)/
+    );
+    // An in-process runtime's credentials name no controller: its hosts are handed the opener.
+    expect(runtime.credentials.get('agent-1')!.controllerId).toBeUndefined();
+  });
+
   it('starts the agent pointed at its relay, relays its events, confirms them upstream, and exits when revoked', async () => {
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(deps(), stop.signal);
@@ -1005,54 +1122,69 @@ describe('the release Switch names', () => {
   });
 
   it('reports at the attached floor once a report taken after the socket attached went out', async () => {
-    let clock = Date.now();
-    const step = async (ms: number) => {
-      clock += ms;
-      await delay(200);
+    // The status poll runs only when the test ticks it, at a clock the test
+    // set, so each tick's decision is known as soon as it returns. Reports the
+    // controller sends for itself (attaching, a provider check landing) come
+    // whenever they come, so none is counted: each check waits for a report
+    // taken at the clock the tick ran at.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const start = Date.now();
+    let clock = start;
+    const due: unknown[] = [];
+    const base = deps();
+    // Pings are on the faked interval too: the socket must not time out unpinged.
+    const timing = { ...base.timing, streamIdleMs: 10 * 60_000 };
+    const log = {
+      ...silentLogger,
+      debug: (message: string, fields?: Record<string, unknown>) => {
+        if (message === 'A periodic status report is due') due.push(fields?.withinS);
+      },
+    };
+    const poll = () => vi.advanceTimersByTime(timing.statusPollMs);
+    const reportedAt = (at: number) =>
+      waitFor(
+        () => core.statusReports.some((report) => report.seq >= at),
+        `a report taken at ${at - start}ms`
+      );
+    // A ping is delivered after `connection_state`, so its answer means the
+    // controller took in what the socket said when it attached.
+    const attachedSocket = async (what: string) => {
+      await waitFor(() => core.streamCount === 1, what);
+      const beats = core.beats.length;
+      vi.advanceTimersByTime(core.heartbeatIntervalS * 1000);
+      await waitFor(() => core.beats.length > beats, `${what}: a ping answered`);
     };
     core.reportWithinS = 1;
     core.attachedReportWithinS = 5;
-    // Counted only once what attaching sends has gone out: on a loaded
-    // machine a report the attach asked for can land after a fixed wait.
-    const quiet = async () => {
-      let seen = -1;
-      while (seen !== core.statusReports.length) {
-        seen = core.statusReports.length;
-        await delay(300);
-      }
-    };
     core.setAssignment({ revision: 1, agents: [] });
-    running = runController({ ...deps(), now: () => clock }, stop.signal);
-    await waitFor(() => core.streamCount === 1 && core.statusReports.length >= 1, 'attached');
-    await quiet();
+    running = runController({ ...base, timing, log, now: () => clock }, stop.signal);
+    await attachedSocket('attached');
+    expect(due).toEqual([]);
 
-    let sent = core.statusReports.length;
+    // `report_within_s` after attaching: this report settles the socket.
     clock += 1_100;
-    await waitFor(
-      () => core.statusReports.length === sent + 1,
-      'a status report at report_within_s'
-    );
-    sent = core.statusReports.length;
+    poll();
+    expect(due).toEqual([1]);
+    await reportedAt(clock);
     // Past `report_within_s`, short of `attached_report_within_s`.
-    await step(1_100);
-    await step(1_100);
-    expect(core.statusReports.length).toBe(sent);
-    clock += 3_000;
-    await waitFor(
-      () => core.statusReports.length === sent + 1,
-      'a status report at attached_report_within_s'
-    );
+    clock += 1_100;
+    poll();
+    clock += 3_400;
+    poll();
+    expect(due).toEqual([1]);
+    // `attached_report_within_s` after the report that settled it.
+    clock += 500;
+    poll();
+    expect(due).toEqual([1, 5]);
+    await reportedAt(clock);
 
     // A new socket starts over at `report_within_s`.
     core.closeStreams();
-    await waitFor(() => core.streamCount === 1, 'attached again');
-    await quiet();
-    sent = core.statusReports.length;
+    await attachedSocket('attached again');
     clock += 1_100;
-    await waitFor(
-      () => core.statusReports.length === sent + 1,
-      'a status report at report_within_s after reconnect'
-    );
+    poll();
+    expect(due).toEqual([1, 5, 1]);
+    await reportedAt(clock);
     stop.abort();
     expect(await running).toBe('stopped');
   });
@@ -1180,7 +1312,7 @@ describe('ensureRelayCredentials', () => {
   it('rewrites the file, keeping its token, when the given login changes', async () => {
     const runtime = new FakeRuntime();
     const { relay } = fakeRelay();
-    const deps = { runtime, relay, log: silentLogger };
+    const deps = { runtime, relay, log: silentLogger, controllerId: 'controller-1' };
     expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(true);
     expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(false);
     expect(await ensureRelayCredentials('agent-1', login, deps)).toBe(true);
@@ -1209,7 +1341,7 @@ describe('ensureRelayCredentials', () => {
   it('removes what the agent host wrote of a login withdrawn or replaced, and only then', async () => {
     const runtime = new FakeRuntime();
     const { relay } = fakeRelay();
-    const deps = { runtime, relay, log: silentLogger };
+    const deps = { runtime, relay, log: silentLogger, controllerId: 'controller-1' };
     const forgotten = () => runtime.calls.filter((call) => call.kind === 'forgetProviderLogin');
     await ensureRelayCredentials('agent-1', null, deps);
     await ensureRelayCredentials('agent-1', login, deps);
@@ -1236,7 +1368,7 @@ describe('ensureRelayCredentials', () => {
       error: (message: string, fields?: Record<string, unknown>) =>
         void errors.push({ message, fields }),
     };
-    const deps = { runtime, relay, log };
+    const deps = { runtime, relay, log, controllerId: 'controller-1' };
     await ensureRelayCredentials('agent-1', login, deps);
     runtime.failNextForget = new Error('EACCES: permission denied');
     expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(true);
@@ -1247,5 +1379,22 @@ describe('ensureRelayCredentials', () => {
         fields: { agentId: 'agent-1', provider: 'claude', error: 'EACCES: permission denied' },
       },
     ]);
+  });
+
+  it('names this controller in the file only for a runtime that opens secrets over the hub', async () => {
+    const runtime = new FakeRuntime();
+    const { relay } = fakeRelay();
+    const deps = { runtime, relay, log: silentLogger, controllerId: 'controller-1' };
+    expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(true);
+    expect(runtime.credentials.get('agent-1')!.controllerId).toBeUndefined();
+    expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(false);
+    runtime.hubSecrets = true;
+    // Rewritten once, keeping its token, then current.
+    expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(true);
+    expect(runtime.credentials.get('agent-1')).toMatchObject({
+      token: 'swlr_1',
+      controllerId: 'controller-1',
+    });
+    expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(false);
   });
 });

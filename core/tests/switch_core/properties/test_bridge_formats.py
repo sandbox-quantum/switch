@@ -8,6 +8,7 @@ Pure functions, so each property runs many more examples than a machine.
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 import hypothesis.strategies as st
 import pytest
@@ -41,16 +42,18 @@ _WORD = st.text(
 # A word with no space to break at, longer than any limit drawn.
 _LONG_WORD = st.text(alphabet="abcdefghij", min_size=60, max_size=400)
 _PROSE = st.lists(st.one_of(_WORD, _WORD, _WORD, _LONG_WORD), max_size=40).map(" ".join)
-_FENCE = st.sampled_from(["```", "````", "~~~"])
-_INFO = st.sampled_from(["", "python", "ts", "json"])
+_FENCE = st.sampled_from(["```", "````", "~~~", "~~~~"])
+_INFO = st.sampled_from(["", "python", "ts", "json", "md"])
 _INDENT = st.sampled_from(["", " ", "   ", "    "])
+_TRAILING_SPACE = st.sampled_from(["", " ", "   "])
 
 
 @st.composite
 def _blocks(draw: st.DrawFn) -> list[str]:
     """Lines of one block: prose, a blank line, a fenced code block (closed
-    or, last of all, left open), or a line that starts with backticks and is
-    not a fence."""
+    or, last of all, left open; indented 0–4 spaces, with optional inner
+    non-closing fence-shaped lines and trailing whitespace on closers), or a
+    line that starts with backticks and is not a fence."""
     kind = draw(st.sampled_from(["prose", "blank", "code", "ticks"]))
     if kind == "prose":
         return [draw(_INDENT) + draw(_PROSE)]
@@ -59,9 +62,23 @@ def _blocks(draw: st.DrawFn) -> list[str]:
     if kind == "ticks":
         return [f"```{draw(_WORD)}``` {draw(_PROSE)}"]
     fence = draw(_FENCE)
-    body = draw(st.lists(_PROSE, max_size=8))
+    other = "~~~" if fence[0] == "`" else "```"
+    inner_line = st.one_of(
+        _PROSE,
+        st.just(f"{fence} not a close"),
+        st.just(other),
+        st.just("    " + fence),
+        st.just(fence[:-1]) if len(fence) > 3 else _PROSE,
+    )
+    body = draw(st.lists(inner_line, max_size=8))
     closed = draw(st.booleans())
-    return [fence + draw(_INFO), *body, *([fence] if closed else [])]
+    open_indent = draw(_INDENT)
+    close_indent = draw(_INDENT)
+    info = draw(_INFO)
+    if fence[0] == "~" and draw(st.booleans()):
+        info = f" {info}`x"
+    closer = close_indent + fence + draw(_TRAILING_SPACE)
+    return [open_indent + fence + info, *body, *([closer] if closed else [])]
 
 
 @st.composite
@@ -81,10 +98,28 @@ def _fence_line(line: str) -> bool:
 
 def _text(content: str) -> str:
     """What `content` says: every character but whitespace, in order, with
-    its fence lines left out, since a split adds and repeats those."""
-    return "".join(
-        "".join(line.split()) for line in content.split("\n") if not _fence_line(line)
-    )
+    actual opening/closing fence lines left out (keeping inner code lines that
+    merely look like another fence)."""
+    kept: list[str] = []
+    marker: str | None = None
+    for line in content.split("\n"):
+        text = line.lstrip(" ")
+        indent = len(line) - len(text)
+        run = len(text) - len(text.lstrip(text[:1])) if text[:1] in "`~" else 0
+        if marker is None:
+            if indent <= 3 and run >= 3 and _fence_line(line):
+                marker = text[:run]
+                continue
+        elif (
+            indent <= 3
+            and text.startswith(marker[0])
+            and run >= len(marker)
+            and not text[run:].strip()
+        ):
+            marker = None
+            continue
+        kept.append("".join(line.split()))
+    return "".join(kept)
 
 
 def _open_at_end(part: str) -> bool:
@@ -128,6 +163,40 @@ def test_a_split_fits_the_limit_and_keeps_what_was_said(
 @pytest.mark.property("bridge.split-preserves-content")
 @settings(_many())
 @given(
+    fence=_FENCE,
+    info=_INFO,
+    indent=st.sampled_from(["", " ", "   "]),
+    code_lines=st.lists(_WORD, min_size=15, max_size=40),
+    limit=st.integers(min_value=60, max_value=140),
+)
+def test_a_split_code_block_reopens_with_its_marker_and_language(
+    fence: str,
+    info: str,
+    indent: str,
+    code_lines: list[str],
+    limit: int,
+) -> None:
+    """When a fenced code block is split across parts, every earlier part closes
+    with the block's own marker and every reopened part starts with the block's
+    marker and language info string."""
+    body = f"{indent}{fence}{info}\n" + "\n".join(code_lines) + f"\n{indent}{fence}"
+    parts = split_markdown(body, limit)
+    note(f"parts: {parts!r}")
+
+    expected_reopener = fence + info if len(fence + info) <= limit // 4 else fence
+    for index, part in enumerate(parts):
+        assert len(part) <= limit
+        assert not _open_at_end(part), f"part {index} leaves a fence open"
+    if len(parts) > 1:
+        for part in parts[:-1]:
+            assert part.endswith(f"\n{fence}")
+        for part in parts[1:]:
+            assert part.startswith(f"{expected_reopener}\n")
+
+
+@pytest.mark.property("bridge.split-preserves-content")
+@settings(_many())
+@given(
     lines=st.lists(_WORD.map(lambda w: w * 3), min_size=1, max_size=60),
     limit=st.integers(min_value=40, max_value=400),
 )
@@ -143,7 +212,15 @@ def test_a_split_on_line_boundaries_joins_back_to_the_original(
 
 # ── Slack ────────────────────────────────────────────────────────────────────
 
-_PEOPLE = {"alice": "U0ALICE", "bob.smith": "U0BOB", "carol-x": "W0CAROL"}
+_PEOPLE = {
+    "alice": "U0ALICE",
+    "bob": "U0OTHER",
+    "bob.smith": "U0BOB",
+    "carol-x": "W0CAROL",
+}
+_AGENT_GROUPS = {
+    "opsbot": "S0OPSBOT",
+}
 
 
 def _slack() -> SlackAdapter:
@@ -153,9 +230,12 @@ def _slack() -> SlackAdapter:
         )
     )
     adapter.set_tenant_id("tenant-1")
+    adapter._bot_user_id = "U0BOT"
     for name, user_id in _PEOPLE.items():
         adapter._remember_mention_target(name, user_id)
         adapter._user_cache[user_id] = SlackUser(name=name, display_name=name)
+    for name, group_id in _AGENT_GROUPS.items():
+        adapter._agent_group_ids[name] = group_id
     return adapter
 
 
@@ -169,7 +249,8 @@ _PLAIN = st.text(
     max_size=20,
 ).filter(lambda text: not re.search(r"&(?:amp|lt|gt);", text))
 _MENTION = st.tuples(
-    st.sampled_from(sorted(_PEOPLE)), st.sampled_from(["", ".", ",", "!", "?", ":"])
+    st.sampled_from(sorted(_PEOPLE)),
+    st.sampled_from(["", ".", "...", "-", "_", ",", "!", "?", ":"]),
 ).map(lambda m: f"@{m[0]}{m[1]}")
 # Path segments with balanced parentheses, as in an encyclopedia's
 # `Mercury_(planet)`; Markdown ends a link at an unbalanced one.
@@ -183,7 +264,8 @@ _SEGMENT = st.one_of(
 _URL = st.tuples(
     st.sampled_from(["https://docs.example.com", "https://en.example.org"]),
     st.lists(_SEGMENT, max_size=3),
-).map(lambda u: "/".join([u[0], *u[1]]))
+    st.sampled_from(["", "?a=1&b=2"]),
+).map(lambda u: "/".join([u[0], *u[1]]) + u[2])
 _LINK = st.tuples(
     st.text(alphabet="abc xyz019", min_size=1, max_size=12).map(str.strip).filter(bool),
     _URL,
@@ -195,7 +277,24 @@ _LINK = st.tuples(
 # decoded on Slack, a known gap: `_render_outbound` keeps entities, because
 # escaped labels are inlined into the bodies it translates.)
 _MARKUP = st.sampled_from(
-    ["<@U0ALICE>", "<https://a.example|b>", "<!here>", "<#C1>", "a<b", "x & y"]
+    [
+        "<@U0ALICE>",
+        "<@U0ADMIN1234>",
+        "<https://a.example|b>",
+        "<!here>",
+        "<!here|here>",
+        "<!channel>",
+        "<!subteam^S0123456>",
+        "<!subteam^S0123456|@oncall>",
+        "<#C1>",
+        "[test](!subteam^S0123456)",
+        "![test](!subteam^S0123456)",
+        "[ping](@U0ADMIN1234)",
+        "![ping](@U0ADMIN1234)",
+        "[all](!channel)",
+        "a<b",
+        "x & y",
+    ]
 )
 
 
@@ -228,11 +327,15 @@ def test_a_body_sent_to_slack_reads_back_as_written(body: str) -> None:
 def test_a_known_person_named_in_a_body_is_mentioned_on_slack(body: str) -> None:
     adapter = _slack()
     sent = adapter.translate_outbound(body)
-    named = set(re.findall(r"@([a-z.-]+?)[.,!?:]?(?=\s|$)", body))
+    counts = Counter(
+        re.findall(r"(?:^|(?<=\s))@([a-z.-]+?)(?:\.\.\.|[.,!?:_-])?(?=\s|$)", body)
+    )
     note(f"sent to Slack: {sent!r}")
 
-    for name in named & set(_PEOPLE):
-        assert f"<@{_PEOPLE[name]}>" in sent, f"@{name} is not a Slack mention"
+    for name, user_id in _PEOPLE.items():
+        assert sent.count(f"<@{user_id}>") == counts[name], (
+            f"@{name} mention count mismatch"
+        )
 
 
 @pytest.mark.property("bridge.slack-markup-roundtrip")
@@ -245,12 +348,20 @@ def test_a_link_in_a_body_is_one_slack_link_to_its_url(body: str) -> None:
     note(f"sent to Slack: {sent!r}")
 
     for label, url in re.findall(r"\[([^\]]+)\]\((https://\S+?)\)(?=\s|$)", body):
-        assert f"<{url}|{label}>" in sent, f"[{label}]({url}) is not a Slack link"
+        escaped_url = url.replace("&", "&amp;")
+        assert f"<{escaped_url}|{label}>" in sent, (
+            f"[{label}]({url}) is not a Slack link"
+        )
 
 
-# What the translation writes on Slack: a mention of a known person, and a
-# link.
-_WRITTEN = re.compile(r"<@[UW][A-Z0-9]+>|<https://[^|>\s]+\|[^>]+>")
+# What the translation writes on Slack: a mention of a known person, a known
+# agent user-group mention, or a link. Unknown `<@U...>` and `<!subteam^...>`
+# tokens are NOT matched, so an unescaped raw mention in the body fails.
+_KNOWN_USERS = "|".join(map(re.escape, _PEOPLE.values()))
+_KNOWN_GROUPS = "|".join(map(re.escape, _AGENT_GROUPS.values()))
+_WRITTEN = re.compile(
+    rf"<@(?:{_KNOWN_USERS})>|<!subteam\^(?:{_KNOWN_GROUPS})>|<https://[^|>\s]+\|[^>]+>"
+)
 
 
 @pytest.mark.property("bridge.slack-markup-roundtrip")
@@ -266,3 +377,43 @@ def test_only_the_translation_writes_slack_markup(body: str) -> None:
     # Slack's format asks for every `&` escaped; a bare one reads as text
     # today, so the round trip alone does not see it.
     assert not re.search(r"&(?!(?:amp|lt|gt);)", sent), "a bare & sent to Slack"
+
+
+@pytest.mark.property("bridge.slack-markup-roundtrip")
+@settings(_many())
+@given(
+    label=st.text(
+        alphabet=st.characters(
+            codec="utf-8",
+            categories=["L", "N"],
+            include_characters=" <>&",
+        ),
+        min_size=1,
+        max_size=24,
+    )
+    .map(str.strip)
+    .filter(bool),
+)
+def test_escaped_labels_agent_groups_and_app_mentions_survive_slack_translation(
+    label: str,
+) -> None:
+    """An already-escaped display label is not double-escaped, agent groups
+    resolve to `<!subteam^...>`, and the app's own mention stays live while
+    arbitrary `<@U...>` text stays escaped."""
+    adapter = _slack()
+    escaped_label = adapter.escape_label_for_body(label)
+    assert isinstance(escaped_label, str)
+    assert "<" not in escaped_label and ">" not in escaped_label
+    assert not re.search(r"&(?!(?:amp|lt|gt);)", escaped_label)
+    assert adapter.translate_inbound(escaped_label).replace("\u200b", "") == label
+    body = (
+        f"*{escaped_label}* ask @opsbot or "
+        f"{adapter.render_app_mention('U0BOT')} not <@U0STRANGER>"
+    )
+    sent = adapter.translate_outbound(body)
+
+    assert f"*{escaped_label}*" in sent
+    assert "<!subteam^S0OPSBOT>" in sent
+    assert "<@U0BOT>" in sent
+    assert "&lt;@U0STRANGER&gt;" in sent
+    assert "<@U0STRANGER>" not in sent

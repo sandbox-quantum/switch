@@ -17,9 +17,9 @@ import type {
   ServicePasteMethod,
   SignInOutcome,
   UnavailableCode,
-} from "../../data/api";
-import { githubThroughApp } from "../../data/api";
+} from "@switch-console/switch-client/contracts/connectors";
 import type { Capabilities } from "../../data/capabilities";
+import { githubThroughApp } from "@switch-console/switch-client/contracts/connectors";
 
 /** Connected in any state: a connection that needs a fresh sign-in is still theirs. */
 export function isConnected(connection: Pick<ServiceConnection, "status">): boolean {
@@ -223,10 +223,9 @@ export function catalogueMeta(
   connection: Pick<ServiceConnection, "category">,
   peopleConnected: number | null,
 ): string {
+  if (peopleConnected === null || peopleConnected === 0) return connection.category ?? "";
   const people = peopleConnected === 1 ? "1 person" : `${peopleConnected} people`;
-  return [connection.category, peopleConnected === null ? null : `${people} connected`]
-    .filter(Boolean)
-    .join(" · ");
+  return [connection.category, `${people} connected`].filter(Boolean).join(" · ");
 }
 
 /**
@@ -453,7 +452,9 @@ function stateCardView(
     name: connection.name,
     description: connection.description,
     meta,
+    category: connection.category,
     comingSoon: !connection.enabled,
+    beta: Boolean(connection.beta),
     blocked: !connection.workspace_enabled || !connection.connectable,
     busy,
     iconUrl: null,
@@ -504,4 +505,12 @@ function stateCardView(
   const way = connectWay(connection);
   if (way === "console") return { ...base, badge, detail: CONSOLE_CONNECT_CARD, quick: null };
   return { ...base, badge, detail: limit, quick: way === null ? null : "connect" };
+}
+
+/** The query that opens a connector page's Add agent as it arrives, just connected elsewhere. */
+export const ADD_AGENTS = "addAgents";
+
+/** A connector's page, opening its Add agent: where connecting it from elsewhere leads. */
+export function connectedPath(slug: string): string {
+  return `/connectors/${slug}?${ADD_AGENTS}=1`;
 }

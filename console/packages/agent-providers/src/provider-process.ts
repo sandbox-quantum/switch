@@ -7,7 +7,7 @@ import {
 } from 'node:child_process';
 import { constants, existsSync } from 'node:fs';
 import { access } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import {
   resolveExecFileSpawn,
@@ -106,6 +106,23 @@ export function stopProvidersOnTermination(): void {
       runProviderCleanups();
       process.kill(process.pid, signal);
     });
+}
+
+/**
+ * The file a command runs from, found the way `spawnProvider` and
+ * `execProvider` find it: on Windows through the session's whole environment
+ * (`Path` in any case, PATHEXT), elsewhere on its PATH. An absolute path is
+ * itself if it exists. Null when nothing is found.
+ */
+export async function commandOnPath(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+  fileExists: (path: string) => boolean = existsSync
+): Promise<string | null> {
+  if (platform === 'win32') return resolveWindowsCommandPath({ command, env, fileExists });
+  if (isAbsolute(command)) return fileExists(command) ? command : null;
+  return findOnPath(command, env.PATH);
 }
 
 export async function execProvider(

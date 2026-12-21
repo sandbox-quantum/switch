@@ -51,6 +51,12 @@ export interface AcpLaunchInput {
    * `session/new`.
    */
   mcpServers?: Record<string, McpServerSpec>;
+  /**
+   * The session's Switch skills folder (`ProviderSessionStartInput.skillsDir`,
+   * still a real path), for an agent with `nativeSkillsDir` to load. None for
+   * a sign-in check.
+   */
+  skillsDir?: string;
 }
 
 /**
@@ -141,8 +147,48 @@ export interface AcpProviderHooks {
    * does not know.
    */
   listsItsModels?(binaryPath: string, env: Record<string, string>): boolean;
+  /**
+   * The model the launch's environment names (Cline's `CLINE_MODEL`, from a
+   * model provider login), for an agent that starts on it only when it lists
+   * it and otherwise on a default of its own. Where the session starts on
+   * another model and lists none by this id, it is selected over ACP, which
+   * the agent takes as given. A model chosen for the session comes first.
+   */
+  launchModel?(env: Record<string, string>): string | undefined;
   /** The command, arguments and environment to run the agent with. May prepare the host first. */
   launch(input: AcpLaunchInput): Promise<AcpLaunch> | AcpLaunch;
+  /**
+   * `launch` points the agent at the session's skills folder
+   * (`AcpLaunchInput.skillsDir`), which it loads as skills of its own: the
+   * context then lists none (`ProviderRuntime.nativeSkillsDir`).
+   */
+  nativeSkillsDir?: boolean;
+  /**
+   * Native delivery has been seen working live through Switch for this CLI.
+   * Until it has, the context lists the skills as well
+   * (`buildFallbackSkillsContext`), so a CLI that ignores the folder still
+   * shows them.
+   */
+  nativeSkillsLiveChecked?: boolean;
+  /**
+   * Whether this session can have `nativeSkillsDir` after all, for a provider
+   * whose way in can be unusable on a machine: an older CLI without the
+   * option (`cliHasFlag`), Qwen Code's system defaults unreadable, a folder
+   * path the CLI would misread. When it says no, the context lists the
+   * skills instead, and `launch` is not given `skillsDir`.
+   */
+  nativeSkillsDirUsable?(
+    env: Record<string, string>,
+    binaryPath: string,
+    skillsDir: string
+  ): Promise<boolean>;
+  /**
+   * Folders under the session skills folder that the skills go in, for an
+   * agent that finds them only at a fixed place inside a folder it is given
+   * (Antigravity: `<folder>/.agents/skills`). `skillsDir` is then the
+   * innermost one.
+   */
+  skillsDirLayout?: readonly string[];
   /**
    * The agent ignores the MCP servers a client sends in `session/new` and
    * reads its own configuration instead, so `launch` writes the session's
@@ -306,9 +352,10 @@ export interface AcpProviderHooks {
    * What a person can do about a failure the agent reported, where its own
    * words name a cause Switch knows (an organization's policy, say): added
    * on a line of its own to the message a failed turn or session start ends
-   * with, which the room shows. Undefined leaves the message as it is.
+   * with, which the room shows. `env` is the environment the session's agent
+   * runs with. Undefined leaves the message as it is.
    */
-  explainFailure?(message: string): string | undefined;
+  explainFailure?(message: string, env: Record<string, string>): string | undefined;
   /**
    * The failure a turn's closing reply reports, for an agent that answers a
    * failed prompt with the error written into its reply and a normal end of
@@ -343,6 +390,13 @@ export interface AcpProviderHooks {
    * agent's title.
    */
   toolTitle?(toolCall: AcpToolCall): string | undefined;
+  /**
+   * What a tool call's update shows, given the text of its `content`, for an
+   * agent whose `rawOutput` is a record of its own rather than words to show
+   * (Qwen's shell result, or the whole file it wrote). Undefined shows the
+   * content followed by the raw output as JSON.
+   */
+  toolResultText?(toolCall: AcpToolCall, content: string): string | undefined;
   /**
    * The ACP `kind` of a tool call, for an agent that doesn't label its tools
    * (Cline marks every one `other`). Consulted before the call's own `kind`;

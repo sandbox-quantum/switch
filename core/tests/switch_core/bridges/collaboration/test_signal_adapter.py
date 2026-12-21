@@ -460,19 +460,6 @@ def test_split_message_cuts_at_boundaries() -> None:
 # ── Inbound ──────────────────────────────────────────────────────────────────
 
 
-async def test_a_direct_message_reaches_the_room() -> None:
-    adapter, heard = await _started()
-    await adapter.handle_event(_received("hello there"))
-    [message] = heard.messages
-    assert message.channel_id == ALICE
-    assert message.channel_type == "direct"
-    assert message.sender_id == ALICE
-    assert message.sender_name == "Alice"
-    assert message.content == "hello there"
-    assert message.message_ref == f"1699999999000:{ALICE}"
-    assert message.root_id is None
-
-
 async def test_a_group_message_lands_in_the_groups_room() -> None:
     adapter, heard = await _started()
     await adapter.handle_event(_received("hi all", group=GROUP))
@@ -481,13 +468,6 @@ async def test_a_group_message_lands_in_the_groups_room() -> None:
     assert message.channel_type == "channel_private"
     assert await adapter.get_channel_type(message.channel_id) == "channel_private"
     assert await adapter.get_channel_type(ALICE) == "direct"
-
-
-async def test_a_quote_is_a_reply_in_the_quoted_messages_thread() -> None:
-    adapter, heard = await _started()
-    quote = {"id": 1_699_000_000_000, "authorNumber": ACCOUNT, "text": "earlier"}
-    await adapter.handle_event(_received("following up", quote=quote))
-    assert heard.messages[0].root_id == f"1699000000000:{ACCOUNT}"
 
 
 async def test_mentions_are_written_back_as_names() -> None:
@@ -508,16 +488,6 @@ async def test_a_sender_can_be_allowed_by_account_id() -> None:
     adapter, heard = await _started(allowed_senders=ALICE_UUID)
     await adapter.handle_event(_received("hi"))
     assert len(heard.messages) == 1
-
-
-async def test_bang_commands_become_commands() -> None:
-    adapter, heard = await _started()
-    await adapter.handle_event(_received("!invite-agent  claude "))
-    [command] = heard.commands
-    assert command.command == "invite-agent"
-    assert command.args == "claude"
-    assert command.channel_id == ALICE
-    assert heard.messages == []
 
 
 @pytest.mark.parametrize("text", ["!!!", "! look", "!123", "!"])

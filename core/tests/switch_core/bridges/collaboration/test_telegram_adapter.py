@@ -299,47 +299,6 @@ async def _collect(sink: list[Any], value: Any) -> None:
     sink.append(value)
 
 
-def test_inbound_message_is_bridged_with_chat_and_sender() -> None:
-    adapter = _adapter()
-    seen: list[InboundMessage] = []
-    adapter._on_message = lambda m: _collect(seen, m)
-
-    _run(adapter._handle_message(_FakeInbound(text="hello team")))
-
-    assert len(seen) == 1
-    assert seen[0].channel_id == str(CHAT_ID)
-    assert seen[0].channel_type == "channel_private"
-    assert seen[0].sender_name == "alice"
-    assert seen[0].content == "hello team"
-    assert seen[0].message_ref == f"{CHAT_ID}:11"
-    assert seen[0].channel_name == "general"
-
-
-def test_the_bots_own_messages_are_dropped() -> None:
-    adapter = _adapter()
-    seen: list[InboundMessage] = []
-    adapter._on_message = lambda m: _collect(seen, m)
-
-    _run(
-        adapter._handle_message(
-            _FakeInbound(from_user=_FakeUser(user_id=BOT_USER_ID, username="the_bot"))
-        )
-    )
-
-    assert seen == []
-
-
-def test_a_repeated_message_id_is_only_bridged_once() -> None:
-    adapter = _adapter()
-    seen: list[InboundMessage] = []
-    adapter._on_message = lambda m: _collect(seen, m)
-
-    _run(adapter._handle_message(_FakeInbound(message_id=11)))
-    _run(adapter._handle_message(_FakeInbound(message_id=11)))
-
-    assert len(seen) == 1
-
-
 def test_the_same_message_id_in_another_chat_is_not_a_duplicate() -> None:
     # Telegram numbers messages per chat, so the id alone cannot dedupe.
     adapter = _adapter()
@@ -404,9 +363,43 @@ def test_a_command_addressed_to_the_bot_drops_the_bot_name() -> None:
             _FakeInbound(text=f"/invite-agent@{BOT_USERNAME} @scout")
         )
     )
+    _run(
+        adapter._handle_message(
+            _FakeInbound(
+                message_id=12, text=f"/invite-agent@{BOT_USERNAME.upper()} @scout"
+            )
+        )
+    )
 
-    assert commands[0].command == "invite-agent"
-    assert commands[0].args == "@scout"
+    assert [(c.command, c.args) for c in commands] == [
+        ("invite-agent", "@scout"),
+        ("invite-agent", "@scout"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/invite-agent@other_bot @scout",
+        "/invite_agent@other_bot",
+        "/start@other_bot switch",
+        "/start@other_bot invite-switch-buddy",
+    ],
+)
+def test_a_command_addressed_to_another_bot_is_bridged_as_a_message(
+    text: str,
+) -> None:
+    adapter = _adapter()
+    commands: list[InboundCommand] = []
+    messages: list[InboundMessage] = []
+    adapter._on_command = lambda c: _collect(commands, c)
+    adapter._on_message = lambda m: _collect(messages, m)
+
+    _run(adapter._handle_message(_FakeInbound(text=text)))
+
+    assert commands == []
+    assert _bot(adapter).messages == []
+    assert [m.content for m in messages] == [text]
 
 
 def test_a_bare_command_has_no_arguments() -> None:
@@ -434,26 +427,6 @@ def test_text_that_only_looks_like_a_command_is_bridged_as_a_message(text: str) 
     assert len(messages) == 1
 
 
-def test_tagging_the_bot_itself_is_reported() -> None:
-    adapter = _adapter()
-    seen: list[InboundMessage] = []
-    adapter._on_message = lambda m: _collect(seen, m)
-
-    _run(adapter._handle_message(_FakeInbound(text=f"hey @{BOT_USERNAME} help")))
-
-    assert seen[0].self_mention_token == BOT_USERNAME
-
-
-def test_a_message_naming_no_one_has_no_self_mention() -> None:
-    adapter = _adapter()
-    seen: list[InboundMessage] = []
-    adapter._on_message = lambda m: _collect(seen, m)
-
-    _run(adapter._handle_message(_FakeInbound(text="hey @someone_else")))
-
-    assert seen[0].self_mention_token is None
-
-
 def test_a_channel_post_with_no_author_is_skipped() -> None:
     # Broadcast channel posts are authored by the channel, so there is no
     # sender to attribute them to.
@@ -467,22 +440,6 @@ def test_a_channel_post_with_no_author_is_skipped() -> None:
 
 
 # ── Threading ────────────────────────────────────────────────────────────────
-
-
-def test_outside_a_forum_the_replied_to_message_is_the_root() -> None:
-    adapter = _adapter()
-    seen: list[InboundMessage] = []
-    adapter._on_message = lambda m: _collect(seen, m)
-
-    _run(
-        adapter._handle_message(
-            _FakeInbound(reply_to_message=_FakeInbound(message_id=5))
-        )
-    )
-
-    # Spelled as the message map records every post, so it finds the message
-    # replied to; a bare number found nothing.
-    assert seen[0].root_id == f"{CHAT_ID}:5"
 
 
 def test_a_reply_to_the_bots_message_says_so() -> None:

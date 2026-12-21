@@ -215,7 +215,13 @@ class _RoomService:
 
 class _Blocking:
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: object = None,
     ) -> Any:
         return TrustCheckResult(outcome="blocked", policy_id="p", policy_name="P")
 
@@ -228,7 +234,13 @@ class _Recording:
         self.checked: list[tuple[str, str]] = []
 
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: object = None,
     ) -> Any:
         self.checked.append((role, content))
         return TrustCheckResult(outcome="ok", policy_id=None, policy_name=None)
@@ -733,6 +745,7 @@ def test_the_handlers_are_installed_before_the_adapter_starts() -> None:
         def set_channel_type_handler(self, handler: Any) -> None: ...
         def set_channel_rename_handler(self, handler: Any) -> None: ...
         def set_interaction_handler(self, handler: Any) -> None: ...
+        def set_secret_answer_handler(self, handler: Any) -> None: ...
         def set_user_left_handler(self, handler: Any) -> None: ...
         def set_member_sync_hooks(self, **hooks: Any) -> None: ...
         def set_activity_resolver(self, resolver: Any) -> None: ...

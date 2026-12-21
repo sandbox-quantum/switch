@@ -42,7 +42,11 @@ async def catalog_app(session_factory):
     app.dependency_overrides[get_current_user] = lambda: user
     app.dependency_overrides[get_session] = sessions
     app.dependency_overrides[get_service_broker] = lambda: SimpleNamespace(
-        catalog=BEFORE_SPLIT_CATALOG
+        catalog=BEFORE_SPLIT_CATALOG,
+        is_enabled=lambda slug: (
+            BEFORE_SPLIT_CATALOG[slug].definition.enabled
+            and BEFORE_SPLIT_CATALOG[slug].definition.feature_flag is None
+        ),
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://switch.example.com"
@@ -94,14 +98,25 @@ async def test_catalog_lists_the_enabled_services_and_placeholders(catalog_app):
     assert result.pop("sentry") == "not_connected"
     assert result.pop("linear") == "not_connected"
     assert result.pop("monday") == "not_connected"
-    assert result.pop("marketo") == "not_connected"
     assert result.pop("pendo") == "not_connected"
     assert result.pop("salesforce") == "not_connected"
-    assert result.pop("snowflake") == "not_connected"
-    assert result.pop("stripe") == "not_connected"
     assert result.pop("supabase") == "not_connected"
     assert result.pop("trello") == "not_connected"
-    assert len(result) == 19
+    for graduated in (
+        "box",
+        "calendly",
+        "canva",
+        "hubspot",
+        "intercom",
+        "miro",
+        "pagerduty",
+        "vercel",
+        "zoom",
+    ):
+        assert result.pop(graduated) == "not_connected"
+    # Disabled placeholders (8) plus beta-flagged connectors (6) report coming_soon
+    # when beta_connectors is off.
+    assert len(result) == 14
     assert set(result.values()) == {"coming_soon"}
     github = next(
         entry for entry in response.json()["connections"] if entry["slug"] == "github"

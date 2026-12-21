@@ -10,7 +10,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
-const pickedSkillZipPaths = new Set<string>();
+const pickedSkillFilePaths = new Set<string>();
 const pickedSkillFolderPaths = new Set<string>();
 const MAX_PICKED_PATHS = 64;
 
@@ -23,19 +23,19 @@ function recordPicked(set: Set<string>, filePath: string): void {
   set.add(normalized);
 }
 
-/** Record a `.zip` path explicitly chosen by the user in the OS file dialog. */
-export function recordPickedSkillZipPath(filePath: string): void {
-  recordPicked(pickedSkillZipPaths, filePath);
+/** Record a `.zip` or `.md` path explicitly chosen by the user in the OS file dialog. */
+export function recordPickedSkillFilePath(filePath: string): void {
+  recordPicked(pickedSkillFilePaths, filePath);
 }
 
-/** Return true when `filePath` was previously chosen in the OS zip picker. */
-export function isPickedSkillZipPath(filePath: string): boolean {
-  return pickedSkillZipPaths.has(path.resolve(filePath));
+/** Return true when `filePath` was previously chosen in the OS skill file picker. */
+export function isPickedSkillFilePath(filePath: string): boolean {
+  return pickedSkillFilePaths.has(path.resolve(filePath));
 }
 
-/** Clear recorded picked zip paths (for tests). */
-export function clearPickedSkillZipPaths(): void {
-  pickedSkillZipPaths.clear();
+/** Clear recorded picked file paths (for tests). */
+export function clearPickedSkillFilePaths(): void {
+  pickedSkillFilePaths.clear();
 }
 
 /** Record a folder path explicitly chosen by the user in the OS folder dialog
@@ -59,21 +59,21 @@ export function clearPickedSkillFolderPaths(): void {
  * Verify that `rawPath` is a safe user skill source:
  * - non-empty, no NUL bytes
  * - target itself is not a symlink
- * - if explicitly chosen through the OS picker (`allowPickedZip` / `allowPickedFolder`),
+ * - if explicitly chosen through the OS picker (`allowPickedFile` / `allowPickedFolder`),
  *   accepts the chosen path even outside `$HOME` or under a dot-folder (e.g.
  *   `~/.claude/skills/x`, a repo's `.claude/skills`, `/tmp`, or another drive)
  * - otherwise (e.g. drag-and-drop, where Electron passes a file path without a
  *   prior OS dialog): real path must sit strictly inside `homeDir`, with no
  *   symlinked ancestor and no dot-segment (`.ssh`, `.env`, etc.)
- * - for `kind: 'zip'`, ends with `.zip` and is a regular file
+ * - for `kind: 'zip'` / `kind: 'md'`, ends with `.zip` / `.md` and is a regular file
  * - for `kind: 'folder'`, is a directory
  */
 export async function confineUserSkillPath(
   rawPath: string,
   opts: {
-    kind: 'zip' | 'folder';
+    kind: 'zip' | 'md' | 'folder';
     homeDir?: string;
-    allowPickedZip?: boolean;
+    allowPickedFile?: boolean;
     allowPickedFolder?: boolean;
   }
 ): Promise<string> {
@@ -87,31 +87,34 @@ export async function confineUserSkillPath(
     targetStat = await lstat(resolved);
   } catch {
     throw new Error(
-      opts.kind === 'zip'
-        ? 'That .zip archive could not be found.'
-        : 'That folder could not be found.'
+      opts.kind === 'folder' ? 'That folder could not be found.' : 'That file could not be found.'
     );
   }
   if (targetStat.isSymbolicLink()) {
     throw new Error('Symbolic links cannot be imported as skills.');
   }
-  if (opts.kind === 'zip') {
+  const fileExt = opts.kind === 'folder' ? null : `.${opts.kind}`;
+  const wrongExtMessage =
+    opts.kind === 'zip'
+      ? 'Selected file must be a .zip archive.'
+      : 'Selected file must be a .md file.';
+  if (fileExt) {
     if (!targetStat.isFile()) {
-      throw new Error('Selected path is not a regular .zip file.');
+      throw new Error(`Selected path is not a regular ${fileExt} file.`);
     }
-    if (path.extname(resolved).toLowerCase() !== '.zip') {
-      throw new Error('Selected file must be a .zip archive.');
+    if (path.extname(resolved).toLowerCase() !== fileExt) {
+      throw new Error(wrongExtMessage);
     }
   } else if (!targetStat.isDirectory()) {
     throw new Error('Selected path is not a regular folder.');
   }
 
   const realTarget = await realpath(resolved);
-  if (opts.kind === 'zip' && path.extname(realTarget).toLowerCase() !== '.zip') {
-    throw new Error('Selected file must be a .zip archive.');
+  if (fileExt && path.extname(realTarget).toLowerCase() !== fileExt) {
+    throw new Error(wrongExtMessage);
   }
 
-  if (opts.kind === 'zip' && opts.allowPickedZip && isPickedSkillZipPath(resolved)) {
+  if (fileExt && opts.allowPickedFile && isPickedSkillFilePath(resolved)) {
     return realTarget;
   }
   if (opts.kind === 'folder' && opts.allowPickedFolder && isPickedSkillFolderPath(resolved)) {

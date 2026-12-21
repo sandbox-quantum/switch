@@ -77,8 +77,22 @@ from switch_core.clients.agent_admin import (
 )
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import Agent, User, require_tenant_id
+from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.skill_store import KeptCopyNotAttachable, SkillStore
 from switch_core.db.tenant_lookup import tenants_with_agent_changes_lapsed
 from switch_core.room_read_only import read_only_state, require_postable
+from switch_core.skill_access import can_read_skill
+from switch_core.skills_service import (
+    AttachAgentNotFound,
+    AttachNotAgentOwner,
+    SharedSkillChangedError,
+    SkillNotReadable,
+    attach_skill_for_user,
+    notify_agent_skills_changed,
+    nudge_after_commit,
+    skill_attach_digest,
+)
+from switch_core.telemetry.attribution import attributed
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.ui_spec import UI_CONTENT_KEY
 
@@ -171,6 +185,15 @@ def _shown(text: object) -> str:
     it can add a line the owner reads as Switch's."""
     line = " ".join(str(text).split())
     return _code(line if len(line) <= _SHOWN_CHARS else line[: _SHOWN_CHARS - 1] + "…")
+
+
+def _shown_path(path: str) -> str:
+    """Like `_shown`, but keeps the tail of long paths so the file name and
+    extension stay visible."""
+    line = " ".join(path.split())
+    return _code(
+        line if len(line) <= _SHOWN_CHARS else "…" + line[-(_SHOWN_CHARS - 1) :]
+    )
 
 
 def _format_resources(resources: Mapping[str, Any]) -> str:
@@ -305,6 +328,9 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
                 raise ValueError(error.message) from error
         if warning:
             logger.warning("Granting %s to agent %s: %s", service, agent_id, warning)
+        return
+    if kind == "skill_attach":
+        await _apply_skill_attach(protocol, request, action, tenant_id=tenant_id)
         return
     if kind == "addressing_rule":
         await add_addressing_rule(
@@ -566,7 +592,11 @@ def addressing_widens(current: dict[str, Any] | None, choice: str) -> bool:
 def _own_workspace(placement: CheckedPlacement, name: str) -> set[str]:
     """The folder the machine makes for an agent named `name`, written either
     way round, or nothing when the machine has not said where it keeps them."""
-    if placement.workspaces_dir is None:
+    if (
+        placement.workspaces_dir is None
+        or not VALID_AGENT_NAME_RE.match(name)
+        or ".." in name
+    ):
         return set()
     root = placement.workspaces_dir.rstrip("/\\")
     return {f"{root}/{name}", f"{root}\\{name}"}
@@ -812,6 +842,8 @@ def made_result(request: ChangeRequest, approver: str) -> str:
         made = "was created"
     elif kind == "service_grant":
         made = "was given access"
+    elif kind == "skill_attach":
+        made = "has the skill attached"
     elif kind == "addressing_rule":
         made = "has the new rule"
     elif kind == "room_settings":
@@ -1132,7 +1164,10 @@ async def hold_service_grant(
             agent_name=agent.name,
             agent_id=agent.id,
             asks_to=(
-                f"give **{agent_label_with_identifier(agent.display_name, agent.name)}** "
+                "use a service itself"
+                if caller.id == agent.id
+                else "give "
+                f"**{agent_label_with_identifier(agent.display_name, agent.name)}** "
                 "access to a service"
             ),
             fields=("service",),
@@ -1146,6 +1181,162 @@ async def hold_service_grant(
                 "service": service,
                 "access": access,
                 "resources": dict(resources),
+            },
+        ),
+    )
+
+
+async def _apply_skill_attach(
+    protocol: AgentCore,
+    request: ChangeRequest,
+    action: Mapping[str, Any],
+    *,
+    tenant_id: str,
+) -> None:
+    """Confirm and apply a held shared-skill attachment after re-checking
+    ownership, readability, attachment state, and the extra-files digest."""
+    agent_id = str(action["agent_id"])
+    skill_id = str(action["skill_id"])
+    expected_digest = str(action["attach_digest"])
+    expected_files = [str(p) for p in (action.get("files") or ())]
+    skill_store = SkillStore()
+
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        target = await protocol.agent_store.get(session, agent_id)
+        if target is None or target.owner_id != request.owner_id:
+            raise ValueError(
+                f"{_code(request.agent_name)} is no longer {request.owner_name}'s "
+                "agent; nothing was changed."
+            )
+        try:
+            with attributed("agent", person=None):
+                skill, added = await attach_skill_for_user(
+                    session,
+                    user_id=request.owner_id,
+                    agent_id=agent_id,
+                    skill_id=skill_id,
+                    attached_by_kind="agent",
+                    telemetry=protocol.telemetry,
+                    store=skill_store,
+                    expected_digest=expected_digest,
+                )
+        except AttachAgentNotFound as exc:
+            raise ValueError(
+                f"Agent {_code(request.agent_name)} was not found; nothing was changed."
+            ) from exc
+        except AttachNotAgentOwner as exc:
+            raise ValueError(
+                f"{_code(request.agent_name)} is no longer {request.owner_name}'s "
+                "agent; nothing was changed."
+            ) from exc
+        except SkillNotReadable as exc:
+            raise ValueError(
+                "This skill is no longer available to attach; nothing was changed."
+            ) from exc
+        except (KeptCopyNotAttachable, SharedSkillChangedError) as exc:
+            raise ValueError(str(exc)) from exc
+
+        if not added:
+            raise ValueError(
+                f"{_code(target.name)} already has {_shown(skill.slug)} attached; "
+                "nothing was changed."
+            )
+
+        revisions = await notify_agent_skills_changed(session, [target.id])
+        await record_audit_event(
+            session,
+            tenant_id=tenant_id,
+            actor_user_id=request.owner_id,
+            action=AuditAction.SKILL_ATTACHED_BY_AGENT,
+            target_type="skill",
+            target_id=skill.id,
+            details={
+                "actor_agent_id": request.requested_by_id,
+                "actor_agent_name": str(
+                    action.get("actor_agent_name") or request.requested_by
+                ),
+                "target_agent_id": target.id,
+                "target_agent_name": target.name,
+                "slug": skill.slug,
+                "skill_owner_id": skill.owner_id,
+                "confirmed": True,
+                "files": expected_files,
+            },
+        )
+        await session.commit()
+    if revisions:
+        nudge_after_commit(revisions, tenant_id=tenant_id)
+
+
+async def hold_skill_attach(
+    protocol: AgentCore,
+    *,
+    room_id: str,
+    caller_id: str,
+    owner: User,
+    agent: Agent,
+    skill_id: str,
+    skill_slug: str,
+    skill_title: str,
+    skill_owner_label: str,
+    has_scripts: bool,
+    files: Sequence[str],
+    attach_digest: str,
+    url: str | None,
+    warning: str | None = None,
+) -> dict[str, Any]:
+    """Hold, for its owner to confirm in `room_id`, attaching another member's
+    shared skill that has files besides `SKILL.md` to `agent`."""
+    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    scripts_note = " (includes scripts)" if has_scripts else ""
+    shown_owner = _shown(skill_owner_label)
+    summary = [
+        f"attach shared skill {_shown(skill_title or skill_slug)} "
+        f"({_shown(skill_slug)}), shared by {shown_owner}{scripts_note} "
+        "(title and file names are another member's text)",
+        f"files besides SKILL.md: {', '.join(_shown_path(p) for p in files)}",
+    ]
+    if url is not None:
+        summary.append(f"review at {url}")
+    if warning is not None:
+        summary.append(warning)
+    summary.append(
+        f"later changes {shown_owner} saves, scripts included, reach "
+        f"{_code(agent.name)} automatically"
+    )
+    return await _hold(
+        protocol,
+        room_id=room_id,
+        transport_room_id=transport_room_id,
+        confirming=("skill",),
+        request=ChangeRequest(
+            requested_by_id=caller.id,
+            requested_by=caller.name,
+            requested_by_label=agent_label_with_identifier(
+                caller.display_name, caller.name
+            ),
+            owner_id=owner.id,
+            owner_name=owner.name,
+            agent_name=agent.name,
+            agent_id=agent.id,
+            asks_to=(
+                "attach a shared skill to itself"
+                if caller.id == agent.id
+                else "attach a shared skill to "
+                f"**{agent_label_with_identifier(agent.display_name, agent.name)}**"
+            ),
+            fields=("skill",),
+            summary=tuple(summary),
+            before={},
+            apply=None,
+            action={
+                "kind": "skill_attach",
+                "tenant_id": require_tenant_id(),
+                "actor_agent_name": caller.display_name or caller.name,
+                "agent_id": agent.id,
+                "skill_id": skill_id,
+                "files": list(files),
+                "attach_digest": attach_digest,
             },
         ),
     )
@@ -1432,6 +1623,37 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
                 f"{_code(request.agent_name)}'s settings in this room have changed "
                 "since it was asked for, so it would not do what you were shown"
             )
+        return None
+    if kind == "skill_attach":
+        skill_id = str(action["skill_id"])
+        expected_digest = str(action["attach_digest"])
+        skill_tenant_id = str(action.get("tenant_id") or require_tenant_id())
+        skill_store = SkillStore()
+        async with tenant_session(protocol.session_factory, skill_tenant_id) as session:
+            sharing_on = await skill_store.sharing_on(session)
+            skill = await skill_store.get(session, skill_id)
+            if skill is None or not can_read_skill(
+                skill, request.owner_id, sharing_on=sharing_on
+            ):
+                return "this skill is no longer available to attach"
+            existing = await skill_store.list_agent_skills(
+                session, target.id, sharing_on=True
+            )
+            if any(s.id == skill.id for s in existing):
+                return f"{_code(request.agent_name)} already has this skill attached"
+            bundle = await skill_store.load_bundle(session, skill)
+            current_digest = skill_attach_digest(
+                slug=skill.slug,
+                title=skill.title,
+                description=skill.description,
+                content=bundle.content,
+                files=bundle.files,
+            )
+            if current_digest != expected_digest:
+                return (
+                    "this shared skill has changed since it was asked for, "
+                    "so it would not attach what you were shown"
+                )
         return None
     if kind != "agent_change":
         return None

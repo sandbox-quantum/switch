@@ -1,5 +1,9 @@
+import type {
+  RoomRouting,
+  RoutingAgent,
+} from '@switch-console/switch-client/contracts/room-settings';
 import { useState } from 'react';
-import type { RoomRouting, RoomSettingsHost, RoutingAgent } from '../contracts/room-settings';
+import type { RoomSettingsHost } from '../contracts/room-settings';
 import {
   agentChoices,
   defaultChoiceLabel,

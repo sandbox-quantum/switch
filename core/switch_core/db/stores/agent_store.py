@@ -3,17 +3,18 @@ from collections.abc import Collection
 from sqlalchemy import delete, func, literal, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.db.id_lists import any_of
 from switch_core.db.models import (
     Agent,
     LegacySkill,
     Model,
     Tool,
     agent_skills,
-    agent_user_skills,
     require_tenant_id,
     room_agents,
     room_skills,
 )
+from switch_core.db.stores.skill_store import SkillStore
 
 
 class AgentStore:
@@ -35,10 +36,12 @@ class AgentStore:
     async def get_many(
         self, session: AsyncSession, agent_ids: Collection[str]
     ) -> list[Agent]:
-        """`get` for many agents in one query; an id with no agent is left out."""
+        """`get` for many agents in one query; an id with no agent is left out.
+        The ids go as one array, as in every list of ids here that grows with
+        a workspace: one bind parameter each stops at 32,767 (`id_lists`)."""
         if not agent_ids:
             return []
-        result = await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))
+        result = await session.execute(select(Agent).where(any_of(Agent.id, agent_ids)))
         return list(result.scalars().all())
 
     async def get_by_name(self, session: AsyncSession, name: str) -> Agent | None:
@@ -86,11 +89,14 @@ class AgentStore:
     async def get_by_client_ids(
         self, session: AsyncSession, client_ids: list[str]
     ) -> list[Agent]:
-        """`get_by_client_id` for many clients in one query."""
+        """`get_by_client_id` for many clients in one query. Core reads every
+        agent client of a workspace this way as it starts, so the ids go as
+        one array: with one bind parameter each, a workspace of more than
+        32,767 clients failed the read and Core never came up."""
         if not client_ids:
             return []
         result = await session.execute(
-            select(Agent).where(Agent.client_id.in_(client_ids))
+            select(Agent).where(any_of(Agent.client_id, client_ids))
         )
         return list(result.scalars().all())
 
@@ -188,7 +194,11 @@ class AgentStore:
         carries the same `user_id`, so this is what a removal cascade walks
         to find them.
         """
-        result = await session.execute(select(Agent).where(Agent.owner_id == owner_id))
+        result = await session.execute(
+            select(Agent).where(
+                Agent.tenant_id == require_tenant_id(), Agent.owner_id == owner_id
+            )
+        )
         return list(result.scalars().all())
 
     async def get_children(
@@ -202,7 +212,7 @@ class AgentStore:
         if not parent_agent_ids:
             return []
         result = await session.execute(
-            select(Agent).where(Agent.parent_agent_id.in_(parent_agent_ids))
+            select(Agent).where(any_of(Agent.parent_agent_id, parent_agent_ids))
         )
         return list(result.scalars().all())
 
@@ -254,9 +264,7 @@ class AgentStore:
             .where(LegacySkill.owner_agent_id == agent_id)
             .values(owner_agent_id=None)
         )
-        await session.execute(
-            delete(agent_user_skills).where(agent_user_skills.c.agent_id == agent_id)
-        )
+        await SkillStore().detach_all_from_agent(session, agent_id)
         await session.execute(delete(Tool).where(Tool.agent_id == agent_id))
         await session.execute(delete(Model).where(Model.agent_id == agent_id))
         await session.execute(
@@ -284,7 +292,7 @@ class AgentStore:
             return {}
         result = await session.execute(
             select(Tool.agent_id, func.count())
-            .where(Tool.agent_id.in_(agent_ids))
+            .where(any_of(Tool.agent_id, agent_ids))
             .group_by(Tool.agent_id)
         )
         return {agent_id: count for agent_id, count in result.all()}
@@ -317,7 +325,7 @@ class AgentStore:
             return {}
         result = await session.execute(
             select(Model.agent_id, func.count())
-            .where(Model.agent_id.in_(agent_ids))
+            .where(any_of(Model.agent_id, agent_ids))
             .group_by(Model.agent_id)
         )
         return {agent_id: count for agent_id, count in result.all()}

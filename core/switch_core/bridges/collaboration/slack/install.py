@@ -35,6 +35,7 @@ from switch_core.bridges.collaboration.install import (
     WebhookEndpoint,
     WebhookPayloadError,
 )
+from switch_core.bridges.collaboration.slack.api_base import slack_client_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -163,7 +164,7 @@ class SlackAppInstaller(MessagingAppInstaller):
 
     async def redeem(self, *, code: str, redirect_uri: str) -> InstallGrant:
         try:
-            response = await AsyncWebClient().oauth_v2_access(
+            response = await AsyncWebClient(**slack_client_kwargs()).oauth_v2_access(
                 client_id=self._client_id,
                 client_secret=self._client_secret,
                 code=code,
@@ -209,7 +210,9 @@ class SlackAppInstaller(MessagingAppInstaller):
 
     async def revoke(self, *, bot_token: str) -> None:
         try:
-            response = await AsyncWebClient(token=bot_token).auth_revoke()
+            response = await AsyncWebClient(
+                **slack_client_kwargs(bot_token)
+            ).auth_revoke()
         except (aiohttp.ClientError, TimeoutError) as error:
             raise MessagingInstallError(
                 f"Could not reach Slack to revoke the bot token: {error!r}"
@@ -349,7 +352,17 @@ class SlackAppInstaller(MessagingAppInstaller):
         interaction nests it under `team`. Both are read here rather than
         normalised at parse time, because the payload handed to the adapter has
         to stay byte-identical to the one Socket Mode delivers.
+
+        A modal submitted from a Slack Connect channel names the submitter's
+        own workspace as `team`, so the install's, `view.app_installed_team_id`,
+        is read first, as Slack's own SDK does.
         """
+        view = payload.get("view")
+        installed = (
+            view.get("app_installed_team_id") if isinstance(view, dict) else None
+        )
+        if isinstance(installed, str) and installed:
+            return installed
         workspace_id = payload.get("team_id")
         if not isinstance(workspace_id, str) or not workspace_id:
             team = payload.get("team")

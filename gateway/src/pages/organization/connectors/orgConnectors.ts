@@ -5,10 +5,10 @@
  * be used at all before the organization sets up an app for it.
  */
 import type {
-  ConnectorApp,
   OrganizationService,
   OrganizationServiceSetting,
-} from "../../../data/api";
+} from "@switch-console/switch-client/contracts/workspace";
+import type { ConnectorApp } from "@switch-console/switch-client/contracts/connectors";
 import { formatDate } from "../../../theme/format";
 
 /** An organization's say in a connector. The server keeps it as on or off,

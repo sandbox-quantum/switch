@@ -86,7 +86,7 @@ def decision_records(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
     return [
         getattr(r, STRUCTURED_FIELDS)["decision"]
         for r in caplog.records
-        if isinstance(getattr(r, STRUCTURED_FIELDS, None), dict)
+        if "decision" in (getattr(r, STRUCTURED_FIELDS, None) or {})
     ]
 
 
@@ -761,6 +761,8 @@ class TestWhatTheAgentIsGiven:
         told = await room.say("bob", "can someone check the deploy?", at=10)
 
         assert await room.reached(told) == set()
+        # Quiet, unlike One agent: the sender asked no one in particular.
+        assert await room.auto_replies("helper") == []
 
     async def test_an_agent_taken_out_of_the_room_is_not_given_it(
         self, world: World, room: Journey, service: DecisionService
@@ -1405,6 +1407,7 @@ class TestTheTriageAgent:
             told = await room.say("bob", "can someone check the deploy?", at=10)
 
         assert await room.reached(told) == set()
+        assert await room.auto_replies("reviewer") == []
         [record] = decision_records(caplog)
         assert record["outcome"] == "dropped_not_allowed"
         assert record["choice"] == "reviewer"

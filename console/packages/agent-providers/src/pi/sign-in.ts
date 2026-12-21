@@ -16,6 +16,13 @@ import { piNodeProblem } from './node-version';
 export const PI_LOGIN_MODEL = 'SWITCH_PI_LOGIN_MODEL';
 
 /**
+ * Pi's id of the model provider a login given to the machine is for
+ * (`amazon-bedrock`, `google-vertex`), which the adapter puts in front of an
+ * agent's model named without one, as the sign-in forms take a model.
+ */
+export const PI_LOGIN_PROVIDER = 'SWITCH_PI_LOGIN_PROVIDER';
+
+/**
  * What Pi reads besides the keys every provider is passed (`AGENT_ENV_VARS`):
  * where it keeps its configuration, sessions and packages, and the
  * credentials and settings of the model providers it supports that no other

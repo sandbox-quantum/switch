@@ -874,7 +874,6 @@ async function runCommand(args: string[], box = false): Promise<number> {
         values['sealing-key-stdin'] === true
       )
     : null;
-  const credential = handedOver?.credential ?? null;
   const sharedHostBundle = bundlePath(values['shared-host-bundle']);
   const { dataDir, layout, store, secrets: fileSecrets } = await openState(await dataDirOf(values));
   let separateUsers: SeparateUsersConfig | null = null;
@@ -888,12 +887,12 @@ async function runCommand(args: string[], box = false): Promise<number> {
     }
   }
   const secrets =
-    credential === null
+    handedOver === null
       ? fileSecrets
       : new MemorySecretStore(
           {
-            [CONTROLLER_CREDENTIAL]: credential,
-            ...(handedOver?.sealingKey ? { [SEALING_KEY]: handedOver.sealingKey } : {}),
+            [CONTROLLER_CREDENTIAL]: handedOver.credential,
+            ...(handedOver.sealingKey ? { [SEALING_KEY]: handedOver.sealingKey } : {}),
           },
           'handed over on stdin'
         );
@@ -949,7 +948,7 @@ async function runCommand(args: string[], box = false): Promise<number> {
   // A controller Switch Console runs (its own, handed its credential on stdin,
   // or one it starts on an SSH host) is updated with Console, not by itself.
   const updatedBy: UpdatedBy =
-    credential !== null || values['updated-by-console'] === true ? 'console' : 'self';
+    handedOver !== null || values['updated-by-console'] === true ? 'console' : 'self';
   if (updatedBy === 'self') void announceUpdate(log, dataDir);
   try {
     // Before any agent host starts: each reads it, and passes it to the

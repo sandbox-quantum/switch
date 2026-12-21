@@ -14,7 +14,8 @@ import {
 } from "@mui/material";
 import { ExternalLink } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import { ApiError, sendSupportRequest } from "../data/api";
+import { accountClient } from "../data/clients";
+import { ApiError } from "../data/gatewayCall";
 import { useAuth } from "../data/AuthContext";
 
 /** Where to write when the dialog can't send, when the session does not say
@@ -143,7 +144,7 @@ export default function ContactSupportDialog({
     if (!ready) return;
     setPhase({ kind: "sending" });
     try {
-      await sendSupportRequest({
+      await accountClient.sendSupportRequest({
         subject: subject.trim(),
         message: message.trim(),
         // The path alone: a query or fragment may carry what is not ours to send.

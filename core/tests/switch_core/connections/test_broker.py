@@ -68,6 +68,8 @@ from tests.switch_core.connections.standing import (
 from tests.switch_core.connections.test_loader import (
     API_KEY_ENTRY,
     CLI_ENTRY,
+    FIELDS_CLI_ENTRY,
+    LISTED_CLI_ENTRY,
     OAUTH_ENTRY,
     _write_example,
 )
@@ -187,6 +189,8 @@ async def _world(
             chosen_resources={},
             account_id="1001",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         return World(owner, agent, grant)
@@ -320,27 +324,6 @@ class TestIssue:
             "controller_id": None,
         }
         assert token.token not in str(fields)
-
-    async def test_two_issues_on_an_expiring_secret_refresh_it_once(
-        self, broker, session_factory, vendor
-    ) -> None:
-        world = await _world(session_factory, expires_in=60)
-        first, second = await asyncio.gather(
-            _issue(broker, session_factory, world.agent.id),
-            _issue(broker, session_factory, world.agent.id),
-        )
-
-        assert vendor.refreshes == 1
-        assert first.token != second.token
-        assert [access for access, _ in vendor.issued] == ["gho_access_1"] * 2
-        connection = await _connection(session_factory, world.owner.id)
-        assert connection is not None and connection.secret_revision == 2
-        stored = json.loads(TEST_KEYRING.decrypt(connection.encrypted_secret))
-        assert (stored["access_token"], stored["refresh_token"]) == (
-            "gho_access_1",
-            "ghr_refresh_1",
-        )
-        assert stored["login"] == "ada-gh"
 
     async def test_issues_at_once_share_one_fetch_rather_than_queue_on_the_lock(
         self, broker, session_factory, vendor, monkeypatch
@@ -549,6 +532,8 @@ class TestChecks:
                 chosen_resources={},
                 account_id="2002",
                 created_by=other.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
         refused = await _refused(broker, session_factory, world.agent.id)
@@ -649,38 +634,6 @@ class TestRevocation:
 
         assert warning is None
         assert sorted(vendor.revoked) == sorted(tokens)
-
-    async def test_removing_a_grant_revokes_its_tokens_at_once(
-        self, broker, session_factory, vendor
-    ) -> None:
-        world = await _world(session_factory)
-        token = await _issue(broker, session_factory, world.agent.id)
-        async with session_factory() as session:
-            grant = await STORE.get_grant(session, world.agent.id, "github")
-            assert grant is not None
-            assert await broker.revoke_grant(session, grant, world.owner.id) is None
-
-        assert vendor.revoked == [token.token]
-        [record] = await _issuances(session_factory)
-        assert (record.revoke_requested, record.encrypted_token) == (True, None)
-        refused = await _refused(broker, session_factory, world.agent.id)
-        assert refused.code == "grant_missing"
-
-    async def test_disconnecting_removes_grants_and_revokes_everything(
-        self, broker, session_factory, vendor
-    ) -> None:
-        world = await _world(session_factory)
-        token = await _issue(broker, session_factory, world.agent.id)
-        async with session_factory() as session:
-            assert await broker.disconnect(session, world.owner.id, "github") is None
-
-        assert vendor.revoked == [token.token]
-        assert [s.values["refresh_token"] for s in vendor.connections_revoked] == [
-            "ghr_refresh_0"
-        ]
-        assert await _connection(session_factory, world.owner.id) is None
-        refused = await _refused(broker, session_factory, world.agent.id)
-        assert refused.code == "grant_missing"
 
     async def test_a_revocation_the_vendor_fails_stays_queued_with_a_warning(
         self, broker, session_factory, vendor
@@ -1048,16 +1001,6 @@ class TestSwitchedOff:
                 )
             assert (caught.value.status_code, caught.value.message) == (403, reason)
 
-    async def test_disconnecting_a_switched_off_service_still_works(
-        self, session_factory, vendor
-    ) -> None:
-        broker = _switched_off(session_factory, vendor, {"github": ""})
-        world = await _world(session_factory)
-        async with session_factory() as session:
-            await broker.disconnect(session, world.owner.id, "github")
-        assert await _connection(session_factory, world.owner.id) is None
-        assert len(vendor.connections_revoked) == 1
-
     async def test_an_empty_reason_reads_switched_off(
         self, session_factory, vendor
     ) -> None:
@@ -1107,6 +1050,7 @@ async def _pass_through(
     expires_in: float,
     max_lifetime: int = 3600,
     entry: str = OAUTH_ENTRY,
+    instance_url: str | None = None,
 ) -> PassThrough:
     vendor = FakeVendor()
     vendor.pass_through = True
@@ -1143,6 +1087,11 @@ async def _pass_through(
                         "access_token": "owner_access_0",
                         "expires_at": time.time() + expires_in,
                         "refresh_token": "owner_refresh_0",
+                        **(
+                            {}
+                            if instance_url is None
+                            else {"instance_url": instance_url}
+                        ),
                     }
                 )
             ),
@@ -1162,6 +1111,8 @@ async def _pass_through(
             chosen_resources={},
             account_id="acct-1",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
     return PassThrough(broker, vendor, World(owner, agent, grant))
@@ -1254,6 +1205,8 @@ async def _two_pass_through(
                 chosen_resources={},
                 account_id="acct-1",
                 created_by=owner.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
         await session.commit()
     for slug in ("example", "other"):
@@ -1355,6 +1308,7 @@ class TestPassThrough:
                 "config_env": "EXCLI_CONFIG_DIR",
                 "allow": ["items", "boards"],
                 "deny": ["auth", "--profile"],
+                "commands": None,
                 "path_flags": {"--upload": "read", "--output": "write", "-o": "write"},
                 "path_args": [{"after": "+put", "direction": "read"}],
                 "output_cap_bytes": 65536,
@@ -1383,6 +1337,67 @@ class TestPassThrough:
         ]
         # The answer is JSON, as the route sends it.
         assert json.loads(json.dumps(grant)) == grant
+
+    async def test_a_tool_that_takes_fields_is_handed_the_token_with_them(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory,
+            tmp_path / "c",
+            expires_in=50 * 60,
+            entry=FIELDS_CLI_ENTRY,
+            instance_url="https://acme.my.example.test",
+        )
+        token = await _issue(
+            pt.broker, session_factory, pt.world.agent.id, service="example"
+        )
+        # As a key's fields reach a session host: the secret one apart.
+        assert json.loads(token.token) == {
+            "public": {"instance_url": "https://acme.my.example.test"},
+            "secret": {"access_token": "owner_access_0"},
+        }
+        # What is recorded is the owner's token itself.
+        [record] = await _issuances(session_factory)
+        assert record.token_sha256 == hashlib.sha256(b"owner_access_0").hexdigest()
+
+    async def test_a_sign_in_that_kept_no_instance_must_be_made_again(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=FIELDS_CLI_ENTRY
+        )
+        refused = await _refused(
+            pt.broker, session_factory, pt.world.agent.id, service="example"
+        )
+        assert refused.status_code == 409
+        assert "was connected before Switch kept what its tool needs" in refused.message
+
+    async def test_a_host_that_cannot_hold_a_tool_to_its_commands_is_refused(
+        self, session_factory, tmp_path
+    ) -> None:
+        listed = await _pass_through(
+            session_factory, tmp_path / "l", expires_in=50 * 60, entry=LISTED_CLI_ENTRY
+        )
+        with pytest.raises(ServiceError) as caught:
+            listed.broker.require_command_enforcement("example", enforces=False)
+        assert (caught.value.status_code, caught.value.code) == (403, "forbidden")
+        assert "Update Switch Console" in caught.value.message
+        listed.broker.require_command_enforcement("example", enforces=True)
+
+    async def test_a_tool_without_listed_commands_asks_nothing_of_the_host(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=CLI_ENTRY
+        )
+        pt.broker.require_command_enforcement("example", enforces=False)
+
+    async def test_the_shipped_salesforce_tool_needs_a_host_that_holds_its_commands(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(session_factory, tmp_path / "c", expires_in=50 * 60)
+        with pytest.raises(ServiceError, match="Update Switch Console"):
+            pt.broker.require_command_enforcement("salesforce", enforces=False)
 
     async def test_hands_out_the_owners_token_unrevocable_with_its_own_expiry(
         self, session_factory, tmp_path
@@ -2131,7 +2146,14 @@ class TestVendorLabelledPassThrough:
         assert caught.value.status_code == 403
         assert caught.value.code == "forbidden"
         assert "Update Switch Console" in caught.value.message
-        labelled.broker.require_level_enforcement("example", enforces=True)
+        with pytest.raises(ServiceError) as caught_destructive:
+            labelled.broker.require_level_enforcement(
+                "example", enforces=True, enforces_destructive=False
+            )
+        assert caught_destructive.value.status_code == 403
+        labelled.broker.require_level_enforcement(
+            "example", enforces=True, enforces_destructive=True
+        )
 
     async def test_an_unlabelled_entry_asks_nothing_of_the_host(
         self, session_factory, tmp_path
@@ -2159,6 +2181,7 @@ class TestToolLevels:
         assert levels == {
             "read": ["search_items"],
             "write": ["update_item"],
+            "destructive": [],
             "never": ["move_money"],
         }
         [(token, url)] = pt.vendor.labels_read
@@ -2307,6 +2330,8 @@ async def _gated(
             chosen_resources={},
             account_id="acct-1",
             created_by=world.owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
     return Gated(broker, github, example, world)

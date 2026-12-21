@@ -27,6 +27,7 @@ from switch_core.connections.adapters import ServiceAdapterError
 from switch_core.connections.adapters.oauth import OAuthAdapter, SignIn
 from switch_core.connections.app_credentials import UNREADABLE
 from switch_core.connections.broker import Principal, ServiceBroker, ServiceError
+from switch_core.connections.custom import SLUG_PREFIX, CustomConnectors
 from switch_core.connections.flows import INTERRUPTED, ServiceFlows
 from switch_core.connections.loader import CATALOG_ROOT, RedirectMode, load_catalog
 from switch_core.connections.oauth_clients import (
@@ -35,8 +36,11 @@ from switch_core.connections.oauth_clients import (
     redirect_uris,
 )
 from switch_core.connections.organization_apps import OrganizationApp
+from switch_core.connections.registry import ClientRegistration
 from switch_core.connections.sign_in_flows import MAX_FLOWS, SignInFlows
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    CustomConnector,
     ServiceConnection,
     ServiceOAuthClient,
     SignInFlow,
@@ -2191,6 +2195,8 @@ async def _grant_agent(
             chosen_resources={},
             account_id=connection.account_id,
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         return agent.id
@@ -2825,6 +2831,8 @@ class TestChoices:
                 chosen_resources={},
                 account_id="acct-eu",
                 created_by=ada.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
             [grant] = await world.broker.grants_for(
@@ -2961,3 +2969,96 @@ class TestConsentMarkers:
         async with world.harness.client() as client:
             connected = await _loopback_connect(world, Console(client, ada))
         assert connected.json()["consent"] == "read"
+
+
+class TestCustomConnector:
+    """A custom connector is not in the shipped catalog; the web sign-in
+    still finishes for it."""
+
+    async def _world(self, session_factory, owner: User):
+        vendor = FakeOAuthServer()
+        registration = ClientRegistration(
+            session_factory=session_factory,
+            keyring=TEST_KEYRING,
+            public_url=PUBLIC,
+            server_name="Switch",
+        )
+        custom = CustomConnectors(
+            session_factory=session_factory,
+            http=vendor.client(),
+            registration=registration,
+        )
+        slug = f"{SLUG_PREFIX}45ec55ee"
+        async with session_factory() as session:
+            session.add(
+                CustomConnector(
+                    tenant_id=TENANT_ZERO_ID,
+                    slug=slug,
+                    owner_id=owner.id,
+                    audience="workspace",
+                    url=vendor.mcp_url,
+                    name="Vendor",
+                    description="Vendor tools.",
+                    category=None,
+                    auth_type="oauth",
+                )
+            )
+            await session.commit()
+        await custom.load_all()
+        broker = ServiceBroker(
+            session_factory=session_factory,
+            keyring=TEST_KEYRING,
+            catalog=load_catalog(CATALOG_ROOT),
+            adapters={},
+            organization_apps=None,
+            disabled={},
+            store=STORE,
+            token_retention=timedelta(days=30),
+            workspace_services=WorkspaceServiceStore(),
+            workspace_gate=False,
+            public_url=PUBLIC,
+            allow_non_expiring_keys=False,
+        )
+        broker.use_custom_connectors(custom)
+        harness = build_harness(session_factory)
+        harness.gateway_app.state.service_broker = broker
+        harness.gateway_app.state.service_flows = ServiceFlows(
+            PUBLIC,
+            {},
+            SignInFlows(session_factory, TEST_KEYRING),
+            "auto",
+            frozenset(),
+        )
+        harness.gateway_app.include_router(service_connections_router)
+        harness.gateway_app.include_router(service_flows_router)
+        return harness, vendor, slug
+
+    async def _sign_in(self, browser: Browser, vendor, slug: str) -> dict:
+        started = await browser.start(service=slug)
+        assert started.status_code == 200, started.text
+        state = started.json()["id"]
+        left = await browser.leave(started.json()["url"])
+        assert left.status_code == 307, left.text
+        returned = await browser.back(vendor.authorize(left.headers["location"]))
+        assert returned.status_code == 303, returned.text
+        status = await browser.client.get(
+            f"/gateway/service-connections/{slug}/flows/{state}",
+            cookies=cookies_for(browser.user),
+        )
+        return status.json()
+
+    async def test_the_web_sign_in_saves_the_connection(self, session_factory) -> None:
+        ada = await add_member(session_factory, "ada")
+        harness, vendor, slug = await self._world(session_factory, ada)
+        async with harness.client() as client:
+            status = await self._sign_in(Browser(client, ada), vendor, slug)
+        assert status["status"] == "connected", status
+        async with session_factory() as session:
+            connection = await session.scalar(
+                select(ServiceConnection).where(
+                    ServiceConnection.user_id == ada.id,
+                    ServiceConnection.service == slug,
+                )
+            )
+        assert connection is not None
+        assert connection.status == "active"

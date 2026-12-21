@@ -4,7 +4,7 @@ import { LIST_PAGE_WIDTH } from "@switch-console/chat-ui/components/list-toolbar
 import { ServerPage } from "@switch-console/chat-ui/components/server-page";
 import { AppInReviewNotice } from "@switch-console/chat-ui/components/connector-profile";
 import { type ConnectorsHost, type ConnectorsTab } from "@switch-console/chat-ui/contracts/connectors";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
@@ -15,18 +15,20 @@ import { useNavigate } from "react-router";
 import { matchesQuery } from "../../components/connectors/CatalogueGrid";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
-import {
-  type ConnectLevel,
-  type ServiceConnection,
-  connectCustomConnector,
-  fetchServiceConnections,
-  fetchWorkspaceServices,
-  setWorkspaceService,
-} from "../../data/api";
+import type { ConnectLevel, ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import { CUSTOM_CONNECTORS } from "../../data/featureFlags";
 import ConnectorIcon from "./ConnectorIcon";
-import { cardViewer, catalogueMeta, connectWay, connectorCardView, isConnected, setUpPath } from "./connectorProfile";
+import {
+  cardViewer,
+  catalogueMeta,
+  connectWay,
+  connectedPath,
+  connectorCardView,
+  isConnected,
+  setUpPath,
+} from "./connectorProfile";
 import ConnectLevelDialog from "./ConnectLevelDialog";
 import { connectLevels, listed } from "./levels";
 import KeyDialog from "./KeyDialog";
@@ -104,7 +106,7 @@ export default function ConnectorsPage() {
 
   const load = useCallback(async () => {
     try {
-      setConnections(await fetchServiceConnections());
+      setConnections(await connectorsClient.serviceConnections());
       setError(null);
     } catch (err) {
       setError(errorText(err));
@@ -119,13 +121,16 @@ export default function ConnectorsPage() {
   // can't be read, the catalogue still shows, and says the counts are missing.
   useEffect(() => {
     if (!admin) return;
-    fetchWorkspaceServices().then(
+    connectorsClient.workspaceServices().then(
       (data) => setPeople(new Map(data.services.map((s) => [s.slug, s.connected_members ?? 0]))),
       (err: unknown) => setPeopleError(errorText(err)),
     );
   }, [admin]);
 
   const find = (slug: string) => connections?.find((connection) => connection.slug === slug);
+  // Connected: on to its page, where Add agent opens, saying what connecting said.
+  const connected = (slug: string, toast: string, notice: string | null) =>
+    navigate(connectedPath(slug), { state: { toast, notice } });
 
   // Where there is a level to pick, connecting asks it first.
   const connect = (connection: ServiceConnection): void => {
@@ -147,11 +152,8 @@ export default function ConnectorsPage() {
   ): Promise<void> | undefined => {
     const way = connectWay(connection);
     if (way === "none") {
-      return connectCustomConnector(connection.slug).then(
-        () => {
-          setToast(`Connected ${connection.name}.`);
-          void load();
-        },
+      return connectorsClient.connectCustomConnector(connection.slug).then(
+        () => connected(connection.slug, `Connected ${connection.name}.`, null),
         (err: unknown) => setConnectError(errorText(err)),
       );
     }
@@ -184,7 +186,7 @@ export default function ConnectorsPage() {
     setTurningOn((now) => new Set(now).add(connection.slug));
     setConnectError(null);
     try {
-      const { warning } = await setWorkspaceService(connection.slug, true);
+      const { warning } = await connectorsClient.setWorkspaceService(connection.slug, true);
       setToast(`${connection.name} is on in ${workspaceName}.`);
       setNotice(warning);
       await load();
@@ -225,6 +227,9 @@ export default function ConnectorsPage() {
           leaving === connection.slug || turningOn.has(connection.slug),
         ),
       )
+    : undefined;
+  const hasBetaInTab = connections
+    ? inTab(connections, tab, "").some((connection) => connection.enabled && Boolean(connection.beta))
     : undefined;
   // From Yours, whether Discover lists anything for the search that Yours
   // does not.
@@ -270,6 +275,7 @@ export default function ConnectorsPage() {
       >
         <ConnectorsCatalog
           cards={cards}
+          hasBetaInTab={hasBetaInTab}
           notices={
             <>
               {error && connections !== null && (
@@ -317,12 +323,7 @@ export default function ConnectorsPage() {
           connection={keyFor}
           replacing={false}
           onClose={() => setKeyFor(null)}
-          onSaved={(warning) => {
-            setToast(`Connected ${keyFor.name}.`);
-            setNotice(warning);
-            setKeyFor(null);
-            void load();
-          }}
+          onSaved={(warning) => connected(keyFor.slug, `Connected ${keyFor.name}.`, warning)}
         />
       )}
       {levelFor && (
@@ -376,11 +377,7 @@ export default function ConnectorsPage() {
                 }
               : null
           }
-          onConnected={() => {
-            setToast(`${wayFor.name} is connected.`);
-            setWayFor(null);
-            void load();
-          }}
+          onConnected={() => connected(wayFor.slug, `${wayFor.name} is connected.`, null)}
         />
       )}
       {pasteFor && (
@@ -388,12 +385,7 @@ export default function ConnectorsPage() {
           connection={pasteFor}
           replacing={false}
           onClose={() => setPasteFor(null)}
-          onSaved={(warning) => {
-            setToast(`Connected ${pasteFor.name}.`);
-            setNotice(warning);
-            setPasteFor(null);
-            void load();
-          }}
+          onSaved={(warning) => connected(pasteFor.slug, `Connected ${pasteFor.name}.`, warning)}
         />
       )}
       {addingCustom && (
@@ -403,10 +395,11 @@ export default function ConnectorsPage() {
           onClose={() => setAddingCustom(false)}
           onAdded={(added) => {
             setAddingCustom(false);
-            void load();
             // A key or no credentials connected it as it was added; a sign-in is next.
-            if (added.auth_type === "oauth" && added.status === "not_connected") connect(added);
-            else setToast(`Added ${added.name}.`);
+            if (added.auth_type === "oauth" && added.status === "not_connected") {
+              void load();
+              connect(added);
+            } else connected(added.slug, `Added ${added.name}.`, null);
           }}
         />
       )}

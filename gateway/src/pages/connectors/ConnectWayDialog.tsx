@@ -12,6 +12,8 @@ import {
   FormControl,
   FormControlLabel,
   FormLabel,
+  IconButton,
+  InputAdornment,
   Link,
   MenuItem,
   Radio,
@@ -20,15 +22,22 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { ArrowLeft, ArrowUpRight, Copy, ExternalLink, FileX, RotateCw, ShieldCheck } from "lucide-react";
-import { Fragment, type ReactNode, useState } from "react";
 import {
-  ApiError,
-  type ConnectLevel,
-  finishManualSignIn,
-  type ServiceConnection,
-  startManualSignIn,
-} from "../../data/api";
+  ArrowLeft,
+  ArrowUpRight,
+  Check,
+  ClipboardPaste,
+  Copy,
+  ExternalLink,
+  FileX,
+  RotateCw,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import type { ConnectLevel, ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { GET_SWITCH_CONSOLE_URL } from "../templates/OpenInConsoleDialog";
 import { AllowListSteps } from "./AllowListSteps";
 import ConnectorIcon from "./ConnectorIcon";
@@ -106,6 +115,7 @@ export default function ConnectWayDialog({
   const name = connection.name;
   const vendor = connection.publisher ?? name;
   const fields = connection.sign_in_choices ?? [];
+  const manualOnly = connection.manual_sign_in && !connection.web_sign_in && fields.length === 0;
   const [choices, setChoices] = useState<Record<string, string>>(() => initialChoices(connection));
   const [way, setWay] = useState<Way>(connection.manual_sign_in ? "manual" : "direct");
   const [step, setStep] = useState<Step>(() => {
@@ -119,17 +129,16 @@ export default function ConnectWayDialog({
   // The sign-in is gone (expired, or replaced by a newer one): only a new
   // one can go on.
   const [stale, setStale] = useState(false);
+  const [openedVendor, setOpenedVendor] = useState(false);
+  const autoStarted = useRef(false);
+  const addressInputRef = useRef<HTMLInputElement | null>(null);
 
-  const signIn = async () => {
+  const startManual = async () => {
     setBusy(true);
     setError(null);
     setStale(false);
     try {
-      if (way === "direct") {
-        await onDirect(choices);
-        return;
-      }
-      const started = await startManualSignIn(connection.slug, choices, level);
+      const started = await connectorsClient.startManualSignIn(connection.slug, choices, level);
       keepPending({ slug: connection.slug, ...started, startedAt: Date.now() });
       setAddress("");
       setStep({ at: "paste", ...started });
@@ -140,12 +149,36 @@ export default function ConnectWayDialog({
     }
   };
 
+  useEffect(() => {
+    if (!manualOnly || step.at !== "choose" || autoStarted.current) return;
+    autoStarted.current = true;
+    void startManual();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [manualOnly, step.at]);
+
+  const signIn = async () => {
+    if (way === "direct") {
+      setBusy(true);
+      setError(null);
+      setStale(false);
+      try {
+        await onDirect(choices);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    await startManual();
+  };
+
   const finish = async () => {
     if (step.at !== "paste") return;
     setStep({ ...step, at: "checking" });
     setError(null);
     try {
-      await finishManualSignIn(connection.slug, step.id, address);
+      await connectorsClient.finishManualSignIn(connection.slug, step.id, address);
       keepPending(null);
       onConnected();
     } catch (err) {
@@ -214,21 +247,47 @@ export default function ConnectWayDialog({
 
   if (step.at !== "choose") {
     const checking = step.at === "checking";
+    const pasteFromClipboard = async () => {
+      try {
+        const text = await navigator.clipboard?.readText();
+        if (text) setAddress(text.trim());
+      } catch {
+        addressInputRef.current?.focus();
+      }
+    };
     return (
       <Dialog open onClose={checking ? undefined : close} maxWidth="sm" fullWidth aria-labelledby="manual-title">
-        <DialogTitle id="manual-title" sx={{ display: "flex", alignItems: "center", gap: 1.5, pb: 0.5 }}>
-          <ConnectorIcon slug={connection.slug} name={name} size="md" />
-          Connect {name}
+        <DialogTitle
+          id="manual-title"
+          sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1.5, pb: 0.5 }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minWidth: 0 }}>
+            <ConnectorIcon slug={connection.slug} name={name} size="md" />
+            <span>Connect {name}</span>
+          </Box>
+          <IconButton aria-label="Close" size="small" onClick={close} disabled={checking}>
+            <X size={18} aria-hidden="true" />
+          </IconButton>
         </DialogTitle>
         <DialogContent>
           <DialogContentText sx={{ mb: 2 }}>Complete these three steps to connect your account.</DialogContentText>
           <Stack component="ol" divider={<Divider component="li" aria-hidden="true" />} spacing={2} sx={{ m: 0, p: 0, listStyle: "none" }}>
-            <StepItem number={1} title={`Sign in to ${vendor}`} hint="Sign in and approve the requested permissions.">
+            <StepItem
+              number={1}
+              active={!openedVendor}
+              done={openedVendor}
+              title={`Sign in to ${vendor}`}
+              hint="Sign in and approve the requested permissions."
+            >
               <Button
-                variant="contained"
+                variant={openedVendor ? "outlined" : "contained"}
                 href={step.url}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() => {
+                  setOpenedVendor(true);
+                  setTimeout(() => addressInputRef.current?.focus(), 0);
+                }}
                 endIcon={<ExternalLink size="0.9em" aria-hidden="true" />}
                 sx={{ alignSelf: "flex-start" }}
               >
@@ -246,9 +305,10 @@ export default function ConnectWayDialog({
             >
               <BrowserExample />
             </StepItem>
-            <StepItem number={3} title="Paste the address">
+            <StepItem number={3} active={openedVendor} title="Paste the address">
               <Stack spacing={1}>
                 <TextField
+                  inputRef={addressInputRef}
                   placeholder="http://127.0.0.1:…"
                   value={address}
                   onChange={(event) => setAddress(event.target.value)}
@@ -257,9 +317,23 @@ export default function ConnectWayDialog({
                   disabled={checking}
                   size="small"
                   fullWidth
-                  autoFocus
                   slotProps={{
                     htmlInput: { "aria-label": "Paste the address" },
+                    input: {
+                      endAdornment: (
+                        <InputAdornment position="end">
+                          <Button
+                            size="small"
+                            disabled={checking}
+                            onClick={() => void pasteFromClipboard()}
+                            startIcon={<ClipboardPaste size={14} aria-hidden="true" />}
+                            sx={{ minWidth: "auto", px: 1, py: 0.25 }}
+                          >
+                            Paste
+                          </Button>
+                        </InputAdornment>
+                      ),
+                    },
                   }}
                 />
                 <Stack direction="row" spacing={0.75} sx={{ alignItems: "flex-start" }}>
@@ -297,15 +371,54 @@ export default function ConnectWayDialog({
         {consoleLink && (
           <>
             <Divider />
-            <Typography variant="body2" sx={{ color: "text.secondary", textAlign: "center", py: 1.5, px: 3 }}>
-              Admin approval required?{" "}
-              <Link href={consoleLink}>
-                Connect in Switch Console instead
-                <ArrowUpRight size="0.9em" aria-hidden="true" style={{ marginLeft: 2, verticalAlign: "-1px" }} />
-              </Link>
-            </Typography>
+            <Box sx={{ textAlign: "center", py: 1.5, px: 3 }}>
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                {connection.web_allow_list ? "Admin approval required?" : "Prefer 1-click sign-in?"}{" "}
+                <Link href={consoleLink}>
+                  Connect in Switch Console instead
+                  <ArrowUpRight size="0.9em" aria-hidden="true" style={{ marginLeft: 2, verticalAlign: "-1px" }} />
+                </Link>
+                {" · "}
+                <Link href={GET_SWITCH_CONSOLE_URL} target="_blank" rel="noreferrer">
+                  Get Switch Console
+                </Link>
+              </Typography>
+            </Box>
           </>
         )}
+      </Dialog>
+    );
+  }
+
+  if (manualOnly) {
+    return (
+      <Dialog open onClose={busy ? undefined : close} maxWidth="sm" fullWidth aria-labelledby="manual-start-title">
+        <DialogTitle id="manual-start-title" sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+          <ConnectorIcon slug={connection.slug} name={name} size="md" />
+          Connect {name}
+        </DialogTitle>
+        <DialogContent>
+          {error ? (
+            <Alert severity="error">{error}</Alert>
+          ) : (
+            <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", py: 1 }}>
+              <CircularProgress size={18} />
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                Preparing your {vendor} sign-in…
+              </Typography>
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={close} disabled={busy}>
+            Cancel
+          </Button>
+          {error && (
+            <Button variant="contained" onClick={() => void startManual()} disabled={busy}>
+              Try again
+            </Button>
+          )}
+        </DialogActions>
       </Dialog>
     );
   }
@@ -357,22 +470,21 @@ export default function ConnectWayDialog({
                   }
                 />
               )}
-              <FormControlLabel
-                value="direct"
-                disabled={!connection.web_sign_in}
-                sx={optionBox(way === "direct")}
-                control={<Radio sx={radioInBox} />}
-                label={
-                  <Stack spacing={0.5}>
-                    <Typography sx={{ fontWeight: 600 }}>Sign in directly</Typography>
-                    <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                      {connection.web_sign_in
-                        ? `Comes straight back here once your ${vendor} admin has approved Switch.`
-                        : "Not available here."}
-                    </Typography>
-                  </Stack>
-                }
-              />
+              {connection.web_sign_in && (
+                <FormControlLabel
+                  value="direct"
+                  sx={optionBox(way === "direct")}
+                  control={<Radio sx={radioInBox} />}
+                  label={
+                    <Stack spacing={0.5}>
+                      <Typography sx={{ fontWeight: 600 }}>Sign in directly</Typography>
+                      <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                        {`Comes straight back here once your ${vendor} admin has approved Switch.`}
+                      </Typography>
+                    </Stack>
+                  }
+                />
+              )}
             </RadioGroup>
           </FormControl>
           {otherWays}
@@ -428,11 +540,15 @@ const radioInBox = { p: 0, mt: "2px", mr: 1.5 } as const;
  * and what to do there. */
 function StepItem({
   number,
+  active = false,
+  done = false,
   title,
   hint,
   children,
 }: {
   number: number;
+  active?: boolean;
+  done?: boolean;
   title: string;
   hint?: string;
   children: ReactNode;
@@ -446,8 +562,8 @@ function StepItem({
           width: 24,
           height: 24,
           borderRadius: "50%",
-          bgcolor: "action.hover",
-          color: "text.primary",
+          bgcolor: done ? "success.main" : active ? "text.primary" : "action.hover",
+          color: done ? "success.contrastText" : active ? "background.paper" : "text.primary",
           fontSize: 13,
           fontWeight: 600,
           display: "flex",
@@ -455,7 +571,7 @@ function StepItem({
           justifyContent: "center",
         }}
       >
-        {number}
+        {done ? <Check size={14} strokeWidth={2.5} /> : number}
       </Box>
       <Stack spacing={1} sx={{ flex: 1, minWidth: 0 }}>
         <Box>

@@ -13,13 +13,16 @@ import { WRITABLE, type FastScenario } from './scenario.ts';
 export const workspaceInvites: FastScenario = {
   header: {
     id: 'workspace-invites',
-    covers: ['invite_to_workspace', 'DELETE /gateway/tenants/{tenant_id}/invitations/{invitation_id}'],
+    covers: [
+      'invite_to_workspace',
+      'DELETE /gateway/tenants/{tenant_id}/invitations/{invitation_id}',
+    ],
     lane: 'fast',
     environments: WRITABLE,
     owner: 'platform',
     requires: [],
   },
-  async run({ fixtures, names, switchClient, log }) {
+  async run({ env, fixtures, names, switchClient, log }) {
     const tenantId = await switchClient.tenantId();
     const buddy = await fixtures.agent('inviter', { ownedByAdmin: true });
     // The harness opens its agents to anyone, and an agent others may address
@@ -37,20 +40,31 @@ export const workspaceInvites: FastScenario = {
     expect(link.role).toBe('member');
     expect(link.uses_remaining).toBe(3);
 
-    const address = `${names.name('invitee')}@e2e.invalid`;
-    const addressed = await switchClient.inviteToWorkspace(buddy, { email: address });
-    revoke(addressed.id);
-    expect(addressed.email).toBe(address);
-    // Whether the e-mail went out depends on the stack's relay; the link
-    // comes back either way.
-    expect(['sent', 'not_configured', 'failed']).toContain(addressed.email_delivery);
-    expect(new URL(addressed.link).hash).toMatch(/^#token=./);
-    log(`invited ${address}: e-mail ${addressed.email_delivery}`);
+    // Only invite a synthetic @e2e.invalid address on an ephemeral stack (no
+    // real SMTP relay): on a deployed stack with SMTP configured, attempting
+    // to send to @e2e.invalid fails delivery and logs a server error.
+    let addressedId: string | null = null;
+    let addressedEmail: string | null = null;
+    if (env.environment === 'ephemeral') {
+      const address = `${names.name('invitee')}@e2e.invalid`;
+      const addressed = await switchClient.inviteToWorkspace(buddy, { email: address });
+      revoke(addressed.id);
+      expect(addressed.email).toBe(address);
+      expect(['sent', 'not_configured', 'failed']).toContain(addressed.email_delivery);
+      expect(new URL(addressed.link).hash).toMatch(/^#token=./);
+      log(`invited ${address}: e-mail ${addressed.email_delivery}`);
+      addressedId = addressed.id;
+      addressedEmail = address;
+    }
 
     const listed = await switchClient.workspaceInvitations(tenantId);
     const byId = new Map(listed.map((row) => [row.id, row]));
     expect(byId.get(link.id)?.uses_remaining, 'the link is listed with its uses').toBe(3);
-    expect(byId.get(addressed.id)?.email, 'the addressed invitation is listed').toBe(address);
+    if (addressedId !== null) {
+      expect(byId.get(addressedId)?.email, 'the addressed invitation is listed').toBe(
+        addressedEmail
+      );
+    }
 
     const refusal = async (
       agent: typeof buddy,
@@ -60,20 +74,26 @@ export const workspaceInvites: FastScenario = {
       try {
         await switchClient.callOperation(agent, 'invite_to_workspace', args);
       } catch (error) {
-        if (error instanceof SwitchHttpError && error.status === status) return errorDetail(error.body);
+        if (error instanceof SwitchHttpError && error.status === status)
+          return errorDetail(error.body);
         throw error;
       }
       throw new Error(`invite_to_workspace ${JSON.stringify(args)} was accepted`);
     };
 
-    // The registration token's agents act for no workspace admin (on some
-    // stacks for nobody at all: the bootstrap account owns them), so they
-    // may not invite.
+    // An agent anyone may address may not invite on any stack. On an ephemeral
+    // stack, the registration token's agents also act for no workspace admin,
+    // so they are still refused even when restricted to their owner.
     const other = await fixtures.agent('not-admin');
-    await switchClient.setAddressingPolicy(other.id, OWNER_ONLY);
     expect(await refusal(other, {}, 403)).toMatch(
-      /Only a workspace admin can invite people|has no owner to invite people for/
+      /takes requests from people other than its owner|has no owner to invite people for/
     );
+    if (env.environment === 'ephemeral') {
+      await switchClient.setAddressingPolicy(other.id, OWNER_ONLY);
+      expect(await refusal(other, {}, 403)).toMatch(
+        /Only a workspace admin can invite people|has no owner to invite people for/
+      );
+    }
     expect(await refusal(buddy, { email: 'not an address' }, 400)).toContain(
       'is not an e-mail address'
     );

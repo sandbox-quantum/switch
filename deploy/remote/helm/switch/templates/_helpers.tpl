@@ -424,6 +424,69 @@ NetworkPolicy.
 {{- end }}
 
 {{/*
+The env var switch-core reads a plug-in's shared secret from, for an entry of
+plugins.declared: SWITCH_PLUGIN_SECRET_<SLUG>, the slug upper-cased with
+hyphens as underscores. Pass the slug.
+*/}}
+{{- define "switch.pluginSecretEnv" -}}
+{{- printf "SWITCH_PLUGIN_SECRET_%s" (. | upper | replace "-" "_") -}}
+{{- end }}
+
+{{/*
+plugins.declared, checked and as switch-core's SWITCH_PLUGINS takes them: each
+entry's manifest with secretEnv set where it has items. A JSON list, empty
+when none.
+*/}}
+{{- define "switch.declaredPlugins" -}}
+{{- if and .Values.plugins.declared (not (has "plugins" .Values.switchCore.featureFlags.enabled)) -}}
+{{- fail "plugins.declared needs the plugins feature flag: add plugins to switchCore.featureFlags.enabled." -}}
+{{- end -}}
+{{- $out := list -}}
+{{- range $index, $entry := .Values.plugins.declared -}}
+{{- $where := printf "plugins.declared[%d]" $index -}}
+{{- if not (kindIs "map" $entry.manifest) -}}
+{{- fail (printf "%s needs manifest: the plug-in's whole manifest (slug, name and its parts)." $where) -}}
+{{- end -}}
+{{- $manifest := deepCopy $entry.manifest -}}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{0,39}$" (toString $manifest.slug)) -}}
+{{- fail (printf "%s.manifest.slug must be a lowercase letter, then up to 39 lowercase letters, digits or hyphens. Got %q." $where (toString $manifest.slug)) -}}
+{{- end -}}
+{{- if hasKey $manifest "secretEnv" -}}
+{{- fail (printf "%s.manifest sets secretEnv: leave it out and name the Secret in secret (name, key); the chart sets it." $where) -}}
+{{- end -}}
+{{- $secret := $entry.secret | default dict -}}
+{{- if $manifest.items -}}
+{{- if not (and $secret.name $secret.key) -}}
+{{- fail (printf "%s keeps items, so it shares a secret with Switch: set secret.name and secret.key, the existing Secret and its entry holding it." $where) -}}
+{{- end -}}
+{{- $_ := set $manifest "secretEnv" (include "switch.pluginSecretEnv" $manifest.slug) -}}
+{{- else if or $secret.name $secret.key -}}
+{{- fail (printf "%s keeps no items, so it shares no secret: leave out secret." $where) -}}
+{{- end -}}
+{{- $out = append $out $manifest -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end }}
+
+{{/*
+SWITCH_PLUGINS for switch-core: plugins.declared, with no slug twice. Empty
+when there are none.
+*/}}
+{{- define "switch.allPluginDeclarations" -}}
+{{- $all := include "switch.declaredPlugins" . | fromJsonArray -}}
+{{- $slugs := dict -}}
+{{- range $all -}}
+{{- if hasKey $slugs .slug -}}
+{{- fail (printf "Plug-in %q is declared twice in plugins.declared: give each its own slug." .slug) -}}
+{{- end -}}
+{{- $_ := set $slugs .slug true -}}
+{{- end -}}
+{{- if $all -}}
+{{- $all | toJson -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Public origin of the Teams bridge listener: the value the bridge's
 public_base_url must be set to.
 
@@ -733,6 +796,11 @@ Pass `omitOwnerCredentials: true` in the context for the serving container:
 it gets no DB_OWNER_* and DB_MIGRATE_ON_BOOT=false, because its init container
 has already migrated as the owner. Only the init container and the Job hold
 the owner's password.
+
+Pass `declarePlugins: true` for the serving container alone: SWITCH_PLUGINS
+and the plug-ins' secrets it names are what it serves with, and the migrating
+containers and hooks neither need them nor may read a Secret that does not
+exist yet.
 
 Pass `omitTeamsApp: true` for the two that migrate: they run no Teams app and
 mount no federated token, so TEAMS_APP_FEDERATED_TOKEN_FILE would name a file
@@ -1147,9 +1215,34 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: TRUST_APP_URL
   value: {{ .Values.switchCore.trustAppUrl | quote }}
 {{- end }}
+{{- if .Values.switchCore.trustApiUrl }}
+- name: TRUST_API_URL
+  value: {{ .Values.switchCore.trustApiUrl | quote }}
+{{- end }}
 {{- if .Values.switchCore.gatewayPublicUrl }}
 - name: GATEWAY_PUBLIC_URL
   value: {{ .Values.switchCore.gatewayPublicUrl | quote }}
+{{- end }}
+{{- with .Values.switchCore.tlsTerminatedHosts }}
+- name: TLS_TERMINATED_HOSTS
+  value: {{ toJson . | quote }}
+{{- end }}
+- name: PLUGIN_RELAY_MAX_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "plugins.relayMaxBytes" "value" .Values.plugins.relayMaxBytes "min" 1024) | quote }}
+{{- if .declarePlugins }}
+{{- with include "switch.allPluginDeclarations" . }}
+- name: SWITCH_PLUGINS
+  value: {{ . | quote }}
+{{- end }}
+{{- range .Values.plugins.declared }}
+{{- if .manifest.items }}
+- name: {{ include "switch.pluginSecretEnv" .manifest.slug }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ .secret.name | quote }}
+      key: {{ .secret.key | quote }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- if not .Values.switchCore.serveDashboard }}
 {{- /* The image points it at its dashboard build; empty serves none. */}}
@@ -1270,6 +1363,113 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
     secretKeyRef:
       name: {{ include "switch.secretName" . }}
       key: TELEGRAM_APP_WEBHOOK_SECRET
+{{- end }}
+{{- include "switch.skillStorageEnv" . }}
+{{- end }}
+
+{{/*
+Optional S3 object storage for skill blobs (switchCore.skills.storage).
+Emits nothing when at default values (mode: database and no s3 settings), so
+the default chart render stays unchanged.
+*/}}
+{{- define "switch.skillStorageEnv" -}}
+{{- $storage := (.Values.switchCore.skills | default dict).storage | default dict -}}
+{{- $mode := $storage.mode | default "database" -}}
+{{- $s3 := $storage.s3 | default dict -}}
+{{- $bucket := $s3.bucket | default "" -}}
+{{- $prefix := $s3.prefix | default "" -}}
+{{- $region := $s3.region | default "" -}}
+{{- $endpointUrl := $s3.endpointUrl | default "" -}}
+{{- $addressingStyle := $s3.addressingStyle | default "" -}}
+{{- $allowInsecure := $s3.allowInsecureEndpoint | default false -}}
+{{- $kmsKeyId := $s3.kmsKeyId | default "" -}}
+{{- $cacheMaxBytes := $s3.cacheMaxBytes -}}
+{{- $credentialsSecret := $s3.credentialsSecret | default "" -}}
+{{- if not (has $mode (list "database" "s3")) -}}
+{{- fail (printf "switchCore.skills.storage.mode must be \"database\" or \"s3\". Got %q." $mode) -}}
+{{- end -}}
+{{- if and (eq $mode "s3") (not $bucket) -}}
+{{- fail "switchCore.skills.storage.s3.bucket is required when switchCore.skills.storage.mode is \"s3\"." -}}
+{{- end -}}
+{{- if $prefix -}}
+{{- $cleanPrefix := $prefix | trim | trimSuffix "/" -}}
+{{- if hasPrefix "/" $cleanPrefix -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix must not start with '/'. Got %q." $prefix) -}}
+{{- end -}}
+{{- if contains "//" $cleanPrefix -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix must not contain '//'. Got %q." $prefix) -}}
+{{- end -}}
+{{- if and $cleanPrefix (not (regexMatch "^[A-Za-z0-9._/-]+$" $cleanPrefix)) -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix may contain only letters, digits, '.', '_', '-', and '/'. Got %q." $prefix) -}}
+{{- end -}}
+{{- if has ".." (splitList "/" $cleanPrefix) -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix must not contain '..'. Got %q." $prefix) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $addressingStyle (not (has $addressingStyle (list "auto" "path" "virtual"))) -}}
+{{- fail (printf "switchCore.skills.storage.s3.addressingStyle must be \"auto\", \"path\", or \"virtual\". Got %q." $addressingStyle) -}}
+{{- end -}}
+{{- $cacheMaxBytesStr := "" -}}
+{{- if and (not (kindIs "invalid" $cacheMaxBytes)) (ne (toString $cacheMaxBytes) "") -}}
+{{- $cacheMaxBytesStr = include "switch.skillLimitInt" (dict "name" "switchCore.skills.storage.s3.cacheMaxBytes" "value" $cacheMaxBytes "min" 0) -}}
+{{- end -}}
+{{- $saAnnotations := (.Values.switchCore.serviceAccount | default dict).annotations | default dict -}}
+{{- if and $credentialsSecret (index $saAnnotations "eks.amazonaws.com/role-arn") -}}
+{{- fail "switchCore.skills.storage.s3.credentialsSecret cannot be combined with switchCore.serviceAccount.annotations[\"eks.amazonaws.com/role-arn\"]: static AWS keys override IRSA. Use one or the other." -}}
+{{- end -}}
+{{- if or (eq $mode "s3") $bucket $credentialsSecret }}
+- name: SKILL_STORAGE
+  value: {{ $mode | quote }}
+{{- with $bucket }}
+- name: SKILL_S3_BUCKET
+  value: {{ . | quote }}
+{{- end }}
+{{- with $prefix }}
+- name: SKILL_S3_PREFIX
+  value: {{ . | quote }}
+{{- end }}
+{{- with $region }}
+- name: SKILL_S3_REGION
+  value: {{ . | quote }}
+{{- end }}
+{{- with $endpointUrl }}
+- name: SKILL_S3_ENDPOINT_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- with $addressingStyle }}
+- name: SKILL_S3_ADDRESSING_STYLE
+  value: {{ . | quote }}
+{{- end }}
+{{- if $allowInsecure }}
+- name: SKILL_S3_ALLOW_INSECURE_ENDPOINT
+  value: "true"
+{{- end }}
+{{- with $kmsKeyId }}
+- name: SKILL_S3_KMS_KEY_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- with $cacheMaxBytesStr }}
+- name: SKILL_S3_CACHE_MAX_BYTES
+  value: {{ . | quote }}
+{{- end }}
+{{- if $credentialsSecret }}
+- name: AWS_ACCESS_KEY_ID
+  valueFrom:
+    secretKeyRef:
+      name: {{ $credentialsSecret }}
+      key: AWS_ACCESS_KEY_ID
+- name: AWS_SECRET_ACCESS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $credentialsSecret }}
+      key: AWS_SECRET_ACCESS_KEY
+- name: AWS_SESSION_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ $credentialsSecret }}
+      key: AWS_SESSION_TOKEN
+      optional: true
+{{- end }}
 {{- end }}
 {{- end }}
 
@@ -1497,6 +1697,18 @@ fractional floats, and values below `min`.
 Proxy body size (e.g. "26m") derived from switchCore.skills.uploadMaxBytes:
 ceil(uploadMaxBytes / 1 MiB) + 1 MiB for multipart framing.
 */}}
+{{/*
+The managed Ingress's proxy-body-size: the larger of the skills upload size
+(switch.skillsProxyBodySize) and what agents may send a plug-in's store
+through Switch's relay (plugins.relayMaxBytes), each rounded up to MiB plus 1.
+*/}}
+{{- define "switch.ingressProxyBodySize" -}}
+{{- $skills := int64 (trimSuffix "m" (include "switch.skillsProxyBodySize" .)) -}}
+{{- $bytes := int64 (include "switch.skillLimitInt" (dict "name" "plugins.relayMaxBytes" "value" .Values.plugins.relayMaxBytes "min" 1024)) -}}
+{{- $relay := add (div (add $bytes 1048575) 1048576) 1 -}}
+{{- printf "%dm" (max $skills $relay) -}}
+{{- end }}
+
 {{- define "switch.skillsProxyBodySize" -}}
 {{- $skills := .Values.switchCore.skills | default dict -}}
 {{- $raw := $skills.uploadMaxBytes | default 26214400 -}}

@@ -30,6 +30,7 @@ from switch_core.trust.client import (
     TrustCheckResult,
     TrustFinding,
 )
+from switch_core.trust.identity import TrustAgent
 from switch_core.ui_spec import UI_CONTENT_KEY, UISpecError, parse_ui_spec
 
 _FINDING = (TrustFinding(category="secrets", detector_name="s", severity="high"),)
@@ -45,7 +46,13 @@ def _bound_workspace() -> Iterator[None]:
 
 class _ContentTrustClient:
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: TrustAgent | None,
     ) -> TrustCheckResult:
         if "forbidden" in content:
             return TrustCheckResult("blocked", "p", "policy", _FINDING)
@@ -68,7 +75,7 @@ class _FakeClient:
     def __init__(self) -> None:
         self.sent: list[str] = []
         self.extra: list[Any] = []
-        self.agent = SimpleNamespace(name="helper")
+        self.agent = SimpleNamespace(id="agent-1", name="helper", display_name=None)
         self.limits: SendLimits | None = None
 
     async def admit_media(self, sizes: list[int]) -> None:
@@ -121,11 +128,21 @@ class _CountingTrustClient(_ContentTrustClient):
         self.checked: list[str] = []
 
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: TrustAgent | None,
     ) -> TrustCheckResult:
         self.checked.append(content)
         return await super().check(
-            tenant_id=tenant_id, role=role, content=content, room_id=room_id
+            tenant_id=tenant_id,
+            role=role,
+            content=content,
+            room_id=room_id,
+            agent=agent,
         )
 
 

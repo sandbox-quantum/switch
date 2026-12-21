@@ -16,7 +16,8 @@ import {
   DropdownMenuTrigger,
 } from '@switch-console/chat-ui/primitives/dropdown-menu';
 import { ChevronDown, ChevronRight, MoreHorizontal, Plus, Upload, X } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
+import { hasDraggedFiles } from '@renderer/lib/drag-files';
 
 export type EditableCompanionFile = {
   id: string;
@@ -97,6 +98,8 @@ export function SkillFilesEditor({
   limits = DEFAULT_SKILL_LIMITS,
   unchangedFiles,
   disabled,
+  readOnly = false,
+  note,
   onChange,
 }: {
   rows: EditableCompanionFile[];
@@ -104,6 +107,10 @@ export function SkillFilesEditor({
   limits?: SkillLimits;
   unchangedFiles?: Record<string, string>;
   disabled?: boolean;
+  /** The files can be opened and read, and nothing about them changed. */
+  readOnly?: boolean;
+  /** A line above the files, such as what running them means. */
+  note?: ReactNode;
   onChange: (next: EditableCompanionFile[]) => void;
 }) {
   const [openIds, setOpenIds] = useState<Set<string>>(
@@ -115,6 +122,7 @@ export function SkillFilesEditor({
   const [addBanner, setAddBanner] = useState<{ added: number; refused: RefusedAdd[] } | null>(null);
   const [pendingReplaces, setPendingReplaces] = useState<PendingReplace[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [fileDragOver, setFileDragOver] = useState(false);
 
   const activeRows = rows.filter((r) => !r.removed);
   const activeCount = activeRows.length;
@@ -126,6 +134,7 @@ export function SkillFilesEditor({
     (limits.maxExtraFiles > 0 && activeCount >= Math.floor(limits.maxExtraFiles * 0.8)) ||
     totalBytes >= Math.floor(limits.maxTotalBytes * 0.8);
   const isFull = activeCount >= limits.maxExtraFiles || totalBytes >= limits.maxTotalBytes;
+  const dropBlocked = Boolean(disabled) || isFull;
   const fullTooltip = `${activeCount} of ${limits.maxExtraFiles} · ${formatSkillBytes(totalBytes)} of ${totalCapLabel} in total. Remove a file to add another.`;
 
   const toggleOpen = (id: string) => {
@@ -212,7 +221,14 @@ export function SkillFilesEditor({
         });
         continue;
       }
-      const buf = await file.arrayBuffer();
+      let buf: ArrayBuffer;
+      try {
+        buf = await file.arrayBuffer();
+      } catch {
+        // A dropped folder, or a file that went away.
+        refused.push({ name, reason: "it couldn't be read." });
+        continue;
+      }
       let text: string;
       try {
         text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
@@ -282,61 +298,37 @@ export function SkillFilesEditor({
 
   return (
     <div className="flex flex-col gap-2 sm:col-span-2">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-col gap-0.5">
         <span className="text-xs font-medium text-foreground">More files</span>
-        <div className="flex items-center gap-1.5">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={disabled || isFull}
-            title={isFull ? fullTooltip : undefined}
-            onClick={handleNewFile}
-          >
-            <Plus className="size-3.5" />
-            New file
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={disabled || isFull}
-            title={isFull ? fullTooltip : undefined}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Upload className="size-3.5" />
-            Add files…
-          </Button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => void handleAddFiles(e.target.files)}
-          />
-        </div>
+        {readOnly ? (
+          <p className="text-muted-foreground text-xs">
+            Other files the agent can read when it needs them.
+          </p>
+        ) : (
+          <>
+            <p className="text-muted-foreground text-xs">
+              Notes, templates or examples the agent opens when it needs them.
+            </p>
+            <p
+              className={
+                isFull
+                  ? 'text-xs text-destructive'
+                  : isNearLimit
+                    ? 'text-xs text-amber-700 emdark:text-amber-300'
+                    : 'text-muted-foreground text-xs'
+              }
+            >
+              {rows.length === 0
+                ? `Up to ${limits.maxExtraFiles} files, ${totalCapLabel} in total.`
+                : isFull
+                  ? fullTooltip
+                  : `${activeCount} of ${limits.maxExtraFiles} · ${formatSkillBytes(totalBytes)} of ${totalCapLabel} in total`}
+            </p>
+          </>
+        )}
       </div>
 
-      {rows.length === 0 ? (
-        <p className="text-muted-foreground text-xs">
-          None yet. Add reference notes, templates or examples the agent can read when it needs
-          them.
-        </p>
-      ) : (
-        <p
-          className={
-            isFull
-              ? 'text-xs text-destructive'
-              : isNearLimit
-                ? 'text-xs text-amber-700 dark:text-amber-300'
-                : 'text-muted-foreground text-xs'
-          }
-        >
-          {isFull
-            ? fullTooltip
-            : `Other files the agent can read when it needs them. ${activeCount} of ${limits.maxExtraFiles} · ${formatSkillBytes(totalBytes)} of ${totalCapLabel} in total`}
-        </p>
-      )}
+      {note}
 
       {pendingReplaces.length > 0 && (
         <div className="bg-muted/40 flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-xs">
@@ -405,11 +397,11 @@ export function SkillFilesEditor({
       )}
 
       {addBanner && (
-        <div className="relative rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">
+        <div className="relative rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 emdark:text-amber-100">
           <button
             type="button"
             aria-label="Dismiss"
-            className="absolute top-2 right-2 text-amber-800 hover:text-amber-950 dark:text-amber-200"
+            className="absolute top-2 right-2 text-amber-800 hover:text-amber-950 emdark:text-amber-200 emdark:hover:text-amber-50"
             onClick={() => setAddBanner(null)}
           >
             <X className="size-3.5" />
@@ -507,7 +499,7 @@ export function SkillFilesEditor({
                         {row.path || '(unnamed file)'}
                       </span>
                       {!row.removed && isExecutableSkillFile(row.path) && (
-                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-200">
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 emdark:text-amber-200">
                           Runnable
                         </span>
                       )}
@@ -538,7 +530,7 @@ export function SkillFilesEditor({
                         {formatSkillBytes(utf8ByteLength(row.content))}
                       </span>
                       <div
-                        className={`hidden items-center gap-2 sm:flex ${
+                        className={`hidden items-center gap-2 ${readOnly ? '' : 'sm:flex'} ${
                           isOpen || isRenaming
                             ? 'opacity-100'
                             : 'opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100'
@@ -571,7 +563,7 @@ export function SkillFilesEditor({
                           Remove
                         </button>
                       </div>
-                      <div className="sm:hidden">
+                      <div className={readOnly ? 'hidden' : 'sm:hidden'}>
                         <DropdownMenu>
                           <DropdownMenuTrigger
                             disabled={disabled}
@@ -630,6 +622,7 @@ export function SkillFilesEditor({
                     <textarea
                       value={row.content}
                       disabled={disabled}
+                      readOnly={readOnly}
                       rows={8}
                       placeholder="Write the file here…"
                       onChange={(e) =>
@@ -644,6 +637,73 @@ export function SkillFilesEditor({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {!readOnly && (
+        <div
+          role="group"
+          aria-label="Drop files to add them"
+          aria-disabled={dropBlocked}
+          title={isFull ? fullTooltip : undefined}
+          onDragOver={(e) => {
+            if (!hasDraggedFiles(e.dataTransfer)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = dropBlocked ? 'none' : 'copy';
+            if (!dropBlocked) setFileDragOver(true);
+          }}
+          onDragLeave={() => setFileDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setFileDragOver(false);
+            if (dropBlocked) return;
+            void handleAddFiles(e.dataTransfer.files);
+          }}
+          className={`flex items-center justify-center gap-2 rounded-lg border border-dashed text-center transition-colors ${
+            rows.length === 0 ? 'flex-col px-4 py-6' : 'flex-wrap px-3 py-2'
+          } ${fileDragOver ? 'border-[var(--jade-8)] bg-[var(--jade-3)]' : 'bg-muted/20 border-border'} ${
+            dropBlocked ? 'opacity-60' : ''
+          }`}
+        >
+          {rows.length === 0 && <Upload className="size-5 text-foreground-muted" />}
+          <span
+            className={
+              rows.length === 0
+                ? 'text-sm font-medium text-foreground'
+                : 'text-xs text-foreground-muted'
+            }
+          >
+            {rows.length === 0 ? 'Drop files here' : 'Drop more files here, or'}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={dropBlocked}
+              onClick={handleNewFile}
+            >
+              <Plus className="size-3.5" />
+              New file
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={dropBlocked}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload className="size-3.5" />
+              Add files…
+            </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => void handleAddFiles(e.target.files)}
+            />
+          </div>
         </div>
       )}
     </div>

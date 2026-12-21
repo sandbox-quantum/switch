@@ -176,6 +176,7 @@ describe('mid-turn steering', () => {
     return { ...fixture, root, host };
   }
 
+  /** @property steering.capability-respected */
   it('steers a message sent mid-turn into the running turn', async () => {
     const { host, sent, complete } = await start({ steering: true });
     expect((await host.command(message('first', 'queue'))).status).toBe('applied');
@@ -198,6 +199,41 @@ describe('mid-turn steering', () => {
     // Finishing the turn does not send the steered message again as a turn.
     expect(sent).toEqual(['first', 'correction']);
     expect(host.snapshot().turns).toHaveLength(1);
+  });
+
+  it('tells the room when a turn stopped before reading a message steered into it', async () => {
+    const { host, emit } = await start({ steering: true });
+    await host.command(message('first', 'queue'));
+    await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
+    await host.command(message('correction', 'steer'));
+
+    emit({
+      type: 'turn.completed',
+      turnId: 'first',
+      outcome: 'interrupted',
+      usage: [],
+      unreadSteered: 1,
+    });
+
+    await until(() =>
+      expect(
+        host.snapshot().notices.find((notice) => notice.code === 'STEERED_UNREAD')
+      ).toMatchObject({
+        level: 'warning',
+        message:
+          "1 message sent while I was working wasn't read before the turn stopped; send it again if it still matters.",
+      })
+    );
+  });
+
+  it('says nothing about steered messages when the provider read them', async () => {
+    const { host, complete } = await start({ steering: true });
+    await host.command(message('first', 'queue'));
+    await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
+    await host.command(message('correction', 'steer'));
+    complete('first');
+    await until(() => expect(host.snapshot().turns[0]?.status).toBe('completed'));
+    expect(host.snapshot().notices.some((notice) => notice.code === 'STEERED_UNREAD')).toBe(false);
   });
 
   it('advertises steering from the provider, not from a config saved before it could', async () => {
@@ -227,6 +263,7 @@ describe('mid-turn steering', () => {
     expect(cannot.host.snapshot().session.capabilities.input).toBe('queue');
   });
 
+  /** @property steering.turn-end-race-no-loss */
   it('runs a steered message as the next turn when no turn is running', async () => {
     const { host, sent } = await start({ steering: true });
 
@@ -302,6 +339,7 @@ describe('mid-turn steering', () => {
     expect(sent).toEqual(['first', 'correction']);
   });
 
+  /** @property steering.capability-respected */
   it('refuses a steered message for a provider that cannot steer', async () => {
     const { host, sent } = await start({ steering: false });
     await host.command(message('first', 'queue'));
@@ -314,6 +352,7 @@ describe('mid-turn steering', () => {
     expect(host.snapshot().turns.map((turn) => turn.turnId)).toEqual(['first']);
   });
 
+  /** @property steering.capability-respected */
   it('keeps queueing behind a running turn on a provider that cannot steer', async () => {
     const { host, sent, complete } = await start({ steering: false });
     await host.command(message('first', 'queue'));

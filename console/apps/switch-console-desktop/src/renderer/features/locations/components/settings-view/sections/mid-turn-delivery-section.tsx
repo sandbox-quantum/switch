@@ -49,6 +49,7 @@ export function MidTurnDeliveryRow({
   return (
     <MidTurnDeliverySetting
       steer={agent.midTurnDelivery === 'steer'}
+      cannotSteer={agent.steersMidTurn === false}
       disabled={mutation.isPending}
       onChange={(mode) => mutation.mutate(mode)}
       error={

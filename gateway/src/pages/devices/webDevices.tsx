@@ -12,6 +12,7 @@ import {
   cloudMachineRest,
   deviceRest,
 } from "@switch-console/chat-ui/model/cloud-machine-state";
+import { machinesPollMs } from "@switch-console/chat-ui/model/cloud-update";
 import type { Tone } from "@switch-console/chat-ui/primitives/tone-pill";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, AlertTitle } from "@mui/material";
@@ -19,30 +20,39 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import AgentPicture from "../../components/AgentPicture";
 import ConfirmDialog from "../../components/ConfirmDialog";
+import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { agentPath } from "../../data/agentPaths";
-import { fetchAvatarSettings } from "../../data/api";
+import { agentDirectory } from "../../data/clients";
 import {
-  type CloudMachine,
-  type Controller,
-  type ManagedAgent,
   type OperationOutcome,
-  type ProviderStatus,
-  type WorkspaceDevice,
-  type WorkspaceManagedAgent,
-  createOperation,
-  fetchCloudMachines,
-  fetchControllers,
-  fetchManagedAgents,
-  fetchProviders,
-  fetchWorkspaceDevices,
   operationOutcome,
   providerLabel,
-  revokeController,
+  updateCloudMachine,
 } from "../../data/management";
+import type {
+  WorkspaceDevice,
+  WorkspaceManagedAgent,
+} from "@switch-console/switch-client/contracts/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
+import type {
+  Controller,
+  ManagedAgent,
+  ProviderStatus,
+} from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import { PROVIDERS_KEY, REFRESH_MS, providerReport } from "../ai-providers/DeviceProviders";
 import EditMachineDialog from "../machines/EditMachineDialog";
 import { type RestOf, agentDeviceRest, withListedRests } from "./cloudRests";
 import { actualState } from "./ManagedAgentsTable";
+
+const listCloudMachines = async () => (await managementClient.cloudMachines()).machines;
+const listWorkspaceDevices = () => managementClient.workspaceDevices();
+
+const listControllers = () => managementClient.controllers();
+const listManagedAgents = () => managementClient.managedAgents();
+const listProviders = () => managementClient.providers();
+
+const loadAvatarSettings = () => agentDirectory.avatarSettings();
 
 /** Where a device's own page is. */
 export function devicePath(deviceId: string): string {
@@ -248,25 +258,25 @@ export interface WebDevice {
 export function useDevicesData(user: { id: string; name: string }) {
   const workspace = useQuery({
     queryKey: [...PROVIDERS_KEY, "workspace"],
-    queryFn: fetchWorkspaceDevices,
+    queryFn: listWorkspaceDevices,
     refetchInterval: REFRESH_MS,
   });
   const controllers = useQuery({
     queryKey: [...PROVIDERS_KEY, "controllers"],
-    queryFn: fetchControllers,
+    queryFn: listControllers,
     refetchInterval: REFRESH_MS,
   });
   const clouds = useQuery({
     queryKey: [...PROVIDERS_KEY, "cloud"],
-    queryFn: fetchCloudMachines,
-    refetchInterval: REFRESH_MS,
+    queryFn: listCloudMachines,
+    refetchInterval: (query) => machinesPollMs(query.state.data, REFRESH_MS),
   });
   const ownAgents = useQuery({
     queryKey: [...PROVIDERS_KEY, "managed-agents"],
-    queryFn: fetchManagedAgents,
+    queryFn: listManagedAgents,
     refetchInterval: REFRESH_MS,
   });
-  const providers = useQuery({ queryKey: [...PROVIDERS_KEY, "catalogue"], queryFn: fetchProviders });
+  const providers = useQuery({ queryKey: [...PROVIDERS_KEY, "catalogue"], queryFn: listProviders });
   const catalogue = providers.data;
   const label = useMemo(() => (provider: string) => providerLabel(catalogue ?? [], provider), [catalogue]);
 
@@ -413,6 +423,7 @@ export function useWebDevicesHost({
   const [removing, setRemoving] = useState<WebDevice | null>(null);
   const [removeOpen, setRemoveOpen] = useState(false);
   const [restarting, setRestarting] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const find = (machine: DeviceDetail) => devices?.find((each) => each.detail.id === machine.id);
 
   const words: DeviceWords = useMemo(
@@ -445,7 +456,7 @@ export function useWebDevicesHost({
         restart: async () => {
           setRestarting(machine.id);
           try {
-            const operation = await createOperation({
+            const operation = await managementClient.createOperation({
               controller_id: machine.id,
               agent_id: null,
               kind: "controller.restart",
@@ -473,6 +484,17 @@ export function useWebDevicesHost({
     newAgent: null,
     AgentAvatar: DeviceAgentPicture,
     Notice: DeviceNoticeBanner,
+    cloudUpdate: (machine) => {
+      const cloud = find(machine)?.cloud;
+      if (!cloud?.version) return null;
+      return {
+        version: cloud.version,
+        sleeping: cloud.sleeping,
+        start: (request) => updateCloudMachine(cloud.machine_id, request),
+        onChanged: () => void refresh(),
+        notify: setToast,
+      };
+    },
   };
 
   const removingRow = removing?.row ?? null;
@@ -482,6 +504,7 @@ export function useWebDevicesHost({
 
   const dialogs = (
     <>
+      <SuccessSnackbar message={toast} onClose={() => setToast(null)} />
       <EditMachineDialog
         machine={editing}
         onClose={() => setEditing(null)}
@@ -514,7 +537,7 @@ export function useWebDevicesHost({
         onConfirm={async () => {
           if (!removing) return;
           try {
-            await revokeController(removing.detail.id);
+            await managementClient.revokeController(removing.detail.id);
           } finally {
             void refresh();
           }
@@ -529,7 +552,7 @@ export function useWebDevicesHost({
 }
 
 function DeviceAgentPicture({ agent, size }: { agent: DeviceAgent; size: number }) {
-  const settings = useQuery({ queryKey: ["avatar-settings"], queryFn: fetchAvatarSettings, staleTime: Infinity });
+  const settings = useQuery({ queryKey: ["avatar-settings"], queryFn: loadAvatarSettings, staleTime: Infinity });
   return (
     <AgentPicture
       name={agent.name}

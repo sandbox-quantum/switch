@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import ssl
@@ -25,6 +26,7 @@ from switch_core.bridges.collaboration.inbound_limits import (
     DEFAULT_DOWNLOADS_AT_ONCE,
     DEFAULT_FILES_PER_MESSAGE,
 )
+from switch_core.bridges.collaboration.slack.api_base import is_loopback_host
 from switch_core.decision.routing import RoutingMode
 from switch_core.feature_flags import (
     ALWAYS_ON_FEATURE_FLAGS,
@@ -33,11 +35,19 @@ from switch_core.feature_flags import (
     HOSTED_AGENTS,
     HOSTED_AWAKE_BUDGETS,
     KNOWN_FEATURE_FLAGS,
+    PLUGINS,
     SWITCH_CLOUD,
+    plugins_enabled,
 )
+from switch_core.gateway.origin_check import check_extra_origin
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
+from switch_core.plugins.declared import DeclaredPlugin, check_declared_plugins
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
+from switch_core.skill_storage import (
+    DEFAULT_SKILL_S3_CACHE_MAX_BYTES,
+    SkillStorageSettings,
+)
 
 DeploymentKind = Literal["switch_cloud", "managed_by_console", "self_hosted"]
 
@@ -150,8 +160,10 @@ _RESERVED_OIDC_PARAMS = frozenset(
 # application's client and changes when an environment adds a custom auth
 # domain: a WorkOS user id is unique across WorkOS, so one fixed name keys
 # them for good.
-# Switch Trust's public web app (`SwitchConfig.trust_app_url`'s default).
+# Switch Trust's public web app and API (`SwitchConfig.trust_app_url` and
+# `SwitchConfig.trust_api_url`'s defaults).
 PUBLIC_TRUST_APP_URL = "https://app.switchagents.ai"
+PUBLIC_TRUST_API_URL = "https://api.switchagents.ai"
 
 WORKOS_IDENTITY_ISSUER = "https://api.workos.com/user_management"
 
@@ -536,7 +548,8 @@ class SwitchConfig(BaseSettings):
     # reported target is rolled out as `low`.
     hosted_box_update: HostedBoxUpdate | None = None
     # How long a record of each service token Core issued is kept: which agent,
-    # on whose connection, through which controller, with what reach.
+    # on whose connection, through which controller, with what reach. Records
+    # of agent secrets delivered into sessions are kept as long.
     service_token_retention_days: int = Field(default=30, ge=1)
     hosted_controller_config_path: str | None = None
     # Visibility. The keyed-id key: a file only Core's user can
@@ -987,6 +1000,11 @@ class SwitchConfig(BaseSettings):
     # Trust, say).
     trust_app_url: str = PUBLIC_TRUST_APP_URL
 
+    # Switch Trust's API endpoint, where organizations' guardrails policies
+    # are checked and their agent inventories sent: the public one unless
+    # this deployment pairs with another (dev or staging Trust, say).
+    trust_api_url: str = PUBLIC_TRUST_API_URL
+
     @field_validator("trust_app_url", mode="before")
     @classmethod
     def _check_trust_app_url(cls, value: object) -> object:
@@ -999,6 +1017,21 @@ class SwitchConfig(BaseSettings):
         if parts.scheme != "https" or not parts.netloc:
             raise ValueError(
                 f"TRUST_APP_URL must be an https:// address, not {value!r}"
+            )
+        return value.strip().rstrip("/")
+
+    @field_validator("trust_api_url", mode="before")
+    @classmethod
+    def _check_trust_api_url(cls, value: object) -> object:
+        # `TRUST_API_URL=` is how an env file leaves it to the default.
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return PUBLIC_TRUST_API_URL
+        if not isinstance(value, str):
+            return value
+        parts = urlsplit(value.strip())
+        if parts.scheme != "https" or not parts.netloc:
+            raise ValueError(
+                f"TRUST_API_URL must be an https:// address, not {value!r}"
             )
         return value.strip().rstrip("/")
 
@@ -1033,11 +1066,63 @@ class SwitchConfig(BaseSettings):
     @field_validator("gateway_extra_origins")
     @classmethod
     def _check_extra_origins(cls, value: list[str]) -> list[str]:
-        from switch_core.gateway.origin_check import check_extra_origin
-
         if len(value) > 20:
             raise ValueError("GATEWAY_EXTRA_ORIGINS holds at most 20 origins")
         return [check_extra_origin(entry) for entry in value]
+
+    # Plug-ins this deployment installs in every workspace rather than has an
+    # admin install, as a JSON list of plug-in manifests as an admin installs
+    # them (`POST /gateway/plugins`): `{slug, name, description, items,
+    # screens, rooms, agents, settings}`, every part after the name optional,
+    # with `secretEnv` naming the environment variable that holds the shared
+    # secret of one with `items`. Each is kept in every workspace, with that
+    # secret, from the start on, and neither changed nor removed through the
+    # gateway (`plugins/declared.py`). A plug-in's screens' `urls` are where a
+    # web app besides the dashboard is served; a sign-in may land there, and
+    # their origins pass the Origin check.
+    switch_plugins: list[DeclaredPlugin] = []
+
+    # The largest body an agent may send a plug-in's store through Switch's
+    # relay (`plugins/relay.py`), and the largest answer it passes back: a
+    # design's upload, say. Checked before anything reads the body.
+    plugin_relay_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
+
+    # Hosts callers reach Switch at over TLS that is ended in front of it by
+    # something that sends no forwarded headers Switch trusts (a load
+    # balancer passing plain TCP, a private link, a tailnet proxy): a request
+    # on one looks like plain http here. An address Switch builds for a caller
+    # from the address it reached Switch at (`plugins/relay.py`) uses https on
+    # these hosts. GATEWAY_PUBLIC_URL's host counts when that address is
+    # https. Host names only, e.g. ["switch.private.example.com"].
+    tls_terminated_hosts: list[str] = []
+
+    @field_validator("tls_terminated_hosts")
+    @classmethod
+    def _tls_hosts_are_host_names(cls, value: list[str]) -> list[str]:
+        for host in value:
+            if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+                raise ValueError(
+                    "TLS_TERMINATED_HOSTS lists host names only, such as "
+                    f"switch.example.com; got {host!r}"
+                )
+        return [host.lower() for host in value]
+
+    @property
+    def https_hosts(self) -> frozenset[str]:
+        """The hosts a caller reaches Switch at over https, whatever the
+        request looks like here: TLS_TERMINATED_HOSTS, and GATEWAY_PUBLIC_URL's
+        host when that address is https."""
+        hosts = set(self.tls_terminated_hosts)
+        if self.gateway_public_url:
+            public = urlsplit(self.gateway_public_url)
+            if public.scheme == "https" and public.hostname:
+                hosts.add(public.hostname.lower())
+        return frozenset(hosts)
+
+    @field_validator("switch_plugins")
+    @classmethod
+    def _check_switch_plugins(cls, value: list[DeclaredPlugin]) -> list[DeclaredPlugin]:
+        return check_declared_plugins(value)
 
     # The operator dashboard's build output (the `dist/` that `npm run build`
     # writes in gateway/). Set, and switch-core serves the dashboard on its own
@@ -1243,6 +1328,38 @@ class SwitchConfig(BaseSettings):
         self.skill_limits.validate(
             request_max_bytes=self.request_max_bytes if check_request_cap else None
         )
+        return self
+
+    # Optional S3 storage for skill file bytes (`skill_storage.py`).
+    skill_storage: Literal["database", "s3"] = "database"
+    skill_s3_bucket: str | None = None
+    skill_s3_prefix: str = ""
+    skill_s3_region: str | None = None
+    skill_s3_endpoint_url: str | None = None
+    skill_s3_allow_insecure_endpoint: bool = False
+    skill_s3_addressing_style: Literal["auto", "path", "virtual"] = "auto"
+    skill_s3_kms_key_id: str | None = None
+    skill_s3_cache_max_bytes: int = Field(
+        default=DEFAULT_SKILL_S3_CACHE_MAX_BYTES, ge=0
+    )
+
+    @property
+    def skill_storage_settings(self) -> SkillStorageSettings:
+        return SkillStorageSettings(
+            storage=self.skill_storage,
+            bucket=(self.skill_s3_bucket or "").strip() or None,
+            prefix=(self.skill_s3_prefix or "").strip(),
+            region=(self.skill_s3_region or "").strip() or None,
+            endpoint_url=(self.skill_s3_endpoint_url or "").strip() or None,
+            allow_insecure_endpoint=self.skill_s3_allow_insecure_endpoint,
+            addressing_style=self.skill_s3_addressing_style,
+            kms_key_id=(self.skill_s3_kms_key_id or "").strip() or None,
+            cache_max_bytes=self.skill_s3_cache_max_bytes,
+        )
+
+    @model_validator(mode="after")
+    def _validate_skill_storage(self) -> "SwitchConfig":
+        self.skill_storage_settings.validate()
         return self
 
     @property
@@ -2109,6 +2226,16 @@ class SwitchConfig(BaseSettings):
                 )
         return self
 
+    @model_validator(mode="after")
+    def _declared_plugins_need_the_flag(self) -> "SwitchConfig":
+        if self.switch_plugins and not plugins_enabled(self.feature_flags):
+            raise ValueError(
+                f"SWITCH_PLUGINS declares plug-ins, but the {PLUGINS!r} feature "
+                f"flag is off: add {PLUGINS} to FEATURE_FLAGS_ENABLED, or leave "
+                "SWITCH_PLUGINS empty."
+            )
+        return self
+
     def _enabled_feature_flags(self) -> set[str]:
         return {
             key.strip() for key in self.feature_flags_enabled.split(",") if key.strip()
@@ -2369,11 +2496,19 @@ class SwitchConfig(BaseSettings):
                     f"got {self.messaging_public_url!r}."
                 )
             if parts.scheme != "https":
-                raise ValueError(
-                    "MESSAGING_PUBLIC_URL must be https. Slack refuses to "
-                    "register an http redirect or event URL, so an http origin "
-                    f"cannot work, got {self.messaging_public_url!r}."
-                )
+                host = parts.hostname or ""
+                if parts.scheme == "http" and is_loopback_host(host):
+                    logging.getLogger(__name__).warning(
+                        "MESSAGING_PUBLIC_URL is plain HTTP on loopback (%s); "
+                        "intended only for local E2E simulators.",
+                        self.messaging_public_url,
+                    )
+                else:
+                    raise ValueError(
+                        "MESSAGING_PUBLIC_URL must be https. Slack refuses to "
+                        "register an http redirect or event URL, so an http origin "
+                        f"cannot work, got {self.messaging_public_url!r}."
+                    )
         return self
 
     @model_validator(mode="after")

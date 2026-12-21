@@ -88,7 +88,6 @@ export const PAGES: readonly MatrixPage[] = [
   page("/chats/rooms/:roomId", EVERYONE),
   page("/chats/:roomId", EVERYONE),
   page("/rooms", EVERYONE),
-  page("/rooms/:roomId/manage", EVERYONE),
   page("/rooms/:roomId/documents/:documentId", EVERYONE),
   page("/resources", EVERYONE),
   page("/resources/references/:id", EVERYONE),
@@ -110,6 +109,7 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/connectors", EVERYONE),
   page("/settings/guardrails", EVERYONE),
   page("/settings/message-routing", ADMINS),
+  page("/settings/plugins", EVERYONE, "plugins"),
   page("/settings/ai-providers", EVERYONE),
   page("/settings/devices", EVERYONE),
   page("/settings/devices/:deviceId", EVERYONE),
@@ -148,6 +148,7 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
   { from: "/organization", to: "/settings/org" },
   { from: "/rooms/new", to: "/rooms?new=room" },
   { from: "/rooms/:roomId", to: "/chats/rooms/:roomId" },
+  { from: "/rooms/:roomId/manage", to: "/chats/rooms/:roomId?tab=configuration" },
   { from: "/agents/:agentId", to: "/chats/agents/:agentId" },
   { from: "/rooms/groups", to: "/settings/room-groups" },
   { from: "/rooms/graph", to: "/settings" },
@@ -192,6 +193,7 @@ const WORKSPACE_MENU_MEMBER = [
   "Users",
   "Room groups",
   "Guardrails",
+  "Plug-ins",
   "Your account",
 ];
 const WORKSPACE_MENU_ADMIN = [
@@ -204,13 +206,14 @@ const WORKSPACE_MENU_ADMIN = [
   "Room groups",
   "Guardrails",
   "Message routing",
+  "Plug-ins",
   "Your account",
 ];
 
 /** The menu rows that need a flag beyond the ones every page assumes, by
  * label, and the flag: where it is off, the menu leaves the row out. */
 export const MENU_FLAGS: Record<MatrixSettingsArea, Readonly<Record<string, string>>> = {
-  workspace: {},
+  workspace: { "Plug-ins": "plugins" },
   organization: {},
 };
 

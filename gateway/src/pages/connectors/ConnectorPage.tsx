@@ -17,36 +17,23 @@ import type { ConnectLevel } from "@switch-console/chat-ui/components/connect-le
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
 import { Button, buttonVariants } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { ArrowLeft, CirclePause, ExternalLink, Replace, TriangleAlert } from "lucide-react";
+import { ArrowLeft, CirclePause, Eye, ExternalLink, Pencil, Replace, ShieldAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import LinkedText from "../../components/LinkedText";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
-import {
-  ApiError,
-  type ConnectedPerson,
-  type GitHubAppUsed,
-  type GitHubConnection,
-  type ServiceAgent,
-  type ServiceConnection,
-  type ServiceInWorkspace,
-  connectCustomConnector,
-  disconnectService,
-  dropSignIn,
-  fetchCustomConnectorTools,
-  fetchGitHubConnection,
-  fetchAvatarSettings,
-  fetchServiceAgents,
-  fetchServiceConnections,
-  fetchServiceInWorkspace,
-  fetchSignInOutcome,
-  loadAgents,
-  removeCustomConnector,
-  revokeServiceConnection,
-  setWorkspaceService,
-  githubThroughApp,
-} from "../../data/api";
+import type {
+  ConnectedPerson,
+  GitHubAppUsed,
+  GitHubConnection,
+  ServiceAgent,
+  ServiceConnection,
+  ServiceInWorkspace,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
+import { agentDirectory } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { useAuth } from "../../data/AuthContext";
 import { connectLevels } from "./levels";
 import { formatDate } from "../../theme/format";
@@ -61,6 +48,7 @@ import ConnectorIcon from "./ConnectorIcon";
 import { CustomConnectorEditDialog } from "./CustomConnectorDialog";
 import GitHubSetupSteps, { setupUnfinished } from "./GitHubSetupSteps";
 import {
+  ADD_AGENTS,
   CONSOLE_CONNECT_NOTE,
   accessLastsLabel,
   brokenLine,
@@ -83,10 +71,19 @@ import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
 import SignInChoicesDialog from "./SignInChoicesDialog";
 import { type Back, takeBackAfterSignIn, useLeaveToSignIn } from "./signIn";
+import { githubThroughApp } from "@switch-console/switch-client/contracts/connectors";
+
+const fetchCustomConnectorTools = (...args: Parameters<typeof connectorsClient.customConnectorTools>) => connectorsClient.customConnectorTools(...args);
+
+const loadAvatarSettings = () => agentDirectory.avatarSettings();
 
 /** Where the back button goes: the page that opened this one, when it said,
  * else the connector catalogue. */
 const CATALOGUE: Back = { label: "Connectors", to: "/connectors" };
+
+function arrival(state: unknown): { toast?: string; notice?: string | null } {
+  return (state as { toast?: string; notice?: string | null } | null) ?? {};
+}
 
 function backOf(state: unknown): Back | null {
   const back = (state as { back?: Back } | null)?.back;
@@ -119,7 +116,7 @@ function MoreAbout({ connection, onAddLinks }: { connection: ServiceConnection; 
   });
   if (!connection.publisher && links.length === 0 && connection.mcp_urls.length === 0 && !custom) return null;
   return (
-    <div className="grid grid-cols-3 gap-6 border-t border-border pt-4">
+    <div className="grid grid-cols-1 gap-6 border-t border-border pt-4 sm:grid-cols-3">
       {connection.publisher && <Fact label="Made by">{connection.publisher}</Fact>}
       {custom && (
         <Fact label="Added by">
@@ -133,7 +130,7 @@ function MoreAbout({ connection, onAddLinks }: { connection: ServiceConnection; 
         </Fact>
       )}
       {(links.length > 0 || custom) && (
-        <div className={custom ? undefined : "col-span-2"}>
+        <div className={custom ? undefined : "sm:col-span-2"}>
           <Fact label="More info">
             {links.length > 0 ? (
               <span className="flex flex-wrap gap-x-4 gap-y-1">
@@ -161,17 +158,33 @@ function MoreAbout({ connection, onAddLinks }: { connection: ServiceConnection; 
           </Fact>
         </div>
       )}
-      {connection.mcp_urls.length > 0 && (
-        <div className="col-span-3">
-          <Fact label={connection.mcp_urls.length === 1 ? "Connector URL" : "Connector URLs"}>
-            {connection.mcp_urls.map((url) => (
-              <p key={url} className="font-mono text-xs break-all text-foreground-muted">
-                {url}
-              </p>
-            ))}
-          </Fact>
-        </div>
-      )}
+      {connection.mcp_urls.length > 0 &&
+        (custom ? (
+          <div className="sm:col-span-3">
+            <Fact label={connection.mcp_urls.length === 1 ? "Connector URL" : "Connector URLs"}>
+              {connection.mcp_urls.map((url) => (
+                <p key={url} className="font-mono text-xs break-all text-foreground-muted">
+                  {url}
+                </p>
+              ))}
+            </Fact>
+          </div>
+        ) : (
+          <details className="sm:col-span-3">
+            <summary className="cursor-pointer text-xs font-medium text-foreground-muted transition-colors hover:text-foreground">
+              Technical details
+            </summary>
+            <div className="mt-2.5">
+              <Fact label={connection.mcp_urls.length === 1 ? "Connector URL" : "Connector URLs"}>
+                {connection.mcp_urls.map((url) => (
+                  <p key={url} className="font-mono text-xs break-all text-foreground-muted">
+                    {url}
+                  </p>
+                ))}
+              </Fact>
+            </div>
+          </details>
+        ))}
     </div>
   );
 }
@@ -278,7 +291,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
   // Each agent's type and picture, by id, for the agent cards and picker: the
   // connector's own lists name the agents but not what they are or look like.
   const [agentLooks, setAgentLooks] = useState<ReadonlyMap<string, AgentLook>>(new Map());
-  const avatars = useLoad(fetchAvatarSettings);
+  const avatars = useLoad(loadAvatarSettings);
   // Whether the agents and the people connected were read: until they are,
   // or when reading them failed, neither list is drawn, so a failure never
   // reads as "nobody uses it".
@@ -287,8 +300,9 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
   const [githubError, setGitHubError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  // What connecting from the catalogue said, carried here with the page it opened.
+  const [toast, setToast] = useState<string | null>(() => arrival(location.state).toast ?? null);
+  const [notice, setNotice] = useState<string | null>(() => arrival(location.state).notice ?? null);
   const [keyDialog, setKeyDialog] = useState<"add" | "replace" | null>(null);
   const [pasteDialog, setPasteDialog] = useState<"add" | "replace" | null>(null);
   const [askingChoices, setAskingChoices] = useState(false);
@@ -307,6 +321,17 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
   const [signInError, setSignInError] = useState<string | null>(null);
   const [params, setParams] = useSearchParams();
   const returnedFrom = params.get("sign_in");
+  // Just connected: Add agent opens once the agents are read. Kept here, not
+  // in the address, so a reload after closing it does not open it again.
+  const [askToAdd, setAskToAdd] = useState(() => params.has(ADD_AGENTS));
+  const stopAsking = useCallback(() => setAskToAdd(false), []);
+  useEffect(() => {
+    if (!params.has(ADD_AGENTS)) return;
+    const rest = new URLSearchParams(params);
+    rest.delete(ADD_AGENTS);
+    // What connecting said is shown once, not again on a reload.
+    setParams(rest, { replace: true, state: { ...arrival(location.state), toast: undefined, notice: undefined } });
+  }, [params, setParams, location.state]);
   // Back from the vendor's sign-in, the page arrives with no history state:
   // where Back led was kept for the way back.
   const [backAfterSignIn] = useState(() =>
@@ -323,7 +348,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
   const shown = useRef(connectorId);
 
   const readGitHub = useCallback(() => {
-    fetchGitHubConnection().then(
+    connectorsClient.gitHubConnection().then(
       (read) => {
         setGitHub(read);
         setGitHubError(null);
@@ -334,7 +359,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
 
   const load = useCallback(async () => {
     try {
-      const all = await fetchServiceConnections();
+      const all = await connectorsClient.serviceConnections();
       const found = all.find((entry) => entry.slug === connectorId);
       if (!found) {
         setMissing(true);
@@ -349,9 +374,9 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
       );
       if (!found.enabled) return;
       const [agents, workspace, listed] = await Promise.all([
-        fetchServiceAgents(connectorId),
-        admin ? fetchServiceInWorkspace(connectorId) : Promise.resolve(null),
-        loadAgents(),
+        connectorsClient.serviceAgents(connectorId),
+        admin ? connectorsClient.serviceInWorkspace(connectorId) : Promise.resolve(null),
+        agentDirectory.listEntries(),
       ]);
       setOwn(agents);
       setInWorkspace(workspace);
@@ -391,15 +416,16 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
     const forId = connectorId;
     const name = connection.name;
     const stillHere = () => shown.current === forId;
-    fetchSignInOutcome(forId, returnedFrom)
+    connectorsClient.signInOutcome(forId, returnedFrom)
       .then((outcome) => {
         if (stillHere()) {
           const said = signInOutcomeMessage(outcome, name);
           if (said.toast) setToast(said.toast);
+          if (outcome.status === "connected") setAskToAdd(true);
           setSignInError(said.error);
           setNotice(outcome.warning);
         }
-        return dropSignIn(forId, returnedFrom).catch((err: unknown) =>
+        return connectorsClient.dropSignIn(forId, returnedFrom).catch((err: unknown) =>
           // Left to expire on its own in minutes; nothing is lost.
           console.warn("Could not drop the finished sign-in", err),
         );
@@ -463,8 +489,9 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
   const connectNone = async (name: string) => {
     setConnectingNone(true);
     try {
-      await connectCustomConnector(connectorId);
+      await connectorsClient.connectCustomConnector(connectorId);
       changed(`Connected ${name}.`, null);
+      setAskToAdd(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -477,7 +504,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
     setTurningOn(true);
     let failure: string | null = null;
     try {
-      const { warning } = await setWorkspaceService(connectorId, true);
+      const { warning } = await connectorsClient.setWorkspaceService(connectorId, true);
       setToast(`${name} is on in ${workspaceName}.`);
       setNotice(warning);
     } catch (err) {
@@ -599,6 +626,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
         slug={connection.slug}
         name={connection.name}
         iconUrl={state.iconUrl}
+        beta={Boolean(connection.beta)}
         badge={state.badge}
         tags={state.tags}
         description={state.description}
@@ -835,7 +863,11 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
               ]
             : []
         }
-        note={null}
+        note={
+          connection.slug === "hubspot"
+            ? "Permissions approved at HubSpot set the maximum access for this connector (View-only to read, or All / specific permissions to write). You can narrow each agent to Read, Write, or Destructive afterward."
+            : null
+        }
         more={
           <>
             {githubThroughApp(connection) && connection.status === "active" && github?.status === "connected" && (
@@ -866,6 +898,65 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
         }
       />
 
+      {connection.enabled && !custom && connection.grant_levels && connection.levels_from_vendor && (
+        <section aria-label="What agents can do" className="flex flex-col gap-3">
+          <h2 className="text-sm font-semibold text-foreground">What agents can do</h2>
+          <p className="text-xs text-foreground-muted">
+            Connecting sets the maximum access for {connection.name}. You choose Read, Write, or Destructive per agent
+            afterward.
+          </p>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div className="rounded-lg border border-border bg-background p-3">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-6 items-center justify-center rounded-md bg-background-tertiary text-foreground">
+                  <Eye className="size-3.5" aria-hidden />
+                </span>
+                <span className="text-sm font-medium text-foreground">Read</span>
+                <Badge variant="outline" className="ml-auto text-[11px]">
+                  Default
+                </Badge>
+              </div>
+              <p className="mt-1.5 text-xs text-foreground-muted">
+                View and search items without making changes.
+              </p>
+            </div>
+            <div className="rounded-lg border border-border bg-background p-3">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-6 items-center justify-center rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                  <Pencil className="size-3.5" aria-hidden />
+                </span>
+                <span className="text-sm font-medium text-foreground">Write</span>
+                <Badge variant="secondary" className="ml-auto text-[11px]">
+                  Opt-in
+                </Badge>
+              </div>
+              <p className="mt-1.5 text-xs text-foreground-muted">
+                Create and update items when enabled per agent.
+              </p>
+            </div>
+            <div className="rounded-lg border border-border bg-background p-3">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-6 items-center justify-center rounded-md bg-destructive/12 text-destructive">
+                  <ShieldAlert className="size-3.5" aria-hidden />
+                </span>
+                <span className="text-sm font-medium text-foreground">Destructive</span>
+                <Badge variant="secondary" className="ml-auto text-[11px]">
+                  Off by default
+                </Badge>
+              </div>
+              <p className="mt-1.5 text-xs text-foreground-muted">
+                Deletes and irreversible actions stay blocked unless explicitly confirmed.
+              </p>
+            </div>
+          </div>
+          {connection.slug === "stripe" && !connected && (
+            <p className="text-xs text-foreground-muted">
+              Tip: Connect a Stripe test-mode or sandbox account first to try it safely before using live data.
+            </p>
+          )}
+        </section>
+      )}
+
       {connected && connection.auth_type === "api_key" && connection.key && (
         <KeysSaved connection={connection} />
       )}
@@ -893,6 +984,8 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
           onReconnect={way === "web" && !superseded ? connect : null}
           onRefresh={() => void load()}
           onChanged={(warning) => changed(null, warning)}
+          askToAdd={askToAdd}
+          onAsked={stopAsking}
         />
       )}
 
@@ -913,6 +1006,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
           onSaved={(warning) => {
             setKeyDialog(null);
             changed(keyDialog === "replace" ? "Keys replaced." : `Connected ${connection.name}.`, warning);
+            if (keyDialog === "add") setAskToAdd(true);
           }}
         />
       )}
@@ -948,6 +1042,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
           onConnected={() => {
             setAskingWay(false);
             setToast(`${connection.name} is connected.`);
+            if (!connected) setAskToAdd(true);
             void load();
           }}
         />
@@ -967,6 +1062,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
           onSaved={(warning) => {
             setPasteDialog(null);
             changed(pasteDialog === "replace" ? `${connection.name} is reconnected.` : `Connected ${connection.name}.`, warning);
+            if (pasteDialog === "add") setAskToAdd(true);
           }}
         />
       )}
@@ -1001,7 +1097,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
         confirmLabel="Disconnect"
         tone="destructive"
         onConfirm={async () => {
-          const { warning } = await disconnectService(connection.slug);
+          const { warning } = await connectorsClient.disconnectService(connection.slug);
           changed(`${connection.name} is disconnected.`, warning);
         }}
         onClose={() => setDisconnecting(false)}
@@ -1013,7 +1109,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
           confirmLabel="Revoke"
           tone="destructive"
           onConfirm={async () => {
-            const { warning } = await revokeServiceConnection(connection.slug, revoking.user_id);
+            const { warning } = await connectorsClient.revokeServiceConnection(connection.slug, revoking.user_id);
             changed(`${revoking.name} is disconnected from ${connection.name}.`, warning);
           }}
           onClose={() => setRevoking(null)}
@@ -1037,7 +1133,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
         confirmLabel="Remove"
         tone="destructive"
         onConfirm={async () => {
-          const { warnings } = await removeCustomConnector(connection.slug);
+          const { warnings } = await connectorsClient.removeCustomConnector(connection.slug);
           if (warnings.length > 0) setLeftToRevoke(warnings);
           else navigate(back.to);
         }}

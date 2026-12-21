@@ -11,6 +11,7 @@ from switch_core.bridges.collaboration import cooldown as cooldown_module
 from switch_core.bridges.collaboration.adapter import RichContentThrottled, TurnActivity
 from switch_core.bridges.collaboration.session.renderers.slack import (
     render_activity_plan,
+    render_activity_stream,
     render_request,
 )
 from switch_core.bridges.collaboration.slack.adapter import (
@@ -29,21 +30,57 @@ from .session_fixtures import _item, _turn
 from .test_session_questions_cards import FORM, _requests
 
 
-@pytest.mark.parametrize("status", ["running", "completed"])
-def test_a_plan_header_always_discloses_the_steps_it_left_out(status):
-    """A list cut to what Slack takes says so, whatever the turn is doing."""
-    items = [_item(itemId=f"step-{i}", title=f"Step {i}") for i in range(60)]
+@pytest.mark.parametrize(
+    ("status", "title"),
+    [("running", "Thinking"), ("completed", "Worked for 1m 30s")],
+)
+def test_a_long_turn_lists_its_newest_calls_and_says_how_many_it_dropped(status, title):
+    """A turn with more calls than Slack takes cards keeps the newest, each a
+    card of its own, under a first card counting the ones left out."""
+    items = [
+        _item(itemId=f"step-{i}", title=f"cmd {i}", description=f"Step {i}")
+        for i in range(60)
+    ]
 
     plan = render_activity_plan(items, _turn(status), elapsed_seconds=90).blocks[0]
 
-    assert len(plan["tasks"]) == 50
-    assert "11 earlier lines not shown" in plan["title"]
-    assert plan["tasks"][0]["task_id"] == "switch-session"
-    assert plan["tasks"][1]["task_id"] == "step-11"
+    assert title in plan["title"]
+    titles = [task["title"] for task in plan["tasks"]]
+    assert len(titles) == 50
+    kept = [title for title in titles if title.startswith("Step ")]
+    assert kept == [f"Step {i} · OK" for i in range(60 - len(kept), 60)]
+    assert titles[0] == f"{60 - len(kept)} earlier steps not shown"
+
+
+@pytest.mark.parametrize("render", [render_activity_plan, render_activity_stream])
+def test_sixty_open_calls_are_a_card_each_up_to_what_slack_takes(render):
+    """Calls open at once are each a spinning card: the newest leads the
+    status, and a first card counts the ones left out."""
+    items = [
+        _item(
+            itemId=f"step-{i}",
+            title=f"cmd {i}",
+            description=f"Step {i}",
+            status="in-progress",
+        )
+        for i in range(60)
+    ]
+
+    plan = render(items, _turn("running"), elapsed_seconds=90).blocks[0]
+
+    assert plan["title"] == "Step 59 · 1m"
+    dropped, *running = plan["tasks"]
+    assert dropped["title"] == "11 earlier steps not shown"
+    assert [(task["title"], task["status"]) for task in running] == [
+        (f"Step {i}", "in_progress") for i in range(11, 60)
+    ]
 
 
 def test_a_finished_plan_counts_the_steps_it_ran_not_the_ones_it_shows():
-    items = [_item(itemId=f"step-{i}", title=f"Step {i}") for i in range(60)]
+    items = [
+        _item(itemId=f"step-{i}", title=f"cmd {i}", description=f"Step {i}")
+        for i in range(60)
+    ]
 
     plan = render_activity_plan(items, _turn("completed"), elapsed_seconds=90).blocks[0]
 

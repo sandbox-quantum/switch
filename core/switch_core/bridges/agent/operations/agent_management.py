@@ -23,7 +23,7 @@ for one room itself (`set_agent_room_settings`), as it does that agent's own.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from switch_core.bridges.agent.agent_change_requests import (
@@ -193,7 +193,8 @@ def refuse_managing_self(agent_id: str) -> None:
             "owner approves it in the room. To run with another model, advanced "
             "settings or instructions, call request_room_settings for the room "
             "you are in alone or request_own_settings for everywhere: your "
-            "owner approves either in the room."
+            "owner approves either in the room. To use a service your owner "
+            "connected, call request_own_service: your owner approves that too."
         )
 
 
@@ -340,12 +341,14 @@ async def create_agent(
             for every action.
         auto_approve: Bypass permissions: the agent runs every tool without
             any permission check, and this overrides `auto_mode`. Defaults to
-            true for Cursor, which has no automatic review over ACP, and false
-            for other providers; an explicit false, or an explicit
-            `auto_mode=false`, keeps it off. Unsafe elsewhere; set it only when
-            the person explicitly asks for bypass. Either way, bypass waits for
-            your owner to confirm it, so say so in a Cursor agent's proposal,
-            and pass false if the person wants it to ask instead.
+            true for Cursor, which has no automatic review over ACP, and for
+            Pi on a Switch Cloud machine, which has no review either; false
+            for other providers, and for Pi on a person's own computer. An
+            explicit false, or an explicit `auto_mode=false`, keeps it off.
+            Unsafe elsewhere; set it only when the person explicitly asks for
+            bypass. Either way, bypass waits for your owner to confirm it, so
+            say so in a Cursor or cloud Pi agent's proposal, and pass false if
+            the person wants it to ask instead.
         display_name: A human label shown next to `name`, or null for none.
         icon_url: An https link to the agent's icon, or null for the icon
             its name generates, the same one Switch Console offers first. A
@@ -389,6 +392,15 @@ async def create_agent(
     placement = await port.check_new_agent(
         permitted.tenant_id, permitted.owner.id, spec
     )
+    if (
+        auto_approve is None
+        and auto_mode is None
+        and not spec.auto_approve
+        and new_agent_auto_approve(provider, cloud=placement.cloud)
+    ):
+        # Placed on a Switch Cloud machine, a provider with no review of its
+        # own (Pi) starts with bypass on, which waits for the owner below.
+        spec = replace(spec, auto_approve=True)
     confirming = new_agent_fields_to_confirm(spec, placement)
     if confirming:
         return await hold_new_agent(

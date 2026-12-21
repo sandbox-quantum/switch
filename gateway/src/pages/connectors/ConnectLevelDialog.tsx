@@ -5,6 +5,7 @@ import {
   initialConnectLevel,
   sameAccountNote,
 } from "@switch-console/chat-ui/components/connect-level-choice";
+import { Badge } from "@switch-console/chat-ui/primitives/badge";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import {
   Dialog,
@@ -17,7 +18,7 @@ import {
 } from "@switch-console/chat-ui/primitives/dialog";
 import { useState } from "react";
 import BrandTile from "../../components/connectors/BrandTile";
-import type { ServiceConnection } from "../../data/api";
+import type { ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
 
 /**
  * What Connect asks first where a service can be connected at more than one
@@ -33,7 +34,7 @@ export default function ConnectLevelDialog({
   onClose,
   onContinue,
 }: {
-  connection: Pick<ServiceConnection, "slug" | "name" | "publisher" | "consent">;
+  connection: Pick<ServiceConnection, "slug" | "name" | "publisher" | "consent"> & { beta?: boolean };
   levels: ConnectLevel[];
   /** The names of the person's agents that have it on, for what a higher level reaches. */
   agentsOn: readonly string[];
@@ -49,7 +50,17 @@ export default function ConnectLevelDialog({
       <DialogContent>
         <DialogHeader className="gap-3">
           <BrandTile slug={connection.slug} name={connection.name} size={32} />
-          <DialogTitle>Connect {connection.name}</DialogTitle>
+          <div className="flex min-w-0 items-center gap-2">
+            <DialogTitle>Connect {connection.name}</DialogTitle>
+            {connection.beta && (
+              <Badge
+                variant="outline"
+                className="shrink-0 border-border-warning bg-background-warning/60 px-1.5 py-0 text-[11px] text-foreground-warning"
+              >
+                Beta
+              </Badge>
+            )}
+          </div>
         </DialogHeader>
         <DialogContentArea className="gap-4">
           <DialogDescription>{connectIntro(connection)}</DialogDescription>

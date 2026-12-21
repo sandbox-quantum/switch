@@ -382,6 +382,14 @@ def app_spec(apps: ConnectorApps, service: str) -> AppSpec:
     return spec
 
 
+def _enabled_app_spec(
+    apps: ConnectorApps, broker: ServiceBroker, service: str
+) -> AppSpec:
+    if not broker.is_enabled(service):
+        raise HTTPException(404, f"No service named {service!r}.")
+    return app_spec(apps, service)
+
+
 def setup_blocked(spec: AppSpec, public_url: str | None) -> str | None:
     """Why the operator can't set this app up here, known before any vendor
     is asked. An unset GATEWAY_PUBLIC_URL is the page's own banner; GitHub
@@ -894,10 +902,15 @@ async def list_connector_apps(
     session: Annotated[AsyncSession, Depends(get_session)],
     session_factory: Annotated[Any, Depends(get_session_factory)],
     apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     organization_apps: Annotated[bool, Depends(organization_apps_on)],
     _manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
 ) -> dict[str, Any]:
-    reads = [(spec, await _read(session, apps, spec)) for spec in apps.specs.values()]
+    reads = [
+        (spec, await _read(session, apps, spec))
+        for spec in apps.specs.values()
+        if broker.is_enabled(spec.service)
+    ]
     # The request's connection goes back before the scan opens one per workspace.
     await session.commit()
     usages = await _usages(session_factory, organization_apps)
@@ -921,7 +934,7 @@ async def save_connector_app(
     organization_apps: Annotated[bool, Depends(organization_apps_on)],
     manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
 ) -> dict[str, Any] | JSONResponse:
-    spec = app_spec(apps, service)
+    spec = _enabled_app_spec(apps, broker, service)
     refuse_while_configured(apps.effective(service))
     refuse_while_blocked(spec, apps.public_url)
     return await _save(
@@ -1129,8 +1142,11 @@ async def start_connector_app_manifest(
     body: StartManifest,
     session: Annotated[AsyncSession, Depends(get_session)],
     apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     _manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
 ) -> dict[str, Any]:
+    if not broker.is_enabled(service):
+        raise HTTPException(404, f"No service named {service!r}.")
     spec = github_spec(apps, service)
     effective = apps.effective(service)
     refuse_while_configured(effective)
@@ -1151,6 +1167,8 @@ async def convert_connector_app_manifest(
     organization_apps: Annotated[bool, Depends(organization_apps_on)],
     manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
 ) -> dict[str, Any] | JSONResponse:
+    if not broker.is_enabled(service):
+        raise HTTPException(404, f"No service named {service!r}.")
     spec = github_spec(apps, service)
     refuse_while_configured(apps.effective(service))
     refuse_while_blocked(spec, apps.public_url)
@@ -1184,12 +1202,13 @@ async def import_connector_app(
     session: Annotated[AsyncSession, Depends(get_session)],
     session_factory: Annotated[Any, Depends(get_session_factory)],
     apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     organization_apps: Annotated[bool, Depends(organization_apps_on)],
     manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
 ) -> dict[str, Any]:
     """Copy the app configuration names into a saved one, so the
     configuration can be removed with nothing retyped."""
-    spec = app_spec(apps, service)
+    spec = _enabled_app_spec(apps, broker, service)
     effective = apps.effective(service)
     if effective.source != "configuration" or effective.values is None:
         raise HTTPException(409, f"{spec.name} is not set from configuration.")
@@ -1255,7 +1274,7 @@ async def check_connector_app(
     """Ask the vendor about the app in use. What it says of a saved app that
     passes the check is stored again where it changed, audited as a save, and
     in use at once. Nothing of an app from configuration is stored."""
-    spec = app_spec(apps, service)
+    spec = _enabled_app_spec(apps, broker, service)
     effective = apps.effective(service)
     # A configured GitHub App is called back at its own origin, not this URL.
     if effective.source != "configuration":
@@ -1318,13 +1337,14 @@ async def connector_app_impact(
     client_id: Annotated[str, Query(min_length=1, max_length=512)],
     session_factory: Annotated[Any, Depends(get_session_factory)],
     apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     organization_apps: Annotated[bool, Depends(organization_apps_on)],
     _manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
     new_pins: Annotated[bool, Query()] = False,
 ) -> dict[str, Any]:
     """Who would have to reconnect if `client_id` replaced the app in use,
     or, with `new_pins`, pinned other choices (another account): everyone."""
-    app_spec(apps, service)
+    _enabled_app_spec(apps, broker, service)
     values = apps.effective(service).values
     usage = (await _usages(session_factory, organization_apps)).of(service)
     if new_pins:
@@ -1347,7 +1367,7 @@ async def remove_connector_app(
 ) -> dict[str, Any]:
     """Remove the saved app. The connections made through it are kept, and
     unusable until an app is set up again; they can still be disconnected."""
-    spec = app_spec(apps, service)
+    spec = _enabled_app_spec(apps, broker, service)
     refuse_while_configured(apps.effective(service))
     removed: ServiceAppCredential | None = await apps.store.remove(session, service)
     if removed is None:

@@ -4,6 +4,7 @@ import type { ProviderAdapter } from '../adapter';
 import { antigravityAcp } from '../antigravity/antigravity-adapter';
 import { createClaudeAdapter } from '../claude/claude-adapter';
 import { checkClaudeSignIn, CLAUDE_LOGIN, verifyClaudeSignIn } from '../claude/sign-in';
+import { cliHasFlag } from '../cli-flag';
 import { clineAcp } from '../cline/cline-adapter';
 import { createCodexAdapter } from '../codex/codex-adapter';
 import { checkCodexSignIn, CODEX_LOGIN } from '../codex/sign-in';
@@ -13,7 +14,7 @@ import { deepseekHarnessAcp } from '../deepseek-harness/deepseek-harness-acp';
 import { droidAcp } from '../droid/droid-adapter';
 import { gooseAcp } from '../goose/goose-adapter';
 import { hermesAcp } from '../hermes/hermes-acp';
-import type { ManagedSkill } from '../host/managed-skills';
+import { type ManagedSkill, sessionSkills } from '../host/managed-skills';
 import { junieAcp } from '../junie/junie-adapter';
 import { kiroAcp } from '../kiro/kiro-acp';
 import { mistralVibeAcp } from '../mistral-vibe/mistral-vibe-acp';
@@ -60,8 +61,8 @@ export interface ProviderRuntimeOptions {
   skill: string;
   /**
    * The skills of the agent's service grants, which OpenCode loads the same
-   * way as `skill`; the other providers take them as system context
-   * (`prepareSharedConfig`).
+   * way as `skill`, beside `agentSkills` (`sessionSkills`). The other
+   * providers take them in `prepareSharedConfig`.
    */
   serviceSkills: readonly { name: string; content: string }[];
   /**
@@ -130,6 +131,28 @@ export interface ProviderRuntime extends ProviderSupport {
   /** The platforms the CLI cannot run on, each with the reason a person is told. */
   unsupportedPlatforms: Partial<Record<NodeJS.Platform, string>>;
   /**
+   * Whether the CLI loads the session's Switch skills folder as skills of its
+   * own (`ProviderSessionStartInput.skillsDir`), so the context needs no index
+   * of them. Absent for one that gets the index (`buildFallbackSkillsContext`).
+   * Claude, Codex and OpenCode have skills folders of their own instead.
+   */
+  nativeSkillsDir?: boolean;
+  /** See `AcpProviderHooks.nativeSkillsLiveChecked`. */
+  nativeSkillsLiveChecked?: boolean;
+  /** See `AcpProviderHooks.nativeSkillsDirUsable`. */
+  nativeSkillsDirUsable?(
+    env: Record<string, string>,
+    binaryPath: string,
+    skillsDir: string
+  ): Promise<boolean>;
+  /**
+   * The command a session runs when its agent names no binary: the ACP
+   * hooks' `defaultBinary`, Pi's `pi`. Read through `providerBinary`.
+   */
+  defaultBinary?: string;
+  /** See `AcpProviderHooks.skillsDirLayout`. */
+  skillsDirLayout?: readonly string[];
+  /**
    * Whether a new agent on this provider starts in auto mode. False where
    * nothing reviews an action before it runs in auto mode: room text reaches
    * an agent as a prompt, so anyone who can post in its rooms could have
@@ -156,6 +179,23 @@ export interface ProviderRuntime extends ProviderSupport {
    * same as `new_agent_auto_approve` in switch-core's `providers/registry.py`.
    */
   newAgentAutoApprove: boolean;
+  /**
+   * Whether a new agent on it placed on a Switch Cloud machine starts with
+   * bypass permissions on, as `newAgentAutoApprove` does everywhere. Only for
+   * a provider with no auto mode (Pi): on a cloud box its agents work in the
+   * box's own workspace, while on a person's own computer they keep asking.
+   * The same as `new_agent_auto_approve_on_cloud` in switch-core's
+   * `providers/registry.py`. Read it through `newAgentPermissions`.
+   */
+  newAgentAutoApproveOnCloud: boolean;
+  /**
+   * Whether a message sent while its agent works can reach the running turn:
+   * its adapter's `capabilities.steering` on the CLI Switch installs. Where it
+   * can't, every such message waits for the turn to end, whatever the agent's
+   * `mid_turn_delivery` says. The same as `steers_mid_turn` in switch-core's
+   * `providers/registry.py`.
+   */
+  steersMidTurn: boolean;
   createAdapter(options: ProviderRuntimeOptions): ProviderAdapter;
   /** Whether the CLI is signed in, answered without signing it in. */
   checkSignIn(input: SignInCheckInput): Promise<ProviderReadiness>;
@@ -186,7 +226,7 @@ export interface ProviderRuntime extends ProviderSupport {
 /** How auto mode stands for a provider, and what a new agent on it starts with. */
 export type ProviderAutoMode = Pick<
   ProviderRuntime,
-  'supportsAutoMode' | 'newAgentAutoMode' | 'newAgentAutoApprove'
+  'supportsAutoMode' | 'newAgentAutoMode' | 'newAgentAutoApprove' | 'newAgentAutoApproveOnCloud'
 >;
 
 /** Auto mode is the provider's own review: offered, and a new agent starts in it. */
@@ -194,6 +234,7 @@ export const REVIEWED_AUTO_MODE: ProviderAutoMode = {
   supportsAutoMode: true,
   newAgentAutoMode: true,
   newAgentAutoApprove: false,
+  newAgentAutoApproveOnCloud: false,
 };
 
 /**
@@ -205,6 +246,7 @@ export const OPT_IN_AUTO_MODE: ProviderAutoMode = {
   supportsAutoMode: true,
   newAgentAutoMode: false,
   newAgentAutoApprove: false,
+  newAgentAutoApproveOnCloud: false,
 };
 
 /** No review of the provider's own to turn on: auto mode is not offered, and a new agent starts asking. */
@@ -212,6 +254,7 @@ export const NO_AUTO_MODE: ProviderAutoMode = {
   supportsAutoMode: false,
   newAgentAutoMode: true,
   newAgentAutoApprove: false,
+  newAgentAutoApproveOnCloud: false,
 };
 
 /**
@@ -238,6 +281,12 @@ export function acpProviderRuntime(
     selfUpdateOffEnv: hooks.selfUpdateOffEnv ?? {},
     ...(hooks.agentEnvironment ? { agentEnvironment: hooks.agentEnvironment } : {}),
     unsupportedPlatforms: hooks.unsupportedPlatforms ?? {},
+    ...(hooks.nativeSkillsDir ? { nativeSkillsDir: true } : {}),
+    ...(hooks.nativeSkillsLiveChecked ? { nativeSkillsLiveChecked: true } : {}),
+    ...(hooks.nativeSkillsDirUsable ? { nativeSkillsDirUsable: hooks.nativeSkillsDirUsable } : {}),
+    ...(hooks.skillsDirLayout ? { skillsDirLayout: hooks.skillsDirLayout } : {}),
+    defaultBinary: hooks.defaultBinary,
+    steersMidTurn: hooks.capabilities.steering,
     createAdapter: ({ binaryPath, logger }: ProviderRuntimeOptions) =>
       createAcpAdapter(hooks, { binaryPath, logger }),
     checkSignIn: (input: SignInCheckInput) => checkAcpSignIn(hooks, input),
@@ -267,6 +316,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
     ...REVIEWED_AUTO_MODE,
+    steersMidTurn: true,
     createAdapter: ({ binaryPath, logger }) =>
       createClaudeAdapter({ claudeExecutablePath: binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkClaudeSignIn,
@@ -282,6 +332,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
     ...REVIEWED_AUTO_MODE,
+    steersMidTurn: true,
     createAdapter: ({ binaryPath, logger }) =>
       createCodexAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkCodexSignIn,
@@ -297,14 +348,17 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     // OpenCode's auto mode answers every permission ask itself, as its own
     // `--auto` does: no person and no classifier sees a command first.
     ...OPT_IN_AUTO_MODE,
+    steersMidTurn: true,
     createAdapter: ({ binaryPath, logger, skill, serviceSkills, agentSkills }) =>
       createOpencodeRuntimeAdapter({
         binaryPath,
         logger,
         skills: [
           ...(skill ? [{ name: 'switch', content: skill }] : []),
-          ...serviceSkills,
-          ...(agentSkills ?? []).filter((s) => s.name !== 'switch'),
+          ...sessionSkills(
+            (agentSkills ?? []).filter((s) => s.name !== 'switch'),
+            serviceSkills
+          ),
         ],
       }),
     checkSignIn: checkOpencodeSignInAnyLine,
@@ -320,6 +374,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     supportsAutoMode: false,
     newAgentAutoMode: true,
     newAgentAutoApprove: true,
+    newAgentAutoApproveOnCloud: false,
   }),
   // Its `auto` permission preset is reserved, not built: Switch's own gate
   // asks before every tool that does more than read.
@@ -330,6 +385,12 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   {
     ...PI_SUPPORT,
     id: 'pi',
+    defaultBinary: 'pi',
+    // `--skill <folder>` (pi/pi-adapter.ts), only for a Pi whose help names
+    // it (Pi has had it since 0.50): an older one would not start.
+    nativeSkillsDir: true,
+    nativeSkillsLiveChecked: true,
+    nativeSkillsDirUsable: (env, binaryPath) => cliHasFlag(binaryPath, ['--help'], '--skill', env),
     // No sign-in command is offered: Pi's `/login` offers a Claude Pro or Max
     // subscription. Pi signs in with a model provider's key or AWS credentials.
     loginCommand: null,
@@ -340,6 +401,11 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     unsupportedPlatforms: {},
     // Pi never asks before a tool runs; only Switch's own gate does.
     ...NO_AUTO_MODE,
+    // With no review to turn on, asking before every command was judged too
+    // much on a Switch Cloud box, where it works in the box's own workspace;
+    // on a person's own computer it keeps asking.
+    newAgentAutoApproveOnCloud: true,
+    steersMidTurn: true,
     createAdapter: ({ binaryPath, logger }) =>
       createPiAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkPiSignIn,
@@ -368,6 +434,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     selfUpdateOffEnv: { MUSE_NO_AUTO_UPDATE: '1' },
     unsupportedPlatforms: {},
     ...REVIEWED_AUTO_MODE,
+    steersMidTurn: false,
     createAdapter: ({ binaryPath, logger }) =>
       createMuseAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkMuseSignIn,
@@ -390,17 +457,21 @@ export function providerUnsupportedReason(id: string, platform: NodeJS.Platform)
 }
 
 /**
- * The permission settings a new agent on `providerId` starts with, wherever it
- * runs: bypass as its runtime's `newAgentAutoApprove` says, and auto mode as
- * its `newAgentAutoMode` says where it has one (`supportsAutoMode`).
+ * The permission settings a new agent on `providerId` starts with: bypass as
+ * its runtime's `newAgentAutoApprove` says, or on a Switch Cloud machine
+ * (`cloud`) its `newAgentAutoApproveOnCloud`, and auto mode as its
+ * `newAgentAutoMode` says where it has one (`supportsAutoMode`).
  */
-export function newAgentPermissions(providerId: string): {
+export function newAgentPermissions(
+  providerId: string,
+  { cloud = false }: { cloud?: boolean } = {}
+): {
   autoApprove: boolean;
   autoMode: boolean;
 } {
   const runtime = providerRuntime(providerId);
   return {
-    autoApprove: runtime.newAgentAutoApprove,
+    autoApprove: runtime.newAgentAutoApprove || (cloud && runtime.newAgentAutoApproveOnCloud),
     autoMode: runtime.supportsAutoMode && runtime.newAgentAutoMode,
   };
 }
@@ -426,6 +497,15 @@ export function providerAgentEnvironment(
   agentStateRoot: string
 ): Record<string, string> {
   return providerRuntime(providerId).agentEnvironment?.(agentStateRoot) ?? {};
+}
+
+/**
+ * The binary a session of `provider` runs: the agent's own, else the
+ * provider's default (what its adapter falls back to: the ACP adapter to its
+ * hooks' `defaultBinary`, Pi's to `pi`). What a check of the CLI must probe.
+ */
+export function providerBinary(provider: string, binaryPath: string | undefined): string {
+  return binaryPath ?? providerRuntime(provider).defaultBinary ?? provider;
 }
 
 export function providerRuntime(id: string): ProviderRuntime {

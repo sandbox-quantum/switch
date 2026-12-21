@@ -76,9 +76,20 @@ def delete(
 
 
 G = "/gateway"
+# A plug-in's manifest, as `POST /gateway/plugins` takes one.
+PLUGIN = {"slug": "no-such-plugin", "name": "Matrix"}
 FLOW = {"port": 39231, "state": "{flow_state}", "completion_secret": "{flow_secret}"}
 W = f"{G}/tenants/{{tenant}}"
 CC_PATH = f"{G}/custom-connectors/custom-00000000"
+
+# A sealed envelope of the right shape, which no machine could open.
+SEALED_STAND_IN = {
+    "alg": "X25519-HKDF-SHA256-A256GCM",
+    "key_id": "0000000000000000",
+    "ephemeral_key": "A" * 43 + "=",
+    "nonce": "A" * 16,
+    "ciphertext": "A" * 44,
+}
 
 # Each persona acting on its own account or its own things.
 SELF = anyone()
@@ -178,6 +189,43 @@ ROUTES: dict[str, Case] = {
     "DELETE /gateway/agents/{agent_id}/service-grants/{service}": delete(
         f"{G}/agents/{{granted_agent}}/service-grants/github", owner()
     ),
+    # ── Agent secrets ────────────────────────────────────────────────────
+    "GET /gateway/agent-secrets": get(f"{G}/agent-secrets", SELF),
+    "GET /gateway/agent-secrets/deliveries": get(f"{G}/agent-secrets/deliveries", SELF),
+    "GET /gateway/agent-secrets/requests": get(f"{G}/agent-secrets/requests", SELF),
+    "POST /gateway/agent-secrets/requests/{request_id}/decline": post(
+        f"{G}/agent-secrets/requests/no-such-request/decline",
+        # Only a request from one of the caller's own agents is found; none is.
+        anyone(ok=404),
+        why="A request is found only among the caller's own agents' requests.",
+    ),
+    "POST /gateway/agent-secrets": post(
+        f"{G}/agent-secrets",
+        SELF,
+        json={"name": "MATRIX_KEY", "note": "", "expires_at": None},
+    ),
+    "PUT /gateway/agent-secrets/{secret_id}/note": put(
+        f"{G}/agent-secrets/{{agent_secret}}/note", owner(), json={"note": "changed"}
+    ),
+    "PUT /gateway/agent-secrets/{secret_id}/expiry": put(
+        f"{G}/agent-secrets/{{agent_secret}}/expiry",
+        owner(),
+        json={"expires_at": None},
+    ),
+    "DELETE /gateway/agent-secrets/{secret_id}": delete(
+        f"{G}/agent-secrets/{{agent_secret}}", owner()
+    ),
+    "PUT /gateway/agent-secrets/{secret_id}/grants/{agent_id}": put(
+        f"{G}/agent-secrets/{{agent_secret}}/grants/{{agent}}",
+        # The owner passes every check of whose it is, and is refused only
+        # because the agent runs on no machine to seal to.
+        owner(ok=409),
+        json={"delivery": "env", "scope": {}, "sealed": SEALED_STAND_IN},
+        why="The owner's secret, to the owner's agent; anyone else is told it isn't there.",
+    ),
+    "DELETE /gateway/agent-secrets/{secret_id}/grants/{agent_id}": delete(
+        f"{G}/agent-secrets/{{granted_secret}}/grants/{{managed_agent}}", owner()
+    ),
     "GET /gateway/agents/{agent_id}/skills": get(
         f"{G}/agents/{{agent}}/skills",
         owner(refused=403),
@@ -207,18 +255,66 @@ ROUTES: dict[str, Case] = {
     "GET /gateway/skills/{skill_id}": get(
         f"{G}/skills/{{skill}}",
         owner(),
-        "Skills are private to their owner; others are told 404.",
+        "A skill is private to its owner until they share it; others are told 404.",
+    ),
+    "POST /gateway/skills/{skill_id}/share": post(
+        f"{G}/skills/{{skill}}/share",
+        owner(),
+        why="Only its owner shares a skill with the workspace; others are told 404.",
+    ),
+    "POST /gateway/skills/{skill_id}/unshare": post(
+        f"{G}/skills/{{skill}}/unshare",
+        owner(),
+        why="Only its owner stops sharing a skill; others are told 404.",
+    ),
+    "POST /gateway/skills/{skill_id}/duplicate": post(
+        f"{G}/skills/{{skill}}/duplicate",
+        owner(ok=201),
+        why="Whoever can read a skill duplicates it; a private one is read by its owner alone, and others are told 404.",
     ),
     "PATCH /gateway/skills/{skill_id}": patch(
         f"{G}/skills/{{skill}}",
         owner(),
         json={"description": "Updated matrix skill."},
-        why="Skills are private to their owner; others are told 404.",
+        why="Only its owner changes or deletes a skill, shared or not; others are told 404.",
     ),
     "DELETE /gateway/skills/{skill_id}": delete(
         f"{G}/skills/{{skill}}",
         owner(),
-        "Skills are private to their owner; others are told 404.",
+        "Only its owner changes or deletes a skill, shared or not; others are told 404.",
+    ),
+    "GET /gateway/skills/sharing-setting": get(
+        f"{G}/skills/sharing-setting",
+        anyone(),
+        why="Every member reads whether the workspace lets members share skills, to grey out Share.",
+    ),
+    "PUT /gateway/skills/sharing-setting": put(
+        f"{G}/skills/sharing-setting",
+        admins(),
+        # On, as it already is: the check is who may, without switching the
+        # world's sharing off under the other cases.
+        json={"members_can_share_skills": True},
+        why="Turning skill sharing on or off is the workspace admins'.",
+    ),
+    "GET /gateway/skills/{skill_id}/removal-preview": get(
+        f"{G}/skills/{{shared_skill}}/removal-preview",
+        admins(),
+        why="Only workspace admins remove a shared skill from the workspace, its owner included.",
+    ),
+    "POST /gateway/skills/{skill_id}/remove-from-workspace": post(
+        f"{G}/skills/{{shared_skill}}/remove-from-workspace",
+        admins(),
+        why="Only workspace admins remove a shared skill from the workspace, its owner included.",
+    ),
+    "GET /gateway/skills/removal-notices": get(
+        f"{G}/skills/removal-notices",
+        anyone(),
+        why="Each member reads their own notices of skills an admin removed.",
+    ),
+    "DELETE /gateway/skills/removal-notices/{notice_id}": delete(
+        f"{G}/skills/removal-notices/not-a-notice",
+        anyone(ok=404),
+        "Each member dismisses only their own notices; anyone else's, like an unknown id, is not found.",
     ),
     "GET /gateway/skills/limits": get(
         f"{G}/skills/limits",
@@ -235,7 +331,7 @@ ROUTES: dict[str, Case] = {
         f"{G}/skills/{{skill}}/reimport",
         owner(ok=415),
         json={"not": "multipart"},
-        why="Skills are private to their owner; others are told 404, while the owner reaches content-type validation (415).",
+        why="Only its owner re-imports a skill, shared or not; others are told 404, while the owner reaches content-type validation (415).",
     ),
     "POST /gateway/agents/register": post(
         f"{G}/agents/register",
@@ -693,6 +789,12 @@ ROUTES: dict[str, Case] = {
         f"{G}/organizations/current/guardrails",
         org_admin(),
         json={"policy_id": "pol_example", "api_key": "example-key"},
+    ),
+    "PATCH /gateway/organizations/current/guardrails": patch(
+        f"{G}/organizations/current/guardrails",
+        org_admin(ok=409),
+        json={"share_agent_instructions": True},
+        why="No policy is connected in the matrix's organization.",
     ),
     "DELETE /gateway/organizations/current/guardrails": delete(
         f"{G}/organizations/current/guardrails", org_admin()
@@ -1514,6 +1616,12 @@ ROUTES: dict[str, Case] = {
         anyone(ok=404),
         why="Your own machine; nobody here has one.",
     ),
+    "POST /gateway/hosted-machines/{machine_id}/update": post(
+        f"{G}/hosted-machines/no-such-machine/update",
+        anyone(ok=404),
+        json={"mode": "when_idle", "seen_busy": False},
+        why="Your own machine; nobody here has one.",
+    ),
     "POST /gateway/hosted-machines/{machine_id}/lifecycle": post(
         f"{G}/hosted-machines/no-such-machine/lifecycle",
         anyone(ok=404),
@@ -1529,9 +1637,9 @@ ROUTES: dict[str, Case] = {
         f"{G}/service-connections/github/agents", SELF
     ),
     "GET /gateway/service-connections/{service}/tool-levels": get(
-        f"{G}/service-connections/stripe/tool-levels",
+        f"{G}/service-connections/airtable/tool-levels",
         anyone(ok=422),
-        why="Your own connection's tools; Stripe is not set up here.",
+        why="Your own connection's tools; Airtable is not set up here.",
     ),
     "GET /gateway/service-connections/{service}/workspace": get(
         f"{G}/service-connections/github/workspace", admins()
@@ -1687,6 +1795,46 @@ ROUTES: dict[str, Case] = {
     ),
     # ── Overview ─────────────────────────────────────────────────────────
     "GET /gateway/ecosystem/graph": get(f"{G}/ecosystem/graph", anyone()),
+    # ── Plug-ins ─────────────────────────────────────────────────────────
+    "GET /gateway/plugins": get(f"{G}/plugins", anyone()),
+    "GET /gateway/plugins/{slug}": get(
+        f"{G}/plugins/no-such-plugin",
+        anyone(ok=404),
+        why="Anyone in the workspace reads one; there is no such plug-in here.",
+    ),
+    "GET /gateway/plugins/{slug}/manifest": get(
+        f"{G}/plugins/no-such-plugin/manifest",
+        admins(ok=404),
+        why="Only an admin reads a plug-in's manifest; there is no such plug-in here.",
+    ),
+    "POST /gateway/plugins": post(
+        f"{G}/plugins",
+        admins(ok=422),
+        json={**PLUGIN, "slug": "Not A Slug"},
+        why="Only an admin installs one; refused then, the slug being no slug.",
+    ),
+    "PUT /gateway/plugins/{slug}": put(
+        f"{G}/plugins/no-such-plugin",
+        admins(ok=404),
+        json=PLUGIN,
+        why="Only an admin changes one; there is no such plug-in here.",
+    ),
+    "POST /gateway/plugins/{slug}/secret": post(
+        f"{G}/plugins/no-such-plugin/secret",
+        admins(ok=404),
+        why="Only an admin makes a new secret; there is no such plug-in here.",
+    ),
+    "DELETE /gateway/plugins/{slug}": delete(
+        f"{G}/plugins/no-such-plugin",
+        admins(ok=404),
+        why="Only an admin removes one; there is no such plug-in here.",
+    ),
+    "POST /gateway/plugins/{slug}/actions/{name}": post(
+        f"{G}/plugins/no-such-plugin/actions/start",
+        anyone(ok=404),
+        json={"params": {}},
+        why="Anyone in the workspace runs an action; there is no such plug-in here.",
+    ),
 }
 
 # Chats: a Switch Console chat is a room only the people in it may open, so
@@ -1720,6 +1868,24 @@ ROUTES.update(
             uri="mxc://switch.test/no-such-file",
         ),
         "GET /gateway/chats/{room_id}/members": get(f"{CHAT}/members", MEMBERS_OF_IT),
+        "GET /gateway/chats/{room_id}/items": get(f"{CHAT}/items", MEMBERS_OF_IT),
+        "POST /gateway/chats/{room_id}/items": post(
+            f"{CHAT}/items",
+            hidden(owner(ok=404, refused=403)),
+            json={"plugin": "no-such-plugin", "type": "design", "title": "Matrix"},
+            why="The people in it; there is no such plugin.",
+        ),
+        "DELETE /gateway/chats/{room_id}/items/{item_id}": delete(
+            f"{CHAT}/items/no-such-item",
+            hidden(owner(ok=404, refused=403)),
+            why="The people in it; there is no such item.",
+        ),
+        "POST /gateway/chats/{room_id}/items/{item_id}/pass": post(
+            f"{CHAT}/items/no-such-item/pass",
+            hidden(owner(ok=404, refused=403)),
+            json={"access": "read"},
+            why="The people in it; there is no such item.",
+        ),
         "GET /gateway/chats/{room_id}/commands": get(f"{CHAT}/commands", MEMBERS_OF_IT),
         "POST /gateway/chats/{room_id}/messages": post(
             f"{CHAT}/messages",
@@ -1924,6 +2090,10 @@ UNAUTHENTICATED: dict[str, str] = {
     ),
     "GET /gateway/service-connections/{service}/flows/callback": (
         "A browser handoff, tied to its flow by the state it carries."
+    ),
+    "GET /gateway/service-connections/{service}/client-metadata.json": (
+        "Public OAuth Client ID Metadata Document (MCP CIMD) fetched by "
+        "authorization servers; carries no tenant data or secrets."
     ),
     "GET /gateway/hosted-controller/machines": (
         "The hosted controller's, with its operator token; no session reaches it."

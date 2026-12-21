@@ -14,6 +14,12 @@ installer (`https://antigravity.google/cli/install.sh`) reads. The CLIs' own upd
 `OPENCODE_DISABLE_AUTOUPDATE`, `AGY_CLI_DISABLE_AUTO_UPDATE`); Cursor's runs only in its interactive chat, which a box
 never starts.
 
+A new `agy` also needs Antigravity's Vertex AI model list checked again (`ANTIGRAVITY_GATEWAY_MODELS` in
+`console/packages/agent-providers/src/antigravity/gateway.ts`, which `box-support.test.ts` holds to `AGY_VERSION`):
+run the new build in its gateway mode against a Vertex AI project, through the box's gateway, and keep only the models
+that answer and call tools. Check too that it still calls only `streamGenerateContent` there, and still gives up on an
+answer at 60 seconds, which the gateway's keepalive is set against.
+
 It also carries the flagged providers Switch Cloud runs, at the version Switch Console's Install puts on a device (each
 plugin's pin, which `agent-controller/src/box/box-support.test.ts` holds the `ARG`s to): GitHub Copilot
 (`@github/copilot`), Factory Droid (`@factory/cli`), Cline (`cline`), Qwen Code (`@qwen-code/qwen-code`) and Pi

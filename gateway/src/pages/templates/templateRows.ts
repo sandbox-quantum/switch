@@ -1,4 +1,4 @@
-import type { TemplateSummary, TemplateUseCase } from "../../data/api";
+import type { TemplateSummary, TemplateUseCase } from "@switch-console/switch-client/contracts/templates";
 
 /** The longest name the server stores (`TEMPLATE_NAME_MAX`). */
 export const TEMPLATE_NAME_MAX = 200;

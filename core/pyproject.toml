@@ -49,6 +49,7 @@ dependencies = [
     "antithesis>=0.4,<1",
     "anyio>=4,<5",
     "regex>=2026.9.29",
+    "boto3>=1.43.117",
 ]
 
 # Repo coordinates point at the public switch repo — see RELEASING.md.
@@ -71,6 +72,7 @@ switch-room-moderation = "switch_core.room_moderation_admin:main"
 switch-suspend = "switch_core.suspension_admin:main"
 switch-auto-route = "switch_core.auto_route_admin:main"
 switch-hosted-migration = "switch_core.hosted_migration_cli:main"
+switch-skill-storage = "switch_core.skill_storage_admin:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -93,6 +95,7 @@ dev = [
     "pytest-cov>=6",
     "hypothesis>=6.170.15",
     "jsonschema>=4.23",
+    "moto[s3]>=5,<6",
 ]
 schemathesis = [
     "graphql-core<3.3.2",
@@ -136,3 +139,8 @@ warn_unused_configs = true
 ignore_missing_imports = true
 exclude = ["dependencies/"]
 plugins = ["pydantic.mypy"]
+
+[tool.coverage.run]
+# SQLAlchemy's async layer runs inside greenlets; without both greenlet and
+# thread here, coverage.py loses or miscredits lines after a database await.
+concurrency = ["greenlet", "thread"]

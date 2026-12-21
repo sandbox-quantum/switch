@@ -86,6 +86,9 @@ function ownedMachine(controller: ManagementController, local: LocalControllers)
     browserSignIn: controller.browserSignIn,
     // Said only by a server that knows box model logins.
     ...(typeof controller.modelLogins === 'boolean' ? { modelLogins: controller.modelLogins } : {}),
+    ...(typeof controller.antigravityVertex === 'boolean'
+      ? { antigravityVertex: controller.antigravityVertex }
+      : {}),
     cloud,
     workspacesDir: controller.workspacesDir,
     os: controller.os,

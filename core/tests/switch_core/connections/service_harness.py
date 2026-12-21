@@ -23,6 +23,9 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.api.service_routes import router as service_router
+from switch_core.bridges.agent.api.service_routes import (
+    secrets_router as agent_secrets_router,
+)
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.flows import ServiceFlows
 from switch_core.connections.loader import CATALOG, Connection, offered_catalog
@@ -99,6 +102,7 @@ def build_service_harness(
         allow_non_expiring_keys=False,
     )
     harness.app.include_router(service_router, prefix="/agents")
+    harness.app.include_router(agent_secrets_router, prefix="/agents")
     harness.gateway_app.include_router(service_connections_router)
     harness.gateway_app.include_router(workspace_services_router)
     harness.app.state.service_broker = broker
@@ -220,6 +224,8 @@ async def grant_directly(
             chosen_resources={},
             account_id="1001",
             created_by=owner_id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         return grant

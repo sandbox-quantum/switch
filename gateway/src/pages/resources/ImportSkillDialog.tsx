@@ -1,37 +1,56 @@
-import { Check, Minus, Upload } from "lucide-react";
+import {
+  Check,
+  File as FileIcon,
+  FileArchive,
+  FileText,
+  Folder,
+  Minus,
+  Upload,
+  X,
+} from "lucide-react";
 import {
   Alert,
   Box,
   Button,
   Chip,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  IconButton,
   Link,
   Stack,
   Typography,
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
+import type {
+  SkillDetail,
+  SkillImportConfirmation,
+  SkillImportPreviewFile,
+  SkillImportSkippedFile,
+  SkillReimportConfirmation,
+  SkillReimportResult,
+  WebSkillImportSource,
+} from "@switch-console/switch-client/contracts/skills";
+import { skillsClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import {
-  ApiError,
-  type SkillDetail,
-  type SkillImportConfirmation,
-  type SkillImportPreviewFile,
-  type SkillImportSkippedFile,
-  type SkillReimportConfirmation,
-  type SkillReimportResult,
-  type WebSkillImportSource,
-  importSkill,
-  reimportSkill,
-} from "../../data/api";
+  SKILL_HEADER_MISSING_MESSAGE,
+  isFallbackSkillName,
+  isSkillHeaderRejection,
+  skillHeaderProblem,
+} from "@switch-console/chat-ui/model/skill-frontmatter";
 import { MONO_SX } from "../../theme/format";
 import {
+  UNSUPPORTED_SKILL_FILE_MESSAGE,
+  classifySkillImportFile,
   filterWebFolderFiles,
   formatSkillApiError,
   formatSkillBytes,
   isExecutableSkillFile,
   readDroppedWebFolder,
+  skillFileTooBigMessage,
 } from "./skillFiles";
 import { useSkillLimits } from "./useSkillLimits";
 
@@ -51,8 +70,8 @@ interface Props {
 
 function sourceDisplayLabel(source: WebSkillImportSource | null): string {
   if (!source) return "";
-  if (source.kind === "zip") return source.file.name;
-  return source.folderName;
+  if (source.kind === "folder") return source.folderName;
+  return source.file.name;
 }
 
 class LocalSourceChangedError extends Error {
@@ -69,7 +88,7 @@ class LocalSourceChangedError extends Error {
  * ERR_UPLOAD_FILE_CHANGED -> TypeError: Failed to fetch) surfaces a clear
  * preview-changed message instead of a raw network failure. */
 async function assertSourceReadable(source: WebSkillImportSource): Promise<void> {
-  const files = source.kind === "zip" ? [source.file] : source.entries.map((e) => e.file);
+  const files = source.kind === "folder" ? source.entries.map((e) => e.file) : [source.file];
   for (const file of files) {
     if (typeof file.slice !== "function") continue;
     try {
@@ -94,6 +113,15 @@ function extractCandidatePaths(err: unknown): string[] {
     }
   }
   return [];
+}
+
+/** The server refused a SKILL.md because its header doesn't parse. */
+function isHeaderRejection(err: unknown): boolean {
+  if (err instanceof ApiError && err.detail && typeof err.detail === "object") {
+    const detail = err.detail as { error_code?: unknown; message?: unknown };
+    return isSkillHeaderRejection(detail.error_code, detail.message);
+  }
+  return false;
 }
 
 function isPreviewChangedError(err: unknown): boolean {
@@ -216,6 +244,104 @@ function PreviewFileList({
   );
 }
 
+type FailedPick = { kind: "md" | "zip" | "folder" | "file"; name: string; meta: string };
+
+function describeFile(file: File): FailedPick {
+  return {
+    kind: classifySkillImportFile(file.name) ?? "file",
+    name: file.name,
+    meta: formatSkillBytes(file.size),
+  };
+}
+
+function describeSource(source: WebSkillImportSource): FailedPick {
+  if (source.kind !== "folder") return describeFile(source.file);
+  const count = source.entries.length;
+  const bytes = source.entries.reduce((sum, e) => sum + e.file.size, 0);
+  return {
+    kind: "folder",
+    name: source.folderName,
+    meta: `${count} ${count === 1 ? "file" : "files"} · ${formatSkillBytes(bytes)}`,
+  };
+}
+
+const FAILED_PICK_ICON = { md: FileText, zip: FileArchive, folder: Folder, file: FileIcon };
+
+function ChooseLinks({
+  onChooseFolder,
+  onChooseFile,
+}: {
+  onChooseFolder: () => void;
+  onChooseFile: () => void;
+}) {
+  return (
+    <>
+      <Link component="button" type="button" onClick={onChooseFolder}>
+        choose a folder
+      </Link>{" "}
+      ·{" "}
+      <Link component="button" type="button" onClick={onChooseFile}>
+        choose a file
+      </Link>
+    </>
+  );
+}
+
+/** The drop zone after a pick was refused: what was picked, a × to clear it,
+ * and the same ways to pick again. */
+function FailedPickCard({
+  failed,
+  onClear,
+  onChooseFolder,
+  onChooseFile,
+}: {
+  failed: FailedPick;
+  onClear: () => void;
+  onChooseFolder: () => void;
+  onChooseFile: () => void;
+}) {
+  const Icon = FAILED_PICK_ICON[failed.kind];
+  return (
+    <Stack spacing={1.25} sx={{ textAlign: "left" }}>
+      <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
+        <Box
+          sx={{
+            width: 38,
+            height: 38,
+            borderRadius: 1,
+            bgcolor: "action.hover",
+            color: "primary.main",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+          }}
+        >
+          <Icon size={18} />
+        </Box>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Typography variant="body2" noWrap sx={{ ...MONO_SX, fontWeight: 500 }}>
+            {failed.name}
+          </Typography>
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>
+            {failed.meta}
+          </Typography>
+        </Box>
+        <IconButton size="small" aria-label="Clear selection" title="Clear selection" onClick={onClear}>
+          <X size={16} />
+        </IconButton>
+      </Stack>
+      <Typography
+        variant="caption"
+        sx={{ color: "text.secondary", borderTop: 1, borderColor: "divider", pt: 1 }}
+      >
+        Drop another item, or{" "}
+        <ChooseLinks onChooseFolder={onChooseFolder} onChooseFile={onChooseFile} />
+      </Typography>
+    </Stack>
+  );
+}
+
 export default function ImportSkillDialog({
   open,
   reimportTarget,
@@ -235,8 +361,10 @@ export default function ImportSkillDialog({
   const [importPreview, setImportPreview] = useState<SkillImportConfirmation | null>(null);
   const [reimportPreview, setReimportPreview] = useState<SkillReimportConfirmation | null>(null);
   const [showAllSkipped, setShowAllSkipped] = useState(false);
+  // What was picked when it was refused, shown in the drop zone above the error.
+  const [failed, setFailed] = useState<FailedPick | null>(null);
 
-  const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const closedRef = useRef(false);
@@ -266,74 +394,7 @@ export default function ImportSkillDialog({
 
   const limits = useSkillLimits(open);
   const effectiveSource: WebSkillImportSource | null = source;
-
-  const handleZipPicked = (fileList: FileList | File[] | null) => {
-    const file = fileList?.[0];
-    if (!file) return;
-    if (file.size > limits.uploadMaxBytes) {
-      setError(
-        `That zip is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`,
-      );
-      setCandidatePaths([]);
-      return;
-    }
-    setSource({ kind: "zip", file });
-    setError(null);
-    setCandidatePaths([]);
-  };
-
-  const handleFolderPicked = (fileList: FileList | File[] | null) => {
-    if (!fileList || fileList.length === 0) return;
-    try {
-      const filtered = filterWebFolderFiles(Array.from(fileList), undefined, limits);
-      setSource({
-        kind: "folder",
-        folderName: filtered.folderName,
-        entries: filtered.entries,
-        skippedFiles: filtered.skippedFiles,
-      });
-      setError(null);
-      setCandidatePaths([]);
-    } catch (err) {
-      setError(formatSkillApiError(err, "Could not read folder."));
-      setCandidatePaths([]);
-    }
-  };
-
-  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setDragOver(false);
-    // Snapshot synchronously before any `await`: browsers clear
-    // `DataTransfer.files` as soon as the synchronous drop handler returns.
-    const droppedFiles = Array.from(e.dataTransfer.files);
-    try {
-      if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
-        const walked = await readDroppedWebFolder(e.dataTransfer.items, limits);
-        if (walked) {
-          if (closedRef.current) return;
-          setSource({
-            kind: "folder",
-            folderName: walked.folderName,
-            entries: walked.entries,
-            skippedFiles: walked.skippedFiles,
-          });
-          setError(null);
-          setCandidatePaths([]);
-          return;
-        }
-      }
-      if (droppedFiles.length === 1 && droppedFiles[0].name.toLowerCase().endsWith(".zip")) {
-        handleZipPicked(droppedFiles);
-      } else if (droppedFiles.length > 0) {
-        handleFolderPicked(droppedFiles);
-      }
-    } catch (err) {
-      if (!closedRef.current) {
-        setError(formatSkillApiError(err, "Could not read dropped folder."));
-        setCandidatePaths([]);
-      }
-    }
-  };
+  const shownFailure = error ? failed : null;
 
   const nextAbortController = () => {
     abortRef.current?.abort();
@@ -342,19 +403,48 @@ export default function ImportSkillDialog({
     return ctrl;
   };
 
-  const handleContinue = async () => {
-    if (!effectiveSource) return;
+  /** Refuse what was picked: step 1 shows the error and the picked name, and
+   * the drop zone takes another pick straight away. */
+  const refuse = (message: string, what: FailedPick | null, paths: string[] = []) => {
+    setSource(null);
+    setError(message);
+    setFailed(what);
+    setCandidatePaths(paths);
+  };
+
+  /** Check a picked source straight away: the header of a lone .md, then the
+   * server's preview. Success opens the preview; anything else stays on step 1. */
+  const checkSource = async (picked: WebSkillImportSource) => {
     const ctrl = nextAbortController();
+    const what = describeSource(picked);
     setBusy(true);
+    setSource(null);
     setError(null);
+    setFailed(null);
     setCandidatePaths([]);
+    const stale = () => closedRef.current || ctrl.signal.aborted;
+    // A lone .md must look like a skill. The server would otherwise name it
+    // after the file and import it with no description.
+    const isMd = picked.kind === "md";
     try {
+      const mdText = isMd ? await picked.file.text() : "";
+      const headerProblem = isMd ? skillHeaderProblem(mdText) : null;
+      if (headerProblem) {
+        if (!stale()) refuse(headerProblem, what);
+        return;
+      }
       if (isReimport && target) {
-        const res = await reimportSkill(target.id, effectiveSource, {
+        const res = await skillsClient.reimport(target.id, picked, {
           confirm: false,
           signal: ctrl.signal,
         });
-        if (closedRef.current || ctrl.signal.aborted) return;
+        if (stale()) return;
+        // The server found no description in the header after all.
+        if (isMd && "requires_confirmation" in res && res.description_preserved) {
+          refuse(SKILL_HEADER_MISSING_MESSAGE, what);
+          return;
+        }
+        setSource(picked);
         if ("requires_confirmation" in res && res.requires_confirmation) {
           setReimportPreview(res);
           setShowAllSkipped(false);
@@ -363,11 +453,21 @@ export default function ImportSkillDialog({
           handleClose();
         }
       } else {
-        const res = await importSkill(effectiveSource, {
+        const res = await skillsClient.import(picked, {
           preview: true,
           signal: ctrl.signal,
         });
-        if (closedRef.current || ctrl.signal.aborted) return;
+        if (stale()) return;
+        // The server found no description or no name in the header after all.
+        if (
+          isMd &&
+          "requires_confirmation" in res &&
+          (!res.description || isFallbackSkillName(res.slug, mdText))
+        ) {
+          refuse(SKILL_HEADER_MISSING_MESSAGE, what);
+          return;
+        }
+        setSource(picked);
         if ("requires_confirmation" in res && res.requires_confirmation) {
           setImportPreview(res);
           setShowAllSkipped(false);
@@ -377,14 +477,113 @@ export default function ImportSkillDialog({
         }
       }
     } catch (err) {
-      if (closedRef.current || ctrl.signal.aborted) return;
-      setError(formatSkillApiError(err, "Could not read that skill."));
-      setCandidatePaths(extractCandidatePaths(err));
+      if (stale()) return;
+      if (isMd && isHeaderRejection(err)) {
+        refuse(SKILL_HEADER_MISSING_MESSAGE, what);
+        return;
+      }
+      refuse(
+        formatSkillApiError(err, "Could not read that skill."),
+        what,
+        extractCandidatePaths(err),
+      );
     } finally {
       if (!closedRef.current && abortRef.current === ctrl) {
         setBusy(false);
       }
     }
+  };
+
+  const handleFilePicked = (fileList: FileList | File[] | null) => {
+    const file = fileList?.[0];
+    if (!file || busy) return;
+    const kind = classifySkillImportFile(file.name);
+    if (!kind) {
+      refuse(UNSUPPORTED_SKILL_FILE_MESSAGE, describeFile(file));
+      return;
+    }
+    // A .md gets the skill's own limit first, however big it is, as in Console.
+    if (kind === "md" && file.size > limits.maxSkillBytes) {
+      refuse(skillFileTooBigMessage(limits.maxSkillBytes), describeFile(file));
+      return;
+    }
+    if (file.size > limits.uploadMaxBytes) {
+      refuse(
+        `That file is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`,
+        describeFile(file),
+      );
+      return;
+    }
+    void checkSource({ kind, file });
+  };
+
+  const handleFolderPicked = (fileList: FileList | File[] | null) => {
+    if (!fileList || fileList.length === 0 || busy) return;
+    const files = Array.from(fileList);
+    try {
+      const filtered = filterWebFolderFiles(files, undefined, limits);
+      void checkSource({
+        kind: "folder",
+        folderName: filtered.folderName,
+        entries: filtered.entries,
+        skippedFiles: filtered.skippedFiles,
+      });
+    } catch (err) {
+      const folderName = files[0]?.webkitRelativePath?.split("/")[0];
+      refuse(
+        formatSkillApiError(err, "Could not read folder."),
+        folderName ? { kind: "folder", name: folderName, meta: "Folder" } : null,
+      );
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (busy) return;
+    // Snapshot synchronously before any `await`: browsers clear
+    // `DataTransfer.files` as soon as the synchronous drop handler returns.
+    const droppedFiles = Array.from(e.dataTransfer.files);
+    try {
+      if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
+        // Busy while a dropped folder is walked, so a pick made meanwhile
+        // can't be overwritten when the walk ends.
+        setBusy(true);
+        let walked: Awaited<ReturnType<typeof readDroppedWebFolder>>;
+        try {
+          walked = await readDroppedWebFolder(e.dataTransfer.items, limits);
+        } finally {
+          if (!closedRef.current) setBusy(false);
+        }
+        if (closedRef.current) return;
+        if (walked) {
+          void checkSource({
+            kind: "folder",
+            folderName: walked.folderName,
+            entries: walked.entries,
+            skippedFiles: walked.skippedFiles,
+          });
+          return;
+        }
+      }
+      if (droppedFiles.length === 1) {
+        handleFilePicked(droppedFiles);
+      } else if (droppedFiles.length > 0) {
+        handleFolderPicked(droppedFiles);
+      }
+    } catch (err) {
+      if (!closedRef.current) {
+        refuse(formatSkillApiError(err, "Could not read dropped folder."), null);
+      }
+    }
+  };
+
+  /** Back from a preview: an empty step 1. */
+  const backToStart = () => {
+    setSource(null);
+    setError(null);
+    setFailed(null);
+    setCandidatePaths([]);
   };
 
   const handleSwitchToReimport = async (existingId: string, existingSlug: string) => {
@@ -393,7 +592,7 @@ export default function ImportSkillDialog({
     setBusy(true);
     setError(null);
     try {
-      const res = await reimportSkill(existingId, effectiveSource, {
+      const res = await skillsClient.reimport(existingId, effectiveSource, {
         confirm: false,
         signal: ctrl.signal,
       });
@@ -426,7 +625,7 @@ export default function ImportSkillDialog({
     setError(null);
     try {
       await assertSourceReadable(effectiveSource);
-      const res = await importSkill(effectiveSource, {
+      const res = await skillsClient.import(effectiveSource, {
         preview: false,
         confirm: true,
         confirmSkipped: true,
@@ -442,11 +641,10 @@ export default function ImportSkillDialog({
       if (closedRef.current || ctrl.signal.aborted) return;
       if (isLocalSourceChangedFailure(err)) {
         setImportPreview(null);
-        setSource(null);
-        setError(new LocalSourceChangedError().message);
+        refuse(new LocalSourceChangedError().message, effectiveSource ? describeSource(effectiveSource) : null);
       } else if (isPreviewChangedError(err)) {
         setImportPreview(null);
-        setError(formatSkillApiError(err, "Could not import skill."));
+        refuse(formatSkillApiError(err, "Could not import skill."), effectiveSource ? describeSource(effectiveSource) : null);
       } else {
         setError(formatSkillApiError(err, "Could not import skill."));
       }
@@ -466,7 +664,7 @@ export default function ImportSkillDialog({
     setError(null);
     try {
       await assertSourceReadable(effectiveSource);
-      const res = await reimportSkill(target.id, effectiveSource, {
+      const res = await skillsClient.reimport(target.id, effectiveSource, {
         confirm: true,
         previewSha256: reimportPreview.preview_sha256,
         signal: ctrl.signal,
@@ -480,11 +678,10 @@ export default function ImportSkillDialog({
       if (closedRef.current || ctrl.signal.aborted) return;
       if (isLocalSourceChangedFailure(err)) {
         setReimportPreview(null);
-        setSource(null);
-        setError(new LocalSourceChangedError().message);
+        refuse(new LocalSourceChangedError().message, effectiveSource ? describeSource(effectiveSource) : null);
       } else if (isPreviewChangedError(err)) {
         setReimportPreview(null);
-        setError(formatSkillApiError(err, "Could not replace skill."));
+        refuse(formatSkillApiError(err, "Could not replace skill."), effectiveSource ? describeSource(effectiveSource) : null);
       } else {
         setError(formatSkillApiError(err, "Could not replace skill."));
       }
@@ -506,59 +703,62 @@ export default function ImportSkillDialog({
           <DialogContent>
             <Stack spacing={2} sx={{ pt: 0.5 }}>
               <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                Switch keeps a copy of the files (up to {formatSkillBytes(limits.uploadMaxBytes)}).
+                Up to {formatSkillBytes(limits.uploadMaxBytes)}.
               </Typography>
 
               <Box
+                aria-busy={busy}
                 onDragOver={(e) => {
                   e.preventDefault();
-                  setDragOver(true);
+                  if (!busy) setDragOver(true);
                 }}
                 onDragLeave={() => setDragOver(false)}
                 onDrop={(e) => void handleDrop(e)}
                 sx={{
-                  border: "1px dashed",
-                  borderColor: dragOver ? "primary.main" : "divider",
+                  border: shownFailure && !dragOver ? "1px solid" : "1px dashed",
+                  borderColor: dragOver || shownFailure ? "primary.main" : "divider",
                   borderRadius: 2,
-                  p: 3,
+                  p: shownFailure ? 1.5 : 3,
                   textAlign: "center",
-                  bgcolor: dragOver ? "action.selected" : "action.hover",
+                  bgcolor: dragOver || shownFailure ? "action.selected" : "action.hover",
                 }}
               >
-                <Upload size={20} />
-                <Typography variant="body2" sx={{ fontWeight: 500, mt: 0.5 }}>
-                  Drop a folder or a .zip here
-                </Typography>
-                <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                  or{" "}
-                  <Link
-                    component="button"
-                    type="button"
-                    onClick={() => folderInputRef.current?.click()}
-                  >
-                    choose a folder
-                  </Link>{" "}
-                  ·{" "}
-                  <Link
-                    component="button"
-                    type="button"
-                    onClick={() => zipInputRef.current?.click()}
-                  >
-                    choose a zip
-                  </Link>
-                </Typography>
-                {source && (
-                  <Typography variant="caption" sx={{ ...MONO_SX, display: "block", mt: 1 }}>
-                    Selected: {sourceDisplayLabel(source)}
-                  </Typography>
+                {busy ? (
+                  <Stack spacing={0.5} sx={{ alignItems: "center" }}>
+                    <CircularProgress size={20} aria-label="Reading files" />
+                    <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                      Reading files…
+                    </Typography>
+                  </Stack>
+                ) : shownFailure ? (
+                  <FailedPickCard
+                    failed={shownFailure}
+                    onClear={backToStart}
+                    onChooseFolder={() => folderInputRef.current?.click()}
+                    onChooseFile={() => fileInputRef.current?.click()}
+                  />
+                ) : (
+                  <>
+                    <Upload size={20} />
+                    <Typography variant="body2" sx={{ fontWeight: 500, mt: 0.5 }}>
+                      Drop a folder, a .zip or a skill&apos;s .md file here
+                    </Typography>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                      or{" "}
+                      <ChooseLinks
+                        onChooseFolder={() => folderInputRef.current?.click()}
+                        onChooseFile={() => fileInputRef.current?.click()}
+                      />
+                    </Typography>
+                  </>
                 )}
                 <input
-                  ref={zipInputRef}
+                  ref={fileInputRef}
                   type="file"
-                  accept=".zip"
+                  accept=".zip,.md"
                   style={{ display: "none" }}
                   onChange={(e) => {
-                    handleZipPicked(e.target.files);
+                    handleFilePicked(e.target.files);
                     e.target.value = "";
                   }}
                 />
@@ -580,13 +780,6 @@ export default function ImportSkillDialog({
           </DialogContent>
           <DialogActions>
             <Button onClick={handleClose}>Cancel</Button>
-            <Button
-              variant="contained"
-              disabled={busy || !effectiveSource}
-              onClick={() => void handleContinue()}
-            >
-              {busy ? "Reading files…" : "Continue"}
-            </Button>
           </DialogActions>
         </>
       ) : importPreview ? (
@@ -663,7 +856,7 @@ export default function ImportSkillDialog({
               disabled={busy}
               onClick={() => {
                 setImportPreview(null);
-                setError(null);
+                backToStart();
               }}
             >
               ← Back
@@ -754,7 +947,7 @@ export default function ImportSkillDialog({
               onClick={() => {
                 setReimportPreview(null);
                 setTarget(reimportTarget ?? null);
-                setError(null);
+                backToStart();
               }}
             >
               ← Back

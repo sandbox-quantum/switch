@@ -406,7 +406,15 @@ function answer(req, res, path, url, body) {
   }
   const model = typeof parsed.model === 'string' ? parsed.model : MODELS[0];
   const stream = parsed.stream === true;
-  const decoded = decodeURIComponent(path);
+  let decoded;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    json(res, 400, {
+      error: { type: 'bad_request', message: `stub: malformed path ${path}` },
+    });
+    return 'bad-request';
+  }
 
   // Bedrock runtime: /model/{id}/converse[-stream] and /model/{id}/invoke[-with-response-stream].
   const bedrock =
@@ -547,12 +555,20 @@ const server = createServer(async (req, res) => {
   for await (const chunk of req) chunks.push(chunk);
   const body = Buffer.concat(chunks);
   // An absolute URI is a request made through this as an HTTP proxy: record the host it wanted.
-  if (/^https?:\/\//.test(req.url ?? '')) {
-    const target = new URL(req.url);
-    record({ method: req.method, proxiedTo: target.host, path: target.pathname, refused: true });
-    return json(res, 502, { error: { message: `stub: refused proxying to ${target.host}` } });
+  let url;
+  try {
+    if (/^https?:\/\//.test(req.url ?? '')) {
+      const target = new URL(req.url);
+      record({ method: req.method, proxiedTo: target.host, path: target.pathname, refused: true });
+      return json(res, 502, { error: { message: `stub: refused proxying to ${target.host}` } });
+    }
+    url = new URL(req.url ?? '/', 'http://stub');
+  } catch {
+    json(res, 400, {
+      error: { type: 'bad_request', message: `stub: malformed url ${req.url}` },
+    });
+    return record({ method: req.method, path: req.url ?? '', answered: 'bad-request' });
   }
-  const url = new URL(req.url ?? '/', 'http://stub');
   if (url.pathname === '/__stub/health') return json(res, 200, { ok: true });
   const path = routePath(url.pathname);
   const entry = {

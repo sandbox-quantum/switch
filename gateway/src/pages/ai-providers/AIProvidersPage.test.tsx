@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CloudMachine, Controller, ProviderStatus } from "../../data/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
+import type { Controller, ProviderStatus } from "@switch-console/switch-client/contracts/management";
 import { ALL_OFF } from "../../data/featureFlags";
 import { answer, signedInAs } from "../../test/signedIn";
 import AIProvidersPage, { cloudRestLabel } from "./AIProvidersPage";
@@ -745,6 +746,95 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     report("goose", { auth_source: "sealed", box_model_login: "amazon-bedrock" }),
   ];
 
+  it("offers no Remove for Antigravity on the box's Vertex AI login, which signing it out would leave", async () => {
+    answer({
+      "GET /management/controllers": [
+        200,
+        [await box({ antigravity_vertex: true }, [report("antigravity", { auth_source: "sealed", box_model_login: "vertex" })])],
+      ],
+      "GET /management/controllers/cloud-1/provider-logins": [
+        200,
+        [{ provider: "model:vertex", revision: 1, key_id: "k1", updated_at: "2026-12-01T10:00:00Z" }],
+      ],
+      "GET /management/providers": [200, { providers: [servedProvider("antigravity", "Antigravity")] }],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(providerRow("Antigravity").textContent).toContain("Box's Vertex AI login"));
+    expect(within(providerRow("Antigravity")).queryByRole("button", { name: /Remove/ })).toBeNull();
+    expect(within(providerRow("Antigravity")).getByRole("button", { name: "Use its own login" })).toBeTruthy();
+  });
+
+  it("says a Remove beside Antigravity's kept Google sign-in takes back only the Vertex AI login Switch gave", async () => {
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [await box({ antigravity_vertex: true }, [report("antigravity", { auth_source: "local" })])],
+      ],
+      "GET /management/controllers/cloud-1/provider-logins": [
+        200,
+        [{ provider: "antigravity", revision: 1, key_id: "k1", updated_at: "2026-12-01T10:00:00Z" }],
+      ],
+      "DELETE /management/controllers/cloud-1/provider-logins/antigravity": [200, { ok: true }],
+      "GET /management/providers": [200, { providers: [servedProvider("antigravity", "Antigravity")] }],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Antigravity's login from Switch Cloud" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(
+        "This takes back the login Switch gave Antigravity, which it isn’t using. Antigravity keeps its own sign-in on Switch Cloud, so its agents keep working; Remove again to sign that out.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/stop working/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove login" }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual([
+        "/management/controllers/cloud-1/provider-logins/antigravity",
+      ]),
+    );
+  });
+
+  it("offers Antigravity a Vertex AI login at global only on a box that runs it on one, and none on another", async () => {
+    for (const antigravity_vertex of [true, false]) {
+      answer({
+        "GET /management/controllers": [
+          200,
+          [await box({ antigravity_vertex }, [report("antigravity", { auth: "missing", auth_source: null })])],
+        ],
+        "GET /management/controllers/cloud-1/provider-logins": [200, []],
+        "GET /management/providers": [200, { providers: [servedProvider("antigravity", "Antigravity")] }],
+        "GET /hosted-machines": [200, { available: true, machines: [] }],
+      });
+      renderPage();
+
+      await waitFor(
+        () => fireEvent.click(within(providerRow("Antigravity")).getByRole("button", { name: /^Sign in$/ })),
+        { timeout: 5000 },
+      );
+      const vertex = screen.queryByLabelText("Vertex AI", { selector: "button" });
+      if (antigravity_vertex) {
+        expect(vertex).toBeTruthy();
+        fireEvent.click(vertex!);
+        const region = screen.getByLabelText("Region") as HTMLInputElement;
+        expect(region.disabled).toBe(true);
+        expect(region.value).toBe("global");
+        expect(
+          screen.getByText(
+            "Antigravity on Switch Cloud runs on Vertex AI at location global only, where Google serves its Gemini models.",
+          ),
+        ).toBeTruthy();
+      } else {
+        expect(vertex, "no Vertex AI login on a box that can't run it").toBeNull();
+      }
+      cleanup();
+      providersQueryClient.clear();
+    }
+  });
+
   it("says the box login the box reported a provider runs on, past a refused first one", async () => {
     answer({
       "GET /management/controllers": [200, [await box({}, REFUSED_ANTHROPIC)]],
@@ -754,11 +844,11 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     });
     renderPage();
 
-    await waitFor(() => expect(providerRow("Goose").textContent).toContain("Uses the box's Amazon Bedrock login"));
+    await waitFor(() => expect(providerRow("Goose").textContent).toContain("Box's Amazon Bedrock login"));
     expect(providerRow("Goose").textContent).not.toContain("Anthropic");
     expect(providerRow("Claude Code").textContent).toContain("Sign-in expired");
     expect(within(providerRow("Claude Code")).getByTitle(/^The box's Anthropic login didn't work/)).toBeTruthy();
-    expect(providerRow("Claude Code").textContent).not.toContain("Uses the box's");
+    expect(providerRow("Claude Code").textContent).not.toContain("Box's");
   });
 
   it("names on removal the providers the box reported using that login", async () => {
@@ -792,10 +882,15 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     expect(first.textContent).toContain("Anthropic");
     expect(first.textContent).toContain("Revision 2");
     expect(second.textContent).toContain("Amazon Bedrock");
-    await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Uses the box's Anthropic login"));
-    expect(providerRow("Goose").textContent).toContain("Uses the box's Anthropic login");
+    await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Box's Anthropic login"));
+    expect(providerRow("Goose").textContent).toContain("Box's Anthropic login");
+    // A label short enough for its column, said in full on hover.
+    expect(within(providerRow("Goose")).getByTitle("Uses the box's Anthropic login").textContent).toBe(
+      "Box's Anthropic login",
+    );
     // Signed in through the box's login, a provider can still be given its own, which comes first.
-    expect(within(providerRow("Goose")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy();
+    expect(within(providerRow("Goose")).getByRole("button", { name: "Use its own login" })).toBeTruthy();
+    expect(within(providerRow("Goose")).queryByRole("button", { name: /^Sign in$/ })).toBeNull();
   });
 
   it("says a provider with its own login uses that, not the box's", async () => {
@@ -810,9 +905,37 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     });
     renderPage();
 
-    await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Uses the box's Anthropic login"));
+    await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Box's Anthropic login"));
     expect(providerRow("Goose").textContent).toContain("Given through Switch");
     expect(screen.getByRole("button", { name: "Remove Goose's login from Switch Cloud" })).toBeTruthy();
+  });
+
+  it("says on removing a provider's own login that a box login that fits takes over, if one does", async () => {
+    const own = (provider: string) => ({ provider, revision: 1, key_id: "k1", updated_at: "2026-12-03T10:00:00Z" });
+    answer({
+      "GET /management/controllers": [
+        200,
+        [await box({}, [report("claude", { auth_source: "sealed" }), report("goose", { auth_source: "sealed" })])],
+      ],
+      "GET /management/controllers/cloud-1/provider-logins": [200, [LISTED[1], own("claude"), own("goose")]],
+      "GET /management/providers": [200, BOX_PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Goose's login from Switch Cloud" }));
+    let dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Goose agents on Switch Cloud switch to the box’s Amazon Bedrock login.");
+    expect(dialog.textContent).not.toContain("stop working");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // Claude Code takes only the box's Anthropic login, which it doesn't have.
+    fireEvent.click(screen.getByRole("button", { name: "Remove Claude Code's login from Switch Cloud" }));
+    dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain(
+      "Claude Code agents on Switch Cloud stop working until you give it a login again.",
+    );
   });
 
   it("adds a model login sealed in the browser for the box, under its model provider", async () => {
@@ -842,6 +965,28 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     const given = calls.find((call) => call.method === "PUT");
     expect(given?.path).toBe("/management/controllers/cloud-1/provider-logins/model%3Aanthropic");
     expect(JSON.stringify(given?.body)).not.toContain("sk-ant-not-real");
+  });
+
+  it("says in the model login form that Antigravity uses a Vertex AI login only at global, on a box that runs it so", async () => {
+    for (const antigravity_vertex of [true, false]) {
+      answer({
+        "GET /management/controllers": [200, [await box({ antigravity_vertex })]],
+        "GET /management/controllers/cloud-1/provider-logins": [200, []],
+        "GET /management/providers": [
+          200,
+          { providers: [...BOX_PROVIDERS.providers, servedProvider("antigravity", "Antigravity")] },
+        ],
+        "GET /hosted-machines": [200, { available: true, machines: [] }],
+      });
+      renderPage();
+
+      const section = await screen.findByRole("region", { name: "Model logins" });
+      fireEvent.click(await within(section).findByRole("button", { name: "Add a model login" }));
+      const note = within(section).queryByText(/Antigravity on Switch Cloud runs on Vertex AI at location global only/);
+      expect(Boolean(note), String(antigravity_vertex)).toBe(antigravity_vertex);
+      cleanup();
+      providersQueryClient.clear();
+    }
   });
 
   it("offers no model login form before the server's providers are read, nor without a sealing key", async () => {
@@ -914,7 +1059,7 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
       renderPage();
       await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Signed in"));
       expect(screen.queryByRole("region", { name: "Model logins" })).toBeNull();
-      expect(providerRow("Claude Code").textContent).not.toContain("Uses the box's");
+      expect(providerRow("Claude Code").textContent).not.toContain("Box's");
       cleanup();
       providersQueryClient.clear();
     }
@@ -985,6 +1130,57 @@ describe("AIProvidersPage: Claude Code's Amazon Bedrock login", () => {
     expect(await screen.findByText(/Claude Code signs in on/)).toBeTruthy();
     const given = calls.find((call) => call.method === "PUT");
     expect(JSON.stringify(given?.body)).not.toContain("bedrock-key-not-real");
+  });
+
+  it("offers Claude Code's Vertex AI login both ways, and gives the person's own Google sign-in, saying what it gives", async () => {
+    signedInAs("member", ALL_OFF);
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [
+          device("laptop", [report("claude", { auth: "missing" })], {
+            public_key: await sealingKey(),
+            browser_sign_in: false,
+          }),
+        ],
+      ],
+      "GET /management/providers": [200, withBedrock()],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+      "PUT /management/controllers/laptop/provider-logins/claude": [200, { operation: { id: "op32" } }],
+      "GET /management/operations": [200, [{ id: "op32", state: "succeeded", result: { outcome: "ok" } }]],
+    });
+    renderPage();
+
+    await waitFor(() => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /^Sign in$/ })), {
+      timeout: 5000,
+    });
+    const form = screen.getByRole("group", { name: "" });
+    fireEvent.click(within(form).getByLabelText("Vertex AI", { selector: "button" }));
+    const sources = within(form).getByRole("group", { name: "Google credential" });
+    expect(within(sources).getAllByRole("button").map((each) => each.textContent)).toEqual([
+      "Service account key (recommended)",
+      "Your Google Cloud sign-in",
+    ]);
+    fireEvent.click(within(sources).getByRole("button", { name: "Your Google Cloud sign-in" }));
+    expect(within(form).getByText(/This gives laptop all of your Google Cloud access/)).toBeTruthy();
+    expect(within(form).getByText(/application_default_credentials\.json/)).toBeTruthy();
+    fireEvent.change(within(form).getByLabelText("Google sign-in"), {
+      target: {
+        value: JSON.stringify({
+          type: "authorized_user",
+          client_id: "a",
+          client_secret: "b",
+          refresh_token: "google-token-not-real",
+        }),
+      },
+    });
+    fireEvent.change(within(form).getByLabelText("Google Cloud project"), { target: { value: "acme-ai" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByText(/Claude Code signs in on/)).toBeTruthy();
+    const given = calls.find((call) => call.method === "PUT");
+    expect(given).toBeTruthy();
+    expect(JSON.stringify(given?.body)).not.toContain("google-token-not-real");
   });
 
   it("is not offered with the flag off", async () => {

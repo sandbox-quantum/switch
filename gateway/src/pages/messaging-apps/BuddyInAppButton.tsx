@@ -11,12 +11,14 @@ import { buddyChannelOpener } from "@switch-console/chat-ui/model/buddy-welcome-
 import { Alert, Button, Stack } from "@mui/material";
 import { useEffect, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
-import { type BridgeDetail, fetchRoom } from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
+import { roomsClient } from "../../data/clients";
 import { openChannelLink } from "../../data/channelLinks";
 import { AGENT_MANAGEMENT } from "../../data/featureFlags";
-import { fetchManagedAgents } from "../../data/management";
+import { managementClient } from "../../data/clients";
 import { platformLabel } from "../../theme/format";
-import { ChatRequestError, webChatsClient } from "../chats/webChatClient";
+import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
+import { webChatsClient } from "../chats/webChatClient";
 import { useAppLogos } from "./appLogos";
 
 /**
@@ -45,7 +47,7 @@ export function useBuddyInApp(app: BridgeDetail, externalUserId: string): { agen
   useEffect(() => {
     if (!wanted) return;
     let current = true;
-    fetchManagedAgents().then(
+    managementClient.managedAgents().then(
       (agents) => {
         if (current) setAgentId(findBuddy(agents)?.agent_id ?? null);
       },
@@ -85,10 +87,10 @@ export async function buddyChannelIn(
   try {
     chat = await make(buddyHandoffRequestId(agentId, app.bridge_id));
   } catch (cause) {
-    if (!(cause instanceof ChatRequestError && cause.apiCode === "LINKED_ACCOUNT_CHANGED")) throw cause;
+    if (!(cause instanceof GatewayRequestError && cause.apiCode === "LINKED_ACCOUNT_CHANGED")) throw cause;
     chat = await make(buddyRestartedHandoffRequestId(agentId, app.bridge_id, externalUserId));
   }
-  const url = (await fetchRoom(chat.roomId))?.external_channel_url ?? null;
+  const url = (await roomsClient.get(chat.roomId)).external_channel_url ?? null;
   if (url === null) {
     throw new Error(
       `Your channel with switch-buddy is ready, but Switch has no link to it. Look for it in ${app.display_name}.`,

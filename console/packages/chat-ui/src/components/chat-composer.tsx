@@ -1,20 +1,9 @@
-import { useQuery } from '@tanstack/react-query';
-import { ChevronDown, Minimize2, Plus, RotateCcw, RotateCw, SquareIcon, X } from 'lucide-react';
-import { observer } from 'mobx-react-lite';
-import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from 'react';
 import {
   type ChatAgent,
   type ChatCommand,
   type ChatMessage,
-  chatAgentNameText,
-  chatAgentNaming,
   requestIdOfClientTxn,
-} from '../contracts/chats';
-import { AgentAvatar, useChatHost } from '../host';
-import { agentInitials } from '../model/agent-avatar';
-import { snippetOf } from '../model/chat-threads';
-import { cn } from '../model/cn';
-import { commandQuery, filterCommands } from '../model/command-query';
+} from '@switch-console/switch-client/contracts/chats';
 import {
   agentTargets,
   composeMentions,
@@ -31,15 +20,31 @@ import {
   personTargets,
   shiftMentions,
   tokenToRemove,
-} from '../model/mentions';
+} from '@switch-console/switch-client/model/mentions';
+import { isInterruptAck } from '@switch-console/switch-client/model/stop-rows';
+import type {
+  AgentActivity,
+  ControlRequest,
+} from '@switch-console/switch-client/stores/chat-activity-store';
+import type {
+  ChatFile,
+  ChatTimeline,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
+import { useQuery } from '@tanstack/react-query';
+import { ChevronDown, Minimize2, Plus, RotateCcw, RotateCw, SquareIcon, X } from 'lucide-react';
+import { observer } from 'mobx-react-lite';
+import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from 'react';
+import { AgentAvatar, useChatHost } from '../host';
+import { agentInitials } from '../model/agent-avatar';
+import { chatAgentNameText, chatAgentNaming } from '../model/agent-naming';
+import { snippetOf } from '../model/chat-threads';
+import { cn } from '../model/cn';
+import { commandQuery, filterCommands } from '../model/command-query';
 import { MENU_SURFACE_CLASS } from '../model/menu-surface';
 import { personColour } from '../model/person-colour';
-import { isInterruptAck } from '../model/stop-rows';
 import { Button } from '../primitives/button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '../primitives/popover';
-import type { AgentActivity, ControlRequest } from '../stores/chat-activity-store';
 import { type ChatDraft, chatDraftKey, readChatDraft, writeChatDraft } from '../stores/chat-drafts';
-import type { ChatFile, ChatTimeline } from '../stores/chat-timeline-store';
 import {
   PROMPT_INPUT_BAR_CLASS,
   PROMPT_INPUT_SUBMIT_SHAPE,

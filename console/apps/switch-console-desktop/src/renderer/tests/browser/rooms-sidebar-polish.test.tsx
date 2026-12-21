@@ -1,4 +1,4 @@
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 /**
  * In real CSS: a Console room's own Add participants button and its people in
  * their colours, and an agent's power and move buttons beside its Connectors
@@ -155,14 +155,14 @@ it('puts turning the agent off and moving it beside its Connectors and settings'
     'Connectors',
     'Agent settings',
     'Turn off agent',
-    'Move to another device…',
+    'Change device or AI provider…',
   ]);
   await act(async () =>
     (toolbar.querySelector('[aria-label="Turn off agent"]') as HTMLElement).click()
   );
   expect(setDesiredState).toHaveBeenCalledWith('stopped');
   await act(async () =>
-    (toolbar.querySelector('[aria-label="Move to another device…"]') as HTMLElement).click()
+    (toolbar.querySelector('[aria-label="Change device or AI provider…"]') as HTMLElement).click()
   );
   expect(showModal).toHaveBeenCalledWith({ agent });
 

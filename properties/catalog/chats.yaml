@@ -8,15 +8,16 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
-    gaps:
-      system: no lane reads chats through the routes as people come and go
+    status: checked
     notes: >
       `chats/service.py`. The code-level machine (`chats_machine.py`) checks
       `require_member` on every read step and `reads_room` for every person and
       chat after every step, against workspace role, membership and whether
       the chat is archived. `readable_rooms` does not check the workspace role
-      itself; its callers do first.
+      itself; its callers do first. At the system level,
+      `src/fast/chat-membership.ts` (`chatMembershipReadAuthority`) drives
+      chat list/message reads through the gateway routes across join, removal,
+      re-add, and workspace removal.
   - id: chats.owned-sync-reversible
     title: Owned-room sync takes back only what it gave
     statement: >
@@ -48,13 +49,9 @@ properties:
       close.
     kind: safety
     formality: semi-formal
-    levels: [system, ui]
+    levels: [code, system]
     owner: platform
-    status: proposed
-    gaps:
-      ui: >
-        the explore lane drives only the gateway app, which opens none of these
-        streams (Switch Console's main process does), and it cannot sign out
+    status: checked
     notes: >
       "Sessions end" means every session minted before the account's session
       version was bumped: signing out of every device, a password change, or
@@ -65,7 +62,12 @@ properties:
       4401, and the chat event and activity streams (`gateway/chats.py`) every
       30 seconds, ending the response. So "close" is bounded, not immediate.
       An ended session reopening any of them gets a 401, at the handshake for
-      the socket. The fast-lane scenario `streams-close-on-sign-out` holds all
-      three open on two devices, ends the sessions from one, waits for each
-      to be ended by the server, checks the reopen is refused, and checks
-      someone else's socket stays open.
+      the socket. Checked at `code` and `system` (the gateway UI explore lane
+      forbids signing out to uphold `ui.stays-signed-in`): at `code`,
+      `chat-stream.test.ts` and `activity-stream.test.ts` check that the shared
+      stream clients go offline and stop retrying on sign-out (and
+      `user-changes.test.ts` checks 4401 on the change socket); at `system`,
+      the fast-lane scenario `streams-close-on-sign-out` holds all three open
+      on two devices, ends the sessions from one, waits for each to be ended by
+      the server, checks the reopen is refused, and checks someone else's
+      socket stays open.

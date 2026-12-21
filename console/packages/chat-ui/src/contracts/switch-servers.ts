@@ -6,6 +6,8 @@
  * containing only what the shared agent management UI needs.
  */
 
+import type { CloudMachine } from '@switch-console/switch-client/contracts/cloud-machines';
+
 export type SwitchServer = {
   id: string;
   name: string;
@@ -64,47 +66,7 @@ export type SwitchServerDeclaration = {
   contracts: Record<string, { speaks: number; accepts: number }>;
 };
 
-export type CloudMachine = {
-  machine_id: string;
-  state:
-    | 'queued'
-    | 'provisioning'
-    | 'ready'
-    | 'stopping'
-    | 'stopped'
-    | 'error'
-    | 'retained'
-    | 'deleting'
-    | 'deleted';
-  desired_state: 'running' | 'stopped' | 'retained' | 'deleted';
-  stop_reason: 'idle' | 'owner' | null;
-  stopped_by_admin: boolean;
-  sleeping: boolean;
-  revision: number;
-  instance_type: string | null;
-  error: string | null;
-  error_code: string | null;
-  retain_until: string | null;
-  heartbeat_at: string | null;
-  disk: { total_bytes: number; available_bytes: number } | null;
-  memory: { total_bytes: number; available_bytes: number } | null;
-  agents: string[];
-  controller_id: string | null;
-  /** `box` for a Switch Cloud box; absent from servers without a box cluster. */
-  backend?: 'vm' | 'box';
-  /**
-   * A box still starting: `kind` is `first` until it has ever been ready, then
-   * `wake`; `since` when the request that needed it came in; `from_pool` true
-   * when a waiting box was handed out, false when one is being built (absent
-   * from servers that don't say). Null otherwise; absent without a box cluster.
-   */
-  start?: {
-    kind: 'first' | 'wake';
-    since: string | null;
-    waiting_for_room: boolean;
-    from_pool?: boolean;
-  } | null;
-};
+export type { CloudMachine };
 
 export type RemoteBridge = {
   id: string;

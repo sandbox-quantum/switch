@@ -165,6 +165,22 @@ describe('the environment Vibe runs with', () => {
     ).toEqual({ PATH: '/usr/bin', VIBE_ENABLE_TELEMETRY: 'false' });
   });
 
+  it('adds the session skills folder to the skill paths the machine names', async () => {
+    const skillPaths = async (env: Record<string, string>) =>
+      (
+        await mistralVibeAcp.launch({
+          binaryPath: 'vibe-acp',
+          cwd: '/work',
+          env,
+          skillsDir: '/session/skills',
+        })
+      ).env.VIBE_SKILL_PATHS;
+    expect(await skillPaths({})).toBe('["/session/skills"]');
+    expect(await skillPaths({ VIBE_SKILL_PATHS: '["/team/skills"]' })).toBe(
+      '["/team/skills","/session/skills"]'
+    );
+  });
+
   it('keeps sign-in tokens in a file on Linux, unless the machine names a store', async () => {
     onPlatform('linux');
     expect(await launchEnv({ PATH: '/usr/bin' })).toEqual({

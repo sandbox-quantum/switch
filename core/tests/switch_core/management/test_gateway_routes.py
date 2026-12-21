@@ -655,11 +655,13 @@ class TestManagedAgents:
                 "supports_auto_mode",
                 "new_agent_auto_mode",
                 "new_agent_auto_approve",
+                "new_agent_auto_approve_on_cloud",
                 "login_kinds",
                 "browser_sign_in",
                 "cloud",
                 "local_sign_in",
                 "model_key",
+                "steers_mid_turn",
             }
             assert (
                 entry["supports_auto_mode"]
@@ -714,7 +716,7 @@ class TestManagedAgents:
         assert refreshed.metadata_["known_agent_type"] == "claude-code"
         assert refreshed.integration_profile["connection_model"] == "auto_session"
 
-    async def test_adopting_an_agent_of_another_known_type_is_refused(
+    async def test_changing_provider_registers_the_new_known_type(
         self, harness: Harness
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
@@ -728,8 +730,13 @@ class TestManagedAgents:
                 json={"definition": definition("codex")},
                 cookies=cookies_for(owner),
             )
-        assert response.status_code == 409
-        assert response.json()["error"]["code"] == "validation_error"
+        assert response.status_code == 200, response.text
+        async with harness.session_factory() as session:
+            agent = await AgentStore().get(session, agent_id)
+        assert agent is not None
+        assert agent.metadata_["known_agent_type"] == (
+            agent_provider("codex").known_agent_type
+        )
 
     async def test_unmanaging_keeps_the_agent(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")
@@ -1119,6 +1126,18 @@ class TestTheWorkingDirectory:
                 controller_id=controller.controller_id,
                 definition_body=definition(directory="../../etc"),
             )
+            traversal_name = await create_managed_agent(
+                client,
+                owner,
+                name="../../etc",
+                controller_id=controller.controller_id,
+            )
+            absolute_name = await create_managed_agent(
+                client,
+                owner,
+                name="/root/.ssh",
+                controller_id=controller.controller_id,
+            )
             created = await create_managed_agent(
                 client, owner, name="reviewer", controller_id=controller.controller_id
             )
@@ -1132,7 +1151,7 @@ class TestTheWorkingDirectory:
                 cookies=cookies,
             )
             kept = await client.get(path, cookies=cookies)
-        for refused in (climbing, relative, with_nul):
+        for refused in (climbing, traversal_name, absolute_name, relative, with_nul):
             assert refused.status_code == 422, refused.text
             assert refused.json()["error"]["code"] == "validation_error"
             assert "directory" in refused.json()["error"]["message"]

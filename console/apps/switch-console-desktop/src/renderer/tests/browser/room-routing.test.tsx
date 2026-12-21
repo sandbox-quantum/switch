@@ -1,4 +1,4 @@
-import type { RoomRouting } from '@switch-console/chat-ui/contracts/room-settings';
+import type { RoomRouting } from '@switch-console/switch-client/contracts/room-settings';
 /**
  * A room's routing on its settings page, beside `!routing` and writing the
  * same setting: the workspace default (and what it currently comes to) or one

@@ -5,7 +5,6 @@ import {
   NO_GRANTS_ROUTE_MS,
   readServiceGrants,
   type ServiceGrant,
-  skillContext,
 } from './service-access';
 
 describe("a token's expiry", () => {
@@ -450,13 +449,13 @@ describe('readServiceGrants', () => {
     };
     const grant = { ...GITHUB, service: 'example', resources: {}, cli_tools: [cli] };
     expect(await readServiceGrants(SWITCH, answering(200, { grants: [grant] }))).toEqual([
-      { ...grant, cli_tools: [{ ...cli, env: null }] },
+      { ...grant, cli_tools: [{ ...cli, env: null, commands: null }] },
     ]);
     const shell = { ...grant, cli_tools: [{ ...cli, binary: 'sh -c' }] };
     await expect(readServiceGrants(SWITCH, answering(200, { grants: [shell] }))).rejects.toThrow();
 
     const env = { EXCLI_API_KEY: '{api_key}', EXCLI_SITE: 'https://api.{site}' };
-    const keyed = { ...grant, cli_tools: [{ ...cli, token_env: null, env }] };
+    const keyed = { ...grant, cli_tools: [{ ...cli, token_env: null, env, commands: null }] };
     expect(await readServiceGrants(SWITCH, answering(200, { grants: [keyed] }))).toEqual([keyed]);
     for (const tool of [
       { ...cli, env },
@@ -511,9 +510,8 @@ describe('readServiceGrants', () => {
 });
 
 describe('granted skills', () => {
-  it('gives each grant’s skill, and as context without its frontmatter', () => {
+  it('gives each grant’s skill', () => {
     const skills = grantedSkills([GITHUB, { ...GITHUB, service: 'jira', skill: null }]);
     expect(skills).toEqual([GITHUB.skill]);
-    expect(skillContext(skills[0])).toBe('# GitHub\n\nUse gh.');
   });
 });

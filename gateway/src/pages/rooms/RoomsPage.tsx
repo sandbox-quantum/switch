@@ -25,19 +25,17 @@ import { observer } from "mobx-react-lite";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import {
-  type RoomSummary,
-  archiveRoom,
-  canArchiveRoom,
-  loadRoomsWithArchived,
-  unarchiveRoom,
-} from "../../data/api";
+import { type RoomSummary, canArchiveRoom } from "@switch-console/switch-client/contracts/rooms";
+import { roomSettingsClient, roomsClient } from "../../data/clients";
 import { platformLabel } from "../../theme/format";
 import { NewRoomDialog } from "../chats/NewRoomDialog";
 import { useWebBridgeIcons, useWebChats } from "../chats/WebChatHost";
 import { WEB_SERVER_ID } from "../chats/webServer";
 import { useLoad } from "../workspace/useLoad";
-import type { RoomsNotice } from "./RoomDetailPage";
+import type { RoomsNotice } from "./roomsListPath";
+
+/** Module-level, so `useLoad` gets the same loader on every render. */
+const listRoomsWithArchived = () => roomsClient.list({ includeArchived: true });
 
 type Scope = "mine" | "all";
 type State = "active" | "archived";
@@ -121,7 +119,7 @@ const RoomsPage = observer(function RoomsPage() {
   const { user, capabilities } = useAuth();
   const web = useWebChats();
   const bridgeIcons = useWebBridgeIcons();
-  const { data, loading, error, refetch } = useLoad(loadRoomsWithArchived);
+  const { data, loading, error, refetch } = useLoad(listRoomsWithArchived);
   const confirmArchive = useArchiveRoomConfirm();
 
   const [scope, setScope] = useState<Scope>("mine");
@@ -209,10 +207,8 @@ const RoomsPage = observer(function RoomsPage() {
       if (card.isConsoleChat && chats) {
         if (archived) await chats.archive(WEB_SERVER_ID, card.id);
         else await chats.unarchive(WEB_SERVER_ID, card.id);
-      } else if (archived) {
-        await archiveRoom(card.id);
       } else {
-        await unarchiveRoom(card.id);
+        await roomSettingsClient.setArchived(card.id, archived);
       }
       await refetch();
     } catch (err) {

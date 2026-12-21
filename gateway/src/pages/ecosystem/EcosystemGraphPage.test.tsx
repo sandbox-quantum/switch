@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { ReactElement } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EcosystemGraphData, Session } from "../../data/api";
+import type { EcosystemGraphData, Session } from "@switch-console/switch-client/contracts/workspace";
 import { useAuth } from "../../data/AuthContext";
 import { capabilitiesOf } from "../../data/capabilities";
 import { ALL_OFF } from "../../data/featureFlags";

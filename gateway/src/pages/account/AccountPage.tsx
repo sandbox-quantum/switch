@@ -14,7 +14,9 @@ import { type ReactNode, useEffect, useId, useState } from "react";
 import EditableField from "../../components/EditableField";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { useAuth } from "../../data/AuthContext";
-import { type Me, changeMyName, fetchAuthConfig, fetchMe } from "../../data/api";
+import type { Me } from "@switch-console/switch-client/contracts/account";
+import { fetchAuthConfig } from "../../data/signIn";
+import { accountClient } from "../../data/clients";
 import ChangePasswordDialog from "../../layout/ChangePasswordDialog";
 import { tokenVar } from "../../theme/tokens";
 import DeleteAccountDialog from "./DeleteAccountDialog";
@@ -35,7 +37,7 @@ export default function AccountPage() {
 
   useEffect(() => {
     let current = true;
-    fetchMe()
+    accountClient.me()
       .then((read) => current && setMe(read))
       .catch((err) => current && setLoadError(err instanceof Error ? err.message : String(err)));
     return () => {
@@ -96,7 +98,7 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
 
   // The session is read again for everywhere else the name shows.
   const rename = async (draft: string) => {
-    const renamed = await changeMyName(draft);
+    const renamed = await accountClient.changeMyName(draft);
     onRenamed(renamed);
     await recheck();
     setNotice(`Display name changed to ${renamed.name}.`);

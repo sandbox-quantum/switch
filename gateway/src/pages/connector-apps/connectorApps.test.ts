@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   actionLabel,
   attention,
+  assessedData,
   audienceStep,
   readsAllOfDrive,
   cardOrder,
@@ -15,6 +16,7 @@ import {
   ownerMismatch,
   ownAppsSentence,
   confirmBeforeCheck,
+  manualSetupFallback,
   menuActions,
   menuLabel,
   missingPublicUrl,
@@ -285,14 +287,14 @@ describe("wording", () => {
     const external = setupInstructions(NONE, "external", PUBLIC_URL);
     expect(internal[0]!.text).toBe("Create or select a project under your organization.");
     expect(external[0]!.text).toBe("Create or select a project.");
-    expect(internal[2]).toEqual(audienceStep("internal", readsAllOfDrive(NONE)));
-    expect(external[2]).toEqual(audienceStep("external", readsAllOfDrive(NONE)));
+    expect(internal[2]).toEqual(audienceStep("internal", assessedData(NONE)));
+    expect(external[2]).toEqual(audienceStep("external", assessedData(NONE)));
     const rest = (steps: typeof internal) => steps.filter((_, i) => i !== 0 && i !== 2);
     expect(rest(internal)).toEqual(rest(external));
   });
 
   it("says Internal needs no review, and is only for a project in a Google organization", () => {
-    const step = audienceStep("internal", false);
+    const step = audienceStep("internal", null);
     expect(step.title).toBe("Set the audience");
     expect(step.text).toBe("Select Internal. Google verification is not required for internal apps.");
     expect(step.after).toBe("Internal is only available for projects within a Google organization. Greyed out? Use a project in your organization, or choose Anyone with a Google account above.");
@@ -303,11 +305,11 @@ describe("wording", () => {
     const allOfDrive = { scopes: ["https://www.googleapis.com/auth/drive.readonly"] };
     expect(readsAllOfDrive(driveFile)).toBe(false);
     expect(readsAllOfDrive(allOfDrive)).toBe(true);
-    expect(audienceStep("external", true).text).toMatch(/add the people who will try it as test users/);
-    expect(audienceStep("external", true).after).toMatch(/reconnect every 7 days/);
-    expect(audienceStep("external", true).after).toMatch(/security assessment renewed every year/);
-    expect(audienceStep("external", false).after).not.toMatch(/security assessment/);
-    expect(audienceStep("external", false).after).toMatch(/submit it for Google.s verification/);
+    expect(audienceStep("external", "all of Drive").text).toMatch(/add the people who will try it as test users/);
+    expect(audienceStep("external", "all of Drive").after).toMatch(/reconnect every 7 days/);
+    expect(audienceStep("external", "all of Drive").after).toMatch(/security assessment renewed every year/);
+    expect(audienceStep("external", null).after).not.toMatch(/security assessment/);
+    expect(audienceStep("external", null).after).toMatch(/submit it for Google.s verification/);
   });
 
   it("walks Google's set-up page by page, each with its link", () => {
@@ -330,6 +332,23 @@ describe("wording", () => {
     expect(setupInstructions({ ...NONE, scopes }, "internal", PUBLIC_URL)[6]!.copy).toEqual(scopes);
   });
 
+
+  it("sets Gmail up as a Google app of its own, with a security assessment unless it is Internal", () => {
+    const gmail = {
+      ...NONE,
+      slug: "gmail",
+      name: "Gmail",
+      scopes: ["openid", "https://www.googleapis.com/auth/gmail.readonly"],
+    };
+    expect(assessedData(gmail)).toBe("Gmail");
+    const internal = setupInstructions(gmail, "internal", PUBLIC_URL);
+    expect(internal[2]).toEqual(audienceStep("internal", "Gmail"));
+    expect(internal[5]!.text).toBe("Enable the Gmail API for the project.");
+    expect(internal[6]!.copy).toEqual(gmail.scopes);
+    expect(setupInstructions(gmail, "external", PUBLIC_URL)[2]!.after).toMatch(
+      /Because Switch reads Gmail, Google.s review includes a security assessment/
+    );
+  });
   it("walks GitHub's form from top to bottom, with what to paste", () => {
     const steps = setupInstructions(GITHUB, "internal", PUBLIC_URL);
     expect(steps[0]!.link).toEqual({ label: "Open GitHub", href: "https://github.com/settings/apps/new" });
@@ -578,21 +597,21 @@ const SALESFORCE = app({
   redirect_uri: SALESFORCE_CALLBACK,
   redirect_uris: [SALESFORCE_CALLBACK],
   needs_public_url: true,
-  scopes: ["mcp_api", "refresh_token", "openid"],
+  scopes: ["api", "refresh_token", "openid"],
 });
 
 describe("Salesforce", () => {
-  it("walks Setup: the MCP server, the External Client App, its callback, scopes and security", () => {
+  it("walks Setup: the External Client App, its callback, scopes and security", () => {
     const steps = setupInstructions(SALESFORCE, "internal", null);
-    expect(steps[0]!.text).toMatch(/activate SObject Mutations\. Leave SObject All and SObject Deletes off/);
+    expect(steps[0]!.text).toMatch(/choose New External Client App\.$/);
     expect(steps.flatMap((s) => s.copy)).toEqual([SALESFORCE_CALLBACK]);
     expect(steps.find((s) => s.text === "Under OAuth Scopes, add exactly these:")?.items).toEqual([
-      "mcp_api",
+      "api",
       "refresh_token",
       "openid",
     ]);
-    expect(steps.some((s) => /JWT\)-based access tokens/.test(s.text))).toBe(true);
-    expect(steps.some((s) => /Set app-specific token timeout and pick 2 Hours/.test(s.text))).toBe(true);
+    expect(steps.some((s) => /leave Issue JSON Web Token \(JWT\)-based access tokens for named users unticked/.test(s.text))).toBe(true);
+    expect(steps.some((s) => /MCP|token timeout/.test(s.text))).toBe(false);
     expect(new Set(steps.map((s) => s.text)).size).toBe(steps.length);
   });
 
@@ -602,7 +621,6 @@ describe("Salesforce", () => {
       .map((s) => s.link?.href)
       .filter(Boolean);
     expect(links).toEqual([
-      `${base}/McpServer/home`,
       `${base}/ManageExternalClientApplication/create`,
       `${base}/ManageExternalClientApplication/home`,
     ]);
@@ -761,5 +779,129 @@ describe("one-click GitHub setup", () => {
     expect(offersOneClick(github, "switch")).toBe(false);
     expect(offersOneClick({ ...github, server_app: true }, "set_up")).toBe(true);
     expect(offersOneClick(app(), "set_up")).toBe(false);
+  });
+
+  it("provides direct developer portal links and steps for HubSpot and PagerDuty", () => {
+    const hubspot = setupInstructions(
+      app({
+        slug: "hubspot",
+        name: "HubSpot",
+        redirect_uri: `${PUBLIC_URL}/gateway/service-connections/hubspot/flows/callback`,
+        redirect_uris: [`${PUBLIC_URL}/gateway/service-connections/hubspot/flows/callback`],
+        scopes: [],
+      }),
+      "external",
+      PUBLIC_URL,
+    );
+    expect(hubspot[0]?.link?.href).toBe("https://developers.hubspot.com/mcp");
+    expect(hubspot[0]?.text).toContain("MCP Connectors");
+    expect(hubspot[1]?.copy).toEqual([`${PUBLIC_URL}/gateway/service-connections/hubspot/flows/callback`]);
+
+    const pagerduty = setupInstructions(
+      app({
+        slug: "pagerduty",
+        name: "PagerDuty",
+        redirect_uri: `${PUBLIC_URL}/gateway/service-connections/pagerduty/flows/callback`,
+        redirect_uris: [`${PUBLIC_URL}/gateway/service-connections/pagerduty/flows/callback`],
+        scopes: ["openid", "incidents.read", "incidents.write"],
+      }),
+      "external",
+      PUBLIC_URL,
+    );
+    expect(pagerduty[0]?.link?.href).toBe("https://developer.pagerduty.com/docs/register-an-app");
+    expect(pagerduty[0]?.text).toContain("Scoped OAuth");
+    expect(pagerduty[1]?.copy).toEqual([`${PUBLIC_URL}/gateway/service-connections/pagerduty/flows/callback`]);
+    expect(pagerduty[2]?.items).toEqual(["openid", "incidents.read", "incidents.write"]);
+
+    const box = setupInstructions(
+      app({
+        slug: "box",
+        name: "Box",
+        configuration_variables: ["BOX_CLIENT_CONFIG_PATH"],
+        redirect_uri: `${PUBLIC_URL}/gateway/service-connections/box/flows/callback`,
+        redirect_uris: [`${PUBLIC_URL}/gateway/service-connections/box/flows/callback`],
+        scopes: ["root_readonly", "root_readwrite"],
+      }),
+      "external",
+      PUBLIC_URL,
+    );
+    expect(box[0]?.link).toEqual({
+      label: "Open Box Developer Console",
+      href: "https://app.box.com/developers/console",
+    });
+    expect(box[0]?.text).toContain("Create a New App");
+    expect(box[0]?.text).toContain("App Type: User");
+    expect(box[0]?.text).toContain("Admin Console → Integrations → MCP");
+    expect(box[1]?.copy).toEqual([`${PUBLIC_URL}/gateway/service-connections/box/flows/callback`]);
+    expect(box[2]?.text).toContain("Minimal scopes required — adding extra scopes is optional and up to you.");
+    expect(box[2]?.items).toEqual(["root_readonly", "root_readwrite"]);
+    expect(box[2]?.after).toContain("Save Changes");
+    expect(
+      moveChecklist(
+        app({
+          slug: "box",
+          name: "Box",
+          source: "configuration",
+          configuration_variables: ["BOX_CLIENT_CONFIG_PATH"],
+        }),
+      )[1]?.text,
+    ).toBe(
+      "Remove BOX_CLIENT_CONFIG_PATH from Switch's configuration. For Helm, that is switchCore.boxClientSecret.",
+    );
+  });
+
+  it("walks Zoom's manifest download setup and provides a collapsible manual fallback", () => {
+    const zoomCallback = `${PUBLIC_URL}/gateway/service-connections/zoom/flows/callback`;
+    const zoomScopes = [
+      "user:read:user",
+      "meeting:read:search",
+      "meeting:read:assets",
+      "meeting:write:meeting",
+      "docs:write:collaborator",
+    ];
+    const zoom = app({
+      slug: "zoom",
+      name: "Zoom",
+      configuration_variables: ["ZOOM_CLIENT_CONFIG_PATH"],
+      redirect_uri: zoomCallback,
+      redirect_uris: [zoomCallback],
+      scopes: zoomScopes,
+    });
+    const steps = setupInstructions(zoom, "external", PUBLIC_URL);
+    expect(steps).toHaveLength(2);
+    expect(steps[0]?.download?.filename).toBe("switch-zoom-manifest.json");
+    expect(steps[0]?.download?.label).toBe("Download manifest");
+    expect(steps[0]?.download?.note).toBe("Generated locally — no secrets included.");
+    const parsedManifest = JSON.parse(steps[0]!.download!.content);
+    expect(parsedManifest.display_information.display_name).toBe("Switch");
+    expect(parsedManifest.oauth_information.usage).toBe("USER_OPERATION");
+    expect(parsedManifest.oauth_information.development_redirect_uri).toBe(zoomCallback);
+    expect(parsedManifest.oauth_information.production_redirect_uri).toBe(zoomCallback);
+    expect(parsedManifest.oauth_information.oauth_allow_list).toEqual([zoomCallback]);
+    expect(parsedManifest.oauth_information.strict_mode).toBe(true);
+    expect(parsedManifest.oauth_information.scopes).toEqual(
+      zoomScopes.map((scope) => ({ scope, optional: false })),
+    );
+    expect(steps[1]?.link).toEqual({
+      label: "Open Zoom App Marketplace",
+      href: "https://marketplace.zoom.us/develop/create",
+    });
+    expect(steps[1]?.text).toContain("Build from an app manifest");
+    expect(steps[1]?.after).toContain("Development");
+    expect(steps[1]?.after).toContain("Client ID and Client Secret");
+
+    const fallback = manualSetupFallback(zoom);
+    expect(fallback).not.toBeNull();
+    expect(fallback?.title).toBe("Set up manually instead");
+    expect(fallback?.redirectUris).toEqual([zoomCallback]);
+    expect(fallback?.scopesText).toBe(
+      "Minimal scopes required — adding extra scopes is optional and up to you.",
+    );
+    expect(fallback?.scopes).toEqual(zoomScopes);
+    expect(manualSetupFallback(NONE)).toBeNull();
+
+    expect(moveChecklist(app({ ...zoom, source: "configuration" }))[1]!.text).toBe(
+      "Remove ZOOM_CLIENT_CONFIG_PATH from Switch's configuration. For Helm, that is switchCore.zoomClientSecret.",
+    );
   });
 });

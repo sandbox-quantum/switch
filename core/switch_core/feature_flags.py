@@ -115,6 +115,13 @@ ADDITIONAL_MESSAGING_PLATFORMS = "additional_messaging_platforms"
 # can name one; an agent already defined on one keeps running.
 ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
 
+# Beta service connectors: connectors rolling out in beta in the catalog
+# (`feature_flag: beta_connectors` in `connection.yaml`). With it off
+# (default in prod), those entries appear as Coming soon and cannot be
+# connected or granted. With it on (dev/staging), they become connectable with
+# a Beta badge while still respecting org/workspace switches.
+BETA_CONNECTORS = "beta_connectors"
+
 # Grok Build, which Cursor became: the `cursor` provider (its id and its
 # agents unchanged) is labelled Grok Build, names `grok login` as its sign-in,
 # and its machines look for Grok Build's `grok` before Cursor's `agent`,
@@ -145,6 +152,37 @@ SKILLS = "skills"
 def skills_enabled(flags: Mapping[str, bool]) -> bool:
     """Whether this deployment turned skills on: every skills gate asks this."""
     return flags.get(SKILLS, False)
+
+
+# Agent secrets: people keep secrets in Switch Console, sealed to a machine's
+# key, and give them to their agents, and agents ask their owner for one
+# (`request_secret`). Off, the gateway's `/agent-secrets` routes and the
+# agent's `secret-deliveries` route are not mounted, an agent's
+# `secret-grants` lists none, the tools refuse, and a chat platform's Answer
+# form gives nothing. Nothing saved is deleted.
+AGENT_SECRETS = "agent_secrets"
+
+
+def agent_secrets_enabled(flags: Mapping[str, bool]) -> bool:
+    """Whether this deployment turned agent secrets on: every gate asks this."""
+    return flags.get(AGENT_SECRETS, False)
+
+
+# Plug-ins: what a workspace installs on top of Switch from one manifest (a
+# store keeping items in rooms, a web app's screens, room kinds and their
+# actions, agents, settings). Off, the gateway's `/plugins` and room-item
+# routes and the stores' change notices are not mounted (`gateway/app.py`,
+# `main.py`), the agent tools for plug-ins and room items are not offered
+# (`bridges/agent/app.py`), a plug-in's screens are no place for sign-in to
+# hand back to (`plugins/urls.py`), and declaring one in SWITCH_PLUGINS stops
+# the server. Nothing saved is deleted, and rooms of a plug-in's kind still
+# refuse to be made any other way.
+PLUGINS = "plugins"
+
+
+def plugins_enabled(flags: Mapping[str, bool]) -> bool:
+    """Whether this deployment turned plug-ins on: every plug-in gate asks this."""
+    return flags.get(PLUGINS, False)
 
 
 # Flags a machine's agent controller acts on itself, what it looks for and
@@ -222,8 +260,11 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         GATEWAY_ONBOARDING,
         ADDITIONAL_MESSAGING_PLATFORMS,
         ADDITIONAL_AGENT_PROVIDERS,
+        BETA_CONNECTORS,
         GROK_BUILD,
         CUSTOM_CONNECTORS,
         SKILLS,
+        AGENT_SECRETS,
+        PLUGINS,
     }
 )
