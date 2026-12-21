@@ -43,8 +43,8 @@ from switch_core.delivery import wake_deliveries
 from switch_core.delivery.wake_deliveries import (
     NOTICE_AGENT_DIDNT_CONNECT,
     NOTICE_DEVICE_DIDNT_START,
-    NOTICE_DIDNT_START_ON_IT,
     NOTICE_GENERIC,
+    NOTICE_NOT_STARTED_YET,
     WAKE_DELIVERY_TIMEOUT,
     WakeDeliveries,
     WakeDeliverySweeper,
@@ -630,14 +630,18 @@ async def test_a_connected_box_whose_agent_never_attached_says_so(
 async def test_an_agent_sent_it_that_never_started_a_turn_says_so(
     harness: Harness,
 ) -> None:
+    """Sent, so kept: the person is told it's waiting, never asked to send
+    it again."""
     controller, agent_id, room_id = await _setup(harness)
-    await _hold(harness, controller, agent_id, room_id, "hello?")
+    held = await _hold(harness, controller, agent_id, room_id, "hello?")
     await _attach(harness, agent_id, 0)
     posts = Posts()
 
     await _sweeper(harness, posts).sweep_once(_overdue())
 
-    assert [call["body"] for call in posts.calls] == [NOTICE_DIDNT_START_ON_IT]
+    assert [call["body"] for call in posts.calls] == [NOTICE_NOT_STARTED_YET]
+    assert "send" not in NOTICE_NOT_STARTED_YET
+    assert await _own_events(harness, agent_id, held.key) == [held.seq]
 
 
 async def test_a_reply_just_before_the_timeout_means_no_notice_and_clears_the_alert(
@@ -647,8 +651,9 @@ async def test_a_reply_just_before_the_timeout_means_no_notice_and_clears_the_al
     await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
     machine_id = await _machine_of(harness, controller)
     posts = Posts()
+    sweeper = _sweeper(harness, posts)
     await _hold(harness, controller, agent_id, room_id, "first", machine_id=machine_id)
-    await _sweeper(harness, posts).sweep_once(_overdue())
+    await sweeper.sweep_once(_overdue())
     assert await _a21_open(harness) != []
 
     await _hold(harness, controller, agent_id, room_id, "second", machine_id=machine_id)
@@ -663,11 +668,11 @@ async def test_a_reply_just_before_the_timeout_means_no_notice_and_clears_the_al
         "My device was asleep",
         content={"body": "My device was asleep", "com.switch.auto_reply": True},
     )
-    await _sweeper(harness, posts).sweep_once(datetime.now(UTC))
+    await sweeper.sweep_once(datetime.now(UTC))
     assert [row.state for row in await _rows(harness, agent_id)] == ["delivered"]
     await _say_as(harness, room_id, agent_client, "Here's the answer")
 
-    await _sweeper(harness, posts).sweep_once(_overdue())
+    await sweeper.sweep_once(_overdue())
 
     assert await _rows(harness, agent_id) == []
     assert len(posts.calls) == 1
@@ -1462,25 +1467,20 @@ async def test_a22_ignores_agents_turned_off_or_suspended(
     assert await sweeper.check_unbound(datetime.now(UTC)) == []
 
 
-async def test_a22_and_a21_are_cleared_by_any_process_holding_the_box(
+async def _turn(
     harness: Harness,
+    agent_id: str,
+    room_id: str,
+    turn_id: str,
+    at: datetime | None = None,
 ) -> None:
-    controller, agent_id, room_id = await _setup(harness)
-    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
-    machine_id = await _machine_of(harness, controller)
-    box = await _box_of(harness, machine_id)
-    raised_at = datetime.now(UTC) - timedelta(minutes=1)
-    for condition in (Condition.AGENT_NOT_BOUND, Condition.WAKE_DELIVERY_TIMEOUT):
-        await apply_alert(
-            harness.session_factory, Verdict(condition, box, True, 1), raised_at
-        )
     async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
         session.add(
             AgentSessionActivityItem(
                 tenant_id=TENANT_ZERO_ID,
                 agent_id=agent_id,
                 session_id="s1",
-                turn_id="t-any",
+                turn_id=turn_id,
                 item_id="turn",
                 kind="turn",
                 revision=1,
@@ -1488,16 +1488,53 @@ async def test_a22_and_a21_are_cleared_by_any_process_holding_the_box(
                 title="Working",
                 text="",
                 room_id=room_id,
-                message_id="some other message",
-                occurred_at=datetime.now(UTC),
+                message_id=f"message for {turn_id}",
+                occurred_at=at or datetime.now(UTC),
+                created_at=at or datetime.now(UTC),
             )
         )
         await session.commit()
 
-    # A process that never raised either, with every agent bound.
+
+async def test_a22_is_cleared_by_any_process_holding_the_box(harness: Harness) -> None:
+    controller, _agent_id, _room_id = await _setup(harness)
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    box = await _box_of(harness, await _machine_of(harness, controller))
+    await apply_alert(
+        harness.session_factory,
+        Verdict(Condition.AGENT_NOT_BOUND, box, True, 1),
+        datetime.now(UTC) - timedelta(minutes=1),
+    )
+
+    # A process that never raised it, with every agent bound.
     await _sweeper(harness, Posts()).check_unbound(datetime.now(UTC))
 
     assert await _a22_open(harness) == []
+
+
+async def test_a21_clears_only_once_the_agent_that_timed_out_takes_a_message(
+    harness: Harness,
+) -> None:
+    """A box with two agents: the other one working doesn't hide the one
+    whose message timed out."""
+    controller, broken, room_id = await _setup(harness)
+    async with harness.client() as client:
+        other = await place_agent(client, controller, name="helper")
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    machine_id = await _machine_of(harness, controller)
+    await _hold(harness, controller, broken, room_id, "hello?", machine_id=machine_id)
+    sweeper = _sweeper(harness, Posts())
+    await sweeper.sweep_once(_overdue())
+    assert await _a21_open(harness) == [await _box_of(harness, machine_id)]
+
+    # The sweep ran at an overdue clock; turns come after it.
+    later = _overdue() + timedelta(seconds=5)
+    await _turn(harness, other, room_id, "t-other", later)
+    await sweeper.check_unbound(later)
+    assert await _a21_open(harness) != []
+
+    await _turn(harness, broken, room_id, "t-broken", later)
+    await sweeper.check_unbound(later)
     assert await _a21_open(harness) == []
 
 
@@ -1557,3 +1594,22 @@ async def test_every_step_runs_as_the_row_level_security_role(
 
     assert len(posts.calls) == 2
     assert await _rows(harness, agent_id) == []
+    assert await _a21_open(harness) == [await _box_of(harness, machine_id)]
+
+
+async def test_a_failing_age_cleanup_still_lets_the_pass_run(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    await _hold(harness, controller, agent_id, room_id, "hello?")
+
+    async def broken(*_args: Any) -> int:
+        raise RuntimeError("the age cleanup failed")
+
+    sweeper = _sweeper(harness, Posts())
+    monkeypatch.setattr(sweeper, "_drop_too_old", broken)
+    posts = sweeper._post_as_agent
+
+    await sweeper.sweep_once(_overdue())
+
+    assert isinstance(posts, Posts) and len(posts.calls) == 1

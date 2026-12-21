@@ -171,9 +171,9 @@ NOTICE_AGENT_DIDNT_CONNECT = (
     "Sorry, I couldn't get to your message. My cloud device started, but I "
     "didn't connect to Switch in time. Please send it again."
 )
-NOTICE_DIDNT_START_ON_IT = (
-    "Sorry, I couldn't get to your message. I didn't start on it in time. "
-    "Please send it again."
+# For a message the agent was sent: it is kept, so it is never asked for again.
+NOTICE_NOT_STARTED_YET = (
+    "I have your message but haven't started on it yet. I'll answer as soon as I can."
 )
 NOTICE_GENERIC = "Sorry, I couldn't get to your message. Please send it again."
 NOTICE_OVER_CAP = (
@@ -637,6 +637,10 @@ class WakeDeliverySweeper:
         # (agent id, controller id) -> when this process first saw the agent
         # placed on the box and not bound while its controller was here.
         self._unbound_since: dict[tuple[str, str], float] = {}
+        # The agents whose held message timed out on each box (by machine
+        # id), as this process raised A21 for them: A21 clears once each of
+        # them takes a message, not when another agent on the box does.
+        self._timed_out: dict[str, set[str]] = {}
         # Pairs whose paging line was logged, so it is logged once a spell.
         self._unbound_logged: set[tuple[str, str]] = set()
         self._next_unbound_check = 0.0
@@ -696,7 +700,7 @@ class WakeDeliverySweeper:
             if owner_stopped(machine):
                 return _cloud_machine_stopped_message(name, None)
         if row.delivered_at is not None:
-            return NOTICE_DIDNT_START_ON_IT
+            return NOTICE_NOT_STARTED_YET
         if binding is None or binding.controller_id != row.controller_id:
             return NOTICE_GENERIC
         if self._presence.is_connected(binding.controller_id):
@@ -750,8 +754,16 @@ class WakeDeliverySweeper:
 
     async def _sweep_tenant(self, tenant_id: str, now: datetime) -> SweepResult:
         owed: list[_Owed] = []
-        taken_on: set[str] = set()
-        cancelled = await self._drop_too_old(tenant_id, now)
+        taken_on: set[tuple[str, str]] = set()
+        try:
+            cancelled = await self._drop_too_old(tenant_id, now)
+        except Exception:
+            logger.exception(
+                "Deleting held messages past their maximum age failed for tenant "
+                "%s; the rest of its pass goes on",
+                tenant_id,
+            )
+            cancelled = 0
         done = 0
         async with tenant_session(self._session_factory, tenant_id) as session:
             rows = (
@@ -777,16 +789,14 @@ class WakeDeliverySweeper:
                 if outcome == "done":
                     done += 1
                     if row.machine_id is not None:
-                        taken_on.add(row.machine_id)
+                        taken_on.add((row.machine_id, row.agent_id))
                 elif outcome == "cancelled":
                     cancelled += 1
                 elif outcome is not None:
                     owed.append(self._owed(row, outcome))
             await session.commit()
-        for machine_id in taken_on:
-            await self._alert(
-                Condition.WAKE_DELIVERY_TIMEOUT, machine_id, raised=False, now=now
-            )
+        for machine_id, agent_id in taken_on:
+            await self._agents_took(tenant_id, machine_id, {agent_id}, now)
         for line in owed:
             await self._tell_room(tenant_id, line, now)
         return SweepResult(done=done, expired=len(owed), cancelled=cancelled)
@@ -872,11 +882,7 @@ class WakeDeliverySweeper:
             return
         await self._delete(tenant_id, line.delivery_id)
         _count("expired", line.cause)
-        try:
-            box = await self._box_id(line.machine_id)
-        except Exception:
-            logger.warning("The box of a held message couldn't be named", exc_info=True)
-            box = None
+        box = await self._box_id(tenant_id, line.machine_id)
         # Fields as key=value, for a monitor that counts distinct boxes.
         logger.error(
             "%s box=%s agent=%s delivery=%s room_told=%s",
@@ -887,9 +893,34 @@ class WakeDeliverySweeper:
             "yes" if event_id is not None else "no",
         )
         if line.machine_id is not None:
+            self._timed_out.setdefault(line.machine_id, set()).add(line.agent_id)
             await self._alert(
-                Condition.WAKE_DELIVERY_TIMEOUT, line.machine_id, raised=True, now=now
+                Condition.WAKE_DELIVERY_TIMEOUT,
+                tenant_id,
+                line.machine_id,
+                raised=True,
+                now=now,
             )
+
+    async def _agents_took(
+        self, tenant_id: str, machine_id: str, agent_ids: set[str], now: datetime
+    ) -> None:
+        """These agents on the box took a message: A21 clears once every agent
+        it was raised for here has."""
+        waiting = self._timed_out.get(machine_id)
+        if not waiting:
+            return
+        waiting -= agent_ids
+        if waiting:
+            return
+        del self._timed_out[machine_id]
+        await self._alert(
+            Condition.WAKE_DELIVERY_TIMEOUT,
+            tenant_id,
+            machine_id,
+            raised=False,
+            now=now,
+        )
 
     async def _delete(self, tenant_id: str, delivery_id: str) -> None:
         async with tenant_session(self._session_factory, tenant_id) as session:
@@ -901,26 +932,28 @@ class WakeDeliverySweeper:
             )
             await session.commit()
 
-    async def _box_id(self, machine_id: str | None) -> str | None:
-        """The box's keyed id, the only way an alert or a paging line names it."""
+    async def _box_id(self, tenant_id: str, machine_id: str | None) -> str | None:
+        """The box's keyed id, the only way an alert or a paging line names it,
+        read in the workspace's own session."""
         key = self._keyed_id_key()
         if key is None or machine_id is None:
             return None
-        with no_tenant():
-            async with self._session_factory() as session:
-                machine = await session.get(CloudMachine, machine_id)
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            machine = await session.get(CloudMachine, machine_id)
         return None if machine is None else box_keyed_id(key, machine)
 
     async def _alert(
-        self, condition: Condition, machine_id: str, *, raised: bool, now: datetime
+        self,
+        condition: Condition,
+        tenant_id: str,
+        machine_id: str,
+        *,
+        raised: bool,
+        now: datetime,
     ) -> None:
         """A21 or A22 for the box, by its keyed id only. Not written without
         the key, which is said when one was due."""
-        try:
-            box = await self._box_id(machine_id)
-        except Exception:
-            logger.exception("The box of an alert couldn't be named")
-            return
+        box = await self._box_id(tenant_id, machine_id)
         if box is None:
             if raised and self._keyed_id_key() is None:
                 logger.error(
@@ -992,8 +1025,8 @@ class WakeDeliverySweeper:
         unbound at a later check, `UNBOUND_ALERT_AFTER` after it was first
         seen, logs the paging line once and raises A22. A22 is cleared for
         every box held here with no agent left unbound, whichever process
-        raised it; A21 for every box held here one of whose agents has
-        started a turn since it was raised. Returns the pairs overdue now."""
+        raised it; A21 for a box held here once every agent this process raised
+        it for has started a turn since. Returns the pairs overdue now."""
         clock = time.monotonic()
         held: dict[str, list[str]] = {}
         for conn in self._presence.held_connections():
@@ -1030,15 +1063,13 @@ class WakeDeliverySweeper:
                 "Agent %s is bound to controller %s again, or no longer placed there",
                 *pair,
             )
-        boxes_overdue = {unbound[pair][1] for pair in overdue}
+        boxes_overdue = {unbound[pair] for pair in overdue}
         for agent_id, controller_id in overdue:
             if (agent_id, controller_id) in self._unbound_logged:
                 continue
             self._unbound_logged.add((agent_id, controller_id))
-            try:
-                box = await self._box_id(unbound[(agent_id, controller_id)][1])
-            except Exception:
-                box = None
+            tenant_id, machine_id = unbound[(agent_id, controller_id)]
+            box = await self._box_id(tenant_id, machine_id)
             logger.error(
                 "%s box=%s controller=%s agent=%s",
                 UNBOUND_ALERT_WORDS,
@@ -1046,9 +1077,9 @@ class WakeDeliverySweeper:
                 controller_id,
                 agent_id,
             )
-        for machine_id in boxes_overdue:
+        for tenant_id, machine_id in boxes_overdue:
             await self._alert(
-                Condition.AGENT_NOT_BOUND, machine_id, raised=True, now=now
+                Condition.AGENT_NOT_BOUND, tenant_id, machine_id, raised=True, now=now
             )
         await self._clear_settled_alerts(held, {m for _t, m in unbound.values()}, now)
         return overdue
@@ -1057,7 +1088,7 @@ class WakeDeliverySweeper:
         self, held: dict[str, list[str]], boxes_unbound: set[str], now: datetime
     ) -> None:
         """Clear A22 for the boxes held here with no agent left unbound, and
-        A21 for those one of whose agents started a turn since it was raised."""
+        A21 for those whose timed-out agents have all started a turn since."""
         key = self._keyed_id_key()
         if key is None or not held:
             return
@@ -1094,8 +1125,18 @@ class WakeDeliverySweeper:
             if alert.condition is Condition.AGENT_NOT_BOUND:
                 if machine_id not in boxes_unbound:
                     await self._alert(
-                        Condition.AGENT_NOT_BOUND, machine_id, raised=False, now=now
+                        Condition.AGENT_NOT_BOUND,
+                        tenant_id,
+                        machine_id,
+                        raised=False,
+                        now=now,
                     )
+                continue
+            waiting = self._timed_out.get(machine_id)
+            if not waiting:
+                # Raised by another process, or before this one started: it
+                # clears with a later message taken there, after a day, or
+                # once the box is gone.
                 continue
             async with tenant_session(self._session_factory, tenant_id) as session:
                 started = await session.scalar(
@@ -1103,15 +1144,9 @@ class WakeDeliverySweeper:
                         exists().where(
                             AgentSessionActivityItem.item_id == TURN_ITEM_ID,
                             AgentSessionActivityItem.created_at > alert.raised_at,
-                            AgentSessionActivityItem.agent_id.in_(
-                                select(AgentDefinition.agent_id).where(
-                                    AgentDefinition.controller_id == controller_id
-                                )
-                            ),
+                            AgentSessionActivityItem.agent_id.in_(sorted(waiting)),
                         )
                     )
                 )
             if started:
-                await self._alert(
-                    Condition.WAKE_DELIVERY_TIMEOUT, machine_id, raised=False, now=now
-                )
+                await self._agents_took(tenant_id, machine_id, set(waiting), now)
