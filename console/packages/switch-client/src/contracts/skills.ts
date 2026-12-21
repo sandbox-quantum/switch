@@ -111,7 +111,13 @@ export interface RoomSkillReach {
   agent_id: string;
   agent_name: string;
   display_name?: string | null;
-  status: RoomSkillStatus;
+  owner_id?: string | null;
+  /** Null for an agent the viewer doesn't own: only its owner sees whether
+   * it got the skill. */
+  status: RoomSkillStatus | null;
+  /** Its device needs an update before it gets room skills. Shown for any
+   * agent. */
+  device_needs_update: boolean;
 }
 
 /** A skill on a room, as the room's Resources list it. */
