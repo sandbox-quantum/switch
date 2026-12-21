@@ -2,10 +2,8 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   boxLoginMode,
-  gheEgressHosts,
   keepsSignInFiles,
   loginVariables,
-  parseCopilotLogin,
   PROVIDER_RUNTIMES,
   providerLoginEnvironment,
 } from '@switch-console/agent-providers';
@@ -169,23 +167,6 @@ export function keptGivenLogin(login: GivenLogin): boolean {
   return (
     runtime.box.loginKinds.includes(login.kind) && boxLoginMode(runtime.box, login.kind) === 'kept'
   );
-}
-
-/**
- * The hosts the box's agents must reach for a kept given key that names a
- * host of its own, beyond its provider's egress part: a Copilot token made in
- * a GHE.com tenant, whose CLI calls the tenant's API and Copilot API. None
- * for any other login. Reported to Switch (`login_hosts`), which lets this
- * box's agents through to them while the login is there.
- */
-export function keptLoginHosts(login: GivenLogin | null): string[] {
-  if (!login || login.provider !== 'copilot' || !keptGivenLogin(login)) return [];
-  try {
-    const { host } = parseCopilotLogin(login.credential);
-    return host ? gheEgressHosts(host) : [];
-  } catch {
-    return [];
-  }
 }
 
 /** The agents' environment for a kept given key (`keptGivenLogin`), or null for any other login. */

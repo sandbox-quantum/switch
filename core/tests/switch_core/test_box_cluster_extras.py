@@ -135,7 +135,6 @@ def _machine(backend: str):
         retain_until=None,
         expedite_deletion=False,
         backend=backend,
-        heartbeat=None,
     )
 
 
@@ -147,54 +146,6 @@ def test_a_box_row_names_its_backend(box_cluster_set, on: bool) -> None:
     box_cluster_set(on)
     item = machine_item(_machine("box"))  # type: ignore[arg-type]
     assert item.get("backend") == "box"
-
-
-def test_a_box_report_keeps_only_login_hosts_of_the_shapes_a_box_may_name(
-    box_cluster_set,
-) -> None:
-    """`machine.login_hosts`: a GHE.com tenant's API and Copilot API hosts,
-    and nothing else, dropped rather than refusing the box's report."""
-    from switch_core.management.schemas import MachineStatus
-    from switch_core.providers.login_hosts import MAX_LOGIN_HOSTS
-
-    box_cluster_set(True)
-    base = {
-        "platform": {"os": "linux", "arch": "arm64", "os_version": "6"},
-        "disk_free_bytes": 1,
-        "disk_total_bytes": 2,
-        "mem_free_bytes": 1,
-        "mem_total_bytes": 2,
-        "sessions_running": 0,
-        "sessions_max": 0,
-    }
-    status = MachineStatus.model_validate(
-        {
-            **base,
-            "login_hosts": [
-                "copilot-api.octocorp.ghe.com",
-                "api.octocorp.ghe.com",
-                "api.octocorp.ghe.com",
-                "github.com",
-                "ghe.com",
-                "api.-x.ghe.com",
-                7,
-            ],
-        }
-    )
-    assert status.login_hosts == [
-        "copilot-api.octocorp.ghe.com",
-        "api.octocorp.ghe.com",
-    ]
-    many = [f"api.tenant{n}.ghe.com" for n in range(20)]
-    assert len(
-        MachineStatus.model_validate({**base, "login_hosts": many}).login_hosts or []
-    ) == (MAX_LOGIN_HOSTS)
-    assert (
-        MachineStatus.model_validate(
-            {**base, "login_hosts": "api.x.ghe.com"}
-        ).login_hosts
-        == []
-    )
 
 
 _OBSERVATIONS = [

@@ -138,18 +138,6 @@
         }
       },
       "path": "/api/v1/namespaces/switch-hosted/configmaps/egress-held"
-    },
-    {
-      "object": {
-        "apiVersion": "v1",
-        "data": {},
-        "kind": "ConfigMap",
-        "metadata": {
-          "name": "egress-login-hosts",
-          "namespace": "switch-hosted"
-        }
-      },
-      "path": "/api/v1/namespaces/switch-hosted/configmaps/egress-login-hosts"
     }
   ],
   "subresource": "",

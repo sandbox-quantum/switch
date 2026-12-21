@@ -11,6 +11,7 @@ from switch_hosted_controller.egress_lists import (
     AI_PROVIDERS_LIST,
     AI_REFUSED_LIST,
     CONTROLLER_PROVIDER_PARTS,
+    GHE_COPILOT_HOST_RE,
     PARTS,
     PROVIDER_PARTS,
     BoxEgress,
@@ -283,6 +284,92 @@ def test_an_open_web_split_box_still_lets_its_agents_reach_their_kept_key_provid
     for part in PROVIDER_PARTS:
         for host in PARTS[part]:
             assert host not in denied.split()
+
+
+GHE_ACL = f"acl l_ada_ghe dstdom_regex -n -i {GHE_COPILOT_HOST_RE}"
+
+
+def test_a_ghe_tenants_copilot_hosts_are_one_acl_on_both_logins_where_the_flagged_providers_are_on():
+    """Copilot with a GHE.com tenant's token: every box's agents and controller may reach the tenant's API and
+    Copilot API through one regex acl, on or off the open web, split or not. Off, and on the gate, there is none."""
+    for split in (False, True):
+        for open_web in (False, True):
+            box = BoxEgress(
+                "agents-user-ada", (), split=split, open_web=open_web, flagged_providers=True
+            )
+            lines = box_files(box)["ada.conf"].splitlines()
+            assert [line for line in lines if "ghe" in line and line.startswith("acl ")] == [
+                GHE_ACL
+            ]
+            allows = [line for line in lines if line.endswith(" l_ada_ghe")]
+            expected = [] if open_web else ["http_access allow CONNECT b_ada l_ada_ghe"]
+            if split:
+                expected.append("http_access allow CONNECT c_ada l_ada_ghe")
+            assert allows == expected
+            # It comes before the rules that use it.
+            assert lines.index(GHE_ACL) < min((lines.index(a) for a in allows), default=len(lines))
+            # The tenant's hosts are never on a list: nothing under ghe.com is.
+            listed = box.agent_hosts() + (box.ctl_hosts() if split else [])
+            assert not [h for h in listed if h.endswith("ghe.com")]
+    for split in (False, True):
+        assert "ghe" not in box_files(BoxEgress("agents-user-ada", (), split=split))["ada.conf"]
+    gate = parse_egress(
+        json.dumps({"_gate": {"hosts": ["example.com"]}}), BOXES, (), flagged_providers=True
+    )
+    for box in gate:
+        if box.fixed_hosts is not None:
+            assert not any("ghe" in text for text in box_files(box).values())
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "api.octocorp.ghe.com",
+        "copilot-api.octocorp.ghe.com",
+        "api.octo-corp-2.ghe.com",
+        "copilot-api.a.ghe.com",
+        f"api.{'a' * 63}.ghe.com",
+        "API.OctoCorp.GHE.com",  # host names are case-insensitive, as squid's -i
+    ],
+)
+def test_the_ghe_acl_takes_a_tenants_api_and_copilot_api(host):
+    assert re.search(GHE_COPILOT_HOST_RE, host, re.IGNORECASE)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        # Other hosts of a tenant, and ghe.com itself.
+        "octocorp.ghe.com",
+        "www.octocorp.ghe.com",
+        "uploads.octocorp.ghe.com",
+        "copilot-telemetry-service.octocorp.ghe.com",
+        "api.ghe.com",
+        "ghe.com",
+        # More than one label for the tenant, or none that is a valid label.
+        "api.a.b.ghe.com",
+        "api..ghe.com",
+        "api.-octocorp.ghe.com",
+        "api.octocorp-.ghe.com",
+        "api.octo_corp.ghe.com",
+        f"api.{'a' * 64}.ghe.com",
+        # Look-alikes: another domain, a suffix, a prefix, a missing dot.
+        "api.octocorp.ghe.com.evil.example",
+        "api.octocorp.ghe.co",
+        "api.octocorp.ghe.community",
+        "api.octocorp.evilghe.com",
+        "api.octocorp-ghe.com",
+        "api.octocorpghe.com",
+        "api-octocorp.ghe.com",
+        "xapi.octocorp.ghe.com",
+        "copilot-apix.octocorp.ghe.com",
+        "evil.example/api.octocorp.ghe.com",
+        "api.octocorp.ghe.com.",
+        "api.github.com",
+    ],
+)
+def test_the_ghe_acl_refuses_every_other_host(host):
+    assert not re.search(GHE_COPILOT_HOST_RE, host, re.IGNORECASE)
 
 
 def test_github_downloads_are_off_unless_asked_for_on_their_own():
@@ -1399,66 +1486,6 @@ def test_a_held_box_gets_no_login_and_no_squid_include_and_others_are_untouched(
         "00000000000000aa" not in name and "00000000000000aa" not in text
         for name, text in files.files.items()
     )
-
-
-# ---- a login given to a box that names hosts of its own (`egress-login-hosts`) ----
-
-LOGIN_HOSTS_PATH = ("GET", "/api/v1/namespaces/switch-hosted/configmaps/egress-login-hosts")
-TENANT = ("api.octocorp.ghe.com", "copilot-api.octocorp.ghe.com")
-
-
-def test_a_box_s_login_hosts_reach_its_agents_alone_and_only_with_the_flagged_providers_on():
-    """A Copilot token made in a GHE.com tenant: that box's agents (and so its controller) reach the tenant's API and
-    Copilot API, and no other box does. With the flagged providers off, Copilot doesn't run on a box: nothing."""
-    from switch_hosted_controller.egress_lists import with_login_hosts
-
-    ada, bo = (
-        BoxEgress(ns, (), split=True, flagged_providers=True)
-        for ns in ("agents-user-ada", "agents-user-bo")
-    )
-    listed = with_login_hosts([ada, bo], {"agents-user-ada": TENANT})
-    files = {name: text for box in listed for name, text in box_files(box).items()}
-    for host in TENANT:
-        assert host in files["ada.list"].split() and host in files["ada.ctl.list"].split()
-        assert host not in files["bo.list"].split() and host not in files["bo.ctl.list"].split()
-    off = with_login_hosts(
-        [BoxEgress("agents-user-ada", (), split=True)], {"agents-user-ada": TENANT}
-    )
-    assert not set(TENANT) & set(off[0].agent_hosts())
-    # A shape it may not name is never listed, however it got there.
-    sneaked = BoxEgress(
-        "agents-user-ada", (), flagged_providers=True, login_hosts=("evil.example.com",)
-    )
-    assert "evil.example.com" not in sneaked.agent_hosts()
-
-
-def test_egress_login_hosts_is_read_by_name_keeping_only_box_namespaces_and_login_host_shapes(
-    caplog,
-):
-    from switch_hosted_controller.egress_lists import EgressKubeApi
-
-    data = {
-        BK: " ".join(TENANT),
-        "agents-user-ada": "api.octocorp.ghe.com evil.example.com",
-        "agents-user-bo": "evil.example.com",
-        "kube-system": " ".join(TENANT),
-    }
-    api = EgressKubeApi(FakeCall({LOGIN_HOSTS_PATH: {"data": data}}))
-    with caplog.at_level(logging.WARNING):
-        assert api.egress_login_hosts() == {
-            BK: TENANT,
-            "agents-user-ada": ("api.octocorp.ghe.com",),
-        }
-    assert "egress-login-hosts" in caplog.text
-
-
-@pytest.mark.parametrize("error", [HTTPError("u", 404, "x", None, None), OSError()])
-def test_egress_login_hosts_unreadable_gives_no_box_a_login_host(error, caplog):
-    from switch_hosted_controller.egress_lists import EgressKubeApi
-
-    with caplog.at_level(logging.WARNING):
-        assert EgressKubeApi(FakeCall({LOGIN_HOSTS_PATH: error})).egress_login_hosts() == {}
-    assert "egress-login-hosts not readable" in caplog.text
 
 
 # ---- retired boxes (`box-removals`) get no login ----

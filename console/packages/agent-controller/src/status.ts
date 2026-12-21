@@ -1705,8 +1705,6 @@ export class StatusCollector {
       valveMemory?: () => 'unprotected' | 'failing' | null;
       /** The provider gateway's counts; null where it is off. */
       gatewayCounts?: () => GatewayCounts | null;
-      /** The hosts a login given to the box needs its agents to reach (`login_hosts`). */
-      loginHosts?: () => readonly string[];
       /** Split test boxes: operator exec into the agents container is on. */
       operatorExec?: boolean;
       /**
@@ -1877,16 +1875,10 @@ export class StatusCollector {
       ...gatewayCountsOf(this.deps.gatewayCounts?.() ?? null),
       ...boxCountsOf(this.deps.boxCounts?.() ?? null),
       ...(this.deps.operatorExec ? { operator_exec: true } : {}),
-      ...loginHostsOf(this.deps.loginHosts?.() ?? []),
       ...(meminfo ? { mem_anon_bytes: meminfo.anon, mem_cached_bytes: meminfo.cached } : {}),
       ...(cpu === null ? {} : { cpu_used_percent: cpu }),
     };
   }
-}
-
-/** The `login_hosts` a box reports: none with none, and at most the report's bound. */
-function loginHostsOf(hosts: readonly string[]): Partial<StatusReport['machine']> {
-  return hosts.length > 0 ? { login_hosts: [...new Set(hosts)].slice(0, 8) } : {};
 }
 
 /**

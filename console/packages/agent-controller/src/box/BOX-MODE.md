@@ -306,11 +306,10 @@ Each item below is gated on box mode, with a test for box on and one showing box
   only, not with a real subscription.
 - A Copilot token made in a GHE.com tenant is given with the tenant's host (the form's GHE.com host field), and Copilot
   signs in there through `COPILOT_GH_HOST`. Its CLI then calls the tenant's API and Copilot API
-  (`api.<tenant>.ghe.com`, `copilot-api.<tenant>.ghe.com`), which no part names: the box's controller reports them
-  (`machine.login_hosts`, `keptLoginHosts`) while it holds that login, Core lists them on the box's machine, the box
-  scaler writes them into `egress-login-hosts`, and the egress lists let that box's agents through to those two hosts
-  alone. Each step takes only those two shapes. They reach squid a minute or so after the login is given, so a check
-  right after it may find the tenant refused; Recheck then signs in.
+  (`api.<tenant>.ghe.com`, `copilot-api.<tenant>.ghe.com`). Tenants can't be listed, so the egress lists let every
+  box's agents and controller reach those two shapes under `ghe.com`, and nothing else there, wherever the flagged
+  providers are on (`GHE_COPILOT_HOST_RE`, one squid regex acl). That opens no new way out: `provider-copilot`
+  already has `api.github.com`, which takes any account's token.
 - Cursor and Antigravity call their providers themselves, from the agents, with the real login on the box (see
   above). The `provider-clis` part names their hosts for every box's agents (and so for the controller, which runs
   their sign-in); a host Cursor's server names for its agent stream beyond those listed would be refused.
