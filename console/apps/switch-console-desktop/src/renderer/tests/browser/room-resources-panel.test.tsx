@@ -12,6 +12,8 @@ const listRoomResources = vi.hoisted(() => vi.fn());
 const setRoomResourceAttached = vi.hoisted(() => vi.fn());
 const listLinkedRooms = vi.hoisted(() => vi.fn());
 const navigate = vi.hoisted(() => vi.fn());
+const getRoomDetail = vi.hoisted(() => vi.fn());
+const listRoomSkills = vi.hoisted(() => vi.fn());
 const permissions = vi.hoisted(() => ({
   value: { canWrite: true, canAttach: true, canManage: false, canUnlink: true },
 }));
@@ -28,7 +30,9 @@ vi.mock('@renderer/lib/ipc', () => ({
   events: { on: vi.fn() },
   rpc: {
     workspaces: {
-      getRoomDetail: vi.fn(async () => ({ id: 'room-1', ownerId: 'u-2' })),
+      getRoomDetail,
+      listRoomSkills,
+      listSkills: vi.fn(async () => []),
       listRoomResources,
       setRoomResourceAttached,
       listLinkedRooms,
@@ -115,6 +119,10 @@ beforeEach(() => {
     { roomId: 'room-2', name: 'support', description: '', label: 'escalate to' },
   ]);
   permissions.value = { canWrite: true, canAttach: true, canManage: false, canUnlink: true };
+  getRoomDetail.mockReset();
+  getRoomDetail.mockResolvedValue({ id: 'room-1', ownerId: 'u-2' });
+  listRoomSkills.mockReset();
+  listRoomSkills.mockResolvedValue([]);
 });
 
 afterEach(async () => {
@@ -312,5 +320,53 @@ describe('the Resources tab', () => {
     );
     expect(row).toBeUndefined();
     expect(el.querySelector('[aria-label="Packages"]')?.textContent).toContain('Onboarding');
+  });
+
+  it("lists the room's skills only where the server has skills on rooms", async () => {
+    let el = await renderPanel();
+    expect(el.querySelector('section[aria-label="Skills"]')).toBeNull();
+    expect(listRoomSkills).not.toHaveBeenCalled();
+    await act(async () => root!.unmount());
+    container?.remove();
+
+    getRoomDetail.mockResolvedValue({
+      id: 'room-1',
+      ownerId: 'u-2',
+      name: 'incidents',
+      bridgeType: 'slack',
+      archived: false,
+      canAttachSkills: true,
+    });
+    listRoomSkills.mockResolvedValue([
+      {
+        id: 'sk-1',
+        name: 'postmortem',
+        slug: 'postmortem',
+        title: 'Postmortem',
+        description: '',
+        owner: { id: 'me', name: 'Me' },
+        shared: false,
+        only_owner_agents: true,
+        has_scripts: false,
+        attached_by: null,
+        attached_at: '2026-12-01T00:00:00Z',
+        can_detach: true,
+        reach: [],
+      },
+    ]);
+    el = await renderPanel();
+    const section = el.querySelector('section[aria-label="Skills"]')!;
+    expect(section.textContent).toContain('Postmortem');
+    expect(section.textContent).toContain('Only your agents');
+    expect(section.textContent).toContain('Yours');
+    const attach = [...section.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Attach skill')
+    )!;
+    await act(async () => attach.click());
+    for (let i = 0; i < 4; i++) await act(async () => await Promise.resolve());
+    // The room's title already carries its "#": the dialog doesn't add another.
+    expect(document.querySelector('[data-slot="dialog-title"]')?.textContent).toBe(
+      'Attach skills to #incidents'
+    );
   });
 });

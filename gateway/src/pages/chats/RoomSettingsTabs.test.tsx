@@ -363,4 +363,27 @@ describe("the room's Resources tab", () => {
     expect(await screen.findByRole("button", { name: /Attach reference/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Link a room/ })).toBeTruthy();
   });
+
+  it("shows the room's skills only where the server has skills on rooms, a group chat's too", async () => {
+    const answers: Record<string, Answer> = {
+      ...QUIET,
+      "GET /rooms/r1": [200, roomJson()],
+      "GET /rooms/r1/references": [200, []],
+      "GET /rooms/r1/documents": [200, []],
+      "GET /rooms/r1/packages": [200, []],
+      "GET /rooms/r1/linked-rooms": [200, []],
+      "GET /rooms/r1/skills": [200, []],
+    };
+    // An older server's room detail says nothing of skills.
+    answerFetch(answers);
+    renderTab("resources");
+    expect(await screen.findByRole("heading", { name: "References" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Skills" })).toBeNull();
+    cleanup();
+
+    answerFetch({ ...answers, "GET /rooms/r1": [200, roomJson({ can_attach_skills: true })] });
+    renderTab("resources", chatOf({ ...GROUP_CHAT, canManage: true }));
+    expect(await screen.findByRole("heading", { name: "Skills" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Attach skill/ })).toBeTruthy();
+  });
 });

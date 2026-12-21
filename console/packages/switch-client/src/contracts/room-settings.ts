@@ -145,6 +145,8 @@ export type RoomSettingsRoom = {
   bridgeDisplayName: string | null;
   isConsoleChat: boolean;
   archived: boolean;
+  /** A workspace admin froze it: read-only, as archived. Undefined from an older server. */
+  frozen?: boolean;
   createdAt: string;
   ownerName: string | null;
   viewerIsRoomAdmin: boolean;

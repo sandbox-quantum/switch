@@ -6,8 +6,9 @@ export const ROOM_SKILL_LIMIT = 16;
 
 export const ROOM_SKILL_LIMIT_TEXT = `This room has ${ROOM_SKILL_LIMIT} skills, the most it can have; remove one first.`;
 
-const OVER_COUNT_TEXT =
-  'Not sent: this agent is in more than 1,000 rooms with skills, and this is one of the least recently used.';
+/** Past either of an agent's room-skill limits (rooms, or skills from rooms). */
+export const OVER_COUNT_TEXT =
+  'Not sent · past this agent’s room-skill limit; its most recently used rooms come first';
 
 const nameOf = (reach: RoomSkillReach) => reach.display_name || reach.agent_name;
 
@@ -132,7 +133,11 @@ export function groupRoomSkillChoices(
 
 /** The detail under a choice's name in the Attach dialog. */
 export function roomSkillChoiceDetail(choice: RoomSkillChoice, updated: string): string {
-  if (choice.mine && !choice.shared) return `Only your agents in this room · updated ${updated}`;
+  if (choice.mine && !choice.shared) {
+    return choice.hasScripts
+      ? 'Only your agents in this room · includes scripts'
+      : `Only your agents in this room · updated ${updated}`;
+  }
   const who = choice.mine ? 'Yours' : `By ${choice.ownerName ?? 'someone who left'}`;
   return choice.hasScripts ? `${who} · includes scripts` : `${who} · updated ${updated}`;
 }
@@ -171,4 +176,28 @@ export function roomAgentsNeedingUpdate(skills: readonly RoomSkill[]): string[] 
     }
   }
   return [...names.values()];
+}
+
+const roomsWord = (count: number) => (count === 1 ? '1 room' : `${count} rooms`);
+
+/** Added to "Make private?" for a skill on rooms; null when it is on none. */
+export function unshareRoomsText(rooms: number | null | undefined): string | null {
+  return rooms
+    ? `Used in ${roomsWord(rooms)}. Other people's agents in those rooms will lose this skill at their next session reload; your own agents there will keep it.`
+    : null;
+}
+
+/** Added to "Delete?" for a skill on rooms; null when it is on none. */
+export function deleteRoomsText(rooms: number | null | undefined): string | null {
+  return rooms
+    ? `Also attached to ${roomsWord(rooms)}. Every agent in those rooms will lose this skill at its next session reload.`
+    : null;
+}
+
+/** Added to a workspace admin's "Delete for everyone?"; null when it is on no room. */
+export function removalRoomsText(
+  agentsWord: string,
+  rooms: number | null | undefined
+): string | null {
+  return rooms ? `Attached to ${agentsWord} and ${roomsWord(rooms)}.` : null;
 }

@@ -1,3 +1,4 @@
+import { removalRoomsText } from "@switch-console/chat-ui/model/room-skills";
 import type { SkillKept, SkillSummary } from "@switch-console/switch-client/contracts/skills";
 import { ApiError } from "../../data/gatewayCall";
 import { formatDate, formatRelative } from "../../theme/format";
@@ -295,12 +296,18 @@ export function turnOffQuestionText(agents: number): { title: string; body: stri
 }
 
 /** The question asked before "Delete for everyone". */
-export function removeQuestionText(title: string, agents: number, people: number): { title: string; body: string } {
+export function removeQuestionText(
+  title: string,
+  agents: number,
+  people: number,
+  rooms?: number,
+): { title: string; body: string } {
   const body =
     agents === 0
       ? "It will be deleted for its owner. No agents have it. This can't be undone."
       : `It will be deleted for its owner and taken off ${agentsText(agents)} belonging to ${peopleText(people)}, including any frozen copies. This can't be undone.`;
-  return { title: `Delete "${title}" for everyone?`, body };
+  const inRooms = removalRoomsText(agentsText(agents), rooms);
+  return { title: `Delete "${title}" for everyone?`, body: inRooms === null ? body : `${inRooms} ${body}` };
 }
 
 /** Said once it is done. Its owner may have made it private, or deleted it,

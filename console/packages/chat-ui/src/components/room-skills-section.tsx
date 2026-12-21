@@ -69,7 +69,7 @@ export function RoomSkillsSection({
   roomId,
   roomName,
   canAttach,
-  archived,
+  readOnly,
   viewerId,
   skills: host,
   describe,
@@ -79,8 +79,8 @@ export function RoomSkillsSection({
   roomId: string;
   roomName: string;
   canAttach: boolean;
-  /** An archived room shows its own banner; no helper line here. */
-  archived: boolean;
+  /** Archived or frozen: its skills don't change, and the room says why itself. */
+  readOnly: boolean;
   viewerId: string | null;
   skills: RoomSkillsHost;
   describe: (cause: unknown, fallback: string) => string;
@@ -117,7 +117,7 @@ export function RoomSkillsSection({
             content="Reusable instructions and scripts attached to this room. Sent to agents in this room when their session is idle."
           />
         </div>
-        {canAttach && (
+        {canAttach && !readOnly && (
           <Button
             variant="outline"
             size="sm"
@@ -130,7 +130,7 @@ export function RoomSkillsSection({
           </Button>
         )}
       </div>
-      {!canAttach && !archived && (
+      {!canAttach && !readOnly && (
         <p className="text-xs text-foreground-muted">
           Only the room owner and room admins can attach skills here.
         </p>
@@ -146,7 +146,7 @@ export function RoomSkillsSection({
         </div>
       ) : skills.length === 0 ? (
         <p className="text-sm text-foreground-muted">
-          {canAttach
+          {canAttach && !readOnly
             ? 'No skills attached. Attach a skill so agents in this room can use it.'
             : 'No skills attached.'}
         </p>
@@ -160,7 +160,7 @@ export function RoomSkillsSection({
               vocabulary={host.vocabulary}
               busy={busy === skill.id}
               onOpen={() => host.openSkill(skill.id)}
-              onDetach={skill.can_detach ? () => void detach(skill) : null}
+              onDetach={skill.can_detach && !readOnly ? () => void detach(skill) : null}
             />
           ))}
         </div>
@@ -410,7 +410,7 @@ function AttachRoomSkillsDialog({
     <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Attach skills to #{roomName}</DialogTitle>
+          <DialogTitle>Attach skills to #{roomName.replace(/^#/, '')}</DialogTitle>
           <DialogDescription>
             Skills are sent to agents in this room when their session is idle.
           </DialogDescription>

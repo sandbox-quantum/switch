@@ -136,6 +136,7 @@ from switch_core.room_moderation import (
     ModerationTargetNotFound,
     RoomFreeze,
 )
+from switch_core.room_read_only import read_only_state
 from switch_core.room_policy import (
     FIXED_MEMBERSHIP,
     RoomAction,
@@ -385,7 +386,10 @@ async def _build_room_detail(
         },
         agent_room_settings=agent_room_settings,
         can_attach_skills=(
-            room_policy.allows(
+            # A frozen or archived room's skills don't change (the attach
+            # refuses), whoever asks.
+            read_only_state(room) is None
+            and room_policy.allows(
                 RoomCaller(principal, in_room=takes_part, room_admin=where.room_admin),
                 room,
                 "skills",

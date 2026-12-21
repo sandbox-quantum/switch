@@ -182,6 +182,22 @@ async def bridge_names(session: AsyncSession, rooms: Iterable[Room]) -> dict[str
     }
 
 
+_FORMER_MEMBER = "a former member"
+
+
+async def _people_names(session: AsyncSession, ids: set[str]) -> dict[str, str]:
+    """Each person's name, as the Library words them: "a former member" for
+    someone no longer in the workspace."""
+    names = await _users.names_by_id(session, ids)
+    staying = await _users.on_roster(session, require_tenant_id(), ids)
+    return {
+        user_id: (names.get(user_id) or _FORMER_MEMBER)
+        if user_id in staying
+        else _FORMER_MEMBER
+        for user_id in ids
+    }
+
+
 async def _entries(
     session: AsyncSession,
     room_store: RoomStore,
@@ -217,7 +233,7 @@ async def _entries(
     inputs = await load_room_skill_inputs(session, list(agents))
     waiting = await agents_needing_device_update(session, list(agents))
     resolved = inputs.resolve()
-    names = await _users.names_by_id(
+    names = await _people_names(
         session,
         {a.skill.owner_id for a in attachments}
         | {a.attached_by for a in attachments if a.attached_by is not None},
@@ -470,7 +486,7 @@ async def list_agent_room_skills(
         .all()
     }
     attachments = await _store.list_room_attachments(session, room_ids)
-    names = await _users.names_by_id(session, {a.skill.owner_id for a in attachments})
+    names = await _people_names(session, {a.skill.owner_id for a in attachments})
     with_scripts = await _store.skills_with_scripts(
         session, [a.skill.id for a in attachments]
     )

@@ -333,7 +333,8 @@ export const RoomResourcesTab = observer(function RoomResourcesTab({ roomId }: {
   const chat = useChatHost().chats.chat(roomId);
   const groupChat = chat && isConsoleGroupChatSummary(chat) ? chat : null;
   const host = useWebRoomSettingsHost(roomId, () => {});
-  const query = useRoomSettings(roomId, groupChat === null);
+  // A group chat is a room too: its detail says whether it takes skills.
+  const query = useRoomSettings(roomId, true);
   const permissions = groupChat
     ? { canWrite: groupChat.canManage, canAttach: groupChat.canManage, canUnlink: groupChat.canManage }
     : query.data?.permissions;
@@ -347,7 +348,11 @@ export const RoomResourcesTab = observer(function RoomResourcesTab({ roomId }: {
       host={host}
       skills={
         room?.permissions.canAttachSkills !== undefined
-          ? { canAttach: room.permissions.canAttachSkills, roomName: room.name, archived: room.archived }
+          ? {
+              canAttach: room.permissions.canAttachSkills,
+              roomName: room.name,
+              readOnly: room.archived || room.frozen === true,
+            }
           : undefined
       }
     />

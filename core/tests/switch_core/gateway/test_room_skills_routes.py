@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
@@ -992,3 +992,37 @@ async def test_room_candidates_read_the_callers_rooms_in_a_fixed_number_of_state
         assert sizes[0] == sizes[1] == sizes[2], sizes
     finally:
         counts.close()
+
+
+async def test_a_skill_whose_owner_left_is_by_a_former_member(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """On the room's list and on the agent's page, as the Library says it."""
+    world = _World(session_factory)
+    await world.build()
+    await _make_admin(session_factory, world.room, world.grace, world.ada)
+    async with world.client() as client:
+        world.who[0] = world.grace
+        graces = await world.skill(client, "graces")
+        await client.post(f"/gateway/skills/{graces}/share")
+        assert (await client.post(world.url(graces))).status_code == 201
+        world.who[0] = world.ada
+
+        async def shown() -> tuple[dict[str, Any], dict[str, Any]]:
+            [entry] = (await client.get(world.url())).json()
+            [room] = (
+                await client.get(f"/gateway/agents/{world.ada_bot.id}/room-skills")
+            ).json()
+            return entry, room["skills"][0]
+
+        entry, on_agent = await shown()
+        assert entry["owner"]["name"] == on_agent["owner"]["name"] == "grace"
+        async with session_factory() as session:
+            await session.execute(
+                delete(TenantMember).where(TenantMember.user_id == world.grace.id)
+            )
+            await session.commit()
+        entry, on_agent = await shown()
+    assert entry["owner"]["name"] == "a former member"
+    assert entry["attached_by"]["name"] == "a former member"
+    assert on_agent["owner"]["name"] == "a former member"

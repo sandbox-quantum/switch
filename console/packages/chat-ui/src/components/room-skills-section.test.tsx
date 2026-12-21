@@ -53,7 +53,7 @@ function choice(overrides: Partial<RoomSkillChoice>): RoomSkillChoice {
 function setup(
   skills: RoomSkill[],
   host: Partial<RoomSkillsHost> = {},
-  props: { canAttach?: boolean; viewerId?: string } = {}
+  props: { canAttach?: boolean; viewerId?: string; readOnly?: boolean } = {}
 ) {
   const full: RoomSkillsHost = {
     list: vi.fn(() => Promise.resolve(skills)),
@@ -74,7 +74,7 @@ function setup(
       roomId="r-1"
       roomName="incidents"
       canAttach={props.canAttach ?? true}
-      archived={false}
+      readOnly={props.readOnly ?? false}
       viewerId={props.viewerId ?? 'ada'}
       skills={full}
       describe={(cause, fallback) => (cause instanceof Error ? cause.message : fallback)}
@@ -170,5 +170,72 @@ describe('RoomSkillsSection', () => {
     expect(attach).toHaveBeenCalledTimes(2);
     expect(dialog.getByRole('button', { name: 'Attach (1)' })).toBeInTheDocument();
     expect(dialog.queryByText('Triage')).toBeNull(); // attached, so gone from the list
+  });
+
+  it('says when the list fails, and lists again on Retry', async () => {
+    const list = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValueOnce([skill({ title: 'Back again' })]);
+    setup([], { list });
+    expect(await screen.findByText('Could not list this room’s skills.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Back again')).toBeInTheDocument();
+  });
+
+  it('says there are none, in words that fit who is looking', async () => {
+    setup([]);
+    expect(
+      await screen.findByText(
+        'No skills attached. Attach a skill so agents in this room can use it.'
+      )
+    ).toBeInTheDocument();
+    cleanup();
+    setup([], {}, { canAttach: false });
+    expect(await screen.findByText('No skills attached.')).toBeInTheDocument();
+  });
+
+  it('offers no attach, no detach and no hint in an archived or frozen room', async () => {
+    setup([skill({ can_detach: true })], {}, { canAttach: false, readOnly: true });
+    expect(await screen.findByText('Postmortem')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Attach skill/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Detach Postmortem' })).toBeNull();
+    expect(screen.queryByText(/Only the room owner/)).toBeNull();
+  });
+
+  it('turns Attach off once the room holds 16 skills', async () => {
+    setup(Array.from({ length: 16 }, (_, i) => skill({ id: `s-${i}`, name: `s-${i}` })));
+    const attach = await screen.findByRole('button', { name: /Attach skill/ });
+    await waitFor(() => expect(attach).toBeDisabled());
+    expect(attach).toHaveAttribute(
+      'title',
+      'This room has 16 skills, the most it can have; remove one first.'
+    );
+  });
+
+  it("says when the Library can't be read, tries again, and says when nothing is left", async () => {
+    const library = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValueOnce([choice({ id: 'sk-1', slug: 'postmortem' })]);
+    setup([skill({ id: 'sk-1' })], { library });
+    fireEvent.click(await screen.findByRole('button', { name: /Attach skill/ }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(await dialog.findByText('Could not load skills.')).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: 'Try again' }));
+    expect(
+      await dialog.findByText('Every skill you can use is already attached to this room.')
+    ).toBeInTheDocument();
+  });
+
+  it('keeps "includes scripts" on a private skill with scripts', async () => {
+    setup([], {
+      library: () => Promise.resolve([choice({ shared: false, hasScripts: true })]),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /Attach skill/ }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(
+      await dialog.findByText('Only your agents in this room · includes scripts')
+    ).toBeInTheDocument();
   });
 });

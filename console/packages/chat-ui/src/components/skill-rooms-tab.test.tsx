@@ -1,0 +1,164 @@
+import type { SkillRoom, SkillRoomCandidate } from '@switch-console/switch-client/contracts/skills';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ParticipantMarks } from './participant-picker';
+import { SkillAgentsPanel } from './skill-page-layout';
+import { type SkillRoomsHost, type SkillRoomsSkill, useSkillRoomsTab } from './skill-rooms-tab';
+
+afterEach(cleanup);
+
+const marks: ParticipantMarks = {
+  AgentAvatar: () => <span />,
+  useAgentAccent: () => null,
+};
+
+const room = (overrides: Partial<SkillRoom>): SkillRoom => ({
+  id: 'r-1',
+  name: 'incidents',
+  bridge: 'Slack',
+  agents_count: 3,
+  can_detach: false,
+  needs_update: false,
+  ...overrides,
+});
+
+const candidate = (overrides: Partial<SkillRoomCandidate>): SkillRoomCandidate => ({
+  id: 'r-9',
+  name: 'ops',
+  bridge: null,
+  already_attached: false,
+  has_same_slug: false,
+  at_skill_limit: false,
+  ...overrides,
+});
+
+const SKILL: SkillRoomsSkill = {
+  id: 'sk-1',
+  title: 'Postmortem',
+  slug: 'postmortem',
+  shared: true,
+  hasScripts: false,
+};
+
+function Page({
+  rooms,
+  host,
+  skill,
+}: {
+  rooms: SkillRoom[] | undefined;
+  host: SkillRoomsHost;
+  skill: SkillRoomsSkill;
+}) {
+  const roomsTab = useSkillRoomsTab({
+    skill,
+    rooms,
+    host,
+    vocabulary: 'machine',
+    enabled: true,
+    onChanged: () => {},
+  });
+  return (
+    <SkillAgentsPanel
+      agents={[]}
+      canAttach
+      onOpenAttach={() => {}}
+      emptyText="None of your agents have this skill yet."
+      serverId={null}
+      vocabulary="machine"
+      marks={marks}
+      roomsTab={roomsTab}
+    />
+  );
+}
+
+function setup(
+  rooms: SkillRoom[] | undefined,
+  candidates: SkillRoomCandidate[],
+  overrides: Partial<SkillRoomsHost> = {},
+  skill: SkillRoomsSkill = SKILL
+) {
+  const host: SkillRoomsHost = {
+    scope: 'ws',
+    candidates: vi.fn(() => Promise.resolve(candidates)),
+    attach: vi.fn(() => Promise.resolve()),
+    detach: vi.fn(() => Promise.resolve()),
+    openRoom: vi.fn(),
+    describe: (cause, fallback) => (cause instanceof Error ? cause.message : fallback),
+    ...overrides,
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <Page rooms={rooms} host={host} skill={skill} />
+    </QueryClientProvider>
+  );
+  return host;
+}
+
+describe('the skill page’s Rooms tab', () => {
+  it('keeps the single agents card for a server without skills on rooms', () => {
+    setup(undefined, []);
+    expect(screen.getByRole('heading', { name: 'Agents with this skill' })).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: /Rooms/ })).toBeNull();
+  });
+
+  it('lists the rooms, flags an old device without naming the agent, and removes where allowed', async () => {
+    const host = setup(
+      [
+        room({ id: 'r-1', name: 'incidents', can_detach: true, needs_update: true }),
+        room({ id: 'r-2', name: 'graces-room', bridge: null, agents_count: 1 }),
+      ],
+      [candidate({ id: 'r-1', already_attached: true })]
+    );
+    expect(screen.getByRole('heading', { name: 'Attached to' })).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Rooms (2)'));
+    expect(screen.getByText('Slack · 3 agents')).toBeInTheDocument();
+    expect(screen.getByText('1 agent')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'An agent in #incidents needs a machine update before it can use room skills.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove from #graces-room' })).toBeNull();
+    // Every room the viewer could attach to has it already: no Attach.
+    await waitFor(() => expect(host.candidates).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: /Attach/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove from #incidents' }));
+    await waitFor(() => expect(host.detach).toHaveBeenCalledWith('r-1'));
+    fireEvent.click(screen.getByRole('button', { name: '#graces-room' }));
+    expect(host.openRoom).toHaveBeenCalledWith('r-2');
+  });
+
+  it('says a private skill reaches only your agents there', () => {
+    setup([room({})], [], {}, { ...SKILL, shared: false });
+    fireEvent.click(screen.getByText('Rooms (1)'));
+    expect(
+      screen.getByText('Private skill — sent only to your own agents in these rooms.')
+    ).toBeInTheDocument();
+  });
+
+  it('attaches to the rooms picked, with why the others can’t take it', async () => {
+    const host = setup(
+      [],
+      [
+        candidate({ id: 'r-a', name: 'ops' }),
+        candidate({ id: 'r-b', name: 'full', at_skill_limit: true }),
+        candidate({ id: 'r-c', name: 'clash', has_same_slug: true }),
+      ]
+    );
+    fireEvent.click(screen.getByText('Rooms (0)'));
+    expect(screen.getByText('No rooms have this skill yet.')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /Attach to rooms/ }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('Attach “Postmortem” to rooms')).toBeInTheDocument();
+    expect(dialog.getByText('Room already has 16 skills (maximum)')).toBeInTheDocument();
+    expect(dialog.getByText('Room already has a skill named postmortem')).toBeInTheDocument();
+    const boxes = dialog.getAllByRole('checkbox');
+    expect(boxes).toHaveLength(1);
+    fireEvent.click(boxes[0]);
+    fireEvent.click(dialog.getByRole('button', { name: 'Attach (1)' }));
+    await waitFor(() => expect(host.attach).toHaveBeenCalledWith('r-a'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+});

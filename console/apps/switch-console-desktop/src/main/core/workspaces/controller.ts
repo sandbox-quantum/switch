@@ -3,7 +3,7 @@ import type {
   CustomConnectorEdit,
   NewCustomConnector,
 } from '@switch-console/chat-ui/model/custom-connectors';
-import type { RoomSkill } from '@switch-console/switch-client/contracts/skills';
+import type { RoomSkill, SkillRoomCandidate } from '@switch-console/switch-client/contracts/skills';
 import { managedAgentLocator } from '@main/core/agent-migration/managed-agent-location';
 import { appService } from '@main/core/app/service';
 import { backfillAgentIcons } from '@main/core/switch-servers/backfill-agent-icons';
@@ -174,6 +174,7 @@ import {
   fetchAgentRoomSkills,
   fetchAgentSkills,
   fetchRoomSkills,
+  fetchSkillRoomCandidates,
   fetchSkill,
   fetchSkillLimits,
   fetchSkillRemovalNotices,
@@ -1399,6 +1400,15 @@ export const workspacesController = createRPCController({
   }): Promise<RoomSkill> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       attachSkillToRoom(server, params.roomId, params.skillId)
+    ),
+
+  /** The rooms the caller may put a skill on, with what would stop each. */
+  listSkillRoomCandidates: (params: {
+    workspaceId: string;
+    skillId: string;
+  }): Promise<SkillRoomCandidate[]> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchSkillRoomCandidates(server, params.skillId)
     ),
 
   detachRoomSkill: (params: {

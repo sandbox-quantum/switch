@@ -51,8 +51,12 @@ export const RoomResourcesPanel = observer(function RoomResourcesPanel({
       }}
       host={host}
       skills={
-        room !== null && room.canAttachSkills !== undefined && !opensAsConsoleChat(roomId)
-          ? { canAttach: room.canAttachSkills, roomName: roomTitle(room), archived: room.archived }
+        room !== null && room.canAttachSkills !== undefined
+          ? {
+              canAttach: room.canAttachSkills,
+              roomName: roomTitle(room),
+              readOnly: room.archived || room.frozen === true,
+            }
           : undefined
       }
     />

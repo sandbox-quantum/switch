@@ -610,6 +610,8 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
   transportRoomId: string | null;
   /** When the room was archived, or null while it is in use. */
   archivedAt: string | null;
+  /** A workspace admin froze it: read-only, as archived. */
+  frozen?: boolean;
   /** What happens to a message here that tags no agent, and where that
    * comes from. Undefined from a server that predates one routing mode per room. */
   routing?: RoomRouting;

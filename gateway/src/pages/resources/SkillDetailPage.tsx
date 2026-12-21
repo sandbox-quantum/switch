@@ -53,6 +53,7 @@ import {
   utf8ByteLength,
 } from "./skillFiles";
 import SkillReadOnlyView from "./SkillReadOnlyView";
+import { useWebSkillRoomsTab } from "./useWebSkillRoomsTab";
 import {
   DELETE_FOR_EVERYONE_LABEL,
   SKILLS_PATH,
@@ -105,6 +106,7 @@ export default function SkillDetailPage() {
   const pageState = location.state as SkillPageState | null;
   const limits = useSkillLimits();
   const [skill, setSkill] = useState<SkillDetail | null>(null);
+  const roomsTab = useWebSkillRoomsTab(skill, () => void refreshAgents(skill?.id));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // Deleted, or no longer shared with this viewer.
@@ -223,6 +225,8 @@ export default function SkillDetailPage() {
                 ...prev,
                 attached_agents: data.attached_agents,
                 attached_agents_count: data.attached_agents_count,
+                rooms: data.rooms,
+                rooms_count: data.rooms_count,
               }
             : data,
         );
@@ -599,6 +603,7 @@ export default function SkillDetailPage() {
               </span>
             }
             attachedCount={panelAgents.length}
+            attachedRooms={roomsTab?.count}
             onJumpToAgents={() =>
               panelRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" })
             }
@@ -774,6 +779,7 @@ export default function SkillDetailPage() {
             serverId={WEB_SERVER_ID}
             vocabulary="device"
             marks={WEB_PARTICIPANT_MARKS}
+            roomsTab={roomsTab}
           />
         }
       />

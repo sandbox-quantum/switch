@@ -66,6 +66,7 @@ type RoomJson = {
   bridge_display_name: string | null;
   is_console_chat?: boolean;
   archived: boolean;
+  freeze?: object | null;
   created_at: string;
   owner_name?: string | null;
   viewer_is_room_admin?: boolean;
@@ -202,6 +203,7 @@ export function roomSettingsDetail(json: RoomJson): RoomSettingsDetail {
     bridgeDisplayName: json.bridge_display_name,
     isConsoleChat: json.is_console_chat ?? false,
     archived: json.archived,
+    ...(json.freeze !== undefined ? { frozen: json.freeze !== null } : {}),
     createdAt: json.created_at,
     ownerName: json.owner_name ?? null,
     viewerIsRoomAdmin: json.viewer_is_room_admin ?? false,

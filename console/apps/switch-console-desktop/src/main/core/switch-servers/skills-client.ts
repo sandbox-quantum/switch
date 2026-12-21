@@ -13,6 +13,8 @@ import {
 import type {
   AgentRoomSkills as AgentRoomSkillsJson,
   RoomSkill,
+  SkillRoom,
+  SkillRoomCandidate,
 } from '@switch-console/switch-client/contracts/skills';
 import type {
   LibraryAgentRoomSkills,
@@ -56,6 +58,7 @@ type SkillSummaryJson = {
   attached_agents_count?: number;
   others_agents_count?: number | null;
   others_people_count?: number | null;
+  rooms_count?: number | null;
   kept?: {
     owner_name?: string | null;
     owner_in_workspace?: boolean;
@@ -81,6 +84,7 @@ type SkillDetailJson = SkillSummaryJson & {
     display_name?: string | null;
     controller_supports_skills?: boolean | null;
   }[];
+  rooms?: SkillRoom[];
 };
 
 type SkillLimitsJson = {
@@ -166,6 +170,7 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     attachedAgentsCount: r.attached_agents_count ?? 0,
     othersAgentsCount: r.others_agents_count ?? null,
     othersPeopleCount: r.others_people_count ?? null,
+    ...(r.rooms_count !== undefined ? { roomsCount: r.rooms_count } : {}),
     kept: mapKept(r.kept),
     hiddenBySharingOff: r.hidden_by_sharing_off === true,
     fileCount: r.file_count ?? 1,
@@ -189,6 +194,7 @@ function mapDetail(r: SkillDetailJson): LibrarySkillDetail {
       displayName: a.display_name ?? null,
       controllerSupportsSkills: a.controller_supports_skills ?? null,
     })),
+    ...(r.rooms !== undefined ? { rooms: r.rooms } : {}),
   };
 }
 
@@ -412,8 +418,18 @@ export async function fetchSkillRemovalPreview(
   const res = await gatewayFetch(server, `/skills/${encodeURIComponent(skillId)}/removal-preview`, {
     authenticated: true,
   });
-  const body = (await res.json()) as { title: string; agents_count: number; people_count: number };
-  return { title: body.title, agentsCount: body.agents_count, peopleCount: body.people_count };
+  const body = (await res.json()) as {
+    title: string;
+    agents_count: number;
+    people_count: number;
+    rooms_count?: number;
+  };
+  return {
+    title: body.title,
+    agentsCount: body.agents_count,
+    peopleCount: body.people_count,
+    ...(body.rooms_count !== undefined ? { roomsCount: body.rooms_count } : {}),
+  };
 }
 
 /** Delete a shared skill and every copy kept of it, off every agent. Workspace admins only. */
@@ -741,4 +757,15 @@ export async function detachSkillFromRoom(
     method: 'DELETE',
     authenticated: true,
   });
+}
+
+/** The rooms the caller may put a skill on, with what would stop each. */
+export async function fetchSkillRoomCandidates(
+  server: SwitchServer,
+  skillId: string
+): Promise<SkillRoomCandidate[]> {
+  const res = await gatewayFetch(server, `/skills/${encodeURIComponent(skillId)}/room-candidates`, {
+    authenticated: true,
+  });
+  return (await res.json()) as SkillRoomCandidate[];
 }

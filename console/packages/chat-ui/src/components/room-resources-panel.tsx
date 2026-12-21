@@ -71,7 +71,7 @@ export function RoomResources({
   permissions: Pick<RoomPermissions, 'canWrite' | 'canAttach' | 'canUnlink'>;
   /** The room's skills, where the server has skills on rooms (its room
    * detail says `canAttachSkills`); absent hides the section. */
-  skills?: { canAttach: boolean; roomName: string; archived: boolean };
+  skills?: { canAttach: boolean; roomName: string; readOnly: boolean };
   /** Who is looking, to tell which attached items their Resources page opens for. */
   viewer: { id: string | null; isAdmin: boolean };
   host: RoomSettingsHost;
@@ -86,7 +86,7 @@ export function RoomResources({
             roomId={roomId}
             roomName={skills.roomName}
             canAttach={skills.canAttach}
-            archived={skills.archived}
+            readOnly={skills.readOnly}
             viewerId={viewer.id}
             skills={host.roomSkills}
             describe={host.describe}
