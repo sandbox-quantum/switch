@@ -1,12 +1,16 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentRoomSkills } from "@switch-console/switch-client/contracts/skills";
+import { OVER_COUNT_TEXT } from "@switch-console/chat-ui/model/room-skills";
+import type { AgentRoomSkills, RoomSkillStatus } from "@switch-console/switch-client/contracts/skills";
 import { answerFetch as answer, type Answer } from "../../test/answerFetch";
 import AgentSkillsSection from "./AgentSkillsSection";
 
 vi.mock("../../data/AuthContext", () => ({
-  useAuth: () => ({ capabilities: { administersWorkspace: false, features: { skills: true } } }),
+  useAuth: () => ({
+    user: { id: "u1", name: "Ada Lovelace" },
+    capabilities: { administersWorkspace: false, features: { skills: true } },
+  }),
 }));
 
 const ROOM_SKILLS: AgentRoomSkills[] = [
@@ -45,7 +49,7 @@ const ROOM_SKILLS: AgentRoomSkills[] = [
         slug: "ops-helper",
         title: "Ops Helper",
         description: "Needs update.",
-        owner: { id: "u2", name: "Maya Chen" },
+        owner: { id: "u3", name: null },
         shared: true,
         only_owner_agents: false,
         has_scripts: false,
@@ -67,16 +71,16 @@ const ROOM_SKILLS: AgentRoomSkills[] = [
   },
   {
     room_id: "r-old",
-    room_name: "old-room",
+    room_name: "archive-triage",
     bridge: null,
     skills: [
       {
         id: "sk-5",
-        name: "legacy",
-        slug: "legacy",
-        title: "Legacy",
-        description: "Over cap.",
-        owner: { id: "u1", name: "Ada Lovelace" },
+        name: "legacy-notes",
+        slug: "legacy-notes",
+        title: "Legacy Notes",
+        description: "Old room.",
+        owner: { id: "u2", name: "Maya Chen" },
         shared: true,
         only_owner_agents: false,
         has_scripts: false,
@@ -102,7 +106,7 @@ afterEach(() => {
 });
 
 describe("AgentSkillsSection — From rooms", () => {
-  it("renders Only in #room cards with device wording and Manage in room link", async () => {
+  it("renders Only in #room cards in a region landmark with device wording, owner labels, and Manage in room link", async () => {
     baseRoutes([200, ROOM_SKILLS]);
     render(
       <MemoryRouter>
@@ -111,6 +115,7 @@ describe("AgentSkillsSection — From rooms", () => {
     );
 
     expect(await screen.findByText("Only in #incident-response")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "From rooms" })).toBeTruthy();
     expect(screen.getByText("Attached to this agent")).toBeTruthy();
     expect(screen.getByText("From rooms")).toBeTruthy();
     expect(screen.getByText("Sent to the agent")).toBeTruthy();
@@ -119,16 +124,107 @@ describe("AgentSkillsSection — From rooms", () => {
       screen.getByText("Not sent in #incident-response because Scout has its own repo-health skill attached above."),
     ).toBeTruthy();
     expect(screen.getByText("Only your agents")).toBeTruthy();
+    expect(screen.getByText("Yours · Audit repos.")).toBeTruthy();
+    expect(screen.getByText("By Maya Chen · includes scripts · Triage checklist.")).toBeTruthy();
+    expect(screen.getByText("By a former member · Needs update.")).toBeTruthy();
     expect(screen.getByText("Needs a device update")).toBeTruthy();
     expect(screen.getByText("Not sent · couldn’t be loaded on the device")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Not sent: this agent is in more than 1,000 rooms with skills, and this is one of the least recently used.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText(OVER_COUNT_TEXT)).toBeTruthy();
 
     const manageLinks = screen.getAllByRole("link", { name: /Manage in room/i });
     expect(manageLinks[0]?.getAttribute("href")).toBe("/chats/rooms/r-inc?tab=resources");
+  });
+
+  it("covers remaining statuses and falls back to neutral 'Not sent' for an unknown status", async () => {
+    baseRoutes([
+      200,
+      [
+        {
+          room_id: "r-edge",
+          room_name: "edge-cases",
+          bridge: null,
+          skills: [
+            {
+              id: "sk-room-clash",
+              name: "dup-slug",
+              slug: "dup-slug",
+              title: "Dup Slug",
+              description: "Clashed in room.",
+              owner: { id: "u2", name: "Maya Chen" },
+              shared: true,
+              only_owner_agents: false,
+              has_scripts: false,
+              status: "room_skill_same_name",
+            },
+            {
+              id: "sk-unavail",
+              name: "corrupt",
+              slug: "corrupt",
+              title: "Corrupt Skill",
+              description: "Missing file.",
+              owner: { id: "u2", name: "Maya Chen" },
+              shared: true,
+              only_owner_agents: false,
+              has_scripts: false,
+              status: "skill_unavailable",
+            },
+            {
+              id: "sk-index",
+              name: "index-only",
+              slug: "index-only",
+              title: "Index Only",
+              description: "On demand.",
+              owner: { id: "u2", name: "Maya Chen" },
+              shared: true,
+              only_owner_agents: false,
+              has_scripts: false,
+              status: "index_only",
+            },
+            {
+              id: "sk-no-access",
+              name: "restricted",
+              slug: "restricted",
+              title: "Restricted Skill",
+              description: "No access.",
+              owner: { id: "u2", name: "Maya Chen" },
+              shared: false,
+              only_owner_agents: false,
+              has_scripts: false,
+              status: "owner_cannot_use",
+            },
+            {
+              id: "sk-future",
+              name: "future-status",
+              slug: "future-status",
+              title: "Future Status Skill",
+              description: "Newer server status.",
+              owner: { id: "u2", name: "Maya Chen" },
+              shared: true,
+              only_owner_agents: false,
+              has_scripts: false,
+              status: "some_future_status" as unknown as RoomSkillStatus,
+            },
+          ],
+        },
+      ],
+    ]);
+    render(
+      <MemoryRouter>
+        <AgentSkillsSection agentId="a1" agentName="Scout" />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("Only in #edge-cases")).toBeTruthy();
+    expect(screen.getByText("Not sent · same name in room")).toBeTruthy();
+    expect(
+      screen.getByText("Not sent in #edge-cases because another skill named dup-slug was attached there earlier."),
+    ).toBeTruthy();
+    expect(screen.getByText("Not sent · couldn’t be loaded")).toBeTruthy();
+    expect(screen.getByText("Not sent: this skill couldn't be loaded. Its owner can open it to fix it.")).toBeTruthy();
+    expect(screen.getByText("Available via read_skill")).toBeTruthy();
+    expect(screen.getByText("Not sent · owner can’t access")).toBeTruthy();
+    expect(screen.getByText("Future Status Skill")).toBeTruthy();
+    expect(screen.getByText("Not sent")).toBeTruthy();
   });
 
   it("shows empty state when no rooms have skills", async () => {
@@ -142,9 +238,9 @@ describe("AgentSkillsSection — From rooms", () => {
     expect(await screen.findByText("None of Scout’s rooms have skills attached yet.")).toBeTruthy();
   });
 
-  it("shows error with Retry instead of empty on load failure", async () => {
+  it("shows error with Retry on 404 Agent not found instead of hiding From rooms", async () => {
     baseRoutes([
-      [500, { detail: "Backend down" }],
+      [404, { detail: "Agent not found" }],
       [200, []],
     ]);
     render(
@@ -153,15 +249,32 @@ describe("AgentSkillsSection — From rooms", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText("Backend down")).toBeTruthy();
+    expect(await screen.findByText("Agent not found")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "From rooms" })).toBeTruthy();
     expect(screen.queryByText(/None of Scout’s rooms/)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("None of Scout’s rooms have skills attached yet.")).toBeTruthy();
   });
 
-  it("hides From rooms against an older server returning 404", async () => {
-    baseRoutes([404, { detail: "Not Found" }]);
+  it("hides headings until room-skills settles and hides From rooms on older-server 404", async () => {
+    let resolveRoom404!: (resp: Response) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = String(input).replace(/^\/gateway/, "").split("?")[0];
+        if (path === "/agents/a1/room-skills") {
+          return new Promise<Response>((resolve) => {
+            resolveRoom404 = resolve;
+          });
+        }
+        if (path === "/skills/sharing-setting") {
+          return Promise.resolve(new Response(JSON.stringify({ members_can_share_skills: true }), { status: 200 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify([]), { status: 200 }));
+      }),
+    );
+
     render(
       <MemoryRouter>
         <AgentSkillsSection agentId="a1" agentName="Scout" />
@@ -169,8 +282,83 @@ describe("AgentSkillsSection — From rooms", () => {
     );
 
     expect(await screen.findByText("No skills attached.")).toBeTruthy();
+    expect(screen.queryByText("Attached to this agent")).toBeNull();
+    expect(screen.queryByText("From rooms")).toBeNull();
+
+    resolveRoom404(new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 }));
     await waitFor(() => {
+      expect(screen.queryByText("Attached to this agent")).toBeNull();
       expect(screen.queryByText("From rooms")).toBeNull();
     });
+  });
+
+  it("drops a stale room-skills response after switching agentId", async () => {
+    let resolveA1!: (resp: Response) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = String(input).replace(/^\/gateway/, "").split("?")[0];
+        if (path === "/agents/a1/room-skills") {
+          return new Promise<Response>((resolve) => {
+            resolveA1 = resolve;
+          });
+        }
+        if (path === "/agents/a2/room-skills") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify([
+                {
+                  room_id: "r-a2",
+                  room_name: "agent-two-room",
+                  bridge: null,
+                  skills: [
+                    {
+                      id: "sk-a2",
+                      name: "a2-skill",
+                      slug: "a2-skill",
+                      title: "Agent Two Skill",
+                      description: "For a2.",
+                      owner: { id: "u1", name: "Ada Lovelace" },
+                      shared: true,
+                      only_owner_agents: false,
+                      has_scripts: false,
+                      status: "sent",
+                    },
+                  ],
+                },
+              ]),
+              { status: 200 },
+            ),
+          );
+        }
+        if (path === "/skills/sharing-setting") {
+          return Promise.resolve(new Response(JSON.stringify({ members_can_share_skills: true }), { status: 200 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify([]), { status: 200 }));
+      }),
+    );
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <AgentSkillsSection agentId="a1" agentName="Scout" />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(resolveA1).toBeDefined());
+
+    rerender(
+      <MemoryRouter>
+        <AgentSkillsSection agentId="a2" agentName="Helper" />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("Only in #agent-two-room")).toBeTruthy();
+
+    // Now resolve the stale a1 request late and let its promise chain settle;
+    // a2's room skills must remain on screen.
+    resolveA1(new Response(JSON.stringify(ROOM_SKILLS), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByText("Only in #agent-two-room")).toBeTruthy();
+    expect(screen.queryByText("Only in #incident-response")).toBeNull();
   });
 });
