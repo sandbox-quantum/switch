@@ -948,8 +948,7 @@ def test_status_only_activity_escapes_mrkdwn_in_text_and_context_block() -> None
         }
     )
     drawn_ended = render_activity([], completed_with_bg, status_only=True)
-    expected_ended = f"{escaped_payload} · Waiting"
-    assert drawn_ended.text == expected_ended
+    assert drawn_ended.text == escaped_payload
     assert drawn_ended.blocks == [
-        {"type": "context", "elements": [{"type": "mrkdwn", "text": expected_ended}]}
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": escaped_payload}]}
     ]
