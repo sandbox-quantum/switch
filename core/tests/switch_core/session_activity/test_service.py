@@ -1006,7 +1006,12 @@ async def _report_watched_build(service, *, ended_background):
     )
     view = turn_view(await service.turn_items(AGENT, SESSION, "turn-1"))
     assert view is not None
-    return view.finished_order
+    finished = {
+        item_id: ended
+        for item_id, (_, ended) in view.step_times.items()
+        if ended is not None
+    }
+    return tuple(sorted(finished, key=lambda item_id: finished[item_id]))
 
 
 async def test_a_call_finishes_when_the_background_work_it_started_ends(service):

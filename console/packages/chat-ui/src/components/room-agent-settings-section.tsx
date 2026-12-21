@@ -1,12 +1,10 @@
+import type {
+  RoomAgentSettings,
+  RoomSettingField,
+} from '@switch-console/switch-client/contracts/room-settings';
 import { type ReactNode, useState } from 'react';
 import type { RoomSettingsHost } from '../contracts/room-settings';
-import {
-  advancedConfigFrom,
-  offeredFields,
-  type RoomAgentSettings,
-  type RoomSettingField,
-  roomSettingsRows,
-} from '../model/room-agent-settings';
+import { advancedConfigFrom, offeredFields, roomSettingsRows } from '../model/room-agent-settings';
 import { Button } from '../primitives/button';
 import { Input } from '../primitives/input';
 import {

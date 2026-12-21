@@ -17,13 +17,12 @@ import {
   Typography,
 } from "@mui/material";
 import { useState } from "react";
-import {
-  type ConnectorApp,
-  type ConnectorAppCheck,
-  type SavedConnectorApp,
-  checkConnectorApp,
-  importConnectorApp,
-} from "../../data/api";
+import type {
+  ConnectorApp,
+  ConnectorAppCheck,
+  SavedConnectorApp,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import { formatDate } from "../../theme/format";
 import {
   actionLabel,
@@ -97,7 +96,7 @@ function ManageHereDialog({
     setBusy(true);
     setError(null);
     try {
-      onImported(await importConnectorApp(app.slug));
+      onImported(await connectorsClient.importConnectorApp(app.slug));
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -206,7 +205,7 @@ export default function ConnectorAppCard({
     setChecking(true);
     setError(null);
     try {
-      const result = await checkConnectorApp(scope, app.slug);
+      const result = await connectorsClient.checkConnectorApp(scope, app.slug);
       setChecks(result.checks);
       onCheckFailure(result.ok ? null : (result.checks.find((c) => !c.ok)?.message ?? null));
       onChecked();

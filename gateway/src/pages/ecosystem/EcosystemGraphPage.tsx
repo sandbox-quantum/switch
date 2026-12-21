@@ -12,7 +12,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ForceGraph2D from "react-force-graph-2d";
 import { useNavigate } from "react-router";
-import type { EcosystemNodeKind } from "../../data/api";
+import type { EcosystemNodeKind } from "@switch-console/switch-client/contracts/workspace";
 import { useEcosystemGraph } from "../../data/hooks";
 import { useGraphCanvasTheme } from "../graphCanvasTheme";
 import { graphTooltip } from "../graphTooltip";

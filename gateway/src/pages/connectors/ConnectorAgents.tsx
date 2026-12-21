@@ -17,18 +17,15 @@ import {
 import { useEffect, useRef, useState } from "react";
 import AgentPicture from "../../components/AgentPicture";
 import RowActionsMenu from "../../components/RowActionsMenu";
-import {
-  type GitHubConnection,
-  type GrantedAgent,
-  type GrantReach,
-  type ServiceAgent,
-  type ServiceConnection,
-  type ServiceGrant,
-  checkServiceGrant,
-  removeServiceGrant,
-  setServiceGrant,
-  githubThroughApp,
-} from "../../data/api";
+import type {
+  GitHubConnection,
+  GrantReach,
+  GrantedAgent,
+  ServiceAgent,
+  ServiceConnection,
+  ServiceGrant,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import {
   GitHubGrantForm,
   REMOVED_NOTE,
@@ -46,6 +43,7 @@ import {
   reachNames,
   RepositoryChips,
 } from "./GrantReach";
+import { githubThroughApp } from "@switch-console/switch-client/contracts/connectors";
 
 function repositoryCount(grant: ServiceGrant): number {
   if (grant.reach) return grant.reach.repositories.length;
@@ -381,7 +379,7 @@ export default function ConnectorAgents({
     const mine = entries.filter((entry) => entry.ownerName === null && entry.grant.reach);
     if (mine.length === 0) return;
     checked.current = true;
-    void Promise.allSettled(mine.map((entry) => checkServiceGrant(entry.agentId, connection.slug))).then(
+    void Promise.allSettled(mine.map((entry) => connectorsClient.checkServiceGrant(entry.agentId, connection.slug))).then(
       (results) => {
         // The cards keep what was last checked, and the page says that is
         // what they show; Fix access checks again and says why it couldn't.
@@ -427,7 +425,7 @@ export default function ConnectorAgents({
   );
 
   const grantGitHub = (agentId: string) => (access: "read" | "write", resources: Record<string, unknown>) =>
-    void act(() => setServiceGrant(agentId, "github", { access, resources }), null);
+    void act(() => connectorsClient.setServiceGrant(agentId, "github", { access, resources }), null);
 
   return (
     <Stack spacing={1.5} component="section" aria-label="Agents">
@@ -483,7 +481,7 @@ export default function ConnectorAgents({
               onManage={entry.ownerName === null && isGitHub && usable ? () => setManaging(entry) : null}
               onRemove={
                 entry.ownerName === null
-                  ? () => void act(() => removeServiceGrant(entry.agentId, connection.slug), REMOVED_NOTE)
+                  ? () => void act(() => connectorsClient.removeServiceGrant(entry.agentId, connection.slug), REMOVED_NOTE)
                   : null
               }
               onFix={fixOf(entry)}
@@ -554,7 +552,7 @@ export default function ConnectorAgents({
               disabled={busy || chosen === null}
               onClick={() =>
                 chosen &&
-                void act(() => setServiceGrant(chosen.agent_id, connection.slug, { access: null, resources: {} }), null)
+                void act(() => connectorsClient.setServiceGrant(chosen.agent_id, connection.slug, { access: null, resources: {} }), null)
               }
             >
               Add
@@ -594,11 +592,11 @@ export default function ConnectorAgents({
               setRegranting(null);
             } else
               void act(
-                () => setServiceGrant(regranting.agentId, connection.slug, { access: null, resources: {} }),
+                () => connectorsClient.setServiceGrant(regranting.agentId, connection.slug, { access: null, resources: {} }),
                 null,
               );
           }}
-          onRemove={() => void act(() => removeServiceGrant(regranting.agentId, connection.slug), REMOVED_NOTE)}
+          onRemove={() => void act(() => connectorsClient.removeServiceGrant(regranting.agentId, connection.slug), REMOVED_NOTE)}
           onClose={() => setRegranting(null)}
         />
       )}

@@ -47,6 +47,7 @@ from switch_core.box_cluster import require_box_cluster_here
 from switch_core.bridges.agent.auth import ControllerPrincipal
 from switch_core.bridges.agent.commands import RESET_NOT_SENT
 from switch_core.bridges.agent.dependencies import get_protocol, get_session
+from switch_core.bridges.agent.operations.callctx import switch_url_of
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.controller_presence import (
     ConnectionNotLetGoError,
@@ -1306,6 +1307,7 @@ async def _receive(
                 principal=principal,
                 protocol=protocol,
                 authenticator=authenticator,
+                switch_url=switch_url_of(websocket.url.scheme, websocket.url.netloc),
             )
             continue
         if kind != "pong":
@@ -1346,6 +1348,7 @@ def _start_call(
     principal: ControllerPrincipal,
     protocol: AgentCore,
     authenticator: ManagementAuthenticator,
+    switch_url: str,
 ) -> None:
     """Answer a call from a task of its own, so that a slow call holds up
     neither the others nor the beat."""
@@ -1370,6 +1373,7 @@ def _start_call(
                 principal=principal,
                 protocol=protocol,
                 authenticator=authenticator,
+                switch_url=switch_url,
             )
         )
 

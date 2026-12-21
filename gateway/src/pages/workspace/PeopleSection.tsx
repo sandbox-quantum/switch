@@ -10,7 +10,8 @@ import {
 import type { GridColDef } from "@mui/x-data-grid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DataTable, { TableEmptyState } from "../../components/DataTable";
-import { type Erasure, type Person, fetchErasures, fetchPeople } from "../../data/api";
+import type { Erasure, Person } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import { formatDate, platformLabel, sentenceCase } from "../../theme/format";
 import EraseDialog from "./EraseDialog";
 import { useLoad } from "./useLoad";
@@ -40,8 +41,8 @@ const STATE_COLORS = {
 } as const;
 
 export default function PeopleSection({ tenantId }: { tenantId: string }) {
-  const loadPeople = useCallback(() => fetchPeople(tenantId), [tenantId]);
-  const loadErasures = useCallback(() => fetchErasures(tenantId), [tenantId]);
+  const loadPeople = useCallback(() => workspaceClient.people(tenantId), [tenantId]);
+  const loadErasures = useCallback(() => workspaceClient.erasures(tenantId), [tenantId]);
   const people = useLoad(loadPeople);
   const erasures = useLoad(loadErasures);
   const [search, setSearch] = useState("");

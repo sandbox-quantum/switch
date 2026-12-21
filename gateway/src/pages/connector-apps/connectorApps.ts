@@ -11,7 +11,7 @@ import type {
   ConnectorAppField,
   ConnectorAppImpact,
   ConnectorAppScope,
-} from "../../data/api";
+} from "@switch-console/switch-client/contracts/connectors";
 
 export type CardState = "ready" | "not_set_up" | "configured" | "attention";
 

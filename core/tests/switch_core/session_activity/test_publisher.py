@@ -17,6 +17,7 @@ from sqlalchemy.pool import NullPool
 from switch_core.bridges.collaboration.adapter import (
     ActivityMarkRefused,
     MessagePartlySent,
+    RemovalFailed,
     RequestCard,
     RichContentFailed,
     RichContentThrottled,
@@ -58,6 +59,7 @@ from .bridge_fixtures import (
     RecordingPlatform,
     RefusedForGood,
     RefusedForNow,
+    RemovalRefusedForGood,
     make_bridged_room,
     wait_until_not_none,
 )
@@ -625,6 +627,83 @@ async def test_an_answered_card_is_taken_off_a_platform_that_removes_them(
     assert removed.ref == posted.ref
     assert platform.of("update_rich") == []
     assert (await _card_post(session_factory)).removed_at is not None
+
+
+async def _deny(service, people) -> None:
+    await service.answer_approval(
+        AGENT,
+        SESSION,
+        "req-1",
+        answer=pick("deny"),
+        answerer=PlatformPerson(people.owner),
+    )
+
+
+async def test_a_card_the_platform_will_never_take_back_gets_its_outcome_once(
+    service, publisher, platform, bridged, people, session_factory, monkeypatch
+):
+    """A card the bridge may neither delete nor edit was asked for again for
+    as long as the process ran."""
+    monkeypatch.setattr(publisher_module, "_RETRY_MIN_SECONDS", 0.05)
+    platform.removes_answered_cards = True
+    platform.removal_error = RemovalRefusedForGood("cant_delete_message")
+    platform.update_error = RefusedForGood("cant_update_message", text="")
+    await _open(service, bridged.room_id)
+    [posted] = await platform.wait_for(1)
+    await _deny(service, people)
+    await platform.wait_until(lambda: bool(platform.of("post_request_outcome")))
+    await asyncio.sleep(0.5)
+
+    assert platform.removal_attempts == 1
+    [outcome] = platform.of("post_request_outcome")
+    assert outcome.ref == posted.ref
+    assert platform.of("admin_message") == []
+    stored = await _card_post(session_factory)
+    assert stored.removed_at is None
+    assert stored.outcome_posted_at is not None
+    assert publisher._retries.waits == {}
+
+
+async def test_a_card_refused_its_removal_and_its_redraw_waits_once_a_round(
+    service, publisher, platform, bridged, people, session_factory, monkeypatch
+):
+    """Each refusal set a wait of its own, so the attempts doubled every
+    round."""
+    monkeypatch.setattr(publisher_module, "_RETRY_MIN_SECONDS", 0.05)
+    monkeypatch.setattr(publisher_module, "_RETRY_MAX_SECONDS", 0.2)
+    platform.removes_answered_cards = True
+    platform.removal_error = RemovalFailed("not now")
+    platform.update_error = RichContentFailed("not now", text="")
+    await _open(service, bridged.room_id)
+    await platform.wait_for(1)
+    await _deny(service, people)
+    await asyncio.sleep(1.5)
+
+    # Waits of 0.05 s and 0.1 s, then 0.2 s each: ten attempts at most.
+    assert 3 <= platform.removal_attempts <= 10
+
+    platform.removal_error = None
+    await platform.wait_until(lambda: bool(platform.of("remove_publication")))
+    assert (await _card_post(session_factory)).removed_at is not None
+
+
+async def test_a_card_refused_its_removal_alone_is_asked_for_less_and_less_often(
+    service, publisher, platform, bridged, people, monkeypatch
+):
+    """The redraw that followed a refused removal cleared the wait, so the
+    removal was asked for again at the shortest wait for ever."""
+    monkeypatch.setattr(publisher_module, "_RETRY_MIN_SECONDS", 0.05)
+    platform.removes_answered_cards = True
+    platform.removal_error = RemovalFailed("not now")
+    await _open(service, bridged.room_id)
+    await platform.wait_for(1)
+    await _deny(service, people)
+    await asyncio.sleep(1.0)
+
+    # 0.05 s doubling fits five waits in a second; the shortest wait every
+    # time would fit twenty.
+    assert 3 <= platform.removal_attempts <= 7
+    assert platform.of("update_rich")
 
 
 async def test_an_unconfirmed_card_is_disclosed_once_where_it_cannot_be_found(

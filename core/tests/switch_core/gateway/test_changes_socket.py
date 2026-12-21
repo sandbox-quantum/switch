@@ -24,6 +24,10 @@ from switch_core.gateway.auth import SocketCaller
 from switch_core.user_changes import MACHINE, MANAGED_AGENT, ROOM, LocalUserChanges
 
 
+async def _no_apps() -> frozenset[str]:
+    return frozenset()
+
+
 def _app(feed: LocalUserChanges) -> FastAPI:
     app = FastAPI()
     app.include_router(changes.router)
@@ -228,7 +232,9 @@ def test_console_s_socket_opens_through_the_origin_check(
     _signed_in(monkeypatch)
     app = _app(feed)
     app.add_middleware(
-        OriginCheckMiddleware, allowed=frozenset({"https://switch.example.com"})
+        OriginCheckMiddleware,
+        allowed=frozenset({"https://switch.example.com"}),
+        installed=_no_apps,
     )
     cookie = {"cookie": "switch_auth=session-token-zz7"}
     with TestClient(app) as client:

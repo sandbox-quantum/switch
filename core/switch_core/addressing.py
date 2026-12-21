@@ -324,6 +324,39 @@ def parse_policy(raw: dict | None) -> AddressingPolicy:
     return AddressingPolicy.model_validate(raw)
 
 
+def with_person_in_room(
+    policy: AddressingPolicy, room_id: str, user_id: str
+) -> AddressingPolicy:
+    """`policy` letting the person `user_id` in, in room `room_id` only;
+    `policy` itself when it already does. The rule Switch Console adds when
+    an owner lets someone in on their agent in one room
+    (`switch-client/model/addressing.ts`)."""
+    if policy.allows(
+        room_id=room_id,
+        group_id=None,
+        sender_kind="user",
+        sender_id=user_id,
+        sender_user_ids=[user_id],
+        sender_owner_user_id=None,
+        owner_user_id=None,
+    ):
+        return policy
+    return AddressingPolicy(
+        rules=[
+            *policy.rules,
+            AddressingRule(
+                rooms=[room_id],
+                room_groups=ANY,
+                users=[user_id],
+                agents=[],
+                owner=False,
+                owner_agents=False,
+                platform=False,
+            ),
+        ]
+    )
+
+
 def owner_only_policy(allowed_agent_ids: list[str]) -> AddressingPolicy:
     """Owner-only: the agent's owner anywhere, and nobody else.
 

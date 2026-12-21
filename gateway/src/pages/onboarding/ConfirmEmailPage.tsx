@@ -2,7 +2,8 @@ import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useEffect, useState } from "react";
-import { type EmailConfirmed, confirmEmail } from "../../data/api";
+import type { EmailConfirmed } from "@switch-console/switch-client/contracts/account";
+import { accountClient } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import {
   clearPendingEmailConfirmation,
@@ -24,7 +25,7 @@ export default function ConfirmEmailPage({ token }: { token: string }) {
 
   useEffect(() => {
     let current = true;
-    confirmEmail(token).then(
+    accountClient.confirmEmail(token).then(
       (answer) => {
         if (!current) return;
         if (session?.user) setInvite(takeInviteAfterConfirmation(session.user.id));

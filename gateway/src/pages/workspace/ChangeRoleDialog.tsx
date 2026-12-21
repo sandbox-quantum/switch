@@ -14,7 +14,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useId, useState } from "react";
-import type { Member, TenantRole } from "../../data/api";
+import type { Member, TenantRole } from "@switch-console/switch-client/contracts/workspace";
 import { WORKSPACE_ROLES } from "./roles";
 
 interface Props {

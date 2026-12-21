@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { OrganizationGuardrails as Guardrails } from "../../../data/api";
+import type { OrganizationGuardrails as Guardrails } from "@switch-console/switch-client/contracts/workspace";
 import { answerFetch } from "../../../test/answerFetch";
 import { TRUST_COVERAGE } from "../../guardrails/GuardrailPolicyCard";
 import OrganizationGuardrails from "./OrganizationGuardrails";

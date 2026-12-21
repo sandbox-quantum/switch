@@ -1,3 +1,4 @@
+import { failureText } from '@switch-console/switch-client/model/failures';
 import { useMutation } from '@tanstack/react-query';
 import { ArrowRight, ChevronRight, TriangleAlert, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
@@ -23,7 +24,6 @@ import {
   unconnectedNote,
 } from '../model/agent-connections';
 import { cn } from '../model/cn';
-import { failureText } from '../model/failures';
 import {
   CLOUD_GITHUB_GRANT_NOTES,
   GITHUB_GRANT_NOTES,

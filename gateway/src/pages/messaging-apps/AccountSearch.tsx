@@ -1,14 +1,13 @@
 import { Alert, Box, Button, Chip, CircularProgress, Stack, TextField, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
-import {
-  type BridgeDetail,
-  claimBridgeIdentity,
-  type DirectoryPerson,
-  type DirectorySearch,
-  type LinkCode,
-  type PendingIdentity,
-  searchBridgeDirectory,
-} from "../../data/api";
+import type {
+  BridgeDetail,
+  DirectoryPerson,
+  DirectorySearch,
+  LinkCode,
+  PendingIdentity,
+} from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
 import { pluralize } from "../../theme/format";
 import { afterClaim, type LinkTarget } from "./chatAccounts";
 import { useMyAccounts } from "./useMyAccounts";
@@ -88,7 +87,7 @@ export default function AccountSearch({
     }
     const timer = setTimeout(() => {
       setResult({ state: "searching", query });
-      searchBridgeDirectory(app.bridge_id, query).then(
+      messagingClient.searchBridgeDirectory(app.bridge_id, query).then(
         (search) => asked === latest.current && setResult({ state: "found", query, search }),
         (e: unknown) =>
           asked === latest.current &&
@@ -107,7 +106,7 @@ export default function AccountSearch({
     onBusy(true);
     setError(null);
     try {
-      const next = afterClaim(await claimBridgeIdentity(app.bridge_id, person));
+      const next = afterClaim(await messagingClient.claimBridgeIdentity(app.bridge_id, person));
       if (next.kind === "linked") onLinked(person.username, person.external_user_id);
       else onConfirm({ ...next.target, ...namedWithoutHandle(person) }, next.code);
     } catch (e) {

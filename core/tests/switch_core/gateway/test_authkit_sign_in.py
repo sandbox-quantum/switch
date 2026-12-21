@@ -54,6 +54,7 @@ from switch_core.organization_directory import (
     DirectoryUnavailable,
     LocalDirectory,
 )
+from switch_core.plugins.urls import InstalledAppUrls
 from switch_core.security_events import LOGGER_NAME as SECURITY_LOGGER_NAME
 from switch_core.workos_authkit import AuthKit
 from tests.switch_core.gateway.test_organization_directory_routes import (
@@ -149,6 +150,26 @@ class _WorkOS:
         if self.impersonator is not None:
             answer["impersonator"] = self.impersonator
         return httpx.Response(200, json=answer)
+
+
+class _AppUrls(InstalledAppUrls):
+    """The URLs installed apps are served at, as `apps/urls.py` answers them."""
+
+    def __init__(self, *urls: str) -> None:
+        self._listed = urls
+
+    async def urls(self) -> tuple[str, ...]:
+        return self._listed
+
+
+def _installed(monkeypatch: pytest.MonkeyPatch, *urls: str) -> None:
+    """Apps served at `urls` are installed, as sign-in reads them."""
+    monkeypatch.setitem(gw_deps._state, "app_urls", _AppUrls(*urls))
+
+
+@pytest.fixture(autouse=True)
+def _no_apps_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _installed(monkeypatch)
 
 
 def _app(
@@ -494,6 +515,54 @@ class TestCompletingASignIn:
             }
             landed = await _come_back(client, authorize)
         assert landed.headers["location"] == "/"
+
+    async def test_one_started_from_a_client_app_lands_back_in_it(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _installed(monkeypatch, "https://switch.example.test/playground/")
+        app = _app(
+            session_factory,
+            _WorkOS(),
+            _config(frontend_base_url="https://dashboard.example.test"),
+        )
+        async with _client(app) as client:
+            authorize = await _start(
+                client,
+                "?"
+                + urlencode(
+                    {"next": "https://switch.example.test/playground/designs?d=1"}
+                ),
+            )
+            response = await _come_back(client, authorize)
+        assert response.headers["location"] == (
+            "https://switch.example.test/playground/designs?d=1"
+        )
+        assert "switch_auth" in response.cookies
+
+    @pytest.mark.parametrize(
+        "next_value",
+        [
+            "https://switch.example.test/playgroundevil/",
+            "https://switch.example.test/playground/../admin",
+            "https://switch.example.test/playground/%2e%2e/admin",
+            "https://user@switch.example.test/playground/",
+            "https://switch.example.test:8443/playground/",
+        ],
+    )
+    async def test_an_address_in_no_configured_client_app_lands_on_the_dashboards_home(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+        next_value: str,
+    ) -> None:
+        _installed(monkeypatch, "https://switch.example.test/playground/")
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(client, "?" + urlencode({"next": next_value}))
+            response = await _come_back(client, authorize)
+        assert response.headers["location"] == "/"
 
     async def test_two_sign_ins_in_one_browser_each_finish(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -1455,6 +1524,63 @@ class TestTheCreatorAtSignIn:
 
         assert again.read == []
         assert user.created_directory_organization_id == "org_THEIRS"
+
+
+_APP_URL = "https://designs.example.test/"
+_APP_PAGE = "https://designs.example.test/design/r1"
+
+
+class TestHandingTheSignInBackToAnApp:
+    """An app installed in a workspace, served on its own address, signs in
+    the way Switch Console does: the code comes back to its page, and the
+    page trades it through its own forwarder for a cookie on its address."""
+
+    async def test_the_code_comes_back_to_the_apps_page_and_trades_for_a_cookie(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _installed(monkeypatch, _APP_URL)
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(
+                client, "?" + urlencode({**_CONSOLE_HANDOFF, "return_to": _APP_PAGE})
+            )
+            back = await _come_back(client, authorize)
+            assert "switch_auth" not in back.cookies
+            assert back.status_code == 303, back.text
+            location = urlsplit(back.headers["location"])
+            assert f"{location.scheme}://{location.netloc}{location.path}" == _APP_PAGE
+            handed = {k: v[0] for k, v in parse_qs(location.query).items()}
+            assert handed["state"] == _CONSOLE_STATE
+            exchanged = await client.post(
+                "/gateway/auth/oidc/exchange",
+                json={"code": handed["code"], "verifier": _CONSOLE_VERIFIER},
+                headers={"Origin": "https://designs.example.test"},
+            )
+        assert exchanged.status_code == 200, exchanged.text
+        assert "switch_auth" in exchanged.cookies
+        _, row = await _signed_in_as(session_factory, exchanged)
+        assert row.session_id == "session_ONE"
+
+    async def test_a_sign_in_that_fails_tells_the_app_why(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _installed(monkeypatch, _APP_URL)
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(
+                client, "?" + urlencode({**_CONSOLE_HANDOFF, "return_to": _APP_PAGE})
+            )
+            response = await client.get(
+                "/gateway/auth/oidc/callback",
+                params={"error": "access_denied", "state": authorize["state"]},
+            )
+        location = urlsplit(response.headers["location"])
+        assert f"{location.scheme}://{location.netloc}{location.path}" == _APP_PAGE
+        assert parse_qs(location.query)["error"] == ["cancelled"]
 
 
 class TestHandingTheSignInBackToConsole:

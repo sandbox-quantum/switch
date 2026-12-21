@@ -13,16 +13,16 @@ import {
   TextField,
 } from "@mui/material";
 import { useState } from "react";
-import {
-  type Controller,
-  type Definition,
-  type Isolation,
-  type DesiredState,
-  type ManagedAgent,
-  type Provider,
-  type ProviderInfo,
-  updateManagedAgent,
-} from "../../data/management";
+import type {
+  Controller,
+  Definition,
+  Isolation,
+  DesiredState,
+  ManagedAgent,
+  Provider,
+  ProviderInfo,
+} from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 
 interface Form {
   controllerId: string;
@@ -138,7 +138,7 @@ function EditManagedAgent({
     setError(null);
     const desired: DesiredState = form.running ? "running" : "stopped";
     try {
-      await updateManagedAgent(agent.agent_id, {
+      await managementClient.updateManagedAgent(agent.agent_id, {
         definition: definitionFrom(form),
         desired_state: desired,
         controller_id: form.controllerId || null,

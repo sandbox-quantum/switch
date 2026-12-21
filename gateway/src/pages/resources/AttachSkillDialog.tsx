@@ -15,7 +15,8 @@ import {
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import { Link as RouterLink } from "react-router";
-import { type SkillSummary, attachAgentSkill } from "../../data/api";
+import type { SkillSummary } from "@switch-console/switch-client/contracts/skills";
+import { skillsClient } from "../../data/clients";
 import { formatSkillApiError } from "./skillFiles";
 import {
   agentsText,
@@ -85,7 +86,7 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
     let gone = false;
     for (const agentId of chosen) {
       try {
-        await attachAgentSkill(agentId, skill.id);
+        await skillsClient.attachToAgent(agentId, skill.id);
         next[agentId] = true;
         newlyAttachedIds.push(agentId);
       } catch (err) {

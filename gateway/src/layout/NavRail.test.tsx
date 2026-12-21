@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen, within } from "@testing-library/react";
-import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
+import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import { useEffect } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,10 +33,13 @@ vi.mock("../pages/chats/webChatClient", async (importOriginal) => {
   };
 });
 
-vi.mock("../data/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../data/api")>()),
-  fetchAvatarSettings: vi.fn().mockResolvedValue({ third_party_avatars_enabled: false }),
-}));
+vi.mock("../data/clients", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../data/clients")>();
+  Object.assign(actual.agentDirectory, {
+    avatarSettings: vi.fn().mockResolvedValue({ third_party_avatars_enabled: false }),
+  });
+  return actual;
+});
 
 function chat(roomId: string, unreadCount: number, bridgeType: string | null = null): ChatSummary {
   return {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TenantMembership } from "../data/api";
+import type { TenantMembership } from "@switch-console/switch-client/contracts/workspace";
 import { readPendingInvite, storePendingInvite } from "../data/sessionState";
 import {
   type DevAccount,

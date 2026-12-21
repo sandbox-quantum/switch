@@ -3,7 +3,7 @@ import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { pickSubtitle } from "@switch-console/chat-ui/model/workspace-offers";
 import { useEffect, useState } from "react";
-import type { TenantMembership } from "../../data/api";
+import type { TenantMembership } from "@switch-console/switch-client/contracts/workspace";
 import { useAuth } from "../../data/AuthContext";
 import { type OrganizationName, loadOrganizationNames } from "../../data/workspaceSwitcher";
 import CenteredCard from "./CenteredCard";

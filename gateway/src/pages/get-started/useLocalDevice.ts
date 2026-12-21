@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type Controller, fetchControllers } from "../../data/management";
+import type { Controller } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 
 const POLL_MS = 3000;
 
@@ -29,7 +30,7 @@ export function useLocalDevice(): {
 
   const read = useCallback(async () => {
     try {
-      const controllers = await fetchControllers();
+      const controllers = await managementClient.controllers();
       const online = controllers.filter((c) => c.state === "online");
       const selected = selectedId ? online.find((c) => c.id === selectedId) ?? null : online[0] ?? null;
       setSnapshot({ controllers: online, selected });
