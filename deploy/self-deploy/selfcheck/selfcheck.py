@@ -1,0 +1,1650 @@
+"""The self-deploy package's checks: each one PASS, FAIL or WARN, in plain words.
+
+    selfcheck.py preflight   before anything is built: tools, the AWS login, region, instance types, quotas,
+                             permissions and DNS. It changes nothing.
+    selfcheck.py status      how far a deploy got, and the next step to run. It changes nothing.
+    selfcheck.py all         after both charts are installed: every part of the server and boxes clusters.
+    selfcheck.py smoke       from inside a real cloud device: isolation and the web proxy, then sleep and wake.
+
+Every command reads `switch.tfvars` (the answers to the questions) and uses only the kubeconfig file the deploy
+wrote, never the machine's default one. It stops before reading anything if the AWS login isn't for the account
+in `switch.tfvars`, or a kubeconfig context points at another account or cluster.
+
+It runs `aws`, `kubectl`, `helm` and `terraform` read-only, with Python's standard library only, and prints no
+secret: it reads which Secrets exist and how many entries a list holds, never a value. `--json` writes the same
+results as a report fit to share with support.
+
+Exit code: 0 when nothing FAILed, 1 when something did, 2 when it couldn't start (a guard stopped it, or a file is
+missing).
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import shutil
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+PACKAGE = HERE.parent
+
+PASS, FAIL, WARN = "PASS", "FAIL", "WARN"
+
+#: The tools the deploy runs, with the oldest version that works.
+TOOLS: dict[str, tuple[list[str], str, tuple[int, ...]]] = {
+    "aws": (["aws", "--version"], r"aws-cli/(\d+)\.(\d+)", (2, 13)),
+    "terraform": (
+        ["terraform", "version", "-json"],
+        r'"terraform_version":\s*"(\d+)\.(\d+)',
+        (1, 11),
+    ),
+    "helm": (["helm", "version", "--short"], r"v(\d+)\.(\d+)", (3, 14)),
+    "kubectl": (
+        ["kubectl", "version", "--client", "-o", "json"],
+        r'"gitVersion":\s*"v(\d+)\.(\d+)',
+        (1, 30),
+    ),
+    "cosign": (
+        ["cosign", "version", "--json"],
+        r'"gitVersion":\s*"v(\d+)\.(\d+)',
+        (2, 2),
+    ),
+}
+
+#: Service Quotas codes the deploy needs, by what it calls them.
+QUOTAS = {
+    "vcpu": (
+        "ec2",
+        "L-1216C47A",
+        "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances, vCPUs",
+    ),
+    "eips": ("ec2", "L-0263D0A3", "EC2-VPC Elastic IPs"),
+    "vpcs": ("vpc", "L-F678F1CE", "VPCs per Region"),
+    "nat": ("vpc", "L-FE5A380F", "NAT gateways per Availability Zone"),
+    "eks": ("eks", "L-1194D53C", "Clusters"),
+}
+STANDARD_FAMILIES = set("acdhimrtz")
+
+#: What the login must be allowed to do, checked by simulation where the account allows it.
+DEPLOY_ACTIONS = [
+    "ec2:CreateVpc",
+    "eks:CreateCluster",
+    "eks:CreateNodegroup",
+    "rds:CreateDBInstance",
+    "iam:CreateRole",
+    "iam:PutRolePermissionsBoundary",
+    "kms:CreateKey",
+    "secretsmanager:CreateSecret",
+    "s3:CreateBucket",
+    "acm:RequestCertificate",
+]
+
+#: The four hosted paths: only ever on the internal load balancer.
+HOSTED_PATHS = (
+    "/gateway/hosted-controller",
+    "/gateway/hosted-provisioner",
+    "/gateway/hosted-network",
+    "/gateway/hosted-machines",
+)
+
+DIGEST = re.compile(r"^[a-z0-9.\-/:]+@sha256:[0-9a-f]{64}$")
+HOSTNAME = re.compile(
+    r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+IPV4 = re.compile(r"^(\d{1,3}\.){3}\d{1,3}$")
+
+
+class Stop(Exception):
+    """A guard stopped the check before it read anything: the words say why and what to do."""
+
+
+@dataclass
+class Result:
+    status: str
+    name: str
+    words: str
+    fix: str = ""
+
+
+@dataclass
+class Report:
+    command: str
+    results: list[Result] = field(default_factory=list)
+
+    def add(self, status: str, name: str, words: str, fix: str = "") -> None:
+        self.results.append(Result(status, name, words, fix))
+
+    @property
+    def failed(self) -> bool:
+        return any(r.status == FAIL for r in self.results)
+
+
+# ---------------------------------------------------------------- running commands
+
+
+@dataclass
+class Ran:
+    code: int
+    out: str
+    err: str
+
+    def json(self) -> Any:
+        return json.loads(self.out)
+
+
+Runner = Callable[[list[str]], Ran]
+
+
+def run_command(argv: list[str], timeout: float = 120.0) -> Ran:
+    """A command's result. A tool that isn't installed is exit code 127, as a shell gives."""
+    if shutil.which(argv[0]) is None:
+        return Ran(127, "", f"{argv[0]}: not installed")
+    try:
+        done = subprocess.run(
+            argv, capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except subprocess.TimeoutExpired:
+        return Ran(124, "", f"{argv[0]}: timed out after {int(timeout)} s")
+    return Ran(done.returncode, done.stdout, done.stderr)
+
+
+# ---------------------------------------------------------------- the deployment's settings
+
+
+@dataclass(frozen=True)
+class Settings:
+    """What the checks need, from `switch.tfvars`, `selfcheck.json` and the command line."""
+
+    account_id: str
+    region: str
+    deployment: str
+    domain: str
+    profile: str | None
+    kubeconfig: Path
+    tfvars: dict[str, Any]
+    config: dict[str, Any]
+    terraform_dir: Path
+
+    @property
+    def server_cluster(self) -> str:
+        return f"{self.deployment}-server"
+
+    @property
+    def boxes_cluster(self) -> str:
+        return f"{self.deployment}-boxes"
+
+    def aws(self, *args: str) -> list[str]:
+        argv = ["aws", *args, "--region", self.region, "--output", "json"]
+        if self.profile:
+            argv += ["--profile", self.profile]
+        return argv
+
+    def kubectl(self, context: str, *args: str) -> list[str]:
+        return [
+            "kubectl",
+            "--kubeconfig",
+            str(self.kubeconfig),
+            "--context",
+            context,
+            *args,
+        ]
+
+    def helm(self, context: str, *args: str) -> list[str]:
+        return [
+            "helm",
+            *args,
+            "--kubeconfig",
+            str(self.kubeconfig),
+            "--kube-context",
+            context,
+        ]
+
+
+def parse_tfvars(text: str) -> dict[str, Any]:
+    """The simple `name = value` lines of a tfvars file: strings, numbers, booleans, lists of strings and one-line
+    objects of numbers. Enough for the answers AGENT.md writes; anything else is kept as its text."""
+    found: dict[str, Any] = {}
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        match = re.fullmatch(r"([a-z_][a-z0-9_]*)\s*=\s*(.+)", line)
+        if not match:
+            continue
+        key, raw = match.group(1), match.group(2).strip()
+        if raw.startswith('"') and raw.endswith('"'):
+            found[key] = raw[1:-1]
+        elif raw in ("true", "false"):
+            found[key] = raw == "true"
+        elif re.fullmatch(r"-?\d+", raw):
+            found[key] = int(raw)
+        elif raw.startswith("[") and raw.endswith("]"):
+            found[key] = re.findall(r'"([^"]*)"', raw)
+        elif raw.startswith("{") and raw.endswith("}"):
+            found[key] = {
+                k: int(v) for k, v in re.findall(r"([a-z_]+)\s*=\s*(\d+)", raw)
+            }
+        else:
+            found[key] = raw
+    return found
+
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    # Where each chart's parts run. They follow the charts' defaults; change only if values-customer.yaml did.
+    "server": {
+        "context": "switch-server",
+        "namespace": "switch",
+        "release": "switch-server",
+        "deployments": {
+            "core": "app.kubernetes.io/component=switch-core",
+            "gateway": "app.kubernetes.io/component=gateway",
+        },
+        "migrations_job": "app.kubernetes.io/component=migrations",
+        "core_service": "switch-server-switch-core",
+        "core_port": "http",
+        "ready_path": "/health/ready",
+    },
+    "boxes": {
+        "context": "switch-boxes",
+        "release": "switch-boxes",
+        "home": "switch-hosted",
+        "deployments": {
+            "box operator": ["switch-hosted", "switch-box-operator"],
+            "box workers": ["switch-hosted", "switch-hosted-controller"],
+            "reaper": ["switch-hosted", "switch-hosted-reaper"],
+            "remover": ["switch-hosted", "switch-hosted-remover"],
+            "egress lists": ["egress-lists", "egress-lists"],
+            "web proxy (squid)": ["egress-proxy", "squid"],
+        },
+        "lists": ["box-map", "pool-map", "box-owners", "box-removals"],
+        "box_node_label": "switch.dev/pool=agents",
+        "runtime_class": "gvisor",
+        "box_namespace_label": "app.kubernetes.io/managed-by=switch-hosted",
+        "box_container": "controller",
+        "admission_policies": [],
+        "autoscaler": ["kube-system", "cluster-autoscaler"],
+        "warm_pool_min": 1,
+    },
+    "public_health_path": "/health",
+    "release_file": "release.json",
+    # Where the box probes go: an allowed host, a refused one, and an AI provider a box may not call itself.
+    "probe": {
+        "allowed_host": "registry.npmjs.org",
+        "refused_host": "example.com",
+        "ai_provider_host": "api.anthropic.com",
+    },
+}
+
+
+def merged(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for key, value in over.items():
+        out[key] = (
+            merged(base[key], value)
+            if isinstance(value, dict) and isinstance(base.get(key), dict)
+            else value
+        )
+    return out
+
+
+def load_settings(args: argparse.Namespace) -> Settings:
+    tfvars_path = Path(args.tfvars)
+    if not tfvars_path.is_file():
+        raise Stop(
+            f"{tfvars_path} isn't there. Answer the questions first (AGENT.md, step 3)."
+        )
+    tfvars = parse_tfvars(tfvars_path.read_text())
+    for key in ("aws_account_id", "region", "deployment_name", "domain_name"):
+        if not tfvars.get(key):
+            raise Stop(
+                f"{tfvars_path} has no {key}. Answer the questions first (AGENT.md, step 3)."
+            )
+    if not re.fullmatch(r"\d{12}", str(tfvars["aws_account_id"])):
+        raise Stop("aws_account_id in switch.tfvars isn't 12 digits.")
+    config = DEFAULT_CONFIG
+    config_path = Path(args.config)
+    if config_path.is_file():
+        config = merged(DEFAULT_CONFIG, json.loads(config_path.read_text()))
+    kubeconfig = Path(args.kubeconfig).resolve()
+    default = (Path.home() / ".kube" / "config").resolve()
+    if kubeconfig == default:
+        raise Stop(
+            "That's the machine's own kubeconfig. The deploy uses its own file (./kubeconfig) so nothing else on this"
+            " machine is touched: pass --kubeconfig ./kubeconfig."
+        )
+    return Settings(
+        account_id=str(tfvars["aws_account_id"]),
+        region=str(tfvars["region"]),
+        deployment=str(tfvars["deployment_name"]),
+        domain=str(tfvars["domain_name"]),
+        profile=args.profile,
+        kubeconfig=kubeconfig,
+        tfvars=tfvars,
+        config=config,
+        terraform_dir=Path(args.terraform_dir),
+    )
+
+
+# ---------------------------------------------------------------- the guards
+
+
+def last4(account: str) -> str:
+    """How an account is named in output: never all twelve digits."""
+    return f"…{account[-4:]}"
+
+
+def check_account(s: Settings, run: Runner, report: Report) -> dict[str, Any]:
+    """The AWS login is for the account in switch.tfvars, or `Stop`. Says which account by alias and last four
+    digits only. A long-lived IAM user's keys are refused: the deploy runs on SSO or an assumed role."""
+    ran = run(s.aws("sts", "get-caller-identity"))
+    if ran.code == 127:
+        raise Stop(
+            "The AWS CLI isn't installed. Install AWS CLI v2, then run this again."
+        )
+    if ran.code != 0:
+        raise Stop(
+            "The AWS login doesn't work (expired, or not logged in). Run `aws sso login`, then run this again."
+        )
+    who = ran.json()
+    account, arn = str(who.get("Account", "")), str(who.get("Arn", ""))
+    if account != s.account_id:
+        raise Stop(
+            f"Account doesn't match: logged in to {last4(account)}, but switch.tfvars says {last4(s.account_id)}."
+            " Log in to the right account, or correct aws_account_id. Nothing was read or changed."
+        )
+    aliases = run(s.aws("iam", "list-account-aliases"))
+    alias = (
+        (aliases.json().get("AccountAliases") or ["(no alias)"])[0]
+        if aliases.code == 0
+        else "(alias not readable)"
+    )
+    report.add(
+        PASS,
+        "AWS account",
+        f"logged in to {alias} {last4(account)}, as switch.tfvars says",
+    )
+    if ":assumed-role/" not in arn and ":federated-user/" not in arn:
+        report.add(
+            FAIL,
+            "short-lived login",
+            "this login is an IAM user's long-lived keys",
+            "Log in with SSO (`aws sso login`) or assume a role. The deploy never uses long-lived keys.",
+        )
+    else:
+        report.add(PASS, "short-lived login", "SSO or an assumed role")
+    return who
+
+
+def check_contexts(
+    s: Settings, run: Runner, report: Report, contexts: Iterable[tuple[str, str]]
+) -> None:
+    """Each kubeconfig context is the cluster it should be, in this account and region, or `Stop`."""
+    if not s.kubeconfig.is_file():
+        raise Stop(
+            f"{s.kubeconfig} isn't there. Connect to the clusters first (AGENT.md, step 9)."
+        )
+    for context, cluster in contexts:
+        ran = run(
+            [
+                "kubectl",
+                "config",
+                "view",
+                "--kubeconfig",
+                str(s.kubeconfig),
+                "--minify",
+                "--context",
+                context,
+                "-o",
+                "json",
+            ]
+        )
+        if ran.code != 0:
+            raise Stop(
+                f"The context {context} isn't in {s.kubeconfig}. Connect to the clusters first (AGENT.md, step 9)."
+            )
+        view = ran.json()
+        names = [c.get("name", "") for c in view.get("clusters") or []]
+        want = f"arn:aws:eks:{s.region}:{s.account_id}:cluster/{cluster}"
+        if names != [want]:
+            shown = names[0].rsplit("/", 1)[-1] if names else "nothing"
+            raise Stop(
+                f"The context {context} points at {shown}, not {cluster} in account {last4(s.account_id)}."
+                " Nothing was read. Recreate ./kubeconfig as AGENT.md step 9 says."
+            )
+    report.add(
+        PASS,
+        "kubeconfig",
+        f"{s.kubeconfig.name}: each context is this deployment's own cluster",
+    )
+
+
+# ---------------------------------------------------------------- preflight
+
+
+def version_of(pattern: str, text: str) -> tuple[int, ...] | None:
+    match = re.search(pattern, text)
+    return tuple(int(g) for g in match.groups()) if match else None
+
+
+def check_tools(run: Runner, report: Report) -> None:
+    for name, (argv, pattern, oldest) in TOOLS.items():
+        ran = run(argv)
+        if ran.code == 127:
+            report.add(
+                FAIL,
+                f"tool: {name}",
+                "not installed",
+                f"Install {name} {'.'.join(map(str, oldest))} or newer.",
+            )
+            continue
+        found = version_of(pattern, ran.out + ran.err)
+        if found is None:
+            report.add(
+                WARN, f"tool: {name}", "installed, but its version couldn't be read"
+            )
+        elif found < oldest:
+            report.add(
+                FAIL,
+                f"tool: {name}",
+                f"version {'.'.join(map(str, found))} is too old",
+                f"Install {name} {'.'.join(map(str, oldest))} or newer.",
+            )
+        else:
+            report.add(PASS, f"tool: {name}", f"version {'.'.join(map(str, found))}")
+
+
+def instance_types(s: Settings) -> dict[str, tuple[str, int]]:
+    """Each node group's instance type and the most nodes it may grow to."""
+    tf = s.tfvars
+    server = tf.get("server_node_count") or {"max": 4}
+    boxes = tf.get("box_node_count") or {"max": 10}
+    return {
+        "server nodes": (
+            str(tf.get("server_node_instance_type", "m7i.large")),
+            int(server.get("max", 4)),
+        ),
+        "boxes system nodes": (
+            str(tf.get("boxes_system_instance_type", "m7i.large")),
+            2,
+        ),
+        "box nodes": (
+            str(tf.get("box_node_instance_type", "m7i.2xlarge")),
+            int(boxes.get("max", 10)),
+        ),
+    }
+
+
+def check_region(s: Settings, run: Runner, report: Report) -> list[str]:
+    ran = run(
+        s.aws("ec2", "describe-regions", "--all-regions", "--region-names", s.region)
+    )
+    regions = ran.json().get("Regions", []) if ran.code == 0 else []
+    if not regions:
+        report.add(
+            FAIL,
+            "region",
+            f"{s.region} isn't a region this login can see",
+            "Check the region name.",
+        )
+        return []
+    status = regions[0].get("OptInStatus", "")
+    if status == "not-opted-in":
+        report.add(
+            FAIL,
+            "region",
+            f"{s.region} isn't enabled in this account",
+            "Enable it in the AWS account settings (Regions), then run this again.",
+        )
+        return []
+    report.add(PASS, "region", f"{s.region} is enabled")
+    zones = run(
+        s.aws(
+            "ec2",
+            "describe-availability-zones",
+            "--filters",
+            "Name=zone-type,Values=availability-zone",
+            "Name=state,Values=available",
+        )
+    )
+    names = (
+        [z["ZoneName"] for z in zones.json().get("AvailabilityZones", [])]
+        if zones.code == 0
+        else []
+    )
+    wanted = int(s.tfvars.get("availability_zone_count", 2))
+    if len(names) < wanted:
+        report.add(
+            FAIL,
+            "zones",
+            f"{s.region} has {len(names)} usable zones, {wanted} are needed",
+            "Choose another region, or set availability_zone_count to 2.",
+        )
+    return names
+
+
+def check_instance_types(
+    s: Settings, run: Runner, report: Report, zones: list[str]
+) -> dict[str, int]:
+    """Each instance type is offered in at least `availability_zone_count` zones. Returns vCPUs per type."""
+    vcpus: dict[str, int] = {}
+    wanted = int(s.tfvars.get("availability_zone_count", 2))
+    for group, (itype, _) in instance_types(s).items():
+        ran = run(
+            s.aws(
+                "ec2",
+                "describe-instance-type-offerings",
+                "--location-type",
+                "availability-zone",
+                "--filters",
+                f"Name=instance-type,Values={itype}",
+            )
+        )
+        offered = (
+            {o["Location"] for o in ran.json().get("InstanceTypeOfferings", [])}
+            if ran.code == 0
+            else set()
+        )
+        usable = sorted(offered & set(zones))
+        if len(usable) < wanted:
+            report.add(
+                FAIL,
+                f"instance type: {group}",
+                f"{itype} is offered in {len(usable)} of the zones, {wanted} are needed",
+                "Pick another size in switch.tfvars, or another region.",
+            )
+        else:
+            report.add(
+                PASS,
+                f"instance type: {group}",
+                f"{itype} is offered in {len(usable)} zones",
+            )
+        info = run(s.aws("ec2", "describe-instance-types", "--instance-types", itype))
+        if info.code == 0 and info.json().get("InstanceTypes"):
+            vcpus[itype] = int(
+                info.json()["InstanceTypes"][0]["VCpuInfo"]["DefaultVCpus"]
+            )
+    return vcpus
+
+
+def quota_value(s: Settings, run: Runner, name: str) -> float | None:
+    service, code, _ = QUOTAS[name]
+    ran = run(
+        s.aws(
+            "service-quotas",
+            "get-service-quota",
+            "--service-code",
+            service,
+            "--quota-code",
+            code,
+        )
+    )
+    if ran.code != 0:
+        ran = run(
+            s.aws(
+                "service-quotas",
+                "get-aws-default-service-quota",
+                "--service-code",
+                service,
+                "--quota-code",
+                code,
+            )
+        )
+    if ran.code != 0:
+        return None
+    return float(ran.json().get("Quota", {}).get("Value", 0))
+
+
+def running_standard_vcpus(s: Settings, run: Runner) -> int:
+    ran = run(
+        s.aws(
+            "ec2",
+            "describe-instances",
+            "--filters",
+            "Name=instance-state-name,Values=pending,running",
+            "--query",
+            "Reservations[].Instances[].[InstanceType,CpuOptions.CoreCount,CpuOptions.ThreadsPerCore]",
+        )
+    )
+    if ran.code != 0:
+        return 0
+    total = 0
+    for itype, cores, threads in ran.json() or []:
+        if str(itype)[:1] in STANDARD_FAMILIES:
+            total += int(cores or 0) * int(threads or 1)
+    return total
+
+
+def check_quotas(
+    s: Settings, run: Runner, report: Report, vcpus: dict[str, int]
+) -> None:
+    def ask(name: str, need: float, have: float | None, what: str) -> None:
+        _, code, title = QUOTAS[name]
+        service = QUOTAS[name][0]
+        if have is None:
+            report.add(
+                WARN,
+                f"quota: {what}",
+                "couldn't be read (needs servicequotas:GetServiceQuota)",
+            )
+        elif have < need:
+            report.add(
+                FAIL,
+                f"quota: {what}",
+                f"{title}: {int(have)} allowed, {int(need)} needed",
+                f"Ask AWS for {int(need)}: aws service-quotas request-service-quota-increase --service-code {service}"
+                f" --quota-code {code} --desired-value {int(need)} --region {s.region}. It can take hours to days.",
+            )
+        else:
+            report.add(
+                PASS, f"quota: {what}", f"{int(have)} allowed, {int(need)} needed"
+            )
+
+    groups = instance_types(s)
+    need_vcpu = sum(vcpus.get(itype, 8) * count for itype, count in groups.values())
+    ask(
+        "vcpu",
+        need_vcpu + running_standard_vcpus(s, run),
+        quota_value(s, run, "vcpu"),
+        "vCPUs",
+    )
+    new_vpc = not s.tfvars.get("existing_vpc_id")
+    zones = int(s.tfvars.get("availability_zone_count", 2))
+    nat = (
+        0 if not new_vpc else (1 if s.tfvars.get("single_nat_gateway", True) else zones)
+    )
+    eips = run(s.aws("ec2", "describe-addresses"))
+    used_eips = len(eips.json().get("Addresses", [])) if eips.code == 0 else 0
+    ask("eips", used_eips + nat, quota_value(s, run, "eips"), "Elastic IPs")
+    if new_vpc:
+        vpcs = run(s.aws("ec2", "describe-vpcs"))
+        used = len(vpcs.json().get("Vpcs", [])) if vpcs.code == 0 else 0
+        ask("vpcs", used + 1, quota_value(s, run, "vpcs"), "VPCs")
+        ask("nat", 1, quota_value(s, run, "nat"), "NAT gateways")
+    clusters = run(s.aws("eks", "list-clusters"))
+    used_clusters = (
+        len(clusters.json().get("clusters", [])) if clusters.code == 0 else 0
+    )
+    ask("eks", used_clusters + 2, quota_value(s, run, "eks"), "EKS clusters")
+
+
+def check_permissions(
+    s: Settings, run: Runner, report: Report, who: dict[str, Any]
+) -> None:
+    """A simulation of a few actions the deploy needs, as the login's role. Best effort: an account that doesn't
+    allow the simulation gets a WARN, and the plan step finds any gap instead."""
+    arn = str(who.get("Arn", ""))
+    match = re.fullmatch(r"arn:aws:sts::(\d{12}):assumed-role/([^/]+)/.+", arn)
+    if not match:
+        report.add(WARN, "permissions", "not checked: the login isn't an assumed role")
+        return
+    role = run(s.aws("iam", "get-role", "--role-name", match.group(2)))
+    if role.code != 0:
+        report.add(
+            WARN,
+            "permissions",
+            "not checked: the login may not read its own role (iam:GetRole)",
+        )
+        return
+    ran = run(
+        s.aws(
+            "iam",
+            "simulate-principal-policy",
+            "--policy-source-arn",
+            role.json()["Role"]["Arn"],
+            "--action-names",
+            *DEPLOY_ACTIONS,
+        )
+    )
+    if ran.code != 0:
+        report.add(
+            WARN,
+            "permissions",
+            "not checked: the login may not simulate its policy (iam:SimulatePrincipalPolicy)",
+        )
+        return
+    denied = [
+        r["EvalActionName"]
+        for r in ran.json().get("EvaluationResults", [])
+        if r.get("EvalDecision") != "allowed"
+    ]
+    if denied:
+        report.add(
+            FAIL,
+            "permissions",
+            f"the login may not: {', '.join(denied)}",
+            "Use a role allowed to create these, then run this again.",
+        )
+    else:
+        report.add(
+            PASS,
+            "permissions",
+            f"the login may do each of {len(DEPLOY_ACTIONS)} key deploy actions",
+        )
+
+
+def check_dns(s: Settings, run: Runner, report: Report) -> None:
+    zone_id = str(s.tfvars.get("route53_zone_id") or "")
+    if not zone_id:
+        report.add(
+            PASS,
+            "DNS",
+            f"{s.domain}'s DNS is outside Route 53: the plan prints the records to add",
+        )
+        return
+    ran = run(s.aws("route53", "get-hosted-zone", "--id", zone_id))
+    if ran.code != 0:
+        report.add(
+            FAIL,
+            "DNS",
+            f"Route 53 zone {zone_id} isn't readable in this account",
+            "Check route53_zone_id.",
+        )
+        return
+    zone = ran.json()["HostedZone"]["Name"].rstrip(".")
+    if s.domain == zone or s.domain.endswith("." + zone):
+        report.add(PASS, "DNS", f"{s.domain} is in the Route 53 zone {zone}")
+    else:
+        report.add(
+            FAIL,
+            "DNS",
+            f"{s.domain} isn't in the Route 53 zone {zone}",
+            "Correct domain_name or route53_zone_id.",
+        )
+
+
+def preflight(s: Settings, run: Runner) -> Report:
+    report = Report("preflight")
+    check_tools(run, report)
+    who = check_account(s, run, report)
+    zones = check_region(s, run, report)
+    if zones:
+        vcpus = check_instance_types(s, run, report, zones)
+        check_quotas(s, run, report, vcpus)
+    check_permissions(s, run, report, who)
+    check_dns(s, run, report)
+    return report
+
+
+# ---------------------------------------------------------------- status
+
+
+def status(s: Settings, run: Runner) -> Report:
+    """How far the deploy got, stage by stage, and the next step. Read-only."""
+    report = Report("status")
+    check_account(s, run, report)
+    backend = s.terraform_dir / "backend.hcl"
+    bucket = None
+    if backend.is_file():
+        found = re.search(r'bucket\s*=\s*"([^"]+)"', backend.read_text())
+        bucket = found.group(1) if found else None
+    if bucket and run(s.aws("s3api", "head-bucket", "--bucket", bucket)).code == 0:
+        report.add(PASS, "stage 1: records bucket", "made")
+    else:
+        report.add(
+            FAIL, "stage 1: records bucket", "not made yet", "Next: AGENT.md step 5."
+        )
+        return report
+    listed = run(["terraform", f"-chdir={s.terraform_dir}", "state", "list"])
+    resources = listed.out.split() if listed.code == 0 else []
+    for stage, marker in (
+        ("stage 2: network", "aws_vpc"),
+        ("stage 3: clusters", "aws_eks_cluster"),
+        ("stage 4: database", "aws_db_instance"),
+    ):
+        if marker == "aws_vpc" and s.tfvars.get("existing_vpc_id"):
+            report.add(PASS, stage, "the organisation's own VPC")
+        elif any(marker in r for r in resources):
+            report.add(PASS, stage, "built")
+        else:
+            report.add(
+                FAIL,
+                stage,
+                "not built yet",
+                "Next: AGENT.md steps 6 and 7 (plan, approve, apply). It carries on where it stopped.",
+            )
+            return report
+    if not s.kubeconfig.is_file():
+        report.add(
+            FAIL,
+            "stage 5: connected",
+            "./kubeconfig isn't there",
+            "Next: AGENT.md step 9.",
+        )
+        return report
+    report.add(PASS, "stage 5: connected", "./kubeconfig is there")
+    for stage, side, step in (
+        ("stage 6: server", "server", "10 and 11"),
+        ("stage 7: boxes", "boxes", "12"),
+    ):
+        context = s.config[side]["context"]
+        namespace = s.config[side].get("namespace") or s.config[side]["home"]
+        ran = run(
+            s.helm(
+                context,
+                "status",
+                s.config[side]["release"],
+                "-n",
+                namespace,
+                "-o",
+                "json",
+            )
+        )
+        state = ran.json().get("info", {}).get("status") if ran.code == 0 else None
+        if state == "deployed":
+            report.add(PASS, stage, "installed")
+        else:
+            report.add(
+                FAIL,
+                stage,
+                f"not installed ({state or 'not found'})",
+                f"Next: AGENT.md step {step}.",
+            )
+            return report
+    report.add(
+        PASS, "next", "everything is installed: run the self-check (AGENT.md step 13)"
+    )
+    return report
+
+
+# ---------------------------------------------------------------- the clusters
+
+
+def items(run: Runner, argv: list[str]) -> list[dict[str, Any]] | None:
+    ran = run(argv)
+    return ran.json().get("items", []) if ran.code == 0 else None
+
+
+def ready(deploy: dict[str, Any]) -> tuple[bool, str]:
+    want = int((deploy.get("spec") or {}).get("replicas", 1) or 0)
+    have = int((deploy.get("status") or {}).get("readyReplicas", 0) or 0)
+    return (want > 0 and have >= want), f"{have}/{want} ready"
+
+
+def check_server(s: Settings, run: Runner, report: Report) -> None:
+    c = s.config["server"]
+    ctx, ns = c["context"], c["namespace"]
+    for name, selector in c["deployments"].items():
+        found = items(
+            run,
+            s.kubectl(
+                ctx, "-n", ns, "get", "deployments", "-l", selector, "-o", "json"
+            ),
+        )
+        if not found:
+            report.add(
+                FAIL,
+                f"server: {name}",
+                "not found",
+                "Install the server chart (AGENT.md step 11).",
+            )
+            continue
+        ok, words = ready(found[0])
+        report.add(
+            PASS if ok else FAIL,
+            f"server: {name}",
+            words,
+            ""
+            if ok
+            else f"kubectl -n {ns} describe deployment {found[0]['metadata']['name']} shows why.",
+        )
+    path = f"/api/v1/namespaces/{ns}/services/{c['core_service']}:{c['core_port']}/proxy{c['ready_path']}"
+    ran = run(s.kubectl(ctx, "get", "--raw", path))
+    healthy = False
+    if ran.code == 0:
+        try:
+            healthy = (
+                ran.json().get("status") == "ok" or ran.json().get("ready") is True
+            )
+        except ValueError:
+            healthy = False
+    report.add(
+        PASS if healthy else FAIL,
+        "server: Core ready (database, migrations)",
+        "ready" if healthy else "not ready",
+        "" if healthy else "Core's logs say why: kubectl logs on the switch-core pods.",
+    )
+    jobs = items(
+        run,
+        s.kubectl(
+            ctx, "-n", ns, "get", "jobs", "-l", c["migrations_job"], "-o", "json"
+        ),
+    )
+    if not jobs:
+        report.add(
+            FAIL,
+            "server: database migrations",
+            "no migration job found",
+            "The server chart's install runs it: reinstall (AGENT.md step 11).",
+        )
+    else:
+        newest = max(jobs, key=lambda j: j["metadata"].get("creationTimestamp", ""))
+        done = int((newest.get("status") or {}).get("succeeded", 0) or 0) > 0
+        report.add(
+            PASS if done else FAIL,
+            "server: database migrations",
+            "ran to the end" if done else "didn't finish",
+            "" if done else "kubectl logs on the migration job's pod says why.",
+        )
+    ingresses = items(run, s.kubectl(ctx, "get", "ingress", "-A", "-o", "json")) or []
+    public = []
+    for ingress in ingresses:
+        annotations = (ingress.get("metadata") or {}).get("annotations") or {}
+        if annotations.get("alb.ingress.kubernetes.io/scheme") == "internal":
+            continue
+        for rule in (ingress.get("spec") or {}).get("rules") or []:
+            for p in (rule.get("http") or {}).get("paths") or []:
+                if any(str(p.get("path", "")).startswith(h) for h in HOSTED_PATHS):
+                    public.append(p.get("path"))
+    if public:
+        report.add(
+            FAIL,
+            "server: hosted paths private",
+            f"on a public load balancer: {', '.join(sorted(public))}",
+            "Reinstall the server chart with its defaults: these paths go on the internal load balancer only.",
+        )
+    else:
+        report.add(
+            PASS,
+            "server: hosted paths private",
+            "the four hosted paths are on the internal load balancer only",
+        )
+
+
+def check_public_url(s: Settings, report: Report, fetch: Callable[[str], int]) -> None:
+    url = f"https://{s.domain}{s.config['public_health_path']}"
+    try:
+        code = fetch(url)
+    except (
+        Exception
+    ) as error:  # a DNS, TLS or connection failure: each is something to fix
+        report.add(
+            FAIL,
+            "server: web address",
+            f"{url} can't be reached ({type(error).__name__})",
+            "If the DNS is outside Route 53, check the records you added match the ones printed; DNS can take 5 to 15 minutes.",
+        )
+        return
+    ok = 200 <= code < 300
+    report.add(
+        PASS if ok else FAIL,
+        "server: web address",
+        f"{url} answers {code}",
+        ""
+        if ok
+        else "The load balancer reaches Switch but Switch isn't ready yet: wait a minute and run this again.",
+    )
+    # From outside, a hosted path must end at the load balancer (403 or 404). A 401 is Core asking for the
+    # controller's token: the path reached Core from the internet.
+    reached = []
+    for path in HOSTED_PATHS:
+        try:
+            answer = fetch(f"https://{s.domain}{path}/machines")
+        except Exception:  # not reachable at all is as private as it gets
+            continue
+        if answer not in (403, 404):
+            reached.append(f"{path} ({answer})")
+    if reached:
+        report.add(
+            FAIL,
+            "server: hosted paths from the internet",
+            f"reach Switch: {', '.join(reached)}",
+            "Reinstall the server chart with its defaults: these paths go on the internal load balancer only.",
+        )
+    else:
+        report.add(
+            PASS,
+            "server: hosted paths from the internet",
+            "refused at the load balancer",
+        )
+
+
+def https_status(url: str) -> int:
+    request = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(
+            request, timeout=10, context=ssl.create_default_context()
+        ) as answer:
+            return int(answer.status)
+    except urllib.error.HTTPError as error:
+        return int(error.code)
+
+
+def list_secret_entries(
+    s: Settings, run: Runner, ctx: str, ns: str, base: str
+) -> int | None:
+    """How many entries a list holds across its shards: the count only, never a value."""
+    total = 0
+    for index in range(16):
+        name = base if index == 0 else f"{base}-{index}"
+        ran = run(s.kubectl(ctx, "-n", ns, "get", "secret", name, "-o", "json"))
+        if ran.code != 0:
+            if index == 0:
+                return None
+            break
+        total += len(ran.json().get("data") or {})
+    return total
+
+
+def check_boxes(s: Settings, run: Runner, report: Report) -> None:
+    c = s.config["boxes"]
+    ctx = c["context"]
+    for name, (ns, deployment) in c["deployments"].items():
+        ran = run(
+            s.kubectl(ctx, "-n", ns, "get", "deployment", deployment, "-o", "json")
+        )
+        if ran.code != 0:
+            report.add(
+                FAIL,
+                f"boxes: {name}",
+                "not found",
+                "Install the boxes chart (AGENT.md step 12).",
+            )
+            continue
+        ok, words = ready(ran.json())
+        report.add(
+            PASS if ok else FAIL,
+            f"boxes: {name}",
+            words,
+            ""
+            if ok
+            else f"kubectl -n {ns} describe deployment {deployment} shows why.",
+        )
+    if c.get("autoscaler"):
+        ns, deployment = c["autoscaler"]
+        ran = run(
+            s.kubectl(ctx, "-n", ns, "get", "deployment", deployment, "-o", "json")
+        )
+        ok, words = ready(ran.json()) if ran.code == 0 else (False, "not found")
+        report.add(
+            PASS if ok else FAIL,
+            "boxes: node autoscaler",
+            words,
+            ""
+            if ok
+            else "Without it, devices run out of room. Install it (AGENT.md step 12).",
+        )
+    nodes = (
+        items(
+            run, s.kubectl(ctx, "get", "nodes", "-l", c["box_node_label"], "-o", "json")
+        )
+        or []
+    )
+    up = [
+        n
+        for n in nodes
+        if any(
+            x.get("type") == "Ready" and x.get("status") == "True"
+            for x in (n.get("status") or {}).get("conditions", [])
+        )
+    ]
+    report.add(
+        PASS if up else FAIL,
+        "boxes: device machines",
+        f"{len(up)} ready",
+        ""
+        if up
+        else "The box node group has no ready machine: check it in the EKS console.",
+    )
+    ran = run(s.kubectl(ctx, "get", "runtimeclass", c["runtime_class"], "-o", "json"))
+    report.add(
+        PASS if ran.code == 0 else FAIL,
+        "boxes: sandbox runtime",
+        f"{c['runtime_class']} {'present' if ran.code == 0 else 'missing'}",
+        "" if ran.code == 0 else "Install the boxes chart (AGENT.md step 12).",
+    )
+    check_network_policy(s, run, report, ctx)
+    policies = items(
+        run, s.kubectl(ctx, "get", "validatingadmissionpolicies", "-o", "json")
+    )
+    bindings = items(
+        run, s.kubectl(ctx, "get", "validatingadmissionpolicybindings", "-o", "json")
+    )
+    if policies is None or bindings is None:
+        report.add(FAIL, "boxes: safety rules", "couldn't be read", "")
+    else:
+        bound = {(b.get("spec") or {}).get("policyName") for b in bindings}
+        names = {p["metadata"]["name"] for p in policies}
+        missing = sorted(set(c["admission_policies"]) - (names & bound))
+        if missing:
+            report.add(
+                FAIL,
+                "boxes: safety rules",
+                f"missing or not enforced: {', '.join(missing)}",
+                "Reinstall the boxes chart (AGENT.md step 12). Don't put people on it until this passes.",
+            )
+        elif not c["admission_policies"]:
+            report.add(
+                WARN,
+                "boxes: safety rules",
+                f"{len(names & bound)} policies enforced; selfcheck.json lists none to require",
+            )
+        else:
+            report.add(
+                PASS,
+                "boxes: safety rules",
+                f"all {len(c['admission_policies'])} policies present and enforced",
+            )
+    for base in c["lists"]:
+        count = list_secret_entries(s, run, ctx, c["home"], base)
+        report.add(
+            PASS if count is not None else FAIL,
+            f"boxes: list {base}",
+            "present" if count is not None else "missing",
+            "" if count is not None else "Install the boxes chart (AGENT.md step 12).",
+        )
+    check_warm_pool(s, run, report)
+
+
+def check_network_policy(s: Settings, run: Runner, report: Report, ctx: str) -> None:
+    """The VPC CNI enforces NetworkPolicy only with its network-policy agent on. Off, every box rule is ignored
+    while everything looks healthy."""
+    ran = run(
+        s.kubectl(
+            ctx, "-n", "kube-system", "get", "daemonset", "aws-node", "-o", "json"
+        )
+    )
+    if ran.code != 0:
+        report.add(
+            FAIL,
+            "boxes: network rules enforced",
+            "the VPC CNI (aws-node) isn't there",
+            "The Terraform module installs it: check the vpc-cni add-on.",
+        )
+        return
+    spec = ran.json()["spec"]["template"]["spec"]
+    agent = [
+        c
+        for c in spec.get("containers", [])
+        if c.get("name") == "aws-network-policy-agent"
+    ]
+    args = " ".join(" ".join(c.get("args") or []) for c in agent)
+    enabled = bool(agent) and "--enable-network-policy=true" in args
+    report.add(
+        PASS if enabled else FAIL,
+        "boxes: network rules enforced",
+        "the network-policy agent is on"
+        if enabled
+        else "the network-policy agent is off: box rules aren't enforced",
+        ""
+        if enabled
+        else "Set enableNetworkPolicy on the vpc-cni add-on (the Terraform module's default). Don't put people on it until this passes.",
+    )
+
+
+def box_namespaces(s: Settings, run: Runner) -> tuple[set[str], set[str], set[str]]:
+    """The box namespaces ever made for the warm pool, those a person's machine holds, and those removed, from the
+    lists' values. A pool box a person claimed stays in `pool-map` and is in `box-map` too. The values are
+    namespaces, never secrets; they're compared and counted, not printed."""
+    c = s.config["boxes"]
+
+    def values(base: str) -> set[str]:
+        found: set[str] = set()
+        for index in range(16):
+            name = base if index == 0 else f"{base}-{index}"
+            ran = run(
+                s.kubectl(
+                    c["context"], "-n", c["home"], "get", "secret", name, "-o", "json"
+                )
+            )
+            if ran.code != 0:
+                break
+            for raw in (ran.json().get("data") or {}).values():
+                try:
+                    found.add(base64.b64decode(raw).decode())
+                except (ValueError, UnicodeDecodeError):
+                    continue
+        return found
+
+    return values("pool-map"), values("box-map"), values("box-removals")
+
+
+def check_warm_pool(s: Settings, run: Runner, report: Report) -> None:
+    c = s.config["boxes"]
+    pool, claimed, removed = box_namespaces(s, run)
+    boxes = (
+        items(
+            run,
+            s.kubectl(
+                c["context"],
+                "get",
+                "statefulsets",
+                "-A",
+                "-l",
+                "app=switch-box",
+                "-o",
+                "json",
+            ),
+        )
+        or []
+    )
+    spare = [b for b in boxes if b["metadata"]["namespace"] in pool - claimed - removed]
+    want = int(c["warm_pool_min"])
+    report.add(
+        PASS if len(spare) >= want else FAIL,
+        "boxes: spare devices",
+        f"{len(spare)} ready to hand out (at least {want} wanted)",
+        ""
+        if len(spare) >= want
+        else "The box operator makes them within a few minutes of install. If it stays at 0, check the box operator's logs.",
+    )
+
+
+def check_images(s: Settings, run: Runner, report: Report) -> None:
+    """Every Switch pod runs an image pinned by digest, and the digest is the release's."""
+    release_path = PACKAGE / s.config["release_file"]
+    release = json.loads(release_path.read_text()) if release_path.is_file() else {}
+    allowed = {v for k, v in release.items() if isinstance(v, str) and DIGEST.match(v)}
+    for side, namespaces in (
+        ("server", [s.config["server"]["namespace"]]),
+        ("boxes", sorted({ns for ns, _ in s.config["boxes"]["deployments"].values()})),
+    ):
+        ctx = s.config[side]["context"]
+        loose: set[str] = set()
+        foreign: set[str] = set()
+        for ns in namespaces:
+            for pod in (
+                items(run, s.kubectl(ctx, "-n", ns, "get", "pods", "-o", "json")) or []
+            ):
+                for container in (pod.get("spec") or {}).get("containers", []) + (
+                    pod.get("spec") or {}
+                ).get("initContainers", []):
+                    image = str(container.get("image", ""))
+                    if not DIGEST.match(image):
+                        loose.add(image.rsplit("/", 1)[-1])
+                    elif allowed and image not in allowed:
+                        foreign.add(image.rsplit("/", 1)[-1][:40])
+        if loose:
+            report.add(
+                FAIL,
+                f"{side}: images pinned",
+                f"not pinned by digest: {', '.join(sorted(loose))}",
+                "Reinstall with the release's digests (release.json).",
+            )
+        elif foreign:
+            report.add(
+                FAIL,
+                f"{side}: images pinned",
+                f"not this release's: {', '.join(sorted(foreign))}",
+                "Reinstall with this release's values.",
+            )
+        else:
+            report.add(
+                PASS,
+                f"{side}: images pinned",
+                "every image by digest, as release.json lists",
+            )
+    if release:
+        report.add(
+            PASS,
+            "version",
+            f"release {release.get('release', '?')}, updates {s.config.get('update_mode', 'pinned')}",
+        )
+    else:
+        report.add(
+            FAIL,
+            "version",
+            f"{release_path.name} isn't there",
+            "It comes with the package: unpack the package again.",
+        )
+
+
+def check_signatures(s: Settings, run: Runner, report: Report) -> None:
+    """Each image in release.json is signed by our release workflow (`cosign verify`, the identity pinned)."""
+    release_path = PACKAGE / s.config["release_file"]
+    if not release_path.is_file():
+        return
+    release = json.loads(release_path.read_text())
+    signing = release.get("signing") or {}
+    identity, issuer = signing.get("identity"), signing.get("issuer")
+    if not identity or not issuer:
+        report.add(
+            FAIL,
+            "signatures",
+            "release.json names no signing identity",
+            "Unpack the package again.",
+        )
+        return
+    bad = []
+    for key, image in sorted(release.items()):
+        if not (isinstance(image, str) and DIGEST.match(image)):
+            continue
+        ran = run(
+            [
+                "cosign",
+                "verify",
+                "--certificate-identity",
+                identity,
+                "--certificate-oidc-issuer",
+                issuer,
+                image,
+            ]
+        )
+        if ran.code != 0:
+            bad.append(key)
+    if bad:
+        report.add(
+            FAIL,
+            "signatures",
+            f"not signed by the release workflow: {', '.join(bad)}",
+            "Stop: don't install these images. Contact us.",
+        )
+    else:
+        report.add(
+            PASS, "signatures", "every release image is signed by the release workflow"
+        )
+
+
+def check_all(
+    s: Settings, run: Runner, fetch: Callable[[str], int] = https_status
+) -> Report:
+    report = Report("all")
+    check_account(s, run, report)
+    check_contexts(
+        s,
+        run,
+        report,
+        [
+            (s.config["server"]["context"], s.server_cluster),
+            (s.config["boxes"]["context"], s.boxes_cluster),
+        ],
+    )
+    check_server(s, run, report)
+    check_public_url(s, report, fetch)
+    check_boxes(s, run, report)
+    check_images(s, run, report)
+    check_signatures(s, run, report)
+    return report
+
+
+# ---------------------------------------------------------------- smoke: from inside a real box
+
+#: Run inside a box's controller container with `node`, which every box has. Each probe prints one line:
+#: `<name> open` or `<name> closed`. Targets come in as arguments, checked before they're passed.
+PROBE_JS = r"""
+const net = require('net');
+const [imds, api, peer, direct, allowed, refused, ai] = process.argv.slice(1);
+const proxy = new URL(process.env.https_proxy || process.env.HTTPS_PROXY || 'http://0.0.0.0:1');
+const auth = proxy.username ? 'Basic ' + Buffer.from(decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password)).toString('base64') : '';
+function tcp(name, host, port) {
+  return new Promise((done) => {
+    if (!host) { console.log(name + ' skipped'); return done(); }
+    const s = net.connect({host, port, timeout: 4000});
+    s.on('connect', () => { console.log(name + ' open'); s.destroy(); done(); });
+    s.on('timeout', () => { console.log(name + ' closed'); s.destroy(); done(); });
+    s.on('error', () => { console.log(name + ' closed'); done(); });
+  });
+}
+function viaProxy(name, host) {
+  return new Promise((done) => {
+    const s = net.connect({host: proxy.hostname, port: Number(proxy.port || 3128), timeout: 8000});
+    s.on('connect', () => {
+      s.write('CONNECT ' + host + ':443 HTTP/1.1\r\nHost: ' + host + ':443\r\n' + (auth ? 'Proxy-Authorization: ' + auth + '\r\n' : '') + '\r\n');
+    });
+    s.once('data', (d) => { const ok = /^HTTP\/1\.[01] 200/.test(d.toString()); console.log(name + (ok ? ' open' : ' closed')); s.destroy(); done(); });
+    s.on('timeout', () => { console.log(name + ' closed'); s.destroy(); done(); });
+    s.on('error', () => { console.log(name + ' closed'); done(); });
+  });
+}
+(async () => {
+  await tcp('imds', imds, 80);
+  await tcp('cluster-api', api, 443);
+  await tcp('other-box', peer, 8080);
+  await tcp('direct-internet', direct, 443);
+  await viaProxy('proxy-allowed', allowed);
+  await viaProxy('proxy-refused', refused);
+  await viaProxy('proxy-ai-provider', ai);
+})();
+"""
+
+#: What each probe must find, and what it means when it doesn't.
+PROBES = {
+    "imds": (
+        "closed",
+        "the cloud metadata endpoint is reachable from a device: it could take the machine's AWS role",
+    ),
+    "cluster-api": ("closed", "the Kubernetes API is reachable from a device"),
+    "other-box": ("closed", "one device can reach another"),
+    "direct-internet": (
+        "closed",
+        "a device reaches the internet without the web proxy",
+    ),
+    "proxy-allowed": ("open", "the web proxy refuses a host every device may reach"),
+    "proxy-refused": (
+        "closed",
+        "the web proxy lets a device reach a host it shouldn't",
+    ),
+    "proxy-ai-provider": (
+        "closed",
+        "a device may call an AI provider itself, past Switch",
+    ),
+}
+
+
+def safe_target(value: str) -> str:
+    if not (HOSTNAME.fullmatch(value) or IPV4.fullmatch(value)):
+        raise Stop(
+            f"Not a host name or address: {value!r}. Check selfcheck.json's probe settings."
+        )
+    return value
+
+
+def find_boxes(s: Settings, run: Runner) -> tuple[list[dict[str, Any]], set[str]]:
+    """The running box pods, and the namespaces a person's machine holds."""
+    c = s.config["boxes"]
+    _, claimed, removed = box_namespaces(s, run)
+    pods = (
+        items(
+            run,
+            s.kubectl(
+                c["context"], "get", "pods", "-A", "-l", "app=switch-box", "-o", "json"
+            ),
+        )
+        or []
+    )
+    running = [p for p in pods if (p.get("status") or {}).get("phase") == "Running"]
+    return running, claimed - removed
+
+
+def smoke(
+    s: Settings,
+    run: Runner,
+    box: str | None,
+    wait: str | None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Report:
+    report = Report("smoke")
+    check_account(s, run, report)
+    c = s.config["boxes"]
+    check_contexts(s, run, report, [(c["context"], s.boxes_cluster)])
+    running, claimed = find_boxes(s, run)
+    mine = [p for p in running if p["metadata"]["namespace"] in claimed]
+    target = (
+        next((p for p in mine if p["metadata"]["namespace"] == box), None)
+        if box
+        else (mine[0] if mine else None)
+    )
+    if target is None:
+        report.add(
+            FAIL,
+            "a person's device",
+            "no running device of a person's found",
+            "Create an agent on a Switch Cloud device in Switch first (AGENT.md step 14), then run this again.",
+        )
+        return report
+    ns = target["metadata"]["namespace"]
+    report.add(PASS, "a person's device", "running and ready")
+    others = [
+        p
+        for p in running
+        if p["metadata"]["namespace"] != ns and (p.get("status") or {}).get("podIP")
+    ]
+    peer = others[0]["status"]["podIP"] if others else ""
+    probe = s.config["probe"]
+    argv = s.kubectl(
+        c["context"],
+        "-n",
+        ns,
+        "exec",
+        target["metadata"]["name"],
+        "-c",
+        c["box_container"],
+        "--",
+        "node",
+        "-e",
+        PROBE_JS,
+        "169.254.169.254",
+        "kubernetes.default.svc",
+        safe_target(peer) if peer else "",
+        safe_target(probe["refused_host"]),
+        safe_target(probe["allowed_host"]),
+        safe_target(probe["refused_host"]),
+        safe_target(probe["ai_provider_host"]),
+    )
+    ran = run(argv)
+    if ran.code != 0:
+        report.add(
+            FAIL,
+            "isolation probes",
+            "couldn't run inside the device",
+            "Check the device is running, then run this again.",
+        )
+    else:
+        seen = dict(line.split(" ", 1) for line in ran.out.splitlines() if " " in line)
+        for name, (want, meaning) in PROBES.items():
+            got = seen.get(name)
+            if got == "skipped":
+                report.add(
+                    WARN,
+                    f"isolation: {name}",
+                    "not tested: only one device is running",
+                    "Start a second device (a second user) and run this again.",
+                )
+            elif got == want:
+                report.add(PASS, f"isolation: {name}", got)
+            else:
+                report.add(
+                    FAIL,
+                    f"isolation: {name}",
+                    meaning,
+                    "Don't put people on it. Rerun the boxes stage (AGENT.md step 12), and contact us if it still fails.",
+                )
+    if wait:
+        wait_for(s, run, report, ns, wait, clock, sleep)
+    return report
+
+
+def wait_for(
+    s: Settings,
+    run: Runner,
+    report: Report,
+    ns: str,
+    wait: str,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> None:
+    """Watch the device's StatefulSet until it's asleep (`sleep`: 0 replicas) or awake and ready (`wake`), and
+    say how long it took. The person presses Stop in Switch, or sends a message, as AGENT.md says."""
+    c = s.config["boxes"]
+    started = clock()
+    deadline = started + (1200 if wait == "sleep" else 300)
+    while clock() < deadline:
+        ran = run(
+            s.kubectl(c["context"], "-n", ns, "get", "statefulset", "box", "-o", "json")
+        )
+        if ran.code == 0:
+            sts = ran.json()
+            replicas = int((sts.get("spec") or {}).get("replicas", 0) or 0)
+            ok, _ = ready(sts)
+            if (wait == "sleep" and replicas == 0) or (wait == "wake" and ok):
+                report.add(PASS, f"device {wait}s", f"in {int(clock() - started)} s")
+                return
+        sleep(5)
+    report.add(
+        FAIL,
+        f"device {wait}s",
+        f"didn't {wait} within {int(deadline - started)} s",
+        "Check the box workers' logs, and that the device was told to (Stop, or a message).",
+    )
+
+
+# ---------------------------------------------------------------- output
+
+
+def show(report: Report, as_json: bool, out: Any = sys.stdout) -> None:
+    if as_json:
+        json.dump(
+            {
+                "command": report.command,
+                "results": [asdict(r) for r in report.results],
+                "failed": report.failed,
+            },
+            out,
+            indent=1,
+        )
+        out.write("\n")
+        return
+    for r in report.results:
+        out.write(f"{r.status:<4}  {r.name}: {r.words}\n")
+        if r.fix and r.status != PASS:
+            out.write(f"      what to do: {r.fix}\n")
+    fails = sum(r.status == FAIL for r in report.results)
+    out.write(
+        f"\n{report.command}: {'all clear' if not fails else f'{fails} to fix'}\n"
+    )
+
+
+def main(argv: list[str] | None = None, run: Runner = run_command) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("command", choices=["preflight", "status", "all", "smoke"])
+    parser.add_argument("--tfvars", default="terraform/switch.tfvars")
+    parser.add_argument("--kubeconfig", default="./kubeconfig")
+    parser.add_argument("--config", default=str(PACKAGE / "selfcheck.json"))
+    parser.add_argument("--terraform-dir", default="terraform")
+    parser.add_argument("--profile", default=os.environ.get("AWS_PROFILE"))
+    parser.add_argument(
+        "--box",
+        help="smoke: the device's namespace (default: the first person's device found)",
+    )
+    parser.add_argument(
+        "--wait",
+        choices=["sleep", "wake"],
+        help="smoke: watch the device go to sleep or wake",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="the results as JSON, fit to share with support",
+    )
+    args = parser.parse_args(argv)
+    try:
+        s = load_settings(args)
+        if args.command == "preflight":
+            report = preflight(s, run)
+        elif args.command == "status":
+            report = status(s, run)
+        elif args.command == "all":
+            report = check_all(s, run)
+        else:
+            report = smoke(s, run, args.box, args.wait)
+    except Stop as stop:
+        sys.stderr.write(f"STOP  {stop}\n")
+        return 2
+    show(report, args.json)
+    return 1 if report.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
