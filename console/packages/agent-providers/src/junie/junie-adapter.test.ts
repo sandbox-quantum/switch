@@ -396,6 +396,34 @@ describe('sessions', () => {
     expect(events.at(-1)).toMatchObject({ type: 'session.state.changed', status: 'error' });
   });
 
+  it("says why when Junie cancels a turn on its own after saying what failed (Junie 26.12.1's model error)", async () => {
+    const { adapter, events, server } = await setup();
+    await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'hello' });
+    const prompt = await server.waitFor('session/prompt');
+    const sessionId = (prompt.params as { sessionId: string }).sessionId;
+    server.send({
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: 'Bedrock: messages.3.content.0: Invalid `signature` in `thinking` block.\n\n',
+          },
+        },
+      },
+    });
+    server.send({ id: prompt.id, result: { stopReason: 'cancelled' } });
+    await flush();
+    expect(events.find((e) => e.type === 'turn.completed')).toMatchObject({
+      turnId: 't',
+      outcome: 'error',
+      message:
+        'Junie cancelled the turn itself, without being interrupted: Bedrock: messages.3.content.0: Invalid `signature` in `thinking` block.',
+    });
+  });
+
   it.each(['cancel', 'decline'] as const)(
     'reports a turn Junie cancels after an approval was answered %s as an interruption',
     async (decision) => {

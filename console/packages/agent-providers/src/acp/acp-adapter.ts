@@ -770,6 +770,9 @@ export class AcpAdapter implements ProviderAdapter {
     // someone cancelled or declined; an agent that cancels unasked (Junie,
     // when every model refuses it) has failed.
     const interrupted = state.interrupted || (reason === 'cancelled' && state.refusedRequest);
+    // What it was saying when it gave up is its reason (Junie writes a model
+    // call's error as its reply, then cancels), else the turn would end bare.
+    const said = state.messageText.trim();
     this.complete(
       state,
       interrupted ? 'interrupted' : reason === 'end_turn' ? 'completed' : 'error',
@@ -778,7 +781,7 @@ export class AcpAdapter implements ProviderAdapter {
         : reason === 'end_turn'
           ? undefined
           : reason === 'cancelled'
-            ? `${this.hooks.label} cancelled the turn itself, without being interrupted.`
+            ? `${this.hooks.label} cancelled the turn itself, without being interrupted${said ? `: ${said}` : '.'}`
             : `${this.hooks.label} stopped: ${reason}`
     );
   }
