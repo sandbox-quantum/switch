@@ -167,6 +167,7 @@ _AFTER_SEVENTEENTH = (
     "8d3f6b2a1c57",  # box_update_targets
     "fd59538d63a9",  # cloud_machines.wake_held_at
     "3b7e1c9a5d24",  # cloud_machines box rollback and no-room retries
+    "c8f1a2b4d903",  # session activity: target_room_id for cross-room posts
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
