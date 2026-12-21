@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { ROOM_SKILL_LIMIT } from '@switch-console/chat-ui/model/room-skills';
 import {
   DEFAULT_SKILL_LIMITS,
   formatSkillBytes,
@@ -94,6 +95,7 @@ type SkillLimitsJson = {
   max_total_bytes: number;
   max_extra_files: number;
   max_skills_per_agent: number;
+  max_skills_per_room?: number;
 };
 
 type ImportConfirmationJson = {
@@ -297,6 +299,15 @@ export async function fetchSkillLimits(server: SwitchServer): Promise<SkillLimit
         DEFAULT_SKILL_LIMITS.maxSkillsPerAgent,
         HARD_MAX_SKILLS_PER_AGENT
       ),
+      ...(r.max_skills_per_room !== undefined
+        ? {
+            maxSkillsPerRoom: clampPositiveInt(
+              r.max_skills_per_room,
+              ROOM_SKILL_LIMIT,
+              HARD_MAX_SKILLS_PER_AGENT
+            ),
+          }
+        : {}),
     };
   } catch {
     return DEFAULT_SKILL_LIMITS;

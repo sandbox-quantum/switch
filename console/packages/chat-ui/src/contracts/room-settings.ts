@@ -28,6 +28,8 @@ export type RoomSkillsHost = {
   openSkill: (skillId: string) => void;
   /** "machine" in Switch Console, "device" in the web dashboard. */
   vocabulary: SkillAttachVocabulary;
+  /** The most skills a room may hold, as the server says; 16 where it doesn't. */
+  maxSkillsPerRoom?: () => Promise<number>;
 };
 
 /**

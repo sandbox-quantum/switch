@@ -161,4 +161,17 @@ describe('the skill page’s Rooms tab', () => {
     await waitFor(() => expect(host.attach).toHaveBeenCalledWith('r-a'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
+
+  it('says when the rooms it could go on can’t be loaded, and tries again', async () => {
+    const candidates = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValueOnce([candidate({})]);
+    setup([room({})], [], { candidates });
+    fireEvent.click(screen.getByText('Rooms (1)'));
+    expect(await screen.findByText('down')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Attach/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: /Attach/ })).toBeInTheDocument();
+  });
 });

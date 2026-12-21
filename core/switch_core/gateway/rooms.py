@@ -136,13 +136,13 @@ from switch_core.room_moderation import (
     ModerationTargetNotFound,
     RoomFreeze,
 )
-from switch_core.room_read_only import read_only_state
 from switch_core.room_policy import (
     FIXED_MEMBERSHIP,
     RoomAction,
     RoomCaller,
     is_room_owner,
 )
+from switch_core.room_read_only import read_only_state
 from switch_core.room_service import (
     MembershipFixed,
     RoleSpec,

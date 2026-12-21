@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import type { ChatsStore } from "@switch-console/switch-client/stores/chats-store";
 import { withChatHost } from "@switch-console/chat-ui/testing";
@@ -385,5 +385,42 @@ describe("the room's Resources tab", () => {
     renderTab("resources", chatOf({ ...GROUP_CHAT, canManage: true }));
     expect(await screen.findByRole("heading", { name: "Skills" })).toBeTruthy();
     expect(await screen.findByRole("button", { name: /Attach skill/ })).toBeTruthy();
+  });
+
+  it("names a former member's skill as theirs in the attach dialog, never by their old name", async () => {
+    answerFetch({
+      ...QUIET,
+      "GET /rooms/r1": [200, roomJson({ can_attach_skills: true })],
+      "GET /rooms/r1/references": [200, []],
+      "GET /rooms/r1/documents": [200, []],
+      "GET /rooms/r1/packages": [200, []],
+      "GET /rooms/r1/linked-rooms": [200, []],
+      "GET /rooms/r1/skills": [200, []],
+      "GET /skills": [
+        200,
+        [
+          {
+            id: "sk-gone",
+            slug: "handover",
+            title: "Handover",
+            description: "",
+            owner_id: "u-gone",
+            owner_name: "Mallory",
+            owner_in_workspace: false,
+            read_visibility: "public",
+            file_count: 1,
+            created_at: "2026-12-01T00:00:00Z",
+            updated_at: "2026-12-01T00:00:00Z",
+          },
+        ],
+      ],
+    });
+    renderTab("resources");
+    fireEvent.click(await screen.findByRole("button", { name: /Attach skill/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByText(/By a former member/)).toBeTruthy();
+    expect(dialog.queryByText(/Mallory/)).toBeNull();
+    fireEvent.change(dialog.getByRole("textbox"), { target: { value: "mallory" } });
+    expect(await dialog.findByText("No skills match “mallory”.")).toBeTruthy();
   });
 });

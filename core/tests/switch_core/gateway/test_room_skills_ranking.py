@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import insert, select, update
@@ -19,6 +20,7 @@ from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.db.models import TENANT_ZERO_ID, Room, Skill, User, room_agents
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import SkillStore
+from switch_core.feature_flags import SKILLS
 from switch_core.skill_delivery import set_skills_change_notifier
 from switch_core.skill_limits import (
     DEFAULT_SKILL_LIMITS,
@@ -194,6 +196,12 @@ async def test_the_controllers_placement_report_records_the_rooms_used(
         await session.commit()
     core = object.__new__(AgentCore)
     core.session_factory = session_factory  # type: ignore[attr-defined]
+    # Skills off: nothing is written.
+    core.config = SimpleNamespace(feature_flags={})  # type: ignore[attr-defined]
+    await core.note_rooms_used(TENANT_ZERO_ID, bot.id, {room_id})
+    async with session_factory() as session:
+        assert await _used_at(session, bot.id, room_id) is None
+    core.config = SimpleNamespace(feature_flags={SKILLS: True})  # type: ignore[attr-defined]
     await core.note_rooms_used(TENANT_ZERO_ID, bot.id, {room_id})
     async with session_factory() as session:
         assert await _used_at(session, bot.id, room_id) is not None

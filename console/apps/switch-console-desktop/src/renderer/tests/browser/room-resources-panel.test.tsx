@@ -32,7 +32,22 @@ vi.mock('@renderer/lib/ipc', () => ({
     workspaces: {
       getRoomDetail,
       listRoomSkills,
-      listSkills: vi.fn(async () => []),
+      listSkills: vi.fn(async () => [
+        {
+          id: 'sk-gone',
+          slug: 'handover',
+          title: 'Handover',
+          ownerId: 'u-gone',
+          ownerName: 'Mallory',
+          ownerInWorkspace: false,
+          readVisibility: 'public',
+          hasScripts: false,
+          kept: null,
+          hiddenBySharingOff: false,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+      ]),
+      getSkillLimits: vi.fn(async () => ({ maxSkillsPerRoom: 16 })),
       listRoomResources,
       setRoomResourceAttached,
       listLinkedRooms,
@@ -368,5 +383,9 @@ describe('the Resources tab', () => {
     expect(document.querySelector('[data-slot="dialog-title"]')?.textContent).toBe(
       'Attach skills to #incidents'
     );
+    // A former member's skill is theirs, never named by the name they left with.
+    const dialog = document.querySelector('[data-slot="dialog-content"]')!;
+    expect(dialog.textContent).toContain('By a former member');
+    expect(dialog.textContent).not.toContain('Mallory');
   });
 });

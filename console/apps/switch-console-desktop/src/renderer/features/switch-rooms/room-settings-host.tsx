@@ -1,7 +1,9 @@
 import type { RoomSettingsHost } from '@switch-console/chat-ui/contracts/room-settings';
+import { ROOM_SKILL_LIMIT } from '@switch-console/chat-ui/model/room-skills';
 import type { RoomRole } from '@switch-console/switch-client/contracts/room-settings';
 import { useQueryClient } from '@tanstack/react-query';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
+import { skillOwnerName } from '@renderer/features/library/skill-sharing-model';
 import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree-data';
 import { navigateHome } from '@renderer/features/switch-servers/home-target';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
@@ -152,7 +154,7 @@ export function useRoomSettingsHost(workspaceId: string, roomId: string): RoomSe
             id: skill.id,
             slug: skill.slug,
             title: skill.title || skill.slug,
-            ownerName: skill.ownerName,
+            ownerName: skillOwnerName(skill),
             mine: skill.ownerId === viewerId,
             shared: skill.readVisibility === 'public',
             hasScripts: skill.hasScripts,
@@ -166,6 +168,8 @@ export function useRoomSettingsHost(workspaceId: string, roomId: string): RoomSe
         }
       },
       vocabulary: 'machine',
+      maxSkillsPerRoom: async () =>
+        (await rpc.workspaces.getSkillLimits({ workspaceId })).maxSkillsPerRoom ?? ROOM_SKILL_LIMIT,
     },
   };
 }

@@ -1,4 +1,5 @@
 import { useSkillRoomsTab } from "@switch-console/chat-ui/components/skill-rooms-tab";
+import { ROOM_SKILL_LIMIT } from "@switch-console/chat-ui/model/room-skills";
 import type { SkillDetail } from "@switch-console/switch-client/contracts/skills";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
@@ -30,6 +31,7 @@ export function useWebSkillRoomsTab(skill: SkillDetail | null, onChanged: () => 
         await skillsClient.attachToRoom(roomId, id);
       },
       detach: (roomId) => skillsClient.detachFromRoom(roomId, id),
+      maxSkillsPerRoom: async () => (await skillsClient.limits()).max_skills_per_room ?? ROOM_SKILL_LIMIT,
       openRoom: (roomId) => navigate(`/chats/rooms/${encodeURIComponent(roomId)}?tab=resources`),
     },
     vocabulary: "device",

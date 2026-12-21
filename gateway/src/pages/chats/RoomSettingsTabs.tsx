@@ -43,7 +43,8 @@ import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { agentDirectory } from "../../data/clients";
 import { roomsClient, skillsClient } from "../../data/clients";
-import { skillPath } from "../resources/skillSharing";
+import { skillOwnerName, skillPath } from "../resources/skillSharing";
+import { ROOM_SKILL_LIMIT } from "@switch-console/chat-ui/model/room-skills";
 import { ROOMS_LIST_PATH } from "../rooms/roomsListPath";
 import { callGateway, webFailures } from "./webChatClient";
 
@@ -149,7 +150,7 @@ function useWebRoomSettingsHost(
             id: skill.id,
             slug: skill.slug,
             title: skill.title || skill.slug,
-            ownerName: skill.owner_name ?? null,
+            ownerName: skillOwnerName(skill),
             mine: skill.owner_id === user?.id,
             shared: skill.read_visibility === "public",
             hasScripts: skill.has_scripts === true,
@@ -158,6 +159,7 @@ function useWebRoomSettingsHost(
           })),
       openSkill: (skillId) => navigate(skillPath(skillId)),
       vocabulary: "device",
+      maxSkillsPerRoom: async () => (await skillsClient.limits()).max_skills_per_room ?? ROOM_SKILL_LIMIT,
     },
   };
 }

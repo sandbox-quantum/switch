@@ -29,6 +29,8 @@ export type SkillRoomsHost = {
   describe: (cause: unknown, fallback: string) => string;
   /** Scopes the candidates in the query cache: the workspace. */
   scope: string;
+  /** The most skills a room may hold, as the server says; 16 where it doesn't. */
+  maxSkillsPerRoom?: () => Promise<number>;
 };
 
 export type SkillRoomsSkill = {
@@ -80,6 +82,13 @@ export function useSkillRoomsTab({
   const [picking, setPicking] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const limit = useQuery({
+    queryKey: ['room-skill-limit', host.scope],
+    queryFn: () => host.maxSkillsPerRoom?.() ?? Promise.resolve(ROOM_SKILL_LIMIT),
+    staleTime: 60_000,
+    enabled: rooms !== undefined,
+  });
+  const max = limit.data ?? ROOM_SKILL_LIMIT;
   const canAttach = enabled && attachable(candidates.data ?? []).length > 0;
 
   async function remove(room: SkillRoom) {
@@ -109,6 +118,21 @@ export function useSkillRoomsTab({
         <p role="alert" className="m-0 text-xs text-destructive">
           {error}
         </p>
+      )}
+      {candidates.isError && (
+        <div role="alert" className="flex items-center gap-2">
+          <p className="m-0 text-xs text-destructive">
+            {host.describe(candidates.error, 'Could not load the rooms you can attach it to.')}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void candidates.refetch()}
+          >
+            Retry
+          </Button>
+        </div>
       )}
       {rooms.length === 0 ? (
         <div className="flex flex-col items-center gap-2.5 rounded-lg border border-dashed border-border px-3.5 py-4 text-center text-[13px] text-foreground-muted">
@@ -193,6 +217,7 @@ export function useSkillRoomsTab({
       {picking && (
         <AttachSkillToRoomsDialog
           skill={skill}
+          limit={max}
           candidates={candidates.data ?? []}
           host={host}
           onClose={() => setPicking(false)}
@@ -218,8 +243,8 @@ export function useSkillRoomsTab({
 }
 
 /** Why a room can't take the skill, or null when it can. */
-function blockReason(room: SkillRoomCandidate, slug: string): string | null {
-  if (room.at_skill_limit) return `Room already has ${ROOM_SKILL_LIMIT} skills (maximum)`;
+function blockReason(room: SkillRoomCandidate, slug: string, limit: number): string | null {
+  if (room.at_skill_limit) return `Room already has ${limit} skills (maximum)`;
   if (room.has_same_slug) return `Room already has a skill named ${slug}`;
   return null;
 }
@@ -231,12 +256,14 @@ function blockReason(room: SkillRoomCandidate, slug: string): string | null {
  */
 function AttachSkillToRoomsDialog({
   skill,
+  limit,
   candidates,
   host,
   onClose,
   onAttached,
 }: {
   skill: SkillRoomsSkill;
+  limit: number;
   candidates: readonly SkillRoomCandidate[];
   host: SkillRoomsHost;
   onClose: () => void;
@@ -252,8 +279,8 @@ function AttachSkillToRoomsDialog({
   const shown = open.filter(
     (room) => needle === '' || `${room.name}\n${room.bridge ?? ''}`.toLowerCase().includes(needle)
   );
-  const ready = shown.filter((room) => blockReason(room, skill.slug) === null);
-  const blocked = shown.filter((room) => blockReason(room, skill.slug) !== null);
+  const ready = shown.filter((room) => blockReason(room, skill.slug, limit) === null);
+  const blocked = shown.filter((room) => blockReason(room, skill.slug, limit) !== null);
 
   const toggle = (id: string, on: boolean) =>
     setPicked((current) => (on ? [...current, id] : current.filter((each) => each !== id)));
@@ -332,7 +359,7 @@ function AttachSkillToRoomsDialog({
             <div className="px-2.5 pt-2 pb-1 text-[11.5px] text-foreground-muted">
               Can&apos;t attach
             </div>
-            {blocked.map((room) => row(room, blockReason(room, skill.slug)))}
+            {blocked.map((room) => row(room, blockReason(room, skill.slug, limit)))}
           </>
         )}
       </>

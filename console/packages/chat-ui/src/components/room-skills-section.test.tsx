@@ -98,7 +98,7 @@ describe('RoomSkillsSection', () => {
     ]);
     expect(
       await screen.findByText(
-        'Sent to 1 of your 2 agents · Ops helper and Grace bot need a machine update · 2 other people’s agents · their owners see whether it was sent'
+        'Sent to 1 of your 2 agents · Ops helper needs a machine update · 1 other person’s agent needs a machine update · 2 other people’s agents · their owners see whether it was sent'
       )
     ).toBeInTheDocument();
   });
@@ -108,11 +108,12 @@ describe('RoomSkillsSection', () => {
       skill({
         shared: false,
         only_owner_agents: true,
-        reach: [reach('Scout', 'sent'), reach('Grace bot', null)],
+        reach: [reach('Scout', 'sent'), reach('Grace bot', null, true)],
       }),
     ]);
     const row = within((await screen.findByText('Postmortem')).closest('div')!.parentElement!);
     expect(row.getByText('Only your agents')).toBeInTheDocument();
+    // Nothing of anyone else's agents, its device included: the skill never reaches them.
     expect(screen.queryByText(/other person’s agent/)).toBeNull();
   });
 
@@ -201,6 +202,20 @@ describe('RoomSkillsSection', () => {
     expect(screen.queryByRole('button', { name: /Attach skill/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Detach Postmortem' })).toBeNull();
     expect(screen.queryByText(/Only the room owner/)).toBeNull();
+  });
+
+  it('takes the room limit from the server where it says', async () => {
+    setup([skill({ id: 'a', name: 'a' }), skill({ id: 'b', name: 'b' })], {
+      maxSkillsPerRoom: () => Promise.resolve(2),
+    });
+    const attach = await screen.findByRole('button', { name: /Attach skill/ });
+    await waitFor(() =>
+      expect(attach).toHaveAttribute(
+        'title',
+        'This room has 2 skills, the most it can have; remove one first.'
+      )
+    );
+    expect(attach).toBeDisabled();
   });
 
   it('turns Attach off once the room holds 16 skills', async () => {

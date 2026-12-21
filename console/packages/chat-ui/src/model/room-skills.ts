@@ -1,10 +1,18 @@
 import type { RoomSkill, RoomSkillReach } from '@switch-console/switch-client/contracts/skills';
 import { listedNames, type SkillAttachVocabulary } from './skill-attach-picker';
 
-/** The most skills one room may hold; the server refuses past it. */
+/** The most skills one room may hold, where the server doesn't say; it refuses past its own. */
 export const ROOM_SKILL_LIMIT = 16;
 
-export const ROOM_SKILL_LIMIT_TEXT = `This room has ${ROOM_SKILL_LIMIT} skills, the most it can have; remove one first.`;
+export const FORMER_MEMBER = 'a former member';
+
+export const roomSkillLimitText = (limit: number) =>
+  `This room has ${limit} skills, the most it can have; remove one first.`;
+
+const othersUpdateText = (count: number, vocabulary: SkillAttachVocabulary) =>
+  count === 1
+    ? `1 other person’s agent needs a ${vocabulary} update`
+    : `${count} other people’s agents need a ${vocabulary} update`;
 
 /** Past either of an agent's room-skill limits (rooms, or skills from rooms). */
 export const OVER_COUNT_TEXT =
@@ -29,11 +37,17 @@ export function roomSkillReachLine(skill: RoomSkill, vocabulary: SkillAttachVoca
   const sent = withStatus('sent').length;
   if (sent > 0 && sent < own.length) parts.push(`Sent to ${sent} of your ${own.length} agents`);
 
-  const updating = skill.reach.filter((reach) => reach.device_needs_update).map(nameOf);
+  // The viewer's own agents by name; anyone else's only counted, and not at
+  // all for a skill that never reaches them.
+  const updating = own.filter((reach) => reach.device_needs_update).map(nameOf);
   if (updating.length > 0) {
     parts.push(
       `${listedNames(updating)} ${updating.length === 1 ? 'needs' : 'need'} a ${vocabulary} update`
     );
+  }
+  const othersUpdating = others.filter((reach) => reach.device_needs_update).length;
+  if (othersUpdating > 0 && !skill.only_owner_agents) {
+    parts.push(othersUpdateText(othersUpdating, vocabulary));
   }
   const problem = withStatus('device_problem');
   if (problem.length > 0) {
@@ -138,14 +152,14 @@ export function roomSkillChoiceDetail(choice: RoomSkillChoice, updated: string):
       ? 'Only your agents in this room · includes scripts'
       : `Only your agents in this room · updated ${updated}`;
   }
-  const who = choice.mine ? 'Yours' : `By ${choice.ownerName ?? 'someone who left'}`;
+  const who = choice.mine ? 'Yours' : `By ${choice.ownerName ?? FORMER_MEMBER}`;
   return choice.hasScripts ? `${who} · includes scripts` : `${who} · updated ${updated}`;
 }
 
 /** The amber notices under the Attach dialog's list for what is picked and who is in the room. */
 export function roomSkillAttachNotices(
   picked: readonly RoomSkillChoice[],
-  needUpdate: readonly string[],
+  needUpdate: RoomAgentsNeedingUpdate,
   vocabulary: SkillAttachVocabulary
 ): string[] {
   const notices: string[] = [];
@@ -159,23 +173,35 @@ export function roomSkillAttachNotices(
       'Includes scripts that agents in this room can run under their normal permission rules.'
     );
   }
-  if (needUpdate.length > 0) {
+  const mine = needUpdate.mine;
+  if (mine.length > 0) {
     notices.push(
-      `${listedNames(needUpdate)} ${needUpdate.length === 1 ? 'needs' : 'need'} a ${vocabulary} update before ${needUpdate.length === 1 ? 'it can' : 'they can'} use room skills.`
+      `${listedNames(mine)} ${mine.length === 1 ? 'needs' : 'need'} a ${vocabulary} update before ${mine.length === 1 ? 'it can' : 'they can'} use room skills.`
+    );
+  }
+  if (needUpdate.others > 0) {
+    notices.push(
+      `${othersUpdateText(needUpdate.others, vocabulary)} before ${needUpdate.others === 1 ? 'it can' : 'they can'} use room skills.`
     );
   }
   return notices;
 }
 
-/** The agents in the room whose device needs an update, by name, from what its skills say. */
-export function roomAgentsNeedingUpdate(skills: readonly RoomSkill[]): string[] {
-  const names = new Map<string, string>();
+export type RoomAgentsNeedingUpdate = { mine: string[]; others: number };
+
+/** The agents in the room whose device needs an update, from what its skills
+ * say: the viewer's own by name (they come with a status), anyone else's counted. */
+export function roomAgentsNeedingUpdate(skills: readonly RoomSkill[]): RoomAgentsNeedingUpdate {
+  const mine = new Map<string, string>();
+  const others = new Set<string>();
   for (const skill of skills) {
     for (const reach of skill.reach) {
-      if (reach.device_needs_update) names.set(reach.agent_id, nameOf(reach));
+      if (!reach.device_needs_update) continue;
+      if (reach.status !== null) mine.set(reach.agent_id, nameOf(reach));
+      else others.add(reach.agent_id);
     }
   }
-  return [...names.values()];
+  return { mine: [...mine.values()], others: others.size };
 }
 
 const roomsWord = (count: number) => (count === 1 ? '1 room' : `${count} rooms`);

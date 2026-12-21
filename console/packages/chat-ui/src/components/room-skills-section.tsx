@@ -6,8 +6,9 @@ import type { RoomSkillsHost } from '../contracts/room-settings';
 import { cn } from '../model/cn';
 import {
   groupRoomSkillChoices,
+  FORMER_MEMBER,
   ROOM_SKILL_LIMIT,
-  ROOM_SKILL_LIMIT_TEXT,
+  roomSkillLimitText,
   type RoomSkillChoice,
   roomAgentsNeedingUpdate,
   roomSkillAttachNotices,
@@ -92,7 +93,13 @@ export function RoomSkillsSection({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const skills = listed.data ?? [];
-  const full = skills.length >= ROOM_SKILL_LIMIT;
+  const limit = useQuery({
+    queryKey: ['room-skill-limit', scope],
+    queryFn: () => host.maxSkillsPerRoom?.() ?? Promise.resolve(ROOM_SKILL_LIMIT),
+    staleTime: 60_000,
+  });
+  const max = limit.data ?? ROOM_SKILL_LIMIT;
+  const full = skills.length >= max;
 
   async function detach(skill: RoomSkill) {
     setBusy(skill.id);
@@ -122,7 +129,7 @@ export function RoomSkillsSection({
             variant="outline"
             size="sm"
             disabled={full}
-            title={full ? ROOM_SKILL_LIMIT_TEXT : undefined}
+            title={full ? roomSkillLimitText(max) : undefined}
             onClick={() => setPicking(true)}
           >
             <Plus className="size-3.5" />
@@ -197,7 +204,7 @@ function RoomSkillRow({
   onDetach: (() => void) | null;
 }) {
   const meta = [
-    mine ? 'Yours' : `By ${skill.owner.name ?? 'someone who left'}`,
+    mine ? 'Yours' : `By ${skill.owner.name ?? FORMER_MEMBER}`,
     skill.has_scripts ? 'includes scripts' : null,
   ].filter(Boolean);
   const reach = roomSkillReachLine(skill, vocabulary);

@@ -1,6 +1,8 @@
 import { useSkillRoomsTab } from '@switch-console/chat-ui/components/skill-rooms-tab';
+import { ROOM_SKILL_LIMIT } from '@switch-console/chat-ui/model/room-skills';
 import { useQueryClient } from '@tanstack/react-query';
 import { openRoom } from '@renderer/features/switch-rooms/open-room';
+import { roomTabStore } from '@renderer/features/switch-rooms/room-tab-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import type { LibrarySkillDetail } from '@shared/core/switch-servers/skills';
@@ -34,7 +36,12 @@ export function useConsoleSkillRoomsTab(
       },
       detach: (roomId) =>
         rpc.workspaces.detachRoomSkill({ workspaceId, roomId, skillId: skill?.id ?? '' }),
-      openRoom: (roomId) => void openRoom(roomId),
+      openRoom: (roomId) => {
+        roomTabStore.setTab(roomId, 'resources');
+        void openRoom(roomId);
+      },
+      maxSkillsPerRoom: async () =>
+        (await rpc.workspaces.getSkillLimits({ workspaceId })).maxSkillsPerRoom ?? ROOM_SKILL_LIMIT,
     },
     vocabulary: 'machine',
     // A kept copy, or one seen only to remove it, goes on no room.

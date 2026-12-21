@@ -145,6 +145,7 @@ from switch_core.events import (
 from switch_core.events import (
     ToolCallReport as RoomToolCallReport,
 )
+from switch_core.feature_flags import skills_enabled
 from switch_core.platform_access import administers_on_record
 from switch_core.plugins.items import agent_item, agent_item_types, issue_pass
 from switch_core.plugins.relay import relay_url
@@ -4113,7 +4114,10 @@ class AgentCore:
         self, tenant_id: str, agent_id: str, room_ids: set[str]
     ) -> None:
         """The agent's sessions were just placed in `room_ids`: record when,
-        for which of its rooms' skills it gets first (`note_rooms_used`)."""
+        for which of its rooms' skills it gets first (`note_rooms_used`).
+        Nothing is written where skills are off."""
+        if not skills_enabled(self.config.feature_flags):
+            return
         async with tenant_session(self.session_factory, tenant_id) as session:
             await note_rooms_used(session, agent_id, room_ids)
             await session.commit()
