@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
@@ -52,6 +53,10 @@ from switch_core.telemetry.skills import (
 SHARING_OFF_DETAIL = "Your workspace admin has turned off skill sharing."
 KEPT_COPY_NOT_SHAREABLE_DETAIL = (
     "A kept copy can't be shared. Duplicate it to your Library and share the duplicate."
+)
+KEPT_COPY_READ_ONLY_DETAIL = (
+    "A kept copy can't be changed. Duplicate it to your Library and change "
+    "the duplicate."
 )
 
 _SKILL_STORE = SkillStore()
@@ -458,6 +463,26 @@ async def remove_skill_from_agent(
     return removed
 
 
+@dataclass(frozen=True)
+class ShareSkillResult:
+    """Outcome of `share_skill_for_user`."""
+
+    bundle: SkillBundle
+    changed: bool
+    rejoined_count: int
+    revisions: dict[str, int]
+
+
+@dataclass(frozen=True)
+class UnshareSkillResult:
+    """Outcome of `unshare_skill_for_user`."""
+
+    bundle: SkillBundle
+    changed: bool
+    kept_copy_count: int
+    revisions: dict[str, int]
+
+
 async def share_skill_for_user(
     session: AsyncSession,
     *,
@@ -465,7 +490,7 @@ async def share_skill_for_user(
     skill_id: str,
     telemetry: TelemetryService | None,
     store: SkillStore = _SKILL_STORE,
-) -> tuple[SkillBundle, bool, int, dict[str, int]]:
+) -> ShareSkillResult:
     """Share `skill_id` with the workspace for `user_id` under the full lock order.
 
     Locks the workspace sharing switch (`FOR SHARE`), then the Skill row
@@ -473,10 +498,10 @@ async def share_skill_for_user(
     flips visibility to `"public"`, rejoins kept copies, bumps affected agent
     revisions, and schedules `skill_shared` after commit.
 
-    Returns `(bundle, changed, rejoined_agent_count, revisions)`. The caller
-    commits the session and calls `nudge_after_commit(revisions)` afterwards.
+    The caller commits the session and calls `nudge_after_commit(result.revisions)`
+    afterwards.
     """
-    # Before the skill's lock, as every path that takes both does.
+    # Lock order: sharing setting FOR SHARE before the skill row FOR UPDATE; tests don't catch a swap.
     if not await store.sharing_on(session, lock=True):
         raise SkillSharingDisabledError()
     skill = await store.get(session, skill_id, for_update=True)
@@ -486,7 +511,9 @@ async def share_skill_for_user(
     if bundle.skill.is_kept_copy:
         raise KeptCopyNotEditableError(KEPT_COPY_NOT_SHAREABLE_DETAIL)
     if bundle.skill.read_visibility == "public":
-        return bundle, False, 0, {}
+        return ShareSkillResult(
+            bundle=bundle, changed=False, rejoined_count=0, revisions={}
+        )
     await store.set_read_visibility(session, bundle.skill, "public")
     # Agents still holding a copy kept when it stopped being shared are back on
     # it, with whatever changed while it was private.
@@ -497,7 +524,12 @@ async def share_skill_for_user(
         telemetry,
         rejoined_agent_count=len(rejoined),
     )
-    return bundle, True, len(rejoined), revisions
+    return ShareSkillResult(
+        bundle=bundle,
+        changed=True,
+        rejoined_count=len(rejoined),
+        revisions=revisions,
+    )
 
 
 async def unshare_skill_for_user(
@@ -507,24 +539,26 @@ async def unshare_skill_for_user(
     skill_id: str,
     telemetry: TelemetryService | None,
     store: SkillStore = _SKILL_STORE,
-) -> tuple[SkillBundle, bool, int, dict[str, int]]:
+) -> UnshareSkillResult:
     """Make `skill_id` private again for `user_id`.
 
     Allowed even while workspace skill sharing is turned off. Other members'
     agents using the skill receive frozen kept copies, affected controllers are
     marked for revision bump, and `skill_unshared` is scheduled after commit.
 
-    Returns `(bundle, changed, kept_copy_count, revisions)`. The caller commits
-    the session and calls `nudge_after_commit(revisions)` afterwards.
+    The caller commits the session and calls `nudge_after_commit(result.revisions)`
+    afterwards.
     """
     skill = await store.get(session, skill_id, for_update=True)
     if skill is None or skill.owner_id != user_id:
         raise SkillNotOwnedError()
     bundle = await store.load_bundle(session, skill)
     if bundle.skill.is_kept_copy:
-        raise KeptCopyNotEditableError("A kept copy can't be unshared.")
+        raise KeptCopyNotEditableError(KEPT_COPY_READ_ONLY_DETAIL)
     if bundle.skill.read_visibility != "public":
-        return bundle, False, 0, {}
+        return UnshareSkillResult(
+            bundle=bundle, changed=False, kept_copy_count=0, revisions={}
+        )
     kept = await store.keep_copies_for_others(session, bundle.skill, "unshared")
     await store.set_read_visibility(session, bundle.skill, "private")
     # Nobody, unless a copy had to take another short name.
@@ -534,4 +568,9 @@ async def unshare_skill_for_user(
         telemetry,
         kept_copy_count=len(kept.copies),
     )
-    return bundle, True, len(kept.copies), revisions
+    return UnshareSkillResult(
+        bundle=bundle,
+        changed=True,
+        kept_copy_count=len(kept.copies),
+        revisions=revisions,
+    )

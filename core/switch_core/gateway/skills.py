@@ -79,9 +79,6 @@ from switch_core.skill_validation import (
     validate_skill_total_bytes,
 )
 from switch_core.skills_service import (
-    SHARING_OFF_DETAIL as SHARING_OFF_DETAIL,
-)
-from switch_core.skills_service import (
     AttachAgentNotFound,
     AttachNotAgentOwner,
     KeptCopyNotEditableError,
@@ -1745,7 +1742,7 @@ async def share_skill(
     Refused while the workspace has sharing off."""
     try:
         try:
-            bundle, _changed, _rejoined, revisions = await share_skill_for_user(
+            outcome = await share_skill_for_user(
                 session,
                 user_id=user.id,
                 skill_id=skill_id,
@@ -1771,8 +1768,8 @@ async def share_skill(
                 detail="This skill is being updated by another request. Try again.",
             ) from exc
         raise
-    _nudge_after_commit(revisions)
-    return await _detail_for(session, store, bundle, user)
+    _nudge_after_commit(outcome.revisions)
+    return await _detail_for(session, store, outcome.bundle, user)
 
 
 @router.post("/skills/{skill_id}/unshare", response_model=SkillDetail)
@@ -1789,7 +1786,7 @@ async def unshare_skill(
     """
     try:
         try:
-            bundle, _changed, _kept_count, revisions = await unshare_skill_for_user(
+            outcome = await unshare_skill_for_user(
                 session,
                 user_id=user.id,
                 skill_id=skill_id,
@@ -1814,8 +1811,8 @@ async def unshare_skill(
                 detail="This skill is being updated by another request. Try again.",
             ) from exc
         raise
-    _nudge_after_commit(revisions)
-    return await _detail_for(session, store, bundle, user)
+    _nudge_after_commit(outcome.revisions)
+    return await _detail_for(session, store, outcome.bundle, user)
 
 
 @router.post(

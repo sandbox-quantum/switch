@@ -69,6 +69,7 @@ from switch_core.skill_validation import (
     validate_skill_total_bytes,
 )
 from switch_core.skills_service import (
+    KEPT_COPY_READ_ONLY_DETAIL,
     AttachAgentNotFound,
     AttachNotAgentOwner,
     KeptCopyNotEditableError,
@@ -1309,7 +1310,7 @@ async def share_skill(name: str) -> dict[str, Any]:
             raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
 
         try:
-            bundle, changed, rejoined_count, revisions = await share_skill_for_user(
+            outcome = await share_skill_for_user(
                 session,
                 user_id=owner_id,
                 skill_id=own_skill.id,
@@ -1334,9 +1335,11 @@ async def share_skill(name: str) -> dict[str, Any]:
                 "Skill storage is temporarily unavailable. Please try again."
             ) from exc
 
-        if not changed:
+        if not outcome.changed:
             raise ValueError(f"Skill {slug!r} is already shared with the workspace.")
 
+        bundle = outcome.bundle
+        rejoined_count = outcome.rejoined_count
         await record_audit_event(
             session,
             tenant_id=tenant_id,
@@ -1352,8 +1355,8 @@ async def share_skill(name: str) -> dict[str, Any]:
             },
         )
         await session.commit()
-        if revisions:
-            nudge_after_commit(revisions)
+        if outcome.revisions:
+            nudge_after_commit(outcome.revisions)
 
         rejoined_part = (
             f" Rejoined {rejoined_count} "
@@ -1423,7 +1426,7 @@ async def unshare_skill(name: str) -> dict[str, Any]:
             raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
 
         try:
-            bundle, changed, kept_copy_count, revisions = await unshare_skill_for_user(
+            outcome = await unshare_skill_for_user(
                 session,
                 user_id=owner_id,
                 skill_id=own_skill.id,
@@ -1435,7 +1438,11 @@ async def unshare_skill(name: str) -> dict[str, Any]:
                 f"Skill {slug!r} not found in your owner's Library."
             ) from exc
         except KeptCopyNotEditableError as exc:
-            raise ValueError(str(exc)) from exc
+            if not await _SKILL_STORE.sharing_on(session):
+                raise ValueError(
+                    f"Skill {slug!r} not found in your owner's Library."
+                ) from exc
+            raise ValueError(KEPT_COPY_READ_ONLY_DETAIL) from exc
         except SkillFilesMissingError as exc:
             raise RuntimeError(
                 f"Some of skill {slug!r}'s files are unavailable in storage. "
@@ -1446,9 +1453,11 @@ async def unshare_skill(name: str) -> dict[str, Any]:
                 "Skill storage is temporarily unavailable. Please try again."
             ) from exc
 
-        if not changed:
+        if not outcome.changed:
             raise ValueError(f"Skill {slug!r} is already private.")
 
+        bundle = outcome.bundle
+        kept_copy_count = outcome.kept_copy_count
         await record_audit_event(
             session,
             tenant_id=tenant_id,
@@ -1464,8 +1473,8 @@ async def unshare_skill(name: str) -> dict[str, Any]:
             },
         )
         await session.commit()
-        if revisions:
-            nudge_after_commit(revisions)
+        if outcome.revisions:
+            nudge_after_commit(outcome.revisions)
 
         copy_noun = "copy" if kept_copy_count == 1 else "copies"
         kept_part = (

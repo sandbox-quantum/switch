@@ -1753,7 +1753,7 @@ async def test_share_and_unshare_skill_happy_path_audit_list_and_refusals(
         # Kept copy -> refused while sharing is on.
         with pytest.raises(ValueError, match="kept copy can't be shared"):
             await share_skill(name="bobs-kept")
-        with pytest.raises(ValueError, match="kept copy can't be unshared"):
+        with pytest.raises(ValueError, match="kept copy can't be changed"):
             await unshare_skill(name="bobs-kept")
 
         # Share succeeds immediately (no connected room required).
