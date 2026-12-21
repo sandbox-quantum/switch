@@ -207,9 +207,11 @@ export function sessionBusy(
 }
 
 /**
- * The Switch tools that put something the agent wrote in front of a room.
- * Each posts to the room the session is connected to (only `send_attachment`
- * can name another), so a refusal counts whichever room it was for.
+ * The Switch tools that put something the agent wrote in front of a room: a
+ * turn that called one of them has answered only if the post reached the room
+ * the turn came from. Each posts to the room the session is connected to
+ * unless the call names another (`room_id`); the result says which room it
+ * reached when the server reports it.
  */
 export const ROOM_POSTING_TOOLS = new Set([
   'post_message',
@@ -233,14 +235,17 @@ export function postFailure(name: string, result: unknown): string | null {
   return text || 'Switch refused the post.';
 }
 
-/** Whether a Switch tool result is a post that landed. */
-export function postedToRoom(name: string, result: unknown): boolean {
-  if (!ROOM_POSTING_TOOLS.has(name)) return false;
-  return (
-    typeof result === 'object' &&
-    result !== null &&
-    (result as { isError?: unknown }).isError !== true
-  );
+/**
+ * Whether a Switch tool result is a post that landed: null when it is not,
+ * else the room it reached when the result says (`roomId` absent when not).
+ */
+export function postedToRoom(name: string, result: unknown): { roomId?: string } | null {
+  if (!ROOM_POSTING_TOOLS.has(name)) return null;
+  if (typeof result !== 'object' || result === null) return null;
+  const landed = result as { isError?: unknown; structuredContent?: Record<string, unknown> };
+  if (landed.isError === true) return null;
+  const roomId = landed.structuredContent?.room_id;
+  return typeof roomId === 'string' && roomId ? { roomId } : {};
 }
 
 /**
@@ -284,12 +289,13 @@ export const READ_ONLY_SWITCH_TOOLS = new Set([
 ]);
 
 /**
- * Whether a Switch tool call did something in Switch: it succeeded, and the
- * tool is not one that only reads. Every call through this session's Switch
- * MCP server is a Switch tool, whatever it is called.
+ * Whether a Switch tool call did something in Switch other than posting to a
+ * room: it succeeded, and the tool is neither read-only nor one of
+ * `ROOM_POSTING_TOOLS` (which are tracked per-room by `postedToRoom` so a post
+ * to another room does not silence the asking room's fallback).
  */
 export function actedInSwitch(name: string, result: unknown): boolean {
-  if (READ_ONLY_SWITCH_TOOLS.has(name)) return false;
+  if (READ_ONLY_SWITCH_TOOLS.has(name) || ROOM_POSTING_TOOLS.has(name)) return false;
   return (
     typeof result === 'object' &&
     result !== null &&
@@ -547,11 +553,16 @@ export async function runSharedHost(
     // the provider calls the tool in its own transcript.
     const hosted = host;
     stopHearingTools =
-      parentChannel?.onToolAnswered((name, result) => {
-        if (postedToRoom(name, result)) hosted.agentPostedToRoom();
+      parentChannel?.onToolAnswered((name, result, args) => {
+        const posted = postedToRoom(name, result);
+        if (posted) hosted.agentPostedToRoom(posted.roomId);
         if (actedInSwitch(name, result)) hosted.agentActedInSwitch();
         const failure = postFailure(name, result);
-        if (failure !== null) hosted.agentPostFailed(failure);
+        if (failure !== null) {
+          const callRoomId =
+            typeof args?.room_id === 'string' && args.room_id ? args.room_id : undefined;
+          hosted.agentPostFailed(failure, callRoomId);
+        }
       }) ?? null;
 
     options.serviceNotices.attach((message) => host!.serviceFallback(message));

@@ -1760,6 +1760,81 @@ it('posts nothing for a room turn in which the agent acted through a Switch tool
   expect(await roomReplyRecords(root)).toEqual([]);
 });
 
+it('still answers the asking room when a completed turn posted only to another room', async () => {
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const { host, emit, adapter } = await startReplying(reply);
+  await host.command(roomMessage('elsewhere-ok', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledOnce());
+  host.agentPostedToRoom('another-room');
+  emit({ type: 'turn.completed', turnId: 'elsewhere-ok', outcome: 'completed', usage: [] });
+  await until(() => expect(reply).toHaveBeenCalledOnce());
+  expect(reply).toHaveBeenCalledWith({
+    roomId: 'room',
+    threadId: null,
+    body: 'I finished without replying.',
+  });
+});
+
+it('still answers the asking room when a failed turn posted only to another room', async () => {
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const { host, emit, adapter } = await startReplying(reply);
+  await host.command(roomMessage('elsewhere-err', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledOnce());
+  host.agentPostedToRoom('another-room');
+  emit({
+    type: 'turn.completed',
+    turnId: 'elsewhere-err',
+    outcome: 'error',
+    message: 'boom',
+    usage: [],
+  });
+  await until(() => expect(reply).toHaveBeenCalledOnce());
+  expect(reply).toHaveBeenCalledWith({
+    roomId: 'room',
+    threadId: null,
+    body: 'I finished without replying. The turn failed:\n> boom',
+  });
+});
+
+it('counts a post that names the asking room (or omits room_id) as its answer', async () => {
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const { host, emit, adapter } = await startReplying(reply);
+  await host.command(roomMessage('named', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledOnce());
+  host.agentPostedToRoom('room');
+  emit({ type: 'turn.completed', turnId: 'named', outcome: 'completed', usage: [] });
+  await until(() => expect(host.snapshot().turns[0]?.status).toBe('completed'));
+  await host.barrier();
+  expect(reply).not.toHaveBeenCalled();
+
+  await host.command(roomMessage('legacy', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledTimes(2));
+  host.agentPostedToRoom(undefined);
+  emit({ type: 'turn.completed', turnId: 'legacy', outcome: 'completed', usage: [] });
+  await until(() => expect(host.snapshot().turns[1]?.status).toBe('completed'));
+  await host.barrier();
+  expect(reply).not.toHaveBeenCalled();
+});
+
+it('does not echo another room refusal into the asking room', async () => {
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const { host, emit, adapter } = await startReplying(reply);
+  await host.command(roomMessage('refused-elsewhere', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledOnce());
+  host.agentPostFailed(
+    'Targets not in room: ghost. Room participants: secret-alice, secret-bob.',
+    'another-room'
+  );
+  emit({ type: 'turn.completed', turnId: 'refused-elsewhere', outcome: 'completed', usage: [] });
+  await until(() => expect(reply).toHaveBeenCalledOnce());
+  expect(reply).toHaveBeenCalledWith({
+    roomId: 'room',
+    threadId: null,
+    body: 'I finished without replying.',
+  });
+  expect(reply.mock.calls[0]![0]!.body).not.toContain('secret-alice');
+});
+
 it('tells the room a turn failed after the agent acted, when no post landed', async () => {
   const reply = vi.fn(async (_reply: RoomReply) => {});
   const { host, emit, adapter } = await startReplying(reply);
