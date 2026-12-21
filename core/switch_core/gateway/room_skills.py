@@ -52,6 +52,7 @@ from switch_core.gateway.dependencies import (
     get_session,
 )
 from switch_core.room_policy import RoomAction
+from switch_core.room_read_only import RoomReadOnly
 from switch_core.room_skill_notices import tell_room_skill_change
 from switch_core.room_skills import RoomSkillsResolution, RoomSkillStatus
 from switch_core.skill_access import can_read_skill
@@ -333,7 +334,7 @@ async def attach_room_skill(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except KeptCopyNotAttachable as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (SkillAttachConflictError, SkillAttachLimitError) as exc:
+    except (SkillAttachConflictError, SkillAttachLimitError, RoomReadOnly) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     await session.commit()
     if added:
@@ -381,13 +382,16 @@ async def detach_room_skill(
         owns_target=skill is not None
         and owns(caller_principal(user, is_admin), skill.owner_id),
     )
-    removed = await detach_skill_from_room(
-        session,
-        room_id=room.id,
-        skill_id=skill_id,
-        detached_by_kind="user",
-        telemetry=current_telemetry(),
-    )
+    try:
+        removed = await detach_skill_from_room(
+            session,
+            room_id=room.id,
+            skill_id=skill_id,
+            detached_by_kind="user",
+            telemetry=current_telemetry(),
+        )
+    except RoomReadOnly as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     await session.commit()
     if removed and skill is not None:
         await tell_room_skill_change(

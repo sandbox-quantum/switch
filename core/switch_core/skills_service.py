@@ -38,6 +38,7 @@ from switch_core.db.stores.skill_store import (
     built_in_skill_names,
 )
 from switch_core.feature_flags import skills_enabled
+from switch_core.room_read_only import require_postable
 from switch_core.room_skills import (
     Delivery,
     RoomAttachments,
@@ -505,6 +506,8 @@ async def attach_skill_to_room(
     ).scalar_one_or_none()
     if room is None:
         raise AttachRoomNotFound("Room not found")
+    # A frozen or archived room is read-only: its skills don't change either.
+    require_postable(room)
     # A kept copy is decided before any skill lock, as for an agent: it is
     # never attached anew, and locking it would take a copy before originals.
     unlocked = await store.get(session, skill_id)
@@ -562,7 +565,18 @@ async def detach_skill_from_room(
 ) -> bool:
     """Take `skill_id` off the room. False when it wasn't on it. Whether the
     caller may is theirs to check; the room's agents are re-synced when this
-    commits."""
+    commits. Raises `RoomReadOnly` for a frozen or archived room, locked
+    first so an archive can't slip in between."""
+    room = (
+        await session.execute(
+            select(Room)
+            .where(Room.tenant_id == require_tenant_id(), Room.id == room_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if room is None:
+        return False
+    require_postable(room)
     removed = await store.detach_from_room(session, room_id, skill_id)
     if removed:
         report_skill_detached_from_room(
@@ -650,27 +664,7 @@ async def load_room_skill_inputs(
             )
         ).all()
     }
-    managed = {
-        agent_id: (definition, features)
-        for agent_id, definition, features in (
-            await session.execute(
-                select(
-                    AgentDefinition.agent_id,
-                    AgentDefinition.definition,
-                    AgentController.features,
-                )
-                .outerjoin(
-                    AgentController,
-                    (AgentController.id == AgentDefinition.controller_id)
-                    & (AgentController.tenant_id == AgentDefinition.tenant_id),
-                )
-                .where(
-                    AgentDefinition.tenant_id == tenant_id,
-                    AgentDefinition.agent_id.in_(ids),
-                )
-            )
-        ).all()
-    }
+    managed = await _managed_definitions(session, ids)
     attached = await store.usable_attachments_by_agent(
         session, ids, sharing_on=sharing_on
     )
@@ -683,13 +677,7 @@ async def load_room_skill_inputs(
             [{"name": slug, "content": ""} for _, slug in own_attached],
         )
         own_names = frozenset(str(entry["name"]) for entry in own)
-        delivery: Delivery
-        if agent_id not in managed:
-            delivery = "unmanaged"
-        elif ROOM_SKILLS_FEATURE in (features or []):
-            delivery = "current"
-        else:
-            delivery = "needs_update"
+        delivery = _delivery_of(agent_id in managed, features)
         agents[agent_id] = _AgentRoomInputs(
             owner_id=owners.get(agent_id),
             own_names=own_names,
@@ -698,6 +686,53 @@ async def load_room_skill_inputs(
             rooms=in_rooms[agent_id],
         )
     return RoomSkillInputs(sharing_on=sharing_on, agents=agents)
+
+
+async def _managed_definitions(
+    session: AsyncSession, agent_ids: Collection[str]
+) -> dict[str, tuple[dict[str, Any] | None, list[str] | None]]:
+    """Each managed agent's definition and its device's features, by agent id."""
+    tenant_id = require_tenant_id()
+    rows = await session.execute(
+        select(
+            AgentDefinition.agent_id,
+            AgentDefinition.definition,
+            AgentController.features,
+        )
+        .outerjoin(
+            AgentController,
+            (AgentController.id == AgentDefinition.controller_id)
+            & (AgentController.tenant_id == AgentDefinition.tenant_id),
+        )
+        .where(
+            AgentDefinition.tenant_id == tenant_id,
+            AgentDefinition.agent_id.in_(list(agent_ids)),
+        )
+    )
+    return {agent_id: (definition, features) for agent_id, definition, features in rows}
+
+
+def _delivery_of(managed: bool, features: list[str] | None) -> Delivery:
+    if not managed:
+        return "unmanaged"
+    if ROOM_SKILLS_FEATURE in (features or []):
+        return "current"
+    return "needs_update"
+
+
+async def agents_needing_device_update(
+    session: AsyncSession, agent_ids: Collection[str]
+) -> set[str]:
+    """The agents among `agent_ids` on a device that doesn't take room skills
+    yet: by the device alone, whatever rooms or skills they have."""
+    if not agent_ids:
+        return set()
+    managed = await _managed_definitions(session, agent_ids)
+    return {
+        agent_id
+        for agent_id, (_definition, features) in managed.items()
+        if _delivery_of(True, features) == "needs_update"
+    }
 
 
 async def resolve_agents_room_skills(

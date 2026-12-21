@@ -889,3 +889,28 @@ async def test_a_skills_page_lists_its_rooms_and_where_it_may_still_go(
         assert (
             await client.get(f"/gateway/skills/{graces}/room-candidates")
         ).json() == []
+
+
+async def test_an_archived_rooms_skills_dont_change(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    world = _World(session_factory)
+    await world.build()
+    async with world.client() as client:
+        on = await world.skill(client, "on")
+        assert (await client.post(world.url(on))).status_code == 201
+        off = await world.skill(client, "off")
+        async with session_factory() as session:
+            room = await session.get(Room, world.room.id)
+            assert room is not None
+            room.archived_at = datetime.now(UTC)
+            await session.commit()
+        for answer in (
+            await client.post(world.url(off)),
+            await client.delete(world.url(on)),
+            await client.delete(world.url(off)),  # not on it: refused all the same
+        ):
+            assert answer.status_code == 409
+            assert "is archived" in answer.json()["detail"]
+        listed = (await client.get(world.url())).json()
+    assert [entry["id"] for entry in listed] == [on]

@@ -35,6 +35,7 @@ from switch_core.db.models import Agent, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import KeptCopyNotAttachable, SkillStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.room_read_only import require_postable
 from switch_core.room_skill_notices import tell_room_skill_change
 from switch_core.skill_access import can_read_skill
 from switch_core.skill_validation import validate_skill_name
@@ -43,7 +44,7 @@ from switch_core.skills_service import (
     SkillAttachConflictError,
     SkillAttachLimitError,
     SkillNotReadable,
-    load_room_skill_inputs,
+    agents_needing_device_update,
     room_agent_ids,
 )
 from switch_core.skills_service import (
@@ -114,6 +115,7 @@ async def attach_skill_to_room(
     async with tenant_session(protocol.session_factory, require_tenant_id()) as session:
         room_id, caller, owner_id = await _room_and_caller(session, room_id)
         room = await protocol.require_room_skills_action(session, caller.id, room_id)
+        require_postable(room)
         if slug is not None:
             own = await _STORE.get_by_owner_slug(session, owner_id, slug)
             if own is None or own.is_kept_copy:
@@ -207,6 +209,8 @@ async def detach_skill_from_room(
             room_id,
             owns_target=found is not None and found.owner_id == owner_id,
         )
+        # Read-only, whether or not the skill is there to take off.
+        require_postable(room)
         removed = found is not None and await take_skill_off_room(
             session,
             room_id=room.id,
@@ -250,19 +254,14 @@ async def _needs_update(session: AsyncSession, room_id: str) -> list[str]:
     """Names of the room's agents on a device that doesn't take room skills
     yet: by the device alone, whoever owns them, never by what any skill does
     to them."""
-    inputs = await load_room_skill_inputs(
-        session, await room_agent_ids(session, room_id), with_content=False
+    waiting = await agents_needing_device_update(
+        session, await room_agent_ids(session, room_id)
     )
-    waiting = [
-        agent_id
-        for agent_id, agent in inputs.agents.items()
-        if agent.delivery == "needs_update"
-    ]
     if not waiting:
         return []
     rows = await session.execute(
         select(Agent.name).where(
-            Agent.tenant_id == require_tenant_id(), Agent.id.in_(waiting)
+            Agent.tenant_id == require_tenant_id(), Agent.id.in_(list(waiting))
         )
     )
     return sorted(row[0] for row in rows.all())

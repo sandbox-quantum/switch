@@ -30,6 +30,7 @@ from switch_core.db.models import Room, Skill, User, room_agents
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.room_policy import RoomPermissionError
+from switch_core.room_read_only import RoomReadOnly
 from switch_core.room_skill_notices import room_skill_notice
 from switch_core.skill_delivery import set_skills_change_notifier
 from switch_core.skill_limits import (
@@ -385,3 +386,48 @@ async def test_needs_update_names_another_owners_agent_whatever_a_hidden_skill_d
         probe = await attach_skill_to_room("acme-merger", room_id=w["room"].id)
         control = await attach_skill_to_room("control", room_id=w["room"].id)
     assert probe["needs_update"] == control["needs_update"] == ["grace-bot"]
+
+
+async def test_needs_update_is_read_from_the_device_whatever_the_room_gives(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Named by its device alone: here in an archived room, which gives no
+    agent anything."""
+    from switch_core.bridges.agent.operations.room_skills import _needs_update
+    from tests.switch_core.gateway.test_room_skills_routes import _on_an_old_device
+
+    w = await _world(session_factory)
+    await _on_an_old_device(session_factory, w["grace_bot"].id, w["grace"])
+    skill = await _skill(session_factory, w["ada"], "triage", shared=True)
+    async with session_factory() as session:
+        await _STORE.attach_to_room(session, w["room"].id, skill.id, w["ada"].id)
+        room = await session.get(Room, w["room"].id)
+        assert room is not None
+        room.archived_at = datetime.now(UTC)
+        await session.commit()
+        assert await _needs_update(session, w["room"].id) == ["grace-bot"]
+
+
+async def test_an_archived_room_takes_no_skill_changes_from_an_agent(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    w = await _world(session_factory)
+    init_operations_protocol(_Protocol(session_factory))  # type: ignore[arg-type]
+    skill = await _skill(session_factory, w["ada"], "triage")
+    async with session_factory() as session:
+        await _STORE.attach_to_room(session, w["room"].id, skill.id, w["ada"].id)
+        room = await session.get(Room, w["room"].id)
+        assert room is not None
+        room.archived_at = datetime.now(UTC)
+        await session.commit()
+    await _skill(session_factory, w["ada"], "another")
+    with _as(w["ada_bot"]):
+        with pytest.raises(RoomReadOnly, match="is archived"):
+            await attach_skill_to_room("another", room_id=w["room"].id)
+        # Whether or not the skill named is on the room.
+        for name in ("triage", "not-there"):
+            with pytest.raises(RoomReadOnly, match="is archived"):
+                await detach_skill_from_room(name, room_id=w["room"].id)
+    async with session_factory() as session:
+        on = await _STORE.list_room_attachments(session, [w["room"].id])
+    assert [a.skill.slug for a in on] == ["triage"]
