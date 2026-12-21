@@ -37,6 +37,7 @@ import { Journal } from './journal';
 import { fitModelCatalog } from './model-catalog';
 import { ReasoningBuffer, type HostReasoningList } from './reasoning-buffer';
 import type { Redactions } from './redaction';
+import { MESSAGE_COMMAND_BYTES } from './room-prompt';
 import { ToolDetailBuffer } from './tool-detail-buffer';
 import { TURN_ERROR_KINDS, type TurnErrorKind, turnErrorKind } from './turn-error-kind';
 import {
@@ -219,6 +220,12 @@ export class HostedSession {
    * or following the conversation brought here.
    */
   private readonly unaskedTurns = new Set<string>();
+  /**
+   * What was sent into each running turn, in order: true for a room message
+   * passed as context, false for a message someone sent. A provider reads
+   * them oldest first, so the ones it left unread are the last.
+   */
+  private readonly steeredInTurn = new Map<string, boolean[]>();
   /** Turns whose posts to the room were refused, with the last refusal. */
   private readonly failedPosts = new Map<string, string>();
   private readonly usage = new Map<string, TokenUsage[]>();
@@ -1082,6 +1089,93 @@ export class HostedSession {
     return result;
   }
 
+  /**
+   * Offer a room message nobody asked the agent to the turn running now, as
+   * context for it (`roomContextText`). Taken into that turn when the
+   * provider can steer and the turn is ready for it, and otherwise dropped:
+   * never queued and never a turn of its own, since nothing was asked. The
+   * next message the agent is asked in the room brings the room's messages
+   * with it, this one included. Resolves true when the turn took it.
+   *
+   * Serialised with commands, so it cannot slip between a turn ending and
+   * the next one starting. Nothing is journaled: a message offered while the
+   * host restarts is simply not taken.
+   */
+  offerContext(input: { contextId: string; text: string; origin: Origin }): Promise<boolean> {
+    const result = this.serial.then(() => this.takeContext(input));
+    this.serial = result.catch(() => {});
+    return result;
+  }
+
+  private async takeContext(input: {
+    contextId: string;
+    text: string;
+    origin: Origin;
+  }): Promise<boolean> {
+    if (this.shuttingDown || this.stopped || this.fault || this.decisionPending) return false;
+    if (!this.adapter.capabilities.steering) return false;
+    const running = this.activeTurn;
+    // Into a turn the provider has, and that waits on nobody: a turn waiting
+    // on a question or an approval would read it as the answer.
+    if (running === null || !this.dispatched.has(running) || this.awaitingAnswer()) return false;
+    // Only into a turn the same room asked for: a room's talk is no business
+    // of a turn for another room, or of a private one.
+    if (this.originOf(running)?.roomId !== input.origin.roomId) return false;
+    let result: ProviderTurnStartResult;
+    try {
+      result = await this.adapter.sendTurn({
+        sessionId: this.config.session.sessionId,
+        turnId: input.contextId,
+        expectedTurnId: running,
+        text: input.text,
+        attachments: [],
+      });
+    } catch (error) {
+      if (error instanceof SteerNotSentError) return false;
+      // Sent or not, nobody knows; it is context, so it is not offered again.
+      await this.publish({
+        type: 'notice',
+        level: 'warning',
+        code: 'CONTEXT_UNKNOWN',
+        message: `A room message passed to the running turn as context may not have reached it: ${error instanceof Error ? error.message : String(error)}`,
+      });
+      return false;
+    }
+    if (result.steeredInto !== running) {
+      await this.publish({
+        type: 'notice',
+        level: 'warning',
+        code: 'CONTEXT_UNKNOWN',
+        message: `The provider did not take a room message into turn ${running} as context${result.steeredInto ? ` but into ${result.steeredInto}` : ''}.`,
+      });
+      return false;
+    }
+    this.noteSteered(running, true);
+    // Shown in the turn without a delivery: a steered message marks the
+    // message it came from as being worked on, and nobody asked this one.
+    await this.publish({
+      type: 'item.upsert',
+      item: {
+        itemId: `context-${input.contextId}`,
+        turnId: running,
+        revision: 1,
+        kind: 'user-message',
+        status: 'completed',
+        title: '',
+        text: input.text,
+        attachments: [],
+        origin: input.origin,
+      },
+    });
+    return true;
+  }
+
+  private noteSteered(turnId: string, context: boolean): void {
+    const sent = this.steeredInTurn.get(turnId);
+    if (sent) sent.push(context);
+    else this.steeredInTurn.set(turnId, [context]);
+  }
+
   /** Resolves once every command and outcome queued before it has been taken or refused. */
   barrier(): Promise<void> {
     const result = this.serial.then(() => {});
@@ -1150,7 +1244,7 @@ export class HostedSession {
         throw new Error(
           'UNSUPPORTED_CAPABILITY: the selected provider cannot steer a running turn.'
         );
-      if (eventBytes(command) > 60 * 1024)
+      if (eventBytes(command) > MESSAGE_COMMAND_BYTES)
         throw new Error('PAYLOAD_TOO_LARGE: message exceeds the local host limit.');
       if (body.attachments.length && !this.config.stageAttachments)
         throw new Error('UNSUPPORTED_CAPABILITY: attachment staging is not configured.');
@@ -1532,6 +1626,7 @@ export class HostedSession {
     // The turn now answers this message too: one asked of the agent makes
     // a turn that was only offered to it owe the room a reply.
     if (!this.unaskedTurns.delete(command.commandId)) this.unaskedTurns.delete(expectedTurnId);
+    this.noteSteered(expectedTurnId, false);
     await this.publishSteered(command, expectedTurnId, null);
     return true;
   }
@@ -1937,13 +2032,23 @@ export class HostedSession {
       if (errorKind !== null) this.noteErrorKind(event.turnId, errorKind);
     }
     await this.publishAll(this.projector.ingest(event, Date.now()));
-    if (event.type === 'turn.completed' && event.unreadSteered)
-      await this.publish({
-        type: 'notice',
-        level: 'warning',
-        code: 'STEERED_UNREAD',
-        message: unreadSteeredNotice(event.unreadSteered),
-      });
+    if (event.type === 'turn.completed') {
+      const sent = this.steeredInTurn.get(event.turnId) ?? [];
+      this.steeredInTurn.delete(event.turnId);
+      // Room messages passed as context were sent to nobody: only the
+      // messages someone sent are worth sending again.
+      const unread = event.unreadSteered
+        ? event.unreadSteered -
+          sent.slice(Math.max(0, sent.length - event.unreadSteered)).filter(Boolean).length
+        : 0;
+      if (unread > 0)
+        await this.publish({
+          type: 'notice',
+          level: 'warning',
+          code: 'STEERED_UNREAD',
+          message: unreadSteeredNotice(unread),
+        });
+    }
     if (event.type === 'turn.completed') {
       // Box mode: interrupted without anyone asking, so the provider was killed
       // under it, as when the whole box gets SIGTERM on a clean stop. Owe the

@@ -11,6 +11,20 @@ import type { ServedProviderSupport } from './providers';
 /** A provider's id, one of those the providers list names. */
 export type Provider = string;
 
+/**
+ * Which account a Kiro browser sign-in is with, as Switch sends it
+ * (`params.kiro`): Google or GitHub, or the organization's IAM Identity
+ * Center at its start URL and region. A Builder ID, Kiro's default, is sent
+ * as no choice at all, so a machine whose controller predates the choice
+ * still signs in with one.
+ */
+export type KiroSignInChoice =
+  | { via: 'google' | 'github' }
+  | { via: 'identity-center'; start_url: string; region: string };
+
+/** What a browser sign-in is started with, beside the provider: for Kiro, the account chosen. */
+export type BrowserSignInOptions = { kiro?: KiroSignInChoice };
+
 /** One field of a provider's advanced configuration, as the server describes it. */
 export interface AdvancedField {
   key: string;

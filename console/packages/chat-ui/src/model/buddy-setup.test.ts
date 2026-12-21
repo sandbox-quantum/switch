@@ -14,7 +14,7 @@ const OFFERED = [
   { id: 'claude', name: 'Claude Code' },
   { id: 'codex', name: 'Codex' },
   { id: 'cursor', name: 'Cursor' },
-  { id: 'hermes', name: 'Hermes Agent' },
+  { id: 'kiro', name: 'Kiro CLI' },
 ];
 const BROWSER: LoginKindOption = { value: 'browser', label: 'Sign in with browser' };
 
@@ -64,7 +64,7 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
       [
         { provider: 'claude', ready: true, problem: null },
         { provider: 'codex', ready: false, problem: 'not installed' },
-        { provider: 'hermes', ready: false, problem: 'not installed' },
+        { provider: 'kiro', ready: false, problem: 'not installed' },
       ],
       { settled: false, started: true }
     );
@@ -77,12 +77,7 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
   });
 
   it('leaves out the providers no cloud box runs, before and after the box reports', () => {
-    const offCloud = [
-      { id: 'hermes', name: 'Hermes Agent' },
-      { id: 'kiro', name: 'Kiro' },
-      { id: 'mistral-vibe', name: 'Mistral Vibe' },
-      { id: 'deepseek-harness', name: 'DeepSeek Harness' },
-    ];
+    const offCloud = [{ id: 'kiro', name: 'Kiro' }];
     for (const [settled, started] of [
       [false, false],
       [false, true],

@@ -1,5 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { ModelChoice } from '@switch-console/shared/session-v1';
@@ -28,6 +37,7 @@ import type {
 } from '../events';
 import { withinDirectory } from '../host/device-policy';
 import { noAskSkillsDir } from '../host/managed-skills';
+import { linkHomeAsset } from '../host/provider-home';
 import { mcpApprovalContent, toolInputDetail } from '../mcp-approval';
 import { noopLogger, type ProviderLogger } from '../transport/stdio-json-rpc';
 import { mergeUsage } from '../usage';
@@ -37,6 +47,7 @@ import {
   PI_EXTENSION_SOURCE,
   PI_SESSION_ENV,
   PI_TOOL_CALL_DIALOG,
+  piAgentDir,
   piMcpServers,
   piMcpToolPrefix,
 } from './extension';
@@ -306,6 +317,26 @@ async function realpathOfNearest(path: string): Promise<string> {
 }
 
 /**
+ * The Pi agent directory of a session on a login given to the machine
+ * (`PI_LOGIN_PROVIDER`), under the session's directory `dir`. Pi reads a
+ * credential saved in its `auth.json` ahead of any variable, for every model
+ * provider, so the person's own would beat the given login. Everything else in
+ * their agent directory is linked in (settings, models, MCP servers,
+ * extensions, skills), and `sessions` is always theirs, made if need be, so a
+ * conversation is saved where it would be and resumes.
+ */
+async function loginAgentDir(dir: string, env: Record<string, string>): Promise<string> {
+  const own = piAgentDir(env);
+  const agentDir = join(dir, 'agent');
+  await mkdir(join(own, 'sessions'), { recursive: true });
+  await mkdir(agentDir, { mode: 0o700 });
+  for (const entry of await readdir(own))
+    if (!entry.startsWith('auth.json'))
+      await linkHomeAsset(join(own, entry), join(agentDir, entry));
+  return agentDir;
+}
+
+/**
  * Pi's own coding agent, driven over its RPC mode (`pi --mode rpc`) with a
  * Switch extension loaded for the session alone. Pi never asks before a tool
  * runs, so the extension asks this adapter about every call and the runtime
@@ -365,6 +396,9 @@ export class PiAdapter implements ProviderAdapter {
       await writeFile(extension, PI_EXTENSION_SOURCE, { mode: 0o600 });
       await writeFile(session, JSON.stringify({ mcpServers }), { mode: 0o600 });
       if (input.systemContext) await writeFile(context, input.systemContext, { mode: 0o600 });
+      const agentDir: Record<string, string> = input.env[PI_LOGIN_PROVIDER]
+        ? { PI_CODING_AGENT_DIR: await loginAgentDir(dir, input.env) }
+        : {};
       client = new PiRpcClient({
         command: this.options.binaryPath ?? 'pi',
         args: [
@@ -379,7 +413,7 @@ export class PiAdapter implements ProviderAdapter {
           ...(skillsDir && input.nativeSkillsDir ? ['--skill', skillsDir] : []),
         ],
         cwd,
-        env: { ...input.env, [PI_SESSION_ENV]: session },
+        env: { ...input.env, ...agentDir, [PI_SESSION_ENV]: session },
         logger: this.logger,
         onRecord: (record) => this.record(input.sessionId, record),
         onExit: (reason) => this.exited(input.sessionId, reason),

@@ -1,4 +1,10 @@
 import type {
+  ZulipAccount,
+  ZulipAccountChecked,
+  ZulipBotChecked,
+  ZulipServerInfo,
+} from '@switch-console/chat-ui/contracts/switch-servers';
+import type {
   CustomConnectorAuth,
   CustomConnectorEdit,
   NewCustomConnector,
@@ -29,6 +35,9 @@ import {
   updateRoomRole,
   agentExistsOnServer,
   checkSlackTokens,
+  checkZulipAccount,
+  checkZulipBot,
+  checkZulipServer,
   fetchSlackOwnAppSetup,
   beginChatClaim,
   changeTemplateRun,
@@ -185,6 +194,7 @@ import {
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
 import {
   restartBridgeOnServer,
+  setZulipAgentBotsOwnerOnServer,
   updateBridgeOnServer,
 } from '@main/core/switch-servers/update-bridge';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
@@ -712,6 +722,53 @@ export const workspacesController = createRPCController({
       checkSlackTokens(server, { botToken: params.botToken, appToken: params.appToken })
     ),
 
+  /** A Zulip organization's own address, name and version, and whether Switch works with it. */
+  checkZulipServer: (params: {
+    workspaceId: string;
+    serverUrl: string;
+  }): Promise<ZulipServerInfo> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      checkZulipServer(server, params.serverUrl)
+    ),
+
+  /**
+   * Whether a person's Zulip account can make the Switch bot, the person's name
+   * and the turn mode. Do not log the key.
+   */
+  checkZulipAccount: (params: {
+    workspaceId: string;
+    serverUrl: string;
+    email: string;
+    apiKey: string;
+  }): Promise<ZulipAccountChecked> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      checkZulipAccount(server, {
+        serverUrl: params.serverUrl,
+        email: params.email,
+        apiKey: params.apiKey,
+      })
+    ),
+
+  /**
+   * Whether a Zulip bot's email and key work, its owner and the turn mode, and
+   * likewise the agent bots owner where one is given. Do not log the keys.
+   */
+  checkZulipBot: (params: {
+    workspaceId: string;
+    serverUrl: string;
+    botEmail: string;
+    apiKey: string;
+    owner: ZulipAccount | null;
+  }): Promise<ZulipBotChecked> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      checkZulipBot(server, {
+        serverUrl: params.serverUrl,
+        botEmail: params.botEmail,
+        apiKey: params.apiKey,
+        owner: params.owner,
+      })
+    ),
+
   /** Returns the platform's consent URL for the renderer to open in the browser. */
   beginMessagingAppInstall: async (params: {
     workspaceId: string;
@@ -888,6 +945,20 @@ export const workspacesController = createRPCController({
         bridgeId: params.bridgeId,
         connectionConfig: params.tokens,
       })
+    ),
+
+  /**
+   * Name the account that makes a Zulip connection's agent bots, or with null
+   * turn agent bots off. The server checks the account with Zulip before
+   * saving and restarts the connection. Admin-only. Do not log the key.
+   */
+  setZulipAgentBotsOwner: (params: {
+    workspaceId: string;
+    bridgeId: string;
+    owner: ZulipAccount | null;
+  }): Promise<UpdateBridgeResult> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      setZulipAgentBotsOwnerOnServer(server, params.bridgeId, params.owner)
     ),
 
   /**

@@ -1,19 +1,22 @@
 /**
- * Antigravity on a Switch Cloud box, on a Vertex AI login the provider
- * gateway fronts. agy has an enterprise gateway mode of its own
+ * Antigravity on a Switch Cloud box, on a Vertex AI login or a Gemini API key
+ * the provider gateway fronts. agy has an enterprise gateway mode of its own
  * (`AGY_LLM_GATEWAY_URL`, Google's "Connect Antigravity to an Enterprise
  * Gateway"): it sends its Gemini API calls (`POST /v1beta/models/<model>:
  * streamGenerateContent?alt=sse`, and for its web search a `:generateContent`
  * grounded with Google Search) to the gateway with the key in
  * `Authorization: Bearer`, and takes plain http on a loopback address. The
- * gateway sends each call on to Vertex AI with the login's own token, so agy
- * holds only the agent's gateway token, never a Google credential.
+ * gateway sends each call on to Vertex AI with the login's own token, or to
+ * the Gemini API with the key (which takes the calls as they are, Vertex AI's
+ * `labels` included), so agy holds only the agent's gateway token, never a
+ * Google credential.
  *
  * agy is given its model list and tiers too: with none, it asks the gateway
  * for one, then falls back to a list built into it that names a model Vertex
  * AI does not serve. Every model here answered a prompt and a tool call
  * through the gateway, with the agy release `ANTIGRAVITY_GATEWAY_CHECKED_WITH`
- * names, at Vertex AI's `global` location, the only one serving them.
+ * names, at Vertex AI's `global` location, the only one serving them; the
+ * Gemini API serves each of them too.
  */
 
 /** The variable whose presence puts agy in its gateway mode. */

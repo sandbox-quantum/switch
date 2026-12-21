@@ -1148,7 +1148,7 @@ class TestLoadRoomCrossTenantIsolation:
                 acting_is_operator=True,
             ),
             lambda: svc.take_over_room("room-b", bridge_id="bridge-1"),
-            lambda: svc.let_go_of_people("room-b", []),
+            lambda: svc.let_go_of_people("room-b", bridge_id="bridge-1"),
             lambda: svc._validate_attachments(
                 RoomCreateConfig(
                     name="r",
@@ -1205,7 +1205,7 @@ class TestLoadRoomCrossTenantIsolation:
                 acting_is_operator=True,
             ),
             lambda: svc.take_over_room("room-b", bridge_id="bridge-1"),
-            lambda: svc.let_go_of_people("room-b", []),
+            lambda: svc.let_go_of_people("room-b", bridge_id="bridge-1"),
             lambda: svc._validate_attachments(
                 RoomCreateConfig(
                     name="r",

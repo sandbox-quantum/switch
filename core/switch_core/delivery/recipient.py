@@ -1325,6 +1325,7 @@ class AgentRecipient:
                 ],
                 opening_message=opening,
                 sender_role=sender_role,
+                platform=meta.platform,
                 mid_turn_delivery=self._mid_turn_delivery(),
                 switch_notice=switch_notice,
                 routed_reason=routed_reason if followed else None,
@@ -2571,6 +2572,7 @@ def _message_own_event(
             thread_id=thread_id,
             opening_message=opening_message_for(meta, agent_id),
             sender_role=sender_role,
+            platform=meta.platform,
             mid_turn_delivery=mid_turn_delivery,
             switch_notice=switch_notice,
             routed_reason=routed_reason,
@@ -2581,6 +2583,36 @@ def _message_own_event(
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("Enqueuing event %s", agent_event.model_dump_json(indent=2))
         return OwnEvent(agent_event, room_seq=row.seq, message_key=row.event_id)
+
+    return own_event
+
+
+def context_own_event(meta: RoomMeta) -> Callable[[InboundEvent], OwnEvent]:
+    """How the own event that passes a message to an agent as context, while
+    it works in the room (`MessagePayload.context`), is built once the
+    message is written.
+
+    It stores no message key. The key names a message the agent was given,
+    which an unread count and a reader of the room's conversation leave out;
+    this one still counts as unread, and a reader of the conversation is
+    handed it from there (`event_buffer._without_context`).
+    """
+
+    def own_event(row: InboundEvent) -> OwnEvent:
+        assert isinstance(row, InboundMessage)
+        agent_event = message_event(
+            room_id=meta.room_id,
+            bridge_id=meta.bridge_id,
+            channel_type=meta.channel_type,
+            event=row,
+            addressed=False,
+            sender_name=row.sender_name or row.sender,
+            body=row.body,
+            thread_id=row.thread_root_id,
+            platform=meta.platform,
+            context=True,
+        )
+        return OwnEvent(agent_event, room_seq=row.seq, message_key=None)
 
     return own_event
 

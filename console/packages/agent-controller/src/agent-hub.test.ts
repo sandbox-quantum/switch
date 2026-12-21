@@ -13,6 +13,19 @@ import type { AgentEventFrame } from './schemas';
 
 const AGENT = 'agent-1';
 
+/** A message nobody asked the agent, passed to it as context while it works. */
+function context(seq: number, room = 'room-a'): AgentEventFrame {
+  return {
+    agent_id: AGENT,
+    seq,
+    event: {
+      type: 'message',
+      room_id: room,
+      payload: { addressed: false, context: true, message_id: `$c${seq}`, body: `while ${seq}` },
+    },
+  };
+}
+
 function message(seq: number, addressed: boolean, room = 'room-a'): AgentEventFrame {
   return {
     agent_id: AGENT,
@@ -101,6 +114,18 @@ describe('handing events to the watcher', () => {
       [AGENT, 3],
     ]);
     expect(hub.cursors()).toEqual({ [AGENT]: 3 });
+  });
+
+  it('hands a running watcher a message passed as context, without counting it as addressed', async () => {
+    const { stream, seen } = watcher();
+    stream.start();
+    hub.streamAttached();
+    hub.attach(AGENT, 0, ['room-a']);
+    hub.ingest(context(1));
+    hub.ingest(message(2, false));
+    await waitFor(() => saved.length === 2, 'both events confirmed');
+    expect(seen.events.map((event) => event.sequence)).toEqual([1]);
+    expect(hub.lastAddressedAt(AGENT)).toBeNull();
   });
 
   it('confirms an event only once the watcher has taken it', async () => {
@@ -523,11 +548,12 @@ describe('an agent suspended until its next message', () => {
     // What was already held when it was suspended is owed a start.
     expect(wakes).toEqual(['event']);
     hub.ingest(message(2, false));
+    hub.ingest(context(3));
     expect(wakes).toEqual(['event']);
-    hub.ingest(message(3, true));
+    hub.ingest(message(4, true));
     expect(wakes).toEqual(['event', 'event']);
     hub.setSuspended(AGENT, false);
-    hub.ingest(message(4, true));
+    hub.ingest(message(5, true));
     expect(wakes).toEqual(['event', 'event']);
   });
 

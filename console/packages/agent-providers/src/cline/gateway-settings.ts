@@ -58,6 +58,37 @@ export function clineGatewaySettings(login: GatewayModelKey): Record<string, unk
   return { provider, ...model, baseUrl: `${login.endpoint}${path}` };
 }
 
+/**
+ * Cline's provider for a login with an endpoint of the person's own
+ * (`baseUrl`, Anthropic or OpenAI only): Anthropic's own client, or Cline's
+ * OpenAI Compatible provider, which speaks chat completions and runs any
+ * model id the endpoint serves, where `openai-native` knows only OpenAI's.
+ */
+export const CLINE_ENDPOINT_PROVIDERS = {
+  anthropic: 'anthropic',
+  openai: 'openai-compatible',
+} as const;
+
+/**
+ * The settings of a login with an endpoint of the person's own, on a machine
+ * of their own, in the same shape as the gateway's (`clineGatewaySettings`):
+ * written by each launch like them, since Cline takes an endpoint from
+ * nowhere else. `baseUrl` is as Anthropic's and OpenAI's SDKs take it;
+ * Cline's Anthropic client takes it with `/v1` on. No key: `CLINE_API_KEY`.
+ */
+export function clineEndpointSettings(login: {
+  provider: keyof typeof CLINE_ENDPOINT_PROVIDERS;
+  baseUrl: string;
+  model?: string | undefined;
+}): Record<string, unknown> {
+  const base = login.baseUrl.replace(/\/+$/, '');
+  return {
+    provider: CLINE_ENDPOINT_PROVIDERS[login.provider],
+    ...(login.model ? { model: login.model } : {}),
+    baseUrl: login.provider === 'anthropic' && !base.endsWith('/v1') ? `${base}/v1` : base,
+  };
+}
+
 /** Cline's whole provider settings file for one provider's `settings`, in the shape Cline 3.0.76 saves. */
 export function clineProviderSettingsFile(settings: Record<string, unknown>): string {
   const id = String(settings.provider);
@@ -91,4 +122,27 @@ export async function writeClineGatewaySettings(
     mode: 0o600,
   });
   return { CLINE_PROVIDER_SETTINGS_PATH: path };
+}
+
+/**
+ * Cline on a ChatGPT sign-in a Switch Cloud box's provider gateway holds: its
+ * `openai-codex` provider at the gateway's ChatGPT backend, with the agent's
+ * gateway token as its key (`CLINE_API_KEY`, sent as a bearer token). Its
+ * settings hold no sign-in of Cline's own (`auth`), so Cline never renews
+ * one: the gateway renews the real one. Cline picks the model. Checked with
+ * Cline 3.0.76.
+ */
+export function clineChatgptGatewayEnvironment(
+  endpoint: string,
+  token: string
+): Record<string, string> {
+  return {
+    CLINE_API_KEY: token,
+    CLINE_PROVIDER: 'openai-codex',
+    CLINE_MODEL: '',
+    [CLINE_GATEWAY_SETTINGS]: JSON.stringify({
+      provider: 'openai-codex',
+      baseUrl: `${endpoint}/backend-api/codex`,
+    }),
+  };
 }

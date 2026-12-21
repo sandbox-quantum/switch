@@ -948,6 +948,7 @@ def _addressing_client(
         name="Room",
         bridge_id=None,
         channel_type="channel_private",
+        platform=None,
         agent_greeting=None,
     )
     sent = _Sent()

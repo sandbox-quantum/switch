@@ -30,6 +30,9 @@ import { SharedRoomInbox, type roomConnectionSchema } from './room-inbox';
 import {
   planAttachments,
   roomCommand,
+  roomContextId,
+  roomContextMessageSchema,
+  roomContextText,
   roomFreshStartCommandId,
   roomMessageSchema,
   type RoomAttachmentSource,
@@ -81,6 +84,8 @@ import {
 
 /** How long a faulted host waits for its last reports to reach Switch before it stops. */
 const FINAL_REPORT_MS = 5_000;
+/** How many room messages passed in as context are remembered, so a handover does not say them again. */
+const CONTEXT_SEEN_KEPT = 500;
 
 /**
  * A session run on behalf of its agent.
@@ -941,6 +946,12 @@ export async function runSharedHost(
       }
     /** Secrets given while the session runs, told with its next room message. */
     const secretNotes: string[] = [];
+    /**
+     * Room messages passed into a running turn as context, by message id, so
+     * the room's messages handed over with the next one asked leave them out.
+     * Only the latest are kept: a handover brings at most the newest few.
+     */
+    const contextSeen = new Set<string>();
     // ── Telling a conversation the instructions of the rooms it is in ─────
     let toldRooms = await readToldRoomInstructions(options.root);
     const roomInstructionsTold = async (rooms: Record<string, string>): Promise<void> => {
@@ -1200,6 +1211,7 @@ export async function runSharedHost(
           preface: preface.length ? preface.join('\n\n') : null,
           firstOfConversation: !startedHere(),
           canSteer: snapshot.session.capabilities.input === 'steer',
+          contextSeen,
         });
         if (message.data.payload.routed || message.data.payload.follow_up)
           host!.unaskedRoomTurn(command.commandId);
@@ -1290,6 +1302,33 @@ export async function runSharedHost(
         return null;
       },
       reasoning: async ({ turnIds }) => host!.reasoning(turnIds),
+      context: async ({ roomId, event }) => {
+        const message = roomContextMessageSchema.safeParse(event);
+        if (!rooms || !message.success) return { taken: false };
+        const { payload } = message.data;
+        // Handed over again when the agent's events are read again from an
+        // earlier point: it is in the turn already.
+        if (contextSeen.has(payload.message_id)) return { taken: true };
+        const taken = await host!.offerContext({
+          contextId: roomContextId(agentId, roomId, payload.message_id),
+          text: roomContextText({ roomId, message: message.data }),
+          origin: {
+            surface: 'switch-web',
+            actorId: payload.sender,
+            roomId,
+            threadId: payload.thread_id ?? null,
+            messageId: payload.message_id,
+          },
+        });
+        if (taken) {
+          contextSeen.add(payload.message_id);
+          for (const id of contextSeen) {
+            if (contextSeen.size <= CONTEXT_SEEN_KEPT) break;
+            contextSeen.delete(id);
+          }
+        }
+        return { taken };
+      },
       ...(options.box
         ? {
             park: async () => {

@@ -33,7 +33,7 @@ import { fakeChatgptSignIn } from '../testing/chatgpt-sign-in';
 import { FakeCore } from '../testing/fake-core';
 import { FakeLocator, FakeRuntime } from '../testing/fake-runtime';
 import { ChatgptTokenCache, ChatgptTokens } from './chatgpt-tokens';
-import { type BoxControllerDeps, frontable } from './controller-box';
+import { type BoxControllerDeps, frontable, usableOnBox } from './controller-box';
 import { VertexTokenCache } from './gateway-logins';
 import { LauncherLink } from './launcher-link';
 import { LauncherMeasure } from './launcher-measure';
@@ -766,16 +766,17 @@ describe('runController in box mode', () => {
 
   it('refuses a browser sign-in for a provider the box does not carry', async () => {
     core.setAssignment({ revision: 1, agents: [] });
-    // Pi offered (its server's flag on), but signed in on a box only with a key.
+    // Goose offered (its server's flag on), but signed in on a box only with a key.
     core.offeredProviders = providerRuntimeIds();
     running = runController(boxDeps(), stop.signal);
     // Until a status answer names the flagged providers, the box runs none of
-    // them and would refuse Pi for that instead.
+    // them and would refuse Goose for that instead.
     await waitFor(
-      () => core.statusReports.some((report) => report.providers.some((p) => p.provider === 'pi')),
-      'Pi offered'
+      () =>
+        core.statusReports.some((report) => report.providers.some((p) => p.provider === 'goose')),
+      'Goose offered'
     );
-    const refused = ['pi'];
+    const refused = ['goose'];
     for (const provider of refused) {
       core.addOperation({
         id: `op-${provider}`,
@@ -1428,7 +1429,9 @@ describe('frontable', () => {
     expect(frontable(given('claude', 'api-key', 'sk-ant-api'), gateway)).toBe(true);
     // Unreadable: left to the usual sign-in check, which says what is wrong.
     expect(frontable(given('claude', 'vertex', 'not json'), gateway)).toBe(true);
-    // A key its provider's agents hold on the box; but no key for a provider a box signs in by browser.
+    // A key its provider's agents hold on the box, Cursor's among them (its
+    // server's flag is asked separately, in `providerDeps`); but no key for a
+    // provider a box doesn't take one for.
     const other = (provider: string) =>
       ({
         status: 'connected',
@@ -1438,6 +1441,11 @@ describe('frontable', () => {
         credential: 'k',
       }) as GivenLogin;
     expect(frontable(other('copilot'), gateway)).toBe(true);
-    expect(frontable(other('cursor'), gateway)).toBe(false);
+    expect(frontable(other('cursor'), gateway)).toBe(true);
+    expect(frontable(other('kiro'), gateway)).toBe(false);
+    // Cursor's key, new on a box, only where the server's flag offers it; Copilot's either way.
+    expect(usableOnBox(other('cursor'), gateway, true)).toBe(true);
+    expect(usableOnBox(other('cursor'), gateway, false)).toBe(false);
+    expect(usableOnBox(other('copilot'), gateway, false)).toBe(true);
   });
 });

@@ -74,6 +74,13 @@ export const sessionRequestSchema = z.discriminatedUnion('type', [
       event: z.unknown(),
     }),
   }),
+  /**
+   * A room message nobody asked the agent, passed to it as context because it
+   * works in that room, a room whose people read its threads as one
+   * conversation: offered to the turn running now, and dropped otherwise.
+   * Answered `{ taken }`. A host that predates it does not take it.
+   */
+  z.object({ type: z.literal('context'), roomId: z.string().min(1), event: z.unknown() }),
   /** The session as the host holds it now. */
   z.object({ type: z.literal('snapshot') }),
   /** Switch has an answer to one of this session's approval requests. */
@@ -759,15 +766,21 @@ function killHostGroup(child: ChildProcess): void {
   }
 }
 
-/** Requests only a box's agent host sends (`park`, `restart-replies`); a host without a handler refuses them. */
-type BoxSessionRequest = 'park' | 'restart-replies';
+/**
+ * Requests a host may not take: those only a box's agent host sends (`park`,
+ * `restart-replies`), and room context, which a host that serves no rooms
+ * has no turn to offer to. A host without a handler refuses them.
+ */
+type OptionalSessionRequest = 'park' | 'restart-replies' | 'context';
 
 export type SessionRequestHandlers = {
-  [K in Exclude<SessionRequest['type'], BoxSessionRequest>]: (
+  [K in Exclude<SessionRequest['type'], OptionalSessionRequest>]: (
     request: Extract<SessionRequest, { type: K }>
   ) => Promise<unknown>;
 } & {
-  [K in BoxSessionRequest]?: (request: Extract<SessionRequest, { type: K }>) => Promise<unknown>;
+  [K in OptionalSessionRequest]?: (
+    request: Extract<SessionRequest, { type: K }>
+  ) => Promise<unknown>;
 };
 
 /** What the host needs of its own process to talk to its parent: `process` itself. */

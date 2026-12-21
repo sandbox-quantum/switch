@@ -58,6 +58,10 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentThrottled,
     TurnActivity,
 )
+from switch_core.bridges.collaboration.agent_icons import (
+    MAX_AGENT_ICON_BYTES,
+    fetch_agent_icon,
+)
 from switch_core.bridges.collaboration.chunking import split_markdown
 from switch_core.bridges.collaboration.inbound_files import too_large
 from switch_core.bridges.collaboration.ingress import (
@@ -153,7 +157,6 @@ logger = logging.getLogger(__name__)
 # Ceiling on a bot icon Switch downloads before re-uploading it to Mattermost.
 # Generously above any real avatar; it exists so a hostile or broken URL cannot
 # stream unbounded data into memory.
-_MAX_BOT_ICON_BYTES = 5 * 1024 * 1024
 
 # Every request to Mattermost gives up after this long. The driver's default is
 # to wait for ever, so a server that accepts the connection and never answers
@@ -3862,7 +3865,9 @@ class MattermostAdapter(PlatformAdapter):
         async with self._identity_locks.setdefault(agent.agent_id, asyncio.Lock()):
             await self._create_agent_identity(agent.name, agent.description)
 
-    async def check_agent_identity_name(self, agent_id: str, new_name: str) -> None:
+    async def check_agent_identity_name(
+        self, agent_id: str, new_name: str, new_display_name: str | None
+    ) -> None:
         if not self._admin_driver or not self._main_loop:
             return
         # The plural lookup answers an empty list for a free username, where
@@ -4301,6 +4306,7 @@ class MattermostAdapter(PlatformAdapter):
                         channel_id=channel_id,
                         channel_type=self._to_channel_type(mm_type),
                         agent_name=agent_name,
+                        adder_unknown=False,
                         channel_name=str(channel.get("display_name", "")) or None,
                     )
                 )
@@ -4548,19 +4554,7 @@ class MattermostAdapter(PlatformAdapter):
 
     async def _fetch_icon(self, url: str) -> bytes | None:
         """The icon's bytes, or None if it is larger than the ceiling."""
-        async with guarded_async_client(
-            self.outbound_policy, follow_redirects=False, timeout=10.0
-        ) as client:
-            async with client.stream("GET", url) as resp:
-                resp.raise_for_status()
-                chunks: list[bytes] = []
-                size = 0
-                async for chunk in resp.aiter_bytes():
-                    size += len(chunk)
-                    if size > _MAX_BOT_ICON_BYTES:
-                        return None
-                    chunks.append(chunk)
-        return b"".join(chunks)
+        return await fetch_agent_icon(url, self.outbound_policy)
 
     async def _set_bot_icon(self, bot_id: str, agent_name: str) -> None:
         if not self._admin_driver or not self._main_loop:
@@ -4578,12 +4572,6 @@ class MattermostAdapter(PlatformAdapter):
                 )
                 return
             logger.debug("[BOT-ICON] fetching avatar for %s", agent_name)
-            # This is the one place Switch dereferences an agent's icon URL
-            # rather than handing it to a platform, so the fetch is bounded:
-            # only addresses the outbound policy allows, checked as the
-            # connection is made (validation at write time cannot see what a
-            # name resolves to later), no redirects, and a size ceiling
-            # enforced while reading rather than after.
             try:
                 image_bytes = await self._fetch_icon(url)
             except httpx.HTTPError as e:
@@ -4603,7 +4591,7 @@ class MattermostAdapter(PlatformAdapter):
                     "[BOT-ICON] icon for %s is over the %d byte limit — "
                     "leaving the current icon in place",
                     agent_name,
-                    _MAX_BOT_ICON_BYTES,
+                    MAX_AGENT_ICON_BYTES,
                 )
                 return
             logger.debug(
@@ -5211,6 +5199,7 @@ class MattermostAdapter(PlatformAdapter):
                     channel_id=channel_id,
                     channel_type=channel_type,
                     agent_name=agent_name,
+                    adder_unknown=False,
                     channel_name=channel_name,
                 )
             )
