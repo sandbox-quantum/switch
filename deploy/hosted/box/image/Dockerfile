@@ -83,6 +83,9 @@ RUN npm install --global --prefix /opt/switch/providers \
 # Cursor's `agent` (the tarball's own launcher and bundled node) and Google's `agy` (one Go binary), each checked
 # against its pinned checksum before it is unpacked. Cursor's installer puts the same tarball under the home and
 # links `agent` and `cursor-agent` to its launcher; here it goes under /opt with the other CLIs.
+# Nothing under /opt/switch/providers is left writable by group or others. Each such step changes only what is
+# (`find -perm /022`): a chmod copies a file from an earlier layer into the new one even when it changes nothing, and
+# `chmod -R` over the whole folder made a layer of several GB.
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
       amd64) cursor_arch=x64; cursor_sha=${CURSOR_AGENT_SHA256_AMD64}; agy_path=linux-x64/cli_linux_x64; agy_sha=${AGY_SHA512_AMD64} ;; \
@@ -100,7 +103,7 @@ RUN set -eu; \
     tar -xzf /tmp/agy.tgz --no-same-owner -C /tmp antigravity; \
     install -m 0755 /tmp/antigravity "$p/bin/agy"; \
     rm -f /tmp/cursor.tgz /tmp/agy.tgz /tmp/antigravity; \
-    chmod -R go-w "$p"; \
+    find "$p" -perm /022 ! -type l -exec chmod go-w {} +; \
     HOME=/tmp/check "$p/bin/agent" --version; \
     HOME=/tmp/check AGY_CLI_DISABLE_AUTO_UPDATE=true "$p/bin/agy" --version; \
     rm -rf /tmp/check
@@ -160,7 +163,7 @@ RUN set -eu; \
       "exec $junie/bin/junie \"\$@\"" > "$p/bin/junie"; \
     chmod 0755 "$p/bin/junie"; \
     rm -rf /tmp/goose.tbz2 /tmp/goose /tmp/junie.zip /tmp/junie; \
-    chown -R 0:0 "$junie"; chmod -R go-w "$p"; \
+    chown -R 0:0 "$junie"; find "$p" -perm /022 ! -type l -exec chmod go-w {} +; \
     HOME=/tmp/check "$p/bin/goose" --version; \
     HOME=/tmp/check JUNIE_SKIP_UPDATE_CHECK=1 "$p/bin/junie" --version; \
     rm -rf /tmp/check /tmp/hsperfdata_root /root/.junie
@@ -179,7 +182,7 @@ RUN set -eu; \
     echo "${muse_sha}  /tmp/muse" | sha256sum -c -; \
     install -m 0755 /tmp/muse "$p/bin/muse"; \
     rm -f /tmp/muse; \
-    chmod -R go-w "$p"; \
+    find "$p" -perm /022 ! -type l -exec chmod go-w {} +; \
     HOME=/tmp/check MUSE_NO_AUTO_UPDATE=1 "$p/bin/muse" --version; \
     rm -rf /tmp/check
 
