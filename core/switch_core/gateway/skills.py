@@ -161,6 +161,8 @@ class SkillLimitsResponse(BaseModel):
     max_extra_files: int
     max_skills_per_agent: int
     max_skills_per_room: int
+    max_room_skills_per_agent: int
+    max_skill_rooms_per_agent: int
 
 
 class SkillAttachedAgent(BaseModel):
@@ -1616,9 +1618,11 @@ async def reimport_skill(
             telemetry=current_telemetry(),
             store=store,
         )
-        # Everyone's agents that have it restart, whoever owns them.
-        agents = await store.list_skill_agents(session, updated.skill.id)
-        revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
+        # Everyone's agents that have it restart, whoever owns them, on the
+        # rooms it is on as well as attached.
+        revisions = await _notify_agent_skills_changed(
+            session, await store.agents_receiving(session, [updated.skill.id])
+        )
         await session.commit()
     except HTTPException:
         raise
@@ -1813,7 +1817,14 @@ async def share_skill(
             # Agents still holding a copy kept when it stopped being shared
             # are back on it, with whatever changed while it was private.
             rejoined = await store.rejoin_kept_copies(session, bundle.skill)
-            revisions = await _notify_agent_skills_changed(session, rejoined)
+            # And other people's agents in the rooms it is on now get it.
+            revisions = await _notify_agent_skills_changed(
+                session,
+                sorted(
+                    set(rejoined)
+                    | set(await store.agents_in_rooms_with(session, [bundle.skill.id]))
+                ),
+            )
             report_skill_shared(
                 session,
                 current_telemetry(),
@@ -1857,9 +1868,14 @@ async def unshare_skill(
         if bundle.skill.read_visibility == "public":
             kept = await store.keep_copies_for_others(session, bundle.skill, "unshared")
             await store.set_read_visibility(session, bundle.skill, "private")
-            # Nobody, unless a copy had to take another short name.
+            # Attached agents, nobody unless a copy had to take another short
+            # name; but other people's agents in the rooms it is on lose it.
             revisions = await _notify_agent_skills_changed(
-                session, kept.restart_agent_ids
+                session,
+                sorted(
+                    set(kept.restart_agent_ids)
+                    | set(await store.agents_in_rooms_with(session, [bundle.skill.id]))
+                ),
             )
             report_skill_unshared(
                 session,
@@ -2012,11 +2028,16 @@ async def remove_skill_from_workspace(
     """
     tenant_id = require_tenant_id()
     try:
+        # The rooms it is on lose it with the skill: their agents are read
+        # before the attachments go with it.
+        in_rooms = await store.agents_receiving(session, [skill_id])
         removed = await store.remove_from_workspace(session, skill_id)
         if removed is None:
             raise _skill_not_found()
         targets = removed.targets
-        agent_ids = sorted({agent_id for agent_id, _, _ in targets.agents})
+        agent_ids = sorted(
+            {agent_id for agent_id, _, _ in targets.agents} | set(in_rooms)
+        )
         revisions = await _notify_agent_skills_changed(session, agent_ids)
         await record_audit_event(
             session,
@@ -2232,9 +2253,11 @@ async def update_skill(
             telemetry=current_telemetry(),
             store=store,
         )
-        # Everyone's agents that have it restart, whoever owns them.
-        agents = await store.list_skill_agents(session, updated.skill.id)
-        revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
+        # Everyone's agents that have it restart, whoever owns them, on the
+        # rooms it is on as well as attached.
+        revisions = await _notify_agent_skills_changed(
+            session, await store.agents_receiving(session, [updated.skill.id])
+        )
         await session.commit()
     except HTTPException:
         raise
@@ -2294,8 +2317,12 @@ async def delete_skill(
         was_shared = skill.read_visibility == "public"
         kept_copy = skill.is_kept_copy
         created_at = skill.created_at
+        # Read before the delete takes the attachments, room ones included.
+        receiving = await store.agents_receiving(session, [skill.id])
         affected_agent_ids = await store.delete(session, skill.id)
-        revisions = await _notify_agent_skills_changed(session, affected_agent_ids)
+        revisions = await _notify_agent_skills_changed(
+            session, sorted(set(affected_agent_ids) | set(receiving))
+        )
         report_skill_deleted(
             session,
             current_telemetry(),

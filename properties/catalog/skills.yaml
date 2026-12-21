@@ -71,8 +71,8 @@ properties:
   - id: skills.owner-turn-only
     title: An agent changes or lists its owner's skills only when its owner asked
     statement: >
-      An agent's `list_skills`, `save_skill`, `attach_skill` and
-      `detach_skill` act only in a turn every message of which is the owner's
+      An agent's `list_skills`, `save_skill`, `attach_skill`,
+      `detach_skill`, `attach_skill_to_room` and `detach_skill_from_room` act only in a turn every message of which is the owner's
       own, or, when Switch cannot tell who asked, only for an agent nobody but
       its owner and their agents can address, none of which takes requests
       from anyone else. A call that reaches another agent also needs leave to
@@ -414,3 +414,34 @@ properties:
       header cut down for another owner's agent, reach lost on unshare, and
       the store's tenant filters holding on a connection that skips row-level
       security); and how a device receives them, which is CHOO-5125's.
+  - id: skills.room-skill-changes-resync-their-agents
+    title: Whenever what an agent gets of its rooms' skills changes, its device is told in the same commit
+    statement: >
+      A skill put on a room or taken off, shared, unshared, renamed or
+      deleted, the workspace's sharing switch, an agent joining or leaving a
+      room, and an agent changing owner: whenever one of these changes what
+      an agent gets of its rooms' skills, that agent's revision is raised in
+      the same transaction, and its device is told once that transaction
+      commits. What each agent gets is, room by room, the skills its owner
+      may use, the first of each name, and nothing from another workspace.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    supports: [skills.room-skills-reach-whom-the-owner-may]
+    notes: >
+      The writers are `skills_service.attach_skill_to_room` and
+      `detach_skill_from_room`, `RoomStore.add_agents`, `remove_agents` and
+      `delete`, the skill routes' notify sites (now `agents_receiving`),
+      `SkillStore.stop_sharing_for_owner` and `accounts.transfer`.
+      `properties/room_skills_machine.py` drives them through the assembled
+      gateway app, the room store and the transfer on real Postgres, with a
+      second workspace whose room and skill must never be read from the
+      first, and after every step compares what the server resolves for
+      each agent with a model, and checks that every agent whose rooms'
+      skills changed was re-synced and its device told. Planted and caught:
+      the owner check skipped, the tenant filter dropped, and the membership
+      re-sync removed. Not claimed: an owner leaving the workspace, which
+      shares `stop_sharing_for_owner` with the unshare the machine drives but
+      is not a step of it; and what a device then does, which is slice 4's.

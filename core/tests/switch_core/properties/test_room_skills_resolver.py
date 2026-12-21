@@ -3,10 +3,10 @@
 The rule is written out again here, apart from the code, as `_expected`, and
 the resolver is held to it over generated agents: owners, the sharing switch,
 the agent's own skills, and rooms whose skills share names, owners and ids,
-kept copies among them. Then the claims the rule exists for are checked on
+kept copies among them, and counts small enough to be hit. Then the claims the rule exists for are checked on
 their own, so an oracle that drifted with the code would still be caught:
-nothing the owner may not use is sent, the agent's own name wins, and names
-are unique in a room.
+nothing the owner may not use is sent, the agent's own name wins, names are
+unique in a room, both counts hold, and a room is given whole or not at all.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from switch_core.room_skills import (
     RoomSkill,
     resolve_room_skills,
 )
+from switch_core.skill_limits import SkillLimits
 
 _OWNERS = ["ada", "grace", "linus"]
 _NAMES = ["review", "deploy", "switch", "notes", "triage"]
@@ -59,8 +60,26 @@ def _rooms(draw: st.DrawFn) -> list[RoomAttachments]:
             for sid in dict.fromkeys(ids)
             if sid in rows
         ]
-        rooms.append(RoomAttachments(room_id=f"r{r}", skills=skills))
+        rooms.append(
+            RoomAttachments(
+                room_id=f"r{r}",
+                used_at=_T0 + timedelta(hours=draw(st.integers(0, 3))),
+                skills=skills,
+            )
+        )
     return rooms
+
+
+# Small enough to be hit.
+_LIMITS = st.builds(
+    lambda rooms, skills: SkillLimits(
+        max_skills_per_room=1,
+        max_skill_rooms_per_agent=rooms,
+        max_room_skills_per_agent=skills,
+    ),
+    st.integers(1, 4),
+    st.integers(1, 6),
+)
 
 
 def _may_use(skill: RoomSkill, owner: str | None, sharing_on: bool) -> bool:
@@ -83,11 +102,15 @@ def _expected(
     own_names: set[str],
     own_ids: set[str],
     rooms: list[RoomAttachments],
+    limits: SkillLimits,
 ) -> tuple[dict[str, list[str]], dict[tuple[str, str], str]]:
     status: dict[tuple[str, str], str] = {}
     sent: dict[str, list[str]] = {}
-    for room in rooms:
+    distinct: set[str] = set()
+    newest_first = sorted(rooms, key=lambda r: (-r.used_at.timestamp(), r.room_id))
+    for room in newest_first:
         names: set[str] = set()
+        chosen: list[str] = []
         for skill in sorted(room.skills, key=lambda s: (s.attached_at, s.skill_id)):
             key = (room.room_id, skill.skill_id)
             if not _may_use(skill, owner, sharing_on):
@@ -98,8 +121,18 @@ def _expected(
                 status[key] = "room_skill_same_name"
             else:
                 names.add(skill.name)
-                sent.setdefault(room.room_id, []).append(skill.skill_id)
-                status[key] = "sent"
+                chosen.append(skill.skill_id)
+        if not chosen:
+            continue
+        fits = (
+            len(sent) < limits.max_skill_rooms_per_agent
+            and len(distinct | set(chosen)) <= limits.max_room_skills_per_agent
+        )
+        for skill_id in chosen:
+            status[(room.room_id, skill_id)] = "sent" if fits else "over_count"
+        if fits:
+            sent[room.room_id] = chosen
+            distinct |= set(chosen)
     return sent, status
 
 
@@ -111,6 +144,7 @@ def _expected(
     own_names=st.sets(st.sampled_from(_NAMES), max_size=2),
     own_ids=st.sets(st.sampled_from([f"s{i}" for i in range(7)]), max_size=2),
     rooms=_rooms(),
+    limits=_LIMITS,
 )
 def test_an_agent_gets_what_the_rule_says(
     owner: str | None,
@@ -118,6 +152,7 @@ def test_an_agent_gets_what_the_rule_says(
     own_names: set[str],
     own_ids: set[str],
     rooms: list[RoomAttachments],
+    limits: SkillLimits,
 ) -> None:
     result = resolve_room_skills(
         owner_id=owner,
@@ -125,8 +160,9 @@ def test_an_agent_gets_what_the_rule_says(
         own_skill_names=own_names,
         own_skill_ids=own_ids,
         rooms=rooms,
+        limits=limits,
     )
-    sent, status = _expected(owner, sharing_on, own_names, own_ids, rooms)
+    sent, status = _expected(owner, sharing_on, own_names, own_ids, rooms, limits)
     assert result.rooms == sent
     assert result.status == status
 
@@ -137,6 +173,19 @@ def test_an_agent_gets_what_the_rule_says(
         assert not {s.name for s in skills} & (own_names | {"switch"})
         assert not set(ids) & own_ids
         assert len({s.name for s in skills}) == len(skills)
+    # Both counts hold, and a room is given whole or not at all.
+    assert len(result.rooms) <= limits.max_skill_rooms_per_agent
+    assert (
+        len({sid for ids in result.rooms.values() for sid in ids})
+        <= limits.max_room_skills_per_agent
+    )
+    for room in rooms:
+        given = {
+            v
+            for (rid, _), v in result.status.items()
+            if rid == room.room_id and v in ("sent", "over_count")
+        }
+        assert len(given) <= 1
 
 
 @pytest.mark.property("skills.room-skills-reach-whom-the-owner-may")
@@ -150,6 +199,7 @@ def test_a_device_that_cant_take_them_is_told_so(rooms: list[RoomAttachments]) -
                 own_skill_names=set(),
                 own_skill_ids=set(),
                 rooms=rooms,
+                limits=SkillLimits(),
                 **kw,  # type: ignore[arg-type]
             ).status
         )

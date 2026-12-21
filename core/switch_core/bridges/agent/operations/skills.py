@@ -19,6 +19,7 @@ from switch_core.bridges.agent.operations.agent_management import (
     management_port,
 )
 from switch_core.bridges.agent.operations.context import (
+    connected_room,
     get_agent_id,
     get_protocol,
     require_connected_room,
@@ -76,6 +77,7 @@ from switch_core.skills_service import (
     notify_agent_skills_changed,
     nudge_after_commit,
     remove_skill_from_agent,
+    room_skill_content,
     store_new_skill,
     store_skill_changes,
 )
@@ -322,7 +324,7 @@ async def _bump_and_nudge(
 
 @operation
 async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
-    """Read a Switch skill attached to this agent (SKILL.md or a companion file).
+    """Read a Switch skill attached to this agent, or one of the connected room's skills you get (SKILL.md or a companion file).
 
     Call with `name` alone to read the skill's `SKILL.md` and see the list of
     any companion files in that skill bundle. Pass `path` (e.g.
@@ -406,6 +408,18 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                 }
             )
         merged = merge_assignment_skills(base_skills, wire_attached)
+        if flag_on and not any(
+            isinstance(e, dict) and e.get("name") == slug for e in merged
+        ):
+            # Not one of its own: one of the connected room's it gets.
+            room_id = await connected_room()
+            in_room = (
+                await room_skill_content(session, agent_id, room_id, slug)
+                if room_id is not None
+                else None
+            )
+            if in_room is not None:
+                merged = [*merged, in_room]
         for entry in merged:
             if not isinstance(entry, dict) or entry.get("name") != slug:
                 continue
@@ -835,7 +849,12 @@ async def save_skill(
                 session, saved.skill.id
             )
             affected_agent_ids = [a.id for a in attached_agents]
-            revisions = await _bump_and_nudge(session, affected_agent_ids)
+            # Agents in the rooms it is on are re-synced too; the answer names
+            # only the attached ones, as before.
+            revisions = await _bump_and_nudge(
+                session,
+                await _SKILL_STORE.agents_receiving(session, [saved.skill.id]),
+            )
             created_new = False
         else:
             skill_row = Skill(

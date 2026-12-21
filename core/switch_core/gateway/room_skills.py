@@ -39,10 +39,12 @@ from switch_core.gateway.auth import (
 )
 from switch_core.gateway.dependencies import (
     current_telemetry,
+    get_client_lifecycle,
     get_room_store,
     get_session,
 )
 from switch_core.room_policy import RoomAction
+from switch_core.room_skill_notices import tell_room_skill_change
 from switch_core.room_skills import RoomSkillsResolution, RoomSkillStatus
 from switch_core.skill_access import can_read_skill
 from switch_core.skills_service import (
@@ -174,6 +176,8 @@ async def _entries(
                 status=_status(resolved.get(agent.id), room.id, attachment),
             )
             for agent in sorted(agents.values(), key=lambda a: (a.name, a.id))
+            # An archived room gives its agents nothing.
+            if room.archived_at is None
         ]
         entries.append(
             RoomSkillEntry(
@@ -250,7 +254,7 @@ async def attach_room_skill(
     copy, a second skill of the same name, or a full room."""
     room = await _require_room(session, room_store, room_id, user, is_admin, "skills")
     try:
-        await attach_skill_to_room(
+        skill, added = await attach_skill_to_room(
             session,
             user_id=user.id,
             room_id=room.id,
@@ -265,6 +269,10 @@ async def attach_room_skill(
     except (SkillAttachConflictError, SkillAttachLimitError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     await session.commit()
+    if added:
+        await tell_room_skill_change(
+            get_client_lifecycle(), room, actor=user.name, skill=skill, added=True
+        )
     entries = await _entries(
         session,
         room_store,
@@ -301,7 +309,7 @@ async def detach_room_skill(
         owns_target=skill is not None
         and owns(caller_principal(user, is_admin), skill.owner_id),
     )
-    await detach_skill_from_room(
+    removed = await detach_skill_from_room(
         session,
         room_id=room.id,
         skill_id=skill_id,
@@ -309,6 +317,10 @@ async def detach_room_skill(
         telemetry=current_telemetry(),
     )
     await session.commit()
+    if removed and skill is not None:
+        await tell_room_skill_change(
+            get_client_lifecycle(), room, actor=user.name, skill=skill, added=False
+        )
 
 
 class AgentRoomSkill(BaseModel):
@@ -335,8 +347,9 @@ async def list_agent_room_skills(
     session: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[User, Depends(get_current_user)],
 ) -> list[AgentRoomSkills]:
-    """For the agent's owner: each room the agent is in that has skills the
-    owner may use, oldest room first, with what the agent is sent of each.
+    """For the agent's owner: each active room the agent is in that has
+    skills the owner may use, most recently used first (as the agent is
+    served them), with what the agent is sent of each.
     A skill the owner may not use is never the agent's, and isn't listed."""
     agent = (
         await session.execute(
@@ -389,10 +402,9 @@ async def list_agent_room_skills(
                 status=status,
             )
         )
-    ordered = sorted(
-        (rooms[rid] for rid in by_room if rid in rooms),
-        key=lambda room: (room.created_at, room.id),
-    )
+    ordered = [
+        rooms[rid] for rid in resolution.ranked if rid in by_room and rid in rooms
+    ]
     return [
         AgentRoomSkills(room_id=room.id, room_name=room.name, skills=by_room[room.id])
         for room in ordered

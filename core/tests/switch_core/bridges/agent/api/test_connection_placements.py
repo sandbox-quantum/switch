@@ -31,6 +31,9 @@ class _Protocol:
         self.connections = AgentConnectionRegistry()
         self.event_buffer = event_buffer
 
+    async def note_rooms_used(self, *_: object) -> None:
+        """Recorded in the database by the real agent core; not here."""
+
     async def require_room_member(self, agent_id: str, room_id: str) -> None:
         if room_id == FOREIGN_ROOM:
             raise PermissionError(f"agent {agent_id} is not a member of {room_id}")

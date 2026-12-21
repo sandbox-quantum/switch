@@ -104,6 +104,7 @@ jobs:
           - ownership_machine
           - refresh
           - revocation
+          - room_skills_machine
           - skills_machine
           - takeover_machine
     steps:

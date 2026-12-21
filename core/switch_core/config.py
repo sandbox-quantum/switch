@@ -1323,6 +1323,12 @@ class SwitchConfig(BaseSettings):
     skill_max_per_room: int = Field(
         default=DEFAULT_SKILL_LIMITS.max_skills_per_room, ge=1
     )
+    skill_max_room_skills_per_agent: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_room_skills_per_agent, ge=1
+    )
+    skill_max_skill_rooms_per_agent: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_skill_rooms_per_agent, ge=1
+    )
 
     @property
     def skill_limits(self) -> SkillLimits:
@@ -1334,6 +1340,8 @@ class SwitchConfig(BaseSettings):
             max_extra_files=self.skill_max_extra_files,
             max_skills_per_agent=self.skill_max_per_agent,
             max_skills_per_room=self.skill_max_per_room,
+            max_room_skills_per_agent=self.skill_max_room_skills_per_agent,
+            max_skill_rooms_per_agent=self.skill_max_skill_rooms_per_agent,
         )
 
     @model_validator(mode="after")

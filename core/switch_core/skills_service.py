@@ -12,10 +12,10 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Collection, Mapping
-from datetime import datetime
-from typing import Literal
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core import skill_delivery
@@ -27,6 +27,7 @@ from switch_core.db.models import (
     Skill,
     require_tenant_id,
     room_agents,
+    room_user_skills,
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.skill_store import (
@@ -35,6 +36,7 @@ from switch_core.db.stores.skill_store import (
     SkillStore,
     built_in_skill_names,
 )
+from switch_core.feature_flags import skills_enabled
 from switch_core.room_skills import Delivery, RoomSkillsResolution, resolve_room_skills
 from switch_core.skill_access import can_read_skill
 from switch_core.skill_delivery import (
@@ -628,6 +630,7 @@ async def resolve_agents_room_skills(
     attached = await store.usable_attachments_by_agent(
         session, ids, sharing_on=sharing_on
     )
+    limits = get_skill_limits()
     resolved: dict[str, RoomSkillsResolution] = {}
     for agent_id in ids:
         definition, features = managed.get(agent_id, (None, None))
@@ -650,6 +653,141 @@ async def resolve_agents_room_skills(
             own_skill_names=own_names,
             own_skill_ids={sid for sid, slug in own_attached if slug in own_names},
             rooms=in_rooms[agent_id],
+            limits=limits,
             delivery=delivery,
         )
     return resolved
+
+
+# What an agent gets of a room skill: loaded on its device, waiting for one,
+# or readable through `read_skill`.
+_GETS = frozenset({"sent", "device_needs_update", "device_problem", "index_only"})
+
+
+async def room_skill_index(
+    session: AsyncSession, agent_id: str, room_id: str, *, flags: Mapping[str, bool]
+) -> list[dict[str, Any]] | None:
+    """The room's skills as the calling agent is told of them: name and
+    description of each it gets, and of each it has its own skill of that
+    name for (`yours_instead`). None with skills off, so the payload leaves
+    the key out. A skill its owner may not use is never named."""
+    if not skills_enabled(flags):
+        return None
+    resolution = (await resolve_agents_room_skills(session, [agent_id])).get(agent_id)
+    if resolution is None:
+        return []
+    index: list[dict[str, Any]] = []
+    for attachment in await _SKILL_STORE.list_room_attachments(session, [room_id]):
+        status = resolution.status.get((room_id, attachment.skill.id))
+        entry = {
+            "name": attachment.skill.slug,
+            "description": attachment.skill.description,
+        }
+        if status in _GETS:
+            index.append(entry)
+        elif status == "own_skill_same_name":
+            index.append({**entry, "yours_instead": True})
+    return index
+
+
+async def room_skill_content(
+    session: AsyncSession, agent_id: str, room_id: str, slug: str
+) -> dict[str, Any] | None:
+    """The skill named `slug` that the agent gets in the room, as it gets it
+    (`name`, `content`, `files`), or None."""
+    sharing_on = await _SKILL_STORE.sharing_on(session)
+    rooms = await _SKILL_STORE.room_bundles_for_agents(
+        session, [agent_id], sharing_on=sharing_on
+    )
+    resolution = (await resolve_agents_room_skills(session, [agent_id])).get(agent_id)
+    if resolution is None:
+        return None
+    for room in rooms.get(agent_id, []):
+        if room.room_id != room_id:
+            continue
+        for skill in room.skills:
+            if (
+                skill.name == slug
+                and skill.wire is not None
+                and resolution.status.get((room_id, skill.skill_id)) in _GETS
+            ):
+                return dict(skill.wire)
+    return None
+
+
+#: A connect writes when the agent last used a room at most this often, so
+#: connects stay cheap; the ranking it feeds is by the minute, not the second.
+ROOM_USE_WRITE_EVERY = timedelta(minutes=10)
+
+
+async def note_rooms_used(
+    session: AsyncSession, agent_id: str, room_ids: Collection[str]
+) -> None:
+    """The agent has just connected to `room_ids`: write when, where it is
+    unset or more than `ROOM_USE_WRITE_EVERY` old, for the most-recently-used
+    ranking of its rooms' skills.
+
+    An agent with skills from more rooms than it may have gets them from the
+    most recently used; one of those rooms that was past the cap now moves
+    into it, so the agent is re-synced in this same transaction. Below the cap
+    nothing it gets changes, and nothing is re-synced. The caller commits.
+    """
+    if not room_ids:
+        return
+    tenant_id = require_tenant_id()
+    now = datetime.now(UTC)
+    stale = list(
+        (
+            await session.execute(
+                select(room_agents.c.room_id).where(
+                    room_agents.c.tenant_id == tenant_id,
+                    room_agents.c.agent_id == agent_id,
+                    room_agents.c.room_id.in_(list(room_ids)),
+                    or_(
+                        room_agents.c.last_connected_at.is_(None),
+                        room_agents.c.last_connected_at < now - ROOM_USE_WRITE_EVERY,
+                    ),
+                )
+            )
+        ).scalars()
+    )
+    if not stale:
+        return
+    # The agent's active rooms with skills, most recently used first, as they
+    # stand before this write (`resolve_room_skills` ranks them the same way).
+    ranked = list(
+        (
+            await session.execute(
+                select(Room.id)
+                .join(room_agents, room_agents.c.room_id == Room.id)
+                .where(
+                    room_agents.c.tenant_id == tenant_id,
+                    room_agents.c.agent_id == agent_id,
+                    Room.tenant_id == tenant_id,
+                    Room.archived_at.is_(None),
+                    exists().where(
+                        room_user_skills.c.tenant_id == tenant_id,
+                        room_user_skills.c.room_id == Room.id,
+                    ),
+                )
+                .order_by(
+                    func.coalesce(
+                        room_agents.c.last_connected_at, Room.created_at
+                    ).desc(),
+                    Room.id.asc(),
+                )
+            )
+        ).scalars()
+    )
+    await session.execute(
+        update(room_agents)
+        .where(
+            room_agents.c.tenant_id == tenant_id,
+            room_agents.c.agent_id == agent_id,
+            room_agents.c.room_id.in_(stale),
+        )
+        .values(last_connected_at=now)
+    )
+    cap = get_skill_limits().max_skill_rooms_per_agent
+    if len(ranked) > cap and set(stale) & set(ranked[cap:]):
+        await skill_delivery.restart_agents_on_commit(session, tenant_id, [agent_id])

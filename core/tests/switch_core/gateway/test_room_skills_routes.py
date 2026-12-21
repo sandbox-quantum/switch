@@ -34,6 +34,7 @@ from switch_core.skill_delivery import set_skills_change_notifier
 from switch_core.skill_limits import SkillLimits, get_skill_limits, set_skill_limits
 from switch_core.skills_service import resolve_agents_room_skills
 from switch_core.tenant_context import tenant_scope
+from tests.switch_core.bridges.agent.test_room_skill_tools import _Admin, _Lifecycle
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 from tests.switch_core.gateway.skills_route_harness import gateway_client
 from tests.switch_core.gateway.test_skills_sharing_routes import _RecordingNotifier
@@ -378,14 +379,16 @@ async def test_the_agents_room_skills_page_for_its_owner(
             (r["room_id"], [(s["name"], s["status"]) for s in r["skills"]])
             for r in page.json()
         ] == [
+            # Most recently used first: neither has been connected to, so the
+            # newer room leads.
+            (newer_id, [("postmortem", "index_only")]),
             (
                 world.room.id,
                 [("notes", "own_skill_same_name")],
             ),  # Grace's private one left out
-            (newer_id, [("postmortem", "index_only")]),
         ]
-        assert page.json()[1]["skills"][0]["owner"]["id"] == world.ada.id
-        assert page.json()[1]["skills"][0]["shared"] is True
+        assert page.json()[0]["skills"][0]["owner"]["id"] == world.ada.id
+        assert page.json()[0]["skills"][0]["shared"] is True
         world.who[0] = world.grace
         refused = await client.get(f"/gateway/agents/{world.ada_bot.id}/room-skills")
         assert refused.status_code == 403
@@ -477,3 +480,33 @@ async def test_a_skill_the_server_cant_load_is_said_to_be_unavailable(
             await client.get(f"/gateway/agents/{world.ada_bot.id}/room-skills")
         ).json()
         assert page[0]["skills"][0]["status"] == "skill_unavailable"
+
+
+async def test_a_person_putting_a_skill_on_tells_the_room_without_naming_a_private_one(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    world = _World(session_factory)
+    await world.build()
+    admin = _Admin()
+    async with gateway_client(
+        session_factory,
+        user_ref=world.who,
+        room_store=RoomStore(),
+        client_lifecycle=_Lifecycle(admin),
+    ) as client:
+        shared = await world.skill(client, title="Release checklist")
+        await client.post(f"/gateway/skills/{shared}/share")
+        private = await world.skill(client, "secret-plan")
+        assert (await client.post(world.url(shared))).status_code == 201
+        assert (await client.post(world.url(private))).status_code == 201
+        assert (await client.post(world.url(private))).status_code == 201  # on already
+        assert (await client.delete(world.url(private))).status_code == 204
+    room = world.room.transport_room_id
+    assert admin.sent == [
+        (
+            room,
+            "🧩 ada added skill “Release checklist” to this room; agents here get it.",
+        ),
+        (room, "🧩 ada added a private skill for their own agents."),
+        (room, "🧩 ada removed a private skill for their own agents."),
+    ]

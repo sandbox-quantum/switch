@@ -803,6 +803,9 @@ switchCore:
   #   SKILL_MAX_EXTRA_FILES   (default 20, companion files per skill)
   #   SKILL_MAX_PER_AGENT     (default 16, skills per agent)
   #   SKILL_MAX_PER_ROOM      (default 16, skills per room)
+  #   SKILL_MAX_ROOM_SKILLS_PER_AGENT  (default 32, room skills one agent gets)
+  #   SKILL_MAX_SKILL_ROOMS_PER_AGENT  (default 1000, rooms one agent gets
+  #                                     skills from, most recently used first)
   skills:
     uploadMaxBytes: 26214400
     maxSkillBytes: ""
@@ -811,6 +814,8 @@ switchCore:
     maxExtraFiles: ""
     maxSkillsPerAgent: ""
     maxSkillsPerRoom: ""
+    maxRoomSkillsPerAgent: ""
+    maxSkillRoomsPerAgent: ""
     # Optional S3 object storage for skill files (`skill_blobs`).
     # Off (`mode: database`) by default: skill files stay inline in Postgres and
     # no S3 client or credentials are wired.

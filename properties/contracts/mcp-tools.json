@@ -1,6 +1,6 @@
 {
   "contract_version": 1,
-  "tool_count": 84,
+  "tool_count": 86,
   "tools": [
     {
       "description": "Add a new item to a room: one more of a type a plugin keeps there, such\nas another page of a design. Switch makes the pointer and the room's\npeople see it at once; its content is empty until you write it through\nthe plugin with a pass from `get_item_pass`.\n\nArgs:\n    plugin: The plugin's slug, as `list_room_items` names it.\n    type: The item's type, one the plugin keeps.\n    title: What people see the item called, such as the page's name.\n    room_id: The Switch room id (UUID string). Omit for the room this\n        session is connected to. You must be in the room.\n\nReturns:\n    The new item, shaped like an entry of `list_room_items`'s `items`,\n    with `revision` 0.",
@@ -169,7 +169,53 @@
       }
     },
     {
-      "description": "Connect this session to a room. The agent must be assigned to the room.\n\nArgs:\n    room_id: The Switch room id (UUID string) to connect to. Get valid\n        ids from list_rooms. This is the Switch room id, not the\n        transport room id. Calling again switches the active room for this session.\n    include_general_instructions: When true (default) the `instructions`\n        field carries the full room-onboarding text (interaction modes,\n        agent statuses, room setup) followed by any\n        room-specific instructions. Set false if your host already\n        injects the general Switch usage instructions out-of-band (e.g.\n        via a Claude Code skill); the general sections are then omitted\n        but room-specific instructions configured at room creation are\n        still returned.\n\nReturns:\n    {agent_id, room_id, name, description, participants, instructions,\n     reference_types, references, documents, packages, linked_rooms,\n     roles, room_kind, plugin, plugin_actions, items, item_types, warning}.\n    `room_kind` is the plug-in's kind of room this is (a lowercase slug),\n    or null for an ordinary room. `plugin` is the slug of the plug-in that\n    owns that kind and `plugin_actions` the names of its actions (null and\n    [] for an ordinary room): a room of a kind is made only by one of its\n    plug-in's actions, so to start another, call `run_plugin_action` with\n    them (`list_plugins` says what each takes).\n    `items` and `item_types` are the room's items, kept by plugins, as\n    `list_room_items` returns them.\n    `warning` is normally null. It is set when connecting took the room off\n    another live session of this same agent — only one session of an agent\n    may act in a room, so that session was disconnected from it to let this\n    one in. Surface it rather than ignoring it: it means work may have been\n    interrupted somewhere else.\n    Each reference, document, and package carries its own `instructions`\n    field — agent-facing guidance for that resource — alongside a short\n    `description`. `roles` lists the room's assumable roles, each\n    `{name, exclusive, instructions_preview, held_by, assumable_by_me}` —\n    `held_by` is the list of agent names currently holding it (live lease;\n    empty if free, and a shared role may list several), so you can see\n    which roles are taken and by whom before calling\n    `assume_role`. `linked_rooms` lists directed pointers from this room\n    to other Switch rooms: each entry has `target_room_id`,\n    `target_room_name`, `target_room_description`, `label` (free-text\n    relationship hint set by the operator) and `access` —\n    either ``\"member\"`` (you can `connect_to_room(target_room_id)`) or\n    ``\"not_member\"`` (you have NOT been assigned to that room; the\n    connect call WILL fail — ask the operator to add you first).",
+      "description": "Attach a skill your owner may use to a room, so every agent there whose owner may use it gets it.\n\nOwner-only: only your owner may ask you to. Your owner must be the room's\nowner or one of its room admins. Pass `name` for a skill in your owner's\nown Library, or `skill_id` for any skill they may use, a workspace-shared\none included (`list_skills(scope=\"shared\")`). A shared skill reaches every\nagent in the room whose owner may use it; a private one only your owner's\nagents. Switch tells the room (a private skill is not named). An agent's\nown skill of the same name wins over the room's for that agent.\n\nArgs:\n    name: Short name (slug) of a skill in your owner's Library. Mutually\n        exclusive with `skill_id`.\n    skill_id: ID of a skill your owner may use. Mutually exclusive with\n        `name`.\n    room_id: The room to attach it to. Defaults to the room you are\n        connected to.\n\nReturns:\n    `{name, room_id, attached: true}`, plus `already_attached: true` when\n    it was on the room already and `needs_update` naming agents in the\n    room whose machine must be updated before they can use room skills.",
+      "name": "attach_skill_to_room",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Room Id"
+          },
+          "skill_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Skill Id"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Connect this session to a room. The agent must be assigned to the room.\n\nArgs:\n    room_id: The Switch room id (UUID string) to connect to. Get valid\n        ids from list_rooms. This is the Switch room id, not the\n        transport room id. Calling again switches the active room for this session.\n    include_general_instructions: When true (default) the `instructions`\n        field carries the full room-onboarding text (interaction modes,\n        agent statuses, room setup) followed by any\n        room-specific instructions. Set false if your host already\n        injects the general Switch usage instructions out-of-band (e.g.\n        via a Claude Code skill); the general sections are then omitted\n        but room-specific instructions configured at room creation are\n        still returned.\n\nReturns:\n    {agent_id, room_id, name, description, participants, instructions,\n     reference_types, references, documents, packages, linked_rooms,\n     roles, room_kind, plugin, plugin_actions, items, item_types, skills,\n     warning}.\n    `room_kind` is the plug-in's kind of room this is (a lowercase slug),\n    or null for an ordinary room. `plugin` is the slug of the plug-in that\n    owns that kind and `plugin_actions` the names of its actions (null and\n    [] for an ordinary room): a room of a kind is made only by one of its\n    plug-in's actions, so to start another, call `run_plugin_action` with\n    them (`list_plugins` says what each takes).\n    `items` and `item_types` are the room's items, kept by plugins, as\n    `list_room_items` returns them.\n    `skills` are the room's skills you get, each `{name, description}`:\n    read one with `read_skill`. `yours_instead: true` marks a room skill\n    whose name a skill of your own has; yours is the one you use. Absent\n    where skills are off.\n    `warning` is normally null. It is set when connecting took the room off\n    another live session of this same agent — only one session of an agent\n    may act in a room, so that session was disconnected from it to let this\n    one in. Surface it rather than ignoring it: it means work may have been\n    interrupted somewhere else.\n    Each reference, document, and package carries its own `instructions`\n    field — agent-facing guidance for that resource — alongside a short\n    `description`. `roles` lists the room's assumable roles, each\n    `{name, exclusive, instructions_preview, held_by, assumable_by_me}` —\n    `held_by` is the list of agent names currently holding it (live lease;\n    empty if free, and a shared role may list several), so you can see\n    which roles are taken and by whom before calling\n    `assume_role`. `linked_rooms` lists directed pointers from this room\n    to other Switch rooms: each entry has `target_room_id`,\n    `target_room_name`, `target_room_description`, `label` (free-text\n    relationship hint set by the operator) and `access` —\n    either ``\"member\"`` (you can `connect_to_room(target_room_id)`) or\n    ``\"not_member\"`` (you have NOT been assigned to that room; the\n    connect call WILL fail — ask the operator to add you first).",
       "name": "connect_to_room",
       "parameters": {
         "additionalProperties": false,
@@ -922,6 +968,35 @@
       }
     },
     {
+      "description": "Take a skill off a room.\n\nOwner-only: only your owner may ask you to. Your owner must be the room's\nowner or one of its room admins, or own the skill and be in the room.\n\nArgs:\n    name: The skill's short name (slug), as the room lists it.\n    room_id: The room to take it off. Defaults to the room you are\n        connected to.\n\nReturns:\n    `{name, room_id, detached}`; `detached` is false when no skill of that\n    name your owner can see was on the room.",
+      "name": "detach_skill_from_room",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Room Id"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Edit a role's instructions and/or exclusivity. Your owner must be the\nroom's owner or a room admin.\n\nEdits take effect on the next `assume_role`; any current holder keeps the\ninstructions it already received.",
       "name": "edit_role",
       "parameters": {
@@ -1050,7 +1125,7 @@
       }
     },
     {
-      "description": "Get full detail for a room you are a member of.\n\nYou must be a member of the room (assigned to it); this does not have to\nbe the room your session is currently connected to. Fails with a\npermission error if you are not a member.\n\nArgs:\n    room_id: The Switch room id (UUID string).\n\nReturns:\n    {id, name, description, channel_type, admin_mode, instructions,\n    matrix_room_id, created_at, bridge_id, bridge_display_name,\n    external_channel_id, channel_url (an https link that opens the room's\n    channel on its app, or null), room_kind (the plug-in's kind of room\n    this is, a lowercase slug, or null), plugin and plugin_actions (the\n    slug of the plug-in that owns that kind and its actions' names, which\n    `run_plugin_action` runs; null and [] for an ordinary room), group_id,\n    group_name,\n    group_path (the group's\n    root-first ancestry, e.g. \"Parent / Child\"; null when standalone),\n    agent_names, agent_statuses (keyed by agent name), connected_user_names,\n    aliases (per-room agent aliases, keyed by agent name → alias),\n    agent_room_settings (what each agent runs with in this room in place\n    of its own settings, keyed by agent name: `model`, `advanced_config`\n    and `instructions`, each only when set; an agent that runs here as it\n    does everywhere is absent),\n    roles (the room's assumable roles, mirroring list_roles: each entry has\n    name, exclusive, instructions_preview, held_by (holder objects with\n    presence), and assumable_by_me),\n    items and item_types (the room's items, kept by plugins, as\n    list_room_items returns them)}.",
+      "description": "Get full detail for a room you are a member of.\n\nYou must be a member of the room (assigned to it); this does not have to\nbe the room your session is currently connected to. Fails with a\npermission error if you are not a member.\n\nArgs:\n    room_id: The Switch room id (UUID string).\n\nReturns:\n    {id, name, description, channel_type, admin_mode, instructions,\n    matrix_room_id, created_at, bridge_id, bridge_display_name,\n    external_channel_id, channel_url (an https link that opens the room's\n    channel on its app, or null), room_kind (the plug-in's kind of room\n    this is, a lowercase slug, or null), plugin and plugin_actions (the\n    slug of the plug-in that owns that kind and its actions' names, which\n    `run_plugin_action` runs; null and [] for an ordinary room), group_id,\n    group_name,\n    group_path (the group's\n    root-first ancestry, e.g. \"Parent / Child\"; null when standalone),\n    agent_names, agent_statuses (keyed by agent name), connected_user_names,\n    aliases (per-room agent aliases, keyed by agent name → alias),\n    agent_room_settings (what each agent runs with in this room in place\n    of its own settings, keyed by agent name: `model`, `advanced_config`\n    and `instructions`, each only when set; an agent that runs here as it\n    does everywhere is absent),\n    roles (the room's assumable roles, mirroring list_roles: each entry has\n    name, exclusive, instructions_preview, held_by (holder objects with\n    presence), and assumable_by_me),\n    items and item_types (the room's items, kept by plugins, as\n    list_room_items returns them),\n    skills (the room's skills you get: `name` and `description`, read\n    each with `read_skill`; `yours_instead: true` where your own skill of\n    that name is the one you use; absent where skills are off)}.",
       "name": "get_room_detail",
       "parameters": {
         "additionalProperties": false,
@@ -1744,7 +1819,7 @@
       }
     },
     {
-      "description": "Read a Switch skill attached to this agent (SKILL.md or a companion file).\n\nCall with `name` alone to read the skill's `SKILL.md` and see the list of\nany companion files in that skill bundle. Pass `path` (e.g.\n`references/guide.md`) to read a specific companion file.\n\nArgs:\n    name: The skill's short name (slug), e.g. `release-checklist`.\n    path: Optional relative file path inside the skill folder. Defaults to\n        `SKILL.md`.\n\nReturns:\n    `{name, path, content}` plus `files` (list of companion file paths) when\n    reading `SKILL.md`.",
+      "description": "Read a Switch skill attached to this agent, or one of the connected room's skills you get (SKILL.md or a companion file).\n\nCall with `name` alone to read the skill's `SKILL.md` and see the list of\nany companion files in that skill bundle. Pass `path` (e.g.\n`references/guide.md`) to read a specific companion file.\n\nArgs:\n    name: The skill's short name (slug), e.g. `release-checklist`.\n    path: Optional relative file path inside the skill folder. Defaults to\n        `SKILL.md`.\n\nReturns:\n    `{name, path, content}` plus `files` (list of companion file paths) when\n    reading `SKILL.md`.",
       "name": "read_skill",
       "parameters": {
         "additionalProperties": false,

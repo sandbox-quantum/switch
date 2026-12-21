@@ -977,8 +977,9 @@ class SkillStore:
         Each of their skills is locked, in id order, other people whose agents
         use it keep a copy (``keep_copies_for_others``), and it is made
         private. Their own kept copies of other people's skills are left
-        alone. Returns the agents to restart, which is none unless a kept copy
-        had to take another short name.
+        alone. Returns the agents to restart: those in rooms the skills are
+        on, and an attached one only when a kept copy had to take another
+        short name.
         """
         tenant_id = require_tenant_id()
         rows = await session.execute(
@@ -993,7 +994,10 @@ class SkillStore:
             .execution_options(populate_existing=True)
         )
         restart: list[str] = []
-        for skill in rows.scalars().all():
+        skills = list(rows.scalars().all())
+        # Other people's agents in the rooms these are on lose them.
+        restart.extend(await self.agents_in_rooms_with(session, [s.id for s in skills]))
+        for skill in skills:
             kept = await self.keep_copies_for_others(session, skill, reason)
             restart.extend(kept.restart_agent_ids)
             if skill.read_visibility != "private":
@@ -1946,6 +1950,29 @@ class SkillStore:
             result.setdefault(agent_id, []).append((skill_id, slug))
         return result
 
+    async def agents_in_rooms_with(
+        self, session: AsyncSession, skill_ids: Collection[str]
+    ) -> list[str]:
+        """The agents in a room any of ``skill_ids`` is on: whose rooms'
+        skills change when one of these is shared, unshared or goes."""
+        if not skill_ids:
+            return []
+        tenant_id = require_tenant_id()
+        rows = await session.execute(
+            select(room_agents.c.agent_id)
+            .join(
+                room_user_skills,
+                room_user_skills.c.room_id == room_agents.c.room_id,
+            )
+            .where(
+                room_agents.c.tenant_id == tenant_id,
+                room_user_skills.c.tenant_id == tenant_id,
+                room_user_skills.c.skill_id.in_(list(skill_ids)),
+            )
+            .distinct()
+        )
+        return sorted(row[0] for row in rows.all())
+
     async def room_bundles_for_agents(
         self,
         session: AsyncSession,
@@ -1954,9 +1981,9 @@ class SkillStore:
         sharing_on: bool,
         skip_invalid: bool = True,
     ) -> dict[str, list[RoomAttachments]]:
-        """Each agent's rooms that have skills, oldest room first, with those
-        skills as the agent would receive them, for
-        `room_skills.resolve_room_skills`.
+        """Each agent's active rooms that have skills, with when it last used
+        each (its last connect, else the room's making) and those skills as
+        the agent would receive them, for `room_skills.resolve_room_skills`.
 
         A skill the agent's owner may use comes with its bundle, header cut
         down for an owner who didn't write it, exactly as for the agent's own
@@ -1968,7 +1995,12 @@ class SkillStore:
             return {}
         tenant_id = require_tenant_id()
         rows = await session.execute(
-            select(room_agents.c.agent_id, Agent.owner_id, Room.id, Room.created_at)
+            select(
+                room_agents.c.agent_id,
+                Agent.owner_id,
+                Room.id,
+                func.coalesce(room_agents.c.last_connected_at, Room.created_at),
+            )
             .join(Agent, Agent.id == room_agents.c.agent_id)
             .join(Room, Room.id == room_agents.c.room_id)
             .where(
@@ -1976,6 +2008,8 @@ class SkillStore:
                 room_agents.c.agent_id.in_(list(agent_ids)),
                 Agent.tenant_id == tenant_id,
                 Room.tenant_id == tenant_id,
+                # An archived room delivers nothing, and doesn't count.
+                Room.archived_at.is_(None),
             )
         )
         memberships = rows.all()
@@ -2007,8 +2041,8 @@ class SkillStore:
             )
         }
         result: dict[str, list[RoomAttachments]] = {}
-        for agent_id, owner_id, room_id, _created_at in sorted(
-            memberships, key=lambda row: (row[0], row[3], row[2])
+        for agent_id, owner_id, room_id, used_at in sorted(
+            memberships, key=lambda row: (row[0], row[2])
         ):
             room_skills: list[RoomSkill] = []
             for attachment in by_room.get(room_id, ()):
@@ -2034,7 +2068,9 @@ class SkillStore:
                 )
             if room_skills:
                 result.setdefault(agent_id, []).append(
-                    RoomAttachments(room_id=room_id, skills=room_skills)
+                    RoomAttachments(
+                        room_id=room_id, used_at=used_at, skills=room_skills
+                    )
                 )
         return result
 

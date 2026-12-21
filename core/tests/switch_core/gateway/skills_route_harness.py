@@ -41,6 +41,7 @@ def gateway_client(
     tenant_id_ref: list[str] | None = None,
     feature_flags_enabled: str = "skills",
     room_store: Any = None,
+    client_lifecycle: Any = None,
 ) -> httpx.AsyncClient:
     config = _config(
         gateway_public_url="http://test",
@@ -56,7 +57,9 @@ def gateway_client(
             room_service=MagicMock(),
             chat_service=MagicMock(),
             bridge_store=MagicMock(),
-            client_lifecycle=MagicMock(),
+            client_lifecycle=(
+                client_lifecycle if client_lifecycle is not None else MagicMock()
+            ),
             collab_lifecycle=MagicMock(),
             event_buffer=MagicMock(),
             session_factory=session_factory,

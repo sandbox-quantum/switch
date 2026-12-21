@@ -1,0 +1,197 @@
+"""Which of an agent's rooms give it their skills first, on real Postgres.
+
+An agent gets its rooms' skills from its most recently used active rooms, up
+to the cap. A connect records when, at most every ten minutes; a connect that
+moves a room past the cap back inside it re-syncs the agent in the same
+transaction. An archived room gives nothing and doesn't count.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import insert, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.db.models import TENANT_ZERO_ID, Room, Skill, User, room_agents
+from switch_core.db.stores.skill_store import SkillStore
+from switch_core.skill_delivery import set_skills_change_notifier
+from switch_core.skill_limits import (
+    DEFAULT_SKILL_LIMITS,
+    SkillLimits,
+    set_skill_limits,
+)
+from switch_core.skills_service import note_rooms_used, resolve_agents_room_skills
+from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
+from tests.switch_core.gateway.test_skills_sharing_routes import _RecordingNotifier
+
+_STORE = SkillStore()
+_T0 = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+async def _room_with_skill(
+    session: AsyncSession, owner: User, agent_id: str, made: datetime, slug: str
+) -> tuple[str, str]:
+    room = Room(
+        transport_room_id=f"!{uuid.uuid4().hex}:test",
+        name=slug,
+        description="",
+        owner_id=owner.id,
+        created_at=made,
+    )
+    session.add(room)
+    await session.flush()
+    await session.execute(
+        insert(room_agents).values(room_id=room.id, agent_id=agent_id)
+    )
+    skill = (
+        await _STORE.create_with_files(
+            session, Skill(owner_id=owner.id, slug=slug, title=slug), content="# x\n"
+        )
+    ).skill
+    await _STORE.attach_to_room(session, room.id, skill.id, owner.id)
+    return room.id, skill.id
+
+
+async def _used_at(
+    session: AsyncSession, agent_id: str, room_id: str
+) -> datetime | None:
+    return (
+        await session.execute(
+            select(room_agents.c.last_connected_at).where(
+                room_agents.c.agent_id == agent_id, room_agents.c.room_id == room_id
+            )
+        )
+    ).scalar_one()
+
+
+async def test_a_connect_records_when_at_most_every_ten_minutes(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        ada = await add_user(session, name="ada")
+        bot = await add_agent(session, name="ada-bot", owner_id=ada.id)
+        room_id, _ = await _room_with_skill(session, ada, bot.id, _T0, "alpha")
+        await session.commit()
+
+    async with session_factory() as session:
+        await note_rooms_used(session, bot.id, [room_id])
+        await session.commit()
+        first = await _used_at(session, bot.id, room_id)
+    assert first is not None
+
+    async with session_factory() as session:
+        await note_rooms_used(session, bot.id, [room_id])
+        await session.commit()
+        assert await _used_at(session, bot.id, room_id) == first  # not written again
+
+    async with session_factory() as session:
+        await session.execute(
+            update(room_agents)
+            .where(room_agents.c.agent_id == bot.id)
+            .values(last_connected_at=first - timedelta(minutes=11))
+        )
+        await session.commit()
+        await note_rooms_used(session, bot.id, [room_id])
+        await session.commit()
+        later = await _used_at(session, bot.id, room_id)
+    assert later is not None and later > first - timedelta(minutes=11)
+
+
+async def test_past_the_cap_the_most_recent_rooms_win_and_a_connect_moves_one_in(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    set_skill_limits(SkillLimits(max_skill_rooms_per_agent=1))
+    notifier = _RecordingNotifier()
+    set_skills_change_notifier(notifier)
+    try:
+        async with session_factory() as session:
+            ada = await add_user(session, name="ada")
+            bot = await add_agent(session, name="ada-bot", owner_id=ada.id)
+            older, alpha = await _room_with_skill(session, ada, bot.id, _T0, "alpha")
+            newer, beta = await _room_with_skill(
+                session, ada, bot.id, _T0 + timedelta(days=1), "beta"
+            )
+            await session.commit()
+
+        async with session_factory() as session:
+            got = (await resolve_agents_room_skills(session, [bot.id]))[bot.id]
+        assert got.rooms == {newer: [beta]}
+        assert got.status[(older, alpha)] == "over_count"
+
+        # The agent connects to the older room: it moves inside the cap, and
+        # the agent is re-synced in the same transaction.
+        async with session_factory() as session:
+            await note_rooms_used(session, bot.id, [older])
+            assert notifier.changed == [[bot.id]]
+            assert notifier.nudged == []
+            await session.commit()
+        assert notifier.nudged == [{bot.id: 2}]
+        async with session_factory() as session:
+            got = (await resolve_agents_room_skills(session, [bot.id]))[bot.id]
+        assert got.rooms == {older: [alpha]}
+        assert got.status[(newer, beta)] == "over_count"
+
+        # A connect to the room already inside it changes nothing it gets.
+        notifier.changed.clear()
+        async with session_factory() as session:
+            await session.execute(
+                update(room_agents)
+                .where(room_agents.c.agent_id == bot.id)
+                .values(last_connected_at=None)
+            )
+            await session.execute(
+                update(room_agents)
+                .where(room_agents.c.room_id == older)
+                .values(last_connected_at=datetime.now(UTC) - timedelta(hours=1))
+            )
+            await session.commit()
+            await note_rooms_used(session, bot.id, [older])
+            await session.commit()
+        assert notifier.changed == []
+    finally:
+        set_skill_limits(DEFAULT_SKILL_LIMITS)
+        set_skills_change_notifier(None)
+
+
+async def test_an_archived_room_gives_nothing_and_doesnt_count(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    set_skill_limits(SkillLimits(max_skill_rooms_per_agent=1))
+    try:
+        async with session_factory() as session:
+            ada = await add_user(session, name="ada")
+            bot = await add_agent(session, name="ada-bot", owner_id=ada.id)
+            older, alpha = await _room_with_skill(session, ada, bot.id, _T0, "alpha")
+            newer, _beta = await _room_with_skill(
+                session, ada, bot.id, _T0 + timedelta(days=1), "beta"
+            )
+            archived = await session.get(Room, newer)
+            assert archived is not None
+            archived.archived_at = datetime.now(UTC)
+            await session.commit()
+
+        async with session_factory() as session:
+            got = (await resolve_agents_room_skills(session, [bot.id]))[bot.id]
+        assert got.rooms == {older: [alpha]}
+        assert not any(room_id == newer for room_id, _ in got.status)
+    finally:
+        set_skill_limits(DEFAULT_SKILL_LIMITS)
+
+
+async def test_the_controllers_placement_report_records_the_rooms_used(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """What the placements route calls on the agent core."""
+    async with session_factory() as session:
+        ada = await add_user(session, name="ada")
+        bot = await add_agent(session, name="ada-bot", owner_id=ada.id)
+        room_id, _ = await _room_with_skill(session, ada, bot.id, _T0, "alpha")
+        await session.commit()
+    core = object.__new__(AgentCore)
+    core.session_factory = session_factory  # type: ignore[attr-defined]
+    await core.note_rooms_used(TENANT_ZERO_ID, bot.id, {room_id})
+    async with session_factory() as session:
+        assert await _used_at(session, bot.id, room_id) is not None

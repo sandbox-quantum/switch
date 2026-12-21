@@ -10,23 +10,27 @@ from __future__ import annotations
 import secrets
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.operations.callctx import CallerSession
+from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.clients.admin_messages import PLATFORM_MARKER
 from switch_core.db.models import (
     Agent,
     AgentSessionActivityItem,
     Client,
     Message,
+    Room,
     User,
     require_tenant_id,
 )
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.user_store import UserStore
 
 
 class RecordingNotifier:
@@ -65,6 +69,19 @@ class FakeProtocol:
         self.agent_store = AgentStore()
         self.room_store = RoomStore()
         self.telemetry = None
+        # Switch's own poster, for the notices the room tools post: none runs
+        # here, so nothing is posted.
+        self.client_lifecycle = SimpleNamespace(get_by_type=lambda *_: [])
+        # The room rule the agent core applies on an agent's behalf.
+        core = object.__new__(AgentCore)
+        core.session_factory = session_factory  # type: ignore[attr-defined]
+        core.agent_store = self.agent_store  # type: ignore[attr-defined]
+        core.room_store = self.room_store  # type: ignore[attr-defined]
+        core.user_store = UserStore()  # type: ignore[attr-defined]
+        self._core = core
+
+    async def require_room_skills_action(self, *args: Any, **kwargs: Any) -> Room:
+        return await self._core.require_room_skills_action(*args, **kwargs)
 
 
 async def add_member_client(session: AsyncSession, user: User) -> str:

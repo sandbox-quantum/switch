@@ -79,6 +79,10 @@ class _UncountedBuffer:
         return None
 
 
+async def _records_nothing(*_: object) -> None:
+    return None
+
+
 def _protocol(
     registry: AgentConnectionRegistry,
     store: _RecordingSessionStore,
@@ -124,6 +128,10 @@ def _protocol(
         return {"items": [_ITEM], "item_types": [_ITEM_TYPE]}
 
     return SimpleNamespace(
+        # Skills off: the room payload carries no room skill index.
+        config=SimpleNamespace(feature_flags={}),
+        # Recorded in the database by the real agent core; not here.
+        note_rooms_used=_records_nothing,
         connections=registry,
         event_buffer=_UncountedBuffer(),
         agent_session_store=store,

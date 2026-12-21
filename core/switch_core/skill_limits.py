@@ -26,6 +26,11 @@ class SkillLimits:
     max_skills_per_agent: int = 16
     # Skills attached to one room (`room_user_skills`).
     max_skills_per_room: int = 16
+    # What one agent gets of its rooms' skills, across its active rooms:
+    # distinct skills, and rooms that give it any. Past either the rest are
+    # listed `over_count`, never refused (`room_skills.resolve_room_skills`).
+    max_room_skills_per_agent: int = 32
+    max_skill_rooms_per_agent: int = 1_000
     max_import_decompressed_bytes: int = 50 * 1024 * 1024
     max_import_archive_members: int = 5_000
     max_concurrent_imports: int = 4
@@ -39,6 +44,19 @@ class SkillLimits:
 
     def validate(self, *, request_max_bytes: int | None = None) -> None:
         """Cross-check skill limits so they cannot contradict each other."""
+        for name, value in (
+            ("SKILL_MAX_PER_ROOM", self.max_skills_per_room),
+            ("SKILL_MAX_ROOM_SKILLS_PER_AGENT", self.max_room_skills_per_agent),
+            ("SKILL_MAX_SKILL_ROOMS_PER_AGENT", self.max_skill_rooms_per_agent),
+        ):
+            if value < 1:
+                raise ValueError(f"{name} ({value}) must be at least 1.")
+        if self.max_skills_per_room > self.max_room_skills_per_agent:
+            raise ValueError(
+                f"SKILL_MAX_PER_ROOM ({self.max_skills_per_room}) must not exceed "
+                f"SKILL_MAX_ROOM_SKILLS_PER_AGENT ({self.max_room_skills_per_agent}), "
+                "or a full room could never reach an agent."
+            )
         if self.max_skill_bytes > self.max_total_bytes:
             raise ValueError(
                 f"SKILL_MAX_BYTES ({self.max_skill_bytes}) must not exceed "
@@ -74,6 +92,8 @@ class SkillLimits:
             "max_extra_files": self.max_extra_files,
             "max_skills_per_agent": self.max_skills_per_agent,
             "max_skills_per_room": self.max_skills_per_room,
+            "max_room_skills_per_agent": self.max_room_skills_per_agent,
+            "max_skill_rooms_per_agent": self.max_skill_rooms_per_agent,
         }
 
 

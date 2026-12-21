@@ -44,10 +44,12 @@ from switch_core.db.models import (
     User,
     require_tenant_id,
     room_agents,
+    room_user_skills,
 )
 from switch_core.db.stores.delivery_cursor_store import DeliveryCursorStore
 from switch_core.decision.routing import RoomRouting, room_routing_in, routing_metadata
 from switch_core.room_policy import PRIVATE_CHANNELS
+from switch_core.skill_delivery import restart_agents_on_commit
 
 # Where a room's name came from, in its `metadata`. Both "channel" and
 # "created" follow the linked channel's renames:
@@ -689,6 +691,10 @@ class RoomStore:
 
     async def delete(self, session: AsyncSession, room_id: str) -> None:
         await session.execute(delete(ClientRoom).where(ClientRoom.room_id == room_id))
+        # Its agents lose its skills with it (both rows go by cascade).
+        await self._resync_room_skills(
+            session, room_id, await self.get_agent_ids(session, room_id)
+        )
         room = await session.get(Room, room_id)
         if room:
             await session.delete(room)
@@ -822,7 +828,29 @@ class RoomStore:
         )
         inserted = list(added)
         await session.flush()
+        await self._resync_room_skills(session, room_id, inserted)
         return inserted
+
+    async def _resync_room_skills(
+        self, session: AsyncSession, room_id: str, agent_ids: list[str]
+    ) -> None:
+        """Agents that joined or left a room with skills get them, or lose
+        them, at their device's next sync: their revisions are raised in this
+        transaction and their devices told once it commits. Every way an agent
+        joins or leaves a room comes through `add_agents` / `remove_agents`."""
+        if not agent_ids:
+            return
+        tenant_id = require_tenant_id()
+        has_skills = await session.execute(
+            select(room_user_skills.c.skill_id)
+            .where(
+                room_user_skills.c.tenant_id == tenant_id,
+                room_user_skills.c.room_id == room_id,
+            )
+            .limit(1)
+        )
+        if has_skills.first() is not None:
+            await restart_agents_on_commit(session, tenant_id, agent_ids)
 
     async def set_receives_join_events(
         self, session: AsyncSession, room_id: str, agent_id: str, value: bool
@@ -875,11 +903,14 @@ class RoomStore:
         if not agent_ids:
             return 0
         result = await session.execute(
-            delete(room_agents).where(
+            delete(room_agents)
+            .where(
                 room_agents.c.room_id == room_id,
                 room_agents.c.agent_id.in_(agent_ids),
             )
+            .returning(room_agents.c.agent_id)
         )
+        removed_ids = list(result.scalars().all())
         # An agent that leaves stops being the room's One agent, as its alias
         # goes with its membership row; the room follows the defaults again.
         room = await session.get(Room, room_id)
@@ -889,7 +920,8 @@ class RoomStore:
         await session.flush()
         # Someone who took part only through an agent has left with it.
         await self.prune_admins(session, room_id)
-        return int(result.rowcount or 0)  # type: ignore[attr-defined]
+        await self._resync_room_skills(session, room_id, removed_ids)
+        return len(removed_ids)
 
     async def get_rooms_for_agent(
         self, session: AsyncSession, agent_id: str, *, include_archived: bool = False
