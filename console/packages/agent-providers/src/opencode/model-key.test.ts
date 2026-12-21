@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { modelKeyLoginCredential, parseModelKeyLogin } from '../model-key-login';
 import { OPENCODE_SUPPORT } from '../providers/support';
@@ -54,7 +55,7 @@ describe("OpenCode on a model provider's key, on a machine of the person's own",
       credential: modelKeyLoginCredential({ provider: 'anthropic', key: 'given-key' }),
     });
     expect(env).toEqual({
-      XDG_DATA_HOME: '/root/provider-data',
+      XDG_DATA_HOME: join('/root', 'provider-data'),
       // Blank, so an inherited OpenCode Go key doesn't sign OpenCode's own providers in beside it.
       OPENCODE_API_KEY: '',
       ...openCodeModelKeyEnvironment(key({ provider: 'anthropic' })),

@@ -31,6 +31,10 @@ export const MUSE_BUILDS: Readonly<Record<string, { file: string; sha256: string
   },
 };
 
+/** Where Meta serves `file` of `MUSE_VERSION` (a build, or `manifest.json`), to the launcher's user agent. */
+export const museDownloadUrl = (file: string): string =>
+  `https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=${MUSE_VERSION}&file=${file}`;
+
 /**
  * Install on macOS and Linux: `MUSE_VERSION`'s standalone binary for the
  * machine, checked against its SHA-256 and put in `~/.local/bin/muse`, as the
@@ -49,7 +53,7 @@ export const MUSE_INSTALL_COMMAND = `bash -c '${[
       .join(' ') +
     ' *) echo "Muse Code has no build for $(uname -s) $(uname -m)" >&2; exit 1;; esac',
   'd="$HOME/.local/bin"; mkdir -p "$d"; t="$(mktemp)"; trap "rm -f $t" EXIT',
-  `curl -fsSL -A muse-code/launcher-4 -o "$t" "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=${MUSE_VERSION}&file=$f"`,
+  `curl -fsSL -A muse-code/launcher-4 -o "$t" "${museDownloadUrl('$f')}"`,
   'if command -v sha256sum >/dev/null; then echo "$s  $t" | sha256sum -c - >/dev/null; else echo "$s  $t" | shasum -a 256 -c - >/dev/null; fi',
   'chmod 755 "$t"; mv -f "$t" "$d/muse"',
 ].join('; ')}'`;
