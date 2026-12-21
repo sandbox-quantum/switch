@@ -14,6 +14,7 @@ Mounted only with the `skills` feature flag, like the Library's own routes.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -22,7 +23,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.authz import Principal, owns
-from switch_core.db.models import Agent, Room, Skill, User, require_tenant_id
+from switch_core.db.models import (
+    Agent,
+    CollaborationBridge,
+    Room,
+    Skill,
+    User,
+    require_tenant_id,
+)
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import (
     KeptCopyNotAttachable,
@@ -34,6 +42,7 @@ from switch_core.gateway.auth import (
     decide_room_action,
     get_current_user,
     get_tenant_is_admin,
+    readable_room_ids,
     require_room_access,
 )
 from switch_core.gateway.dependencies import (
@@ -46,6 +55,7 @@ from switch_core.room_policy import RoomAction
 from switch_core.room_skill_notices import tell_room_skill_change
 from switch_core.room_skills import RoomSkillsResolution, RoomSkillStatus
 from switch_core.skill_access import can_read_skill
+from switch_core.skill_limits import get_skill_limits
 from switch_core.skills_service import (
     AttachRoomNotFound,
     SkillAttachConflictError,
@@ -87,7 +97,9 @@ class RoomSkillReach(BaseModel):
 
 class RoomSkillEntry(BaseModel):
     id: str
+    # The skill's short name, as `slug` (as the Library calls it) and `name`.
     name: str
+    slug: str
     title: str
     description: str
     owner: RoomSkillPerson
@@ -95,6 +107,7 @@ class RoomSkillEntry(BaseModel):
     # (`only_owner_agents`), and only its owner sees it here.
     shared: bool
     only_owner_agents: bool
+    has_scripts: bool = False
     attached_by: RoomSkillPerson | None = None
     attached_at: str
     can_detach: bool
@@ -120,6 +133,50 @@ async def _require_room(
         is_admin,
         owns_target=owns_target,
     )
+
+
+async def detach_rule(
+    session: AsyncSession, room_store: RoomStore, room: Room, principal: Principal
+) -> Callable[[Skill], bool]:
+    """Whether `principal` may take a given skill off `room`: the rule the
+    DELETE route authorizes by (the room policy's `skills` action, owning the
+    skill counting while in the room), decided once for the room."""
+    may_remove_any = (
+        await decide_room_action(session, room_store, room, principal, "skills")
+    ).allowed
+    may_remove_own = (
+        may_remove_any
+        or (
+            await decide_room_action(
+                session, room_store, room, principal, "skills", owns_target=True
+            )
+        ).allowed
+    )
+    return lambda skill: (
+        may_remove_any or (may_remove_own and owns(principal, skill.owner_id))
+    )
+
+
+async def bridge_names(session: AsyncSession, rooms: Iterable[Room]) -> dict[str, str]:
+    """The name of the messaging app each room is on, by room id; a room on
+    none is absent."""
+    by_bridge: dict[str, list[str]] = {}
+    for room in rooms:
+        if room.bridge_id is not None:
+            by_bridge.setdefault(room.bridge_id, []).append(room.id)
+    if not by_bridge:
+        return {}
+    rows = await session.execute(
+        select(CollaborationBridge.id, CollaborationBridge.display_name).where(
+            CollaborationBridge.tenant_id == require_tenant_id(),
+            CollaborationBridge.id.in_(list(by_bridge)),
+        )
+    )
+    return {
+        room_id: name
+        for bridge_id, name in rows.all()
+        for room_id in by_bridge.get(bridge_id, [])
+    }
 
 
 async def _entries(
@@ -161,23 +218,14 @@ async def _entries(
         {a.skill.owner_id for a in attachments}
         | {a.attached_by for a in attachments if a.attached_by is not None},
     )
-    may_remove_any = (
-        await decide_room_action(session, room_store, room, principal, "skills")
-    ).allowed
-    may_remove_own = (
-        may_remove_any
-        or (
-            await decide_room_action(
-                session, room_store, room, principal, "skills", owns_target=True
-            )
-        ).allowed
+    may_detach = await detach_rule(session, room_store, room, principal)
+    with_scripts = await _store.skills_with_scripts(
+        session, [a.skill.id for a in attachments]
     )
     entries: list[RoomSkillEntry] = []
     for attachment in attachments:
         skill = attachment.skill
-        can_detach = may_remove_any or (
-            may_remove_own and owns(principal, skill.owner_id)
-        )
+        can_detach = may_detach(skill)
         reach = [
             RoomSkillReach(
                 agent_id=agent.id,
@@ -202,6 +250,7 @@ async def _entries(
             RoomSkillEntry(
                 id=skill.id,
                 name=skill.slug,
+                slug=skill.slug,
                 title=skill.title,
                 description=skill.description,
                 owner=RoomSkillPerson(
@@ -211,6 +260,7 @@ async def _entries(
                 # Reaches only its owner's agents: private, or any skill
                 # while the workspace's sharing is off.
                 only_owner_agents=skill.read_visibility != "public" or not sharing_on,
+                has_scripts=skill.id in with_scripts,
                 attached_by=(
                     RoomSkillPerson(
                         id=attachment.attached_by,
@@ -353,10 +403,13 @@ async def detach_room_skill(
 class AgentRoomSkill(BaseModel):
     id: str
     name: str
+    slug: str
     title: str
     description: str
     owner: RoomSkillPerson
     shared: bool
+    only_owner_agents: bool
+    has_scripts: bool = False
     status: RoomSkillStatus
 
 
@@ -365,6 +418,8 @@ class AgentRoomSkills(BaseModel):
 
     room_id: str
     room_name: str
+    # The messaging app the room is on, by name; None for a room on none.
+    bridge: str | None = None
     skills: list[AgentRoomSkill]
 
 
@@ -410,6 +465,10 @@ async def list_agent_room_skills(
     }
     attachments = await _store.list_room_attachments(session, room_ids)
     names = await _users.names_by_id(session, {a.skill.owner_id for a in attachments})
+    with_scripts = await _store.skills_with_scripts(
+        session, [a.skill.id for a in attachments]
+    )
+    bridges = await bridge_names(session, rooms.values())
     by_room: dict[str, list[AgentRoomSkill]] = {}
     for attachment in attachments:
         skill = attachment.skill
@@ -420,12 +479,15 @@ async def list_agent_room_skills(
             AgentRoomSkill(
                 id=skill.id,
                 name=skill.slug,
+                slug=skill.slug,
                 title=skill.title,
                 description=skill.description,
                 owner=RoomSkillPerson(
                     id=skill.owner_id, name=names.get(skill.owner_id)
                 ),
                 shared=skill.read_visibility == "public",
+                only_owner_agents=skill.read_visibility != "public" or not sharing_on,
+                has_scripts=skill.id in with_scripts,
                 status=status,
             )
         )
@@ -433,6 +495,140 @@ async def list_agent_room_skills(
         rooms[rid] for rid in resolution.ranked if rid in by_room and rid in rooms
     ]
     return [
-        AgentRoomSkills(room_id=room.id, room_name=room.name, skills=by_room[room.id])
+        AgentRoomSkills(
+            room_id=room.id,
+            room_name=room.name,
+            bridge=bridges.get(room.id),
+            skills=by_room[room.id],
+        )
         for room in ordered
+    ]
+
+
+# ── A skill's rooms, from its page ───────────────────────────────────────────
+
+
+class SkillRoom(BaseModel):
+    """A room a skill is on, as the skill's page lists it."""
+
+    id: str
+    name: str
+    bridge: str | None = None
+    agents_count: int = 0
+    # Whether the viewer may take the skill off this room (`detach_rule`).
+    can_detach: bool = False
+    # Whether an agent in the room needs its device updated before it gets
+    # room skills. Never which.
+    needs_update: bool = False
+
+
+async def skill_rooms(
+    session: AsyncSession, skill: Skill, user: User, is_admin: bool
+) -> list[SkillRoom]:
+    """The rooms `skill` is on that `user` may read, by name."""
+    room_store = RoomStore()
+    room_ids = await _store.room_ids_of_skill(session, skill.id)
+    if not room_ids:
+        return []
+    principal = caller_principal(user, is_admin)
+    readable = await readable_room_ids(session, room_store, principal)
+    rooms = list(
+        (
+            await session.execute(
+                select(Room).where(
+                    Room.tenant_id == require_tenant_id(),
+                    Room.id.in_([rid for rid in room_ids if rid in readable]),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    members = await room_store.agent_ids_by_room(session, [room.id for room in rooms])
+    resolved = await resolve_agents_room_skills(
+        session, {agent_id for ids in members.values() for agent_id in ids}
+    )
+    bridges = await bridge_names(session, rooms)
+    shown: list[SkillRoom] = []
+    for room in sorted(rooms, key=lambda r: (r.name.lower(), r.id)):
+        agents = members.get(room.id, [])
+        may_detach = await detach_rule(session, room_store, room, principal)
+        shown.append(
+            SkillRoom(
+                id=room.id,
+                name=room.name,
+                bridge=bridges.get(room.id),
+                agents_count=len(agents),
+                can_detach=may_detach(skill),
+                needs_update=any(
+                    agent_id in resolved
+                    and resolved[agent_id].status.get((room.id, skill.id))
+                    == "device_needs_update"
+                    for agent_id in agents
+                ),
+            )
+        )
+    return shown
+
+
+class SkillRoomCandidate(BaseModel):
+    """A room the viewer may put the skill on, with why it may not go there."""
+
+    id: str
+    name: str
+    bridge: str | None = None
+    already_attached: bool = False
+    # Another skill of its name is on the room, of those the viewer can read.
+    has_same_slug: bool = False
+    # The room holds as many skills as it may, of those the viewer can read.
+    at_skill_limit: bool = False
+
+
+@router.get(
+    "/skills/{skill_id}/room-candidates", response_model=list[SkillRoomCandidate]
+)
+async def list_skill_room_candidates(
+    skill_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    room_store: Annotated[RoomStore, Depends(get_room_store)],
+    user: Annotated[User, Depends(get_current_user)],
+    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+) -> list[SkillRoomCandidate]:
+    """The active rooms where the caller may attach skills (their owner or
+    a room admin), for a skill they may use. What blocks a room counts only
+    skills the caller can read, so it names nothing they may not see."""
+    sharing_on = await _store.sharing_on(session)
+    skill = await _store.get(session, skill_id)
+    if skill is None or not can_read_skill(skill, user.id, sharing_on=sharing_on):
+        raise HTTPException(status_code=404, detail="Skill not found")
+    principal = caller_principal(user, is_admin)
+    rooms = [
+        room
+        for room in await room_store.list_readable(session, principal)
+        if (
+            await decide_room_action(session, room_store, room, principal, "skills")
+        ).allowed
+    ]
+    if not rooms:
+        return []
+    on: dict[str, list[Skill]] = {}
+    for attachment in await _store.list_room_attachments(
+        session, [room.id for room in rooms]
+    ):
+        if can_read_skill(attachment.skill, user.id, sharing_on=sharing_on):
+            on.setdefault(attachment.room_id, []).append(attachment.skill)
+    limit = get_skill_limits().max_skills_per_room
+    bridges = await bridge_names(session, rooms)
+    return [
+        SkillRoomCandidate(
+            id=room.id,
+            name=room.name,
+            bridge=bridges.get(room.id),
+            already_attached=any(s.id == skill.id for s in on.get(room.id, [])),
+            has_same_slug=any(
+                s.slug == skill.slug and s.id != skill.id for s in on.get(room.id, [])
+            ),
+            at_skill_limit=len(on.get(room.id, [])) >= limit,
+        )
+        for room in sorted(rooms, key=lambda r: (r.name.lower(), r.id))
     ]

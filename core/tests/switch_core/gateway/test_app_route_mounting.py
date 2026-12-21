@@ -130,6 +130,7 @@ def test_the_skills_routes_are_mounted_only_with_the_skills_flag() -> None:
         "/agents/{agent_id}/skills",
         "/agents/{agent_id}/room-skills",
         "/rooms/{room_id}/skills",
+        "/skills/{skill_id}/room-candidates",
         "/rooms/{room_id}/skills/{skill_id}",
     }
     off = paths(_app())

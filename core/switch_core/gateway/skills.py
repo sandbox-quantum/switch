@@ -26,14 +26,12 @@ from switch_core.db.models import (
     Agent,
     AgentController,
     AgentDefinition,
-    Room,
     Skill,
     User,
     require_tenant_id,
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_blob_store import (
     SkillBlobConflictError,
     SkillBlobStorageUnavailableError,
@@ -49,17 +47,13 @@ from switch_core.db.stores.skill_store import (
     is_duplicate_slug_error,
 )
 from switch_core.db.stores.user_store import UserStore
-from switch_core.gateway.auth import (
-    caller_principal,
-    get_current_user,
-    readable_room_ids,
-    require_tenant_admin,
-)
+from switch_core.gateway.auth import get_current_user, require_tenant_admin
 from switch_core.gateway.dependencies import (
     current_telemetry,
     get_agent_store,
     get_session,
 )
+from switch_core.gateway.room_skills import SkillRoom, skill_rooms
 from switch_core.skill_access import can_edit_skill, can_read_skill, can_view_skill
 from switch_core.skill_import import (
     ImportedSkillBundle,
@@ -217,11 +211,6 @@ class SkillSummary(BaseModel):
     delivery_warning: str | None = None
     created_at: str
     updated_at: str
-
-
-class SkillRoom(BaseModel):
-    id: str
-    name: str
 
 
 class SkillDetail(SkillSummary):
@@ -636,38 +625,14 @@ async def _detail_for(
             if hidden
             else await _own_attached_agents(session, store, skill.id, viewer)
         ),
-        rooms=[] if hidden else await _visible_rooms(session, store, skill.id, viewer),
-    )
-
-
-async def _visible_rooms(
-    session: AsyncSession, store: SkillStore, skill_id: str, viewer: User
-) -> list[SkillRoom]:
-    """The rooms ``skill_id`` is on that ``viewer`` may read, by name."""
-    room_ids = await store.room_ids_of_skill(session, skill_id)
-    if not room_ids:
-        return []
-    readable = await readable_room_ids(
-        session,
-        RoomStore(),
-        caller_principal(viewer, await _user_store.administers(session, viewer)),
-    )
-    rooms = (
-        (
-            await session.execute(
-                select(Room).where(
-                    Room.tenant_id == require_tenant_id(),
-                    Room.id.in_([rid for rid in room_ids if rid in readable]),
-                )
+        rooms=(
+            []
+            if hidden
+            else await skill_rooms(
+                session, skill, viewer, await _user_store.administers(session, viewer)
             )
-        )
-        .scalars()
-        .all()
+        ),
     )
-    return [
-        SkillRoom(id=room.id, name=room.name)
-        for room in sorted(rooms, key=lambda r: (r.name.lower(), r.id))
-    ]
 
 
 def _skill_not_found() -> HTTPException:

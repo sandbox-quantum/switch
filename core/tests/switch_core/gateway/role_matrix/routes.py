@@ -1161,6 +1161,11 @@ ROUTES: dict[str, Case] = {
         f"{G}/rooms/{{room_reference}}/references/{{reference}}",
         hidden(owner_or_operator()),
     ),
+    "GET /gateway/skills/{skill_id}/room-candidates": get(
+        f"{G}/skills/{{skill}}/room-candidates",
+        owner(),
+        "Rooms the caller may put a skill of theirs on; anyone else is told the skill isn't there.",
+    ),
     "GET /gateway/rooms/{room_id}/skills": get(
         f"{G}/rooms/{{room}}/skills", owner_or_operator(refused=404)
     ),

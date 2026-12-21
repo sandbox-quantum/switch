@@ -809,3 +809,70 @@ async def test_no_answer_to_anyone_else_says_whether_an_agent_gets_a_skill(
                 assert reach["status"] is not None
             else:
                 assert reach["status"] is None, (viewer.name, reach)
+
+
+async def test_a_skills_page_lists_its_rooms_and_where_it_may_still_go(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    world = _World(session_factory)
+    await world.build()
+    async with session_factory() as session:
+        spare = await _room(session, world.ada)  # Ada's, no agents yet
+        spare_id = spare.id
+        gone = await _room(session, world.ada)
+        gone.archived_at = datetime.now(UTC)
+        await session.commit()
+    async with world.client() as client:
+        alpha = await world.skill(client)
+        await client.post(f"/gateway/skills/{alpha}/share")
+        assert (await client.post(world.url(alpha))).status_code == 201
+        world.who[0] = world.grace
+        graces = await world.skill(client)  # Grace's private "postmortem"
+        world.who[0] = world.ada
+        # Grace's private skill on Ada's spare room, put there by the store:
+        # Ada can't see it, so it changes neither flag for her.
+        async with session_factory() as session:
+            await _STORE.attach_to_room(session, spare_id, graces, world.grace.id)
+            await session.commit()
+
+        detail = (await client.get(f"/gateway/skills/{alpha}")).json()
+        assert detail["rooms"] == [
+            {
+                "id": world.room.id,
+                "name": "incidents",
+                "bridge": None,
+                "agents_count": 2,
+                "can_detach": True,
+                "needs_update": False,
+            }
+        ]
+        candidates = (
+            await client.get(f"/gateway/skills/{alpha}/room-candidates")
+        ).json()
+        by_id = {c["id"]: c for c in candidates}
+        assert set(by_id) == {world.room.id, spare_id}  # never the archived one
+        assert by_id[world.room.id]["already_attached"] is True
+        assert by_id[spare_id] == {
+            "id": spare_id,
+            "name": "incidents",
+            "bridge": None,
+            "already_attached": False,
+            "has_same_slug": False,
+            "at_skill_limit": False,
+        }
+        set_skill_limits(SkillLimits(max_skills_per_room=1))
+        try:
+            limited = (
+                await client.get(f"/gateway/skills/{alpha}/room-candidates")
+            ).json()
+            assert {c["id"]: c["at_skill_limit"] for c in limited} == {
+                world.room.id: True,
+                spare_id: False,
+            }
+        finally:
+            set_skill_limits(DEFAULT_SKILL_LIMITS)
+        # Grace may put skills on no room here: none are candidates for her.
+        world.who[0] = world.grace
+        assert (
+            await client.get(f"/gateway/skills/{graces}/room-candidates")
+        ).json() == []

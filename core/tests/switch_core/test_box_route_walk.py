@@ -173,6 +173,7 @@ NOT_BOX_ROUTES = {
     ("gateway", "DELETE", "/agents/{agent_id}/skills/{skill_id}"),
     ("gateway", "GET", "/agents/{agent_id}/room-skills"),
     ("gateway", "GET", "/rooms/{room_id}/skills"),
+    ("gateway", "GET", "/skills/{skill_id}/room-candidates"),
     ("gateway", "POST", "/rooms/{room_id}/skills/{skill_id}"),
     ("gateway", "DELETE", "/rooms/{room_id}/skills/{skill_id}"),
     ("gateway", "POST", "/collaborations/{bridge_id}/restart"),

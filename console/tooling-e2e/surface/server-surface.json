@@ -1240,6 +1240,13 @@
       ]
     },
     {
+      "route": "GET /gateway/skills/{skill_id}/room-candidates",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "GET /gateway/template-runs",
       "auth": "session",
       "flags": []
