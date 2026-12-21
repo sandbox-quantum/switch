@@ -647,45 +647,52 @@ describe('bindTurns', () => {
     expect(turnTools(turn).map((each) => each.title)).toEqual(['switch.read_context']);
   });
 
-  it('shows cross-room post_message and send_targeted_message while keeping in-room posts hidden', () => {
+  it('shows cross-room post_message and send_targeted_message from targetRoomId while keeping in-room, text-only, and unknown-room posts hidden', () => {
     const inRoom = row('t1', 'in-room', {
       title: 'mcp__switch__post_message',
       roomId: 'room-a',
-      text: '{"event_id":"e0","room_id":"room-a"}',
+      targetRoomId: 'room-a',
+      text: '',
     });
-    const crossByOutput = row('t1', 'cross-out', {
+    const textOnly = row('t1', 'text-only', {
       title: 'mcp__switch__post_message',
       roomId: 'room-a',
       text: '{"event_id":"e1","room_id":"room-b"}',
     });
-    const crossByDetail = row('t1', 'cross-detail', {
+    const crossPost = row('t1', 'cross-post', {
+      title: 'mcp__switch__post_message',
+      roomId: 'room-a',
+      targetRoomId: 'room-b',
+      text: '',
+    });
+    const crossTargeted = row('t1', 'cross-targeted', {
       title: 'mcp__switch__send_targeted_message',
       roomId: 'room-a',
+      targetRoomId: 'room-b',
       status: 'in-progress',
       text: '',
     });
     const turn = {
-      ...turnOf([inRoom, crossByOutput, crossByDetail], 'running'),
+      ...turnOf([inRoom, textOnly, crossPost, crossTargeted], 'running'),
       roomId: 'room-a',
     };
-    const details = new Map([
-      [
-        crossByDetail.itemId,
-        {
-          itemId: crossByDetail.itemId,
-          type: 'mcp_tool_call',
-          toolName: 'mcp__switch__send_targeted_message',
-          input: { room_id: 'room-b', body: 'ping', target_names: ['helper'] },
-          output: null,
-          exitCode: null,
-          truncated: false,
-        },
-      ],
-    ]);
-    expect(turnTools(turn, details).map((each) => each.itemId)).toEqual([
-      'cross-out',
-      'cross-detail',
-    ]);
+    expect(turnTools(turn).map((each) => each.itemId)).toEqual(['cross-post', 'cross-targeted']);
+
+    const unknownTurn = {
+      ...turnOf(
+        [
+          row('t2', 'unknown-origin', {
+            title: 'mcp__switch__post_message',
+            roomId: null,
+            targetRoomId: 'room-b',
+            text: '',
+          }),
+        ],
+        'completed'
+      ),
+      roomId: null,
+    };
+    expect(turnTools(unknownTurn)).toEqual([]);
   });
 
   it('shows an unfinished tool of an interrupted turn as failed', () => {

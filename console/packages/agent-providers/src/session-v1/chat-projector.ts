@@ -62,6 +62,38 @@ function newTurnState(): TurnState {
 }
 
 /** Projects chat and tool summaries only. The host owns sequencing and durable publication. */
+const SWITCH_POST_TOOL =
+  /^(?:mcp__switch__|switch[._])?(post_message|send_targeted_message|send_attachment)(?:\s|$)/;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function targetRoomIdFromItem(
+  item: { title: string; tool?: string; toolName?: string; payload?: Record<string, unknown> },
+  previous?: string
+): string | undefined {
+  const isSwitchPost =
+    SWITCH_POST_TOOL.test(item.tool ?? '') ||
+    SWITCH_POST_TOOL.test(item.toolName ?? '') ||
+    SWITCH_POST_TOOL.test(item.title);
+  if (!isSwitchPost) return undefined;
+  const payload = item.payload;
+  if (isRecord(payload)) {
+    const candidates = [
+      payload.room_id,
+      isRecord(payload.input) ? payload.input.room_id : undefined,
+      isRecord(payload.arguments) ? payload.arguments.room_id : undefined,
+    ];
+    for (const candidate of candidates) {
+      if (typeof candidate === 'string' && candidate.trim()) {
+        return candidate.trim();
+      }
+    }
+  }
+  return previous;
+}
+
 export class ChatProjector {
   private readonly turns = new Map<string, TurnContext>();
   private readonly items = new Map<string, BufferedItem>();
@@ -218,6 +250,14 @@ export class ChatProjector {
             : {}),
           ...(kind === 'tool-activity' && event.item.tool
             ? { tool: this.visible(event.item.tool, true).slice(0, ITEM_PART_CHARACTERS) }
+            : {}),
+          ...(kind === 'tool-activity'
+            ? (() => {
+                const targetRoomId = targetRoomIdFromItem(event.item, previous?.item.targetRoomId);
+                return targetRoomId
+                  ? { targetRoomId: targetRoomId.slice(0, ITEM_PART_CHARACTERS) }
+                  : {};
+              })()
             : {}),
         };
         if (

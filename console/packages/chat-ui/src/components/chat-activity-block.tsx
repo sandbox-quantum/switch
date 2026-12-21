@@ -362,12 +362,12 @@ export function turnShown(
 ): boolean {
   const running = turn.status === 'queued' || turn.status === 'running';
   const reasoning = withReasoning ? (activity.reasoning.get(turn.turnId) ?? null) : null;
-  const work = turnTools(turn, activity.toolDetails);
+  const work = turnTools(turn);
   return (
     reasoningLabel(reasoning, running && reasoning !== null) !== null ||
     work.length > 0 ||
     turnSubagents(turn).length > 0 ||
-    isThinking(turn, activity.toolDetails) ||
+    isThinking(turn) ||
     turn.status === 'interrupted' ||
     turn.status === 'error' ||
     turn.requests.length > 0 ||
@@ -413,8 +413,8 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
   const running = turn.status === 'queued' || turn.status === 'running';
   const reasoning = withReasoning ? (activity.reasoning.get(turn.turnId) ?? null) : null;
   const label = reasoningLabel(reasoning, running && reasoning !== null);
-  const work = turnTools(turn, activity.toolDetails);
-  const thinking = isThinking(turn, activity.toolDetails) && !(label && !reasoning?.completedAt);
+  const work = turnTools(turn);
+  const thinking = isThinking(turn) && !(label && !reasoning?.completedAt);
   const children = turnSubagents(turn);
   const ended = turn.status === 'interrupted' || turn.status === 'error';
   const requests = turn.requests;

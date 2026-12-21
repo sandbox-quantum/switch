@@ -5,7 +5,6 @@ import {
   isSessionStartingNotice,
   turnEndNotice,
 } from '../contracts/chats';
-import type { ToolDetail } from '../contracts/reasoning';
 import { isControlAck } from './stop-rows';
 import { crossRoomPostTarget, switchTool } from './tool-presentation';
 
@@ -360,33 +359,23 @@ export function thinkingSince(turn: TurnActivity): number | null {
 
 /** Tool calls whose only output is the room message the user already sees. */
 export function isHiddenTool(
-  item: Pick<ChatActivityItem, 'title'> & { text?: string; roomId?: string | null },
-  detail?: ToolDetail | null,
+  item: Pick<ChatActivityItem, 'title'> & {
+    roomId?: string | null;
+    targetRoomId?: string | null;
+  },
   turnRoomId?: string | null
 ): boolean {
   const tool = switchTool(item.title);
   if (tool === 'post_message' || tool === 'send_targeted_message') {
-    return (
-      crossRoomPostTarget(
-        { title: item.title, text: item.text ?? '', roomId: item.roomId ?? null },
-        detail ?? null,
-        turnRoomId ?? item.roomId ?? null
-      ) === null
-    );
+    return crossRoomPostTarget(item, turnRoomId ?? item.roomId ?? null) === null;
   }
   return /^ToolSearch(\s|$)/.test(item.title);
 }
 
 /** The tool calls a turn shows. Assistant text is left out: the room message is the copy shown. */
-export function turnTools(
-  turn: TurnActivity,
-  toolDetails?: ReadonlyMap<string, ToolDetail>
-): ChatActivityItem[] {
+export function turnTools(turn: TurnActivity): ChatActivityItem[] {
   return turn.items.filter(
-    (item) =>
-      item.kind === 'tool-activity' &&
-      !item.subagent &&
-      !isHiddenTool(item, toolDetails?.get(item.itemId) ?? null, turn.roomId)
+    (item) => item.kind === 'tool-activity' && !item.subagent && !isHiddenTool(item, turn.roomId)
   );
 }
 
@@ -416,16 +405,13 @@ export function subagentStatus(item: ChatActivityItem): string {
 }
 
 /** Whether the turn is running with no visible tool currently running. */
-export function isThinking(
-  turn: TurnActivity,
-  toolDetails?: ReadonlyMap<string, ToolDetail>
-): boolean {
+export function isThinking(turn: TurnActivity): boolean {
   return (
     (turn.status === 'queued' || turn.status === 'running') &&
     !turn.items.some(
       (item) =>
         item.kind === 'tool-activity' &&
-        !isHiddenTool(item, toolDetails?.get(item.itemId) ?? null, turn.roomId) &&
+        !isHiddenTool(item, turn.roomId) &&
         toolState(item, turn.status) === 'running'
     )
   );

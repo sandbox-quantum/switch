@@ -412,6 +412,7 @@ class AgentSessionActivityStore:
                 "delivery",
                 "description",
                 "tool",
+                "target_room_id",
                 "output_tokens",
                 "background",
                 "occurred_at",

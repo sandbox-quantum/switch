@@ -200,61 +200,70 @@ describe('presentTool on a custom connector', () => {
 });
 
 describe('presentTool on cross-room Switch posts', () => {
-  it('labels cross-room post_message, send_targeted_message, and send_attachment with room name or fallback', () => {
-    const post = { ...item('mcp__switch__post_message'), roomId: 'room-a' };
-    const postDetail = detail({
-      toolName: 'mcp__switch__post_message',
-      input: { room_id: 'room-b', body: 'hi' },
-    });
-    expect(presentTool(post, postDetail, null, 'team-updates').verb).toBe(
+  it('labels cross-room post_message, send_targeted_message, and send_attachment from targetRoomId without details', () => {
+    const post = {
+      ...item('mcp__switch__post_message'),
+      roomId: 'room-a',
+      targetRoomId: 'room-b',
+    };
+    expect(presentTool(post, null, null, 'team-updates').verb).toBe(
       'Switch: posted in team-updates'
     );
-    expect(presentTool(post, postDetail, null, null).verb).toBe('Switch: posted in another room');
-    expect(
-      presentTool({ ...post, status: 'in-progress' }, postDetail, null, 'team-updates').verb
-    ).toBe('Switch: posting in team-updates');
+    expect(presentTool(post, null, null, null).verb).toBe('Switch: posted in another room');
+    expect(presentTool({ ...post, status: 'in-progress' }, null, null, 'team-updates').verb).toBe(
+      'Switch: posting in team-updates'
+    );
 
     const targeted = {
       ...item('mcp__switch__send_targeted_message'),
       roomId: 'room-a',
-      text: '{"event_id":"e1","room_id":"room-b"}',
+      targetRoomId: 'room-b',
     };
     expect(presentTool(targeted, null, null, 'team-updates').verb).toBe(
       'Switch: posted in team-updates'
     );
     expect(presentTool(targeted, null, null, null).verb).toBe('Switch: posted in another room');
 
-    const attachment = { ...item('mcp__switch__send_attachment'), roomId: 'room-a' };
-    const attachmentDetail = detail({
-      toolName: 'mcp__switch__send_attachment',
-      input: { room_id: 'room-b', path: 'report.pdf' },
-    });
-    expect(presentTool(attachment, attachmentDetail, null, 'team-updates').verb).toBe(
+    const attachment = {
+      ...item('mcp__switch__send_attachment'),
+      roomId: 'room-a',
+      targetRoomId: 'room-b',
+    };
+    expect(presentTool(attachment, null, null, 'team-updates').verb).toBe(
       'Switch: sent attachment in team-updates'
     );
-    expect(presentTool(attachment, attachmentDetail, null, null).verb).toBe(
+    expect(presentTool(attachment, null, null, null).verb).toBe(
       'Switch: sent attachment in another room'
     );
   });
 
-  it('keeps in-room posts unchanged even when room_id matches the turn room', () => {
+  it('keeps in-room posts, text-only JSON, and unknown-room turns unchanged', () => {
     const sameRoom = {
       ...item('mcp__switch__post_message'),
       roomId: 'room-a',
-      text: '{"event_id":"e1","room_id":"room-a"}',
+      targetRoomId: 'room-a',
     };
     expect(presentTool(sameRoom, null, null, 'room-a-name').verb).toBe('Posted to the room');
-    const sameAttachment = { ...item('mcp__switch__send_attachment'), roomId: 'room-a' };
-    expect(
-      presentTool(
-        sameAttachment,
-        detail({
-          toolName: 'mcp__switch__send_attachment',
-          input: { room_id: 'room-a', path: 'a' },
-        }),
-        null,
-        'room-a-name'
-      ).verb
-    ).toBe('Sent an attachment');
+
+    const textOnly = {
+      ...item('mcp__switch__post_message'),
+      roomId: 'room-a',
+      text: '{"event_id":"e1","room_id":"room-b"}',
+    };
+    expect(presentTool(textOnly, null, null, 'team-updates').verb).toBe('Posted to the room');
+
+    const unknownOrigin = {
+      ...item('mcp__switch__post_message'),
+      roomId: null,
+      targetRoomId: 'room-b',
+    };
+    expect(presentTool(unknownOrigin, null, null, 'team-updates').verb).toBe('Posted to the room');
+
+    const sameAttachment = {
+      ...item('mcp__switch__send_attachment'),
+      roomId: 'room-a',
+      targetRoomId: 'room-a',
+    };
+    expect(presentTool(sameAttachment, null, null, 'room-a-name').verb).toBe('Sent an attachment');
   });
 });

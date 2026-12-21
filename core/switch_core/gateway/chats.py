@@ -285,6 +285,8 @@ class ActivityItemView(CamelModel):
     message_id: str | None
     # On a user message sent while another turn ran: "steered" or "queued".
     delivery: str | None
+    # On a Switch posting tool call: the target room_id passed by the agent.
+    target_room_id: str | None = None
     occurred_at: datetime
     created_at: datetime
     updated_at: datetime
@@ -307,6 +309,7 @@ class ActivityItemView(CamelModel):
             thread_id=row.thread_id,
             message_id=row.message_id,
             delivery=row.delivery,
+            target_room_id=row.target_room_id,
             occurred_at=row.occurred_at,
             created_at=row.created_at,
             updated_at=row.updated_at,

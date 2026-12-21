@@ -251,6 +251,7 @@ class AgentSessionActivityService:
         error_kind: str | None = None,
         description: str | None = None,
         tool: str | None = None,
+        target_room_id: str | None = None,
         output_tokens: int | None = None,
         background: list[dict[str, str]] | None = None,
         announcer: Announcer | None = None,
@@ -291,6 +292,13 @@ class AgentSessionActivityService:
             raise SessionError(
                 "INVALID_EVENT",
                 f"A tool's name is at most {MAX_TITLE_CHARS} characters.",
+            )
+        if target_room_id is not None and kind != "tool-activity":
+            raise SessionError("INVALID_EVENT", "Only a tool call names a target room.")
+        if target_room_id is not None and len(target_room_id) > MAX_TITLE_CHARS:
+            raise SessionError(
+                "INVALID_EVENT",
+                f"A target room id is at most {MAX_TITLE_CHARS} characters.",
             )
         if description is not None and len(description) > MAX_TITLE_CHARS:
             raise SessionError(
@@ -388,6 +396,7 @@ class AgentSessionActivityService:
                         delivery=delivery,
                         description=description,
                         tool=tool,
+                        target_room_id=target_room_id,
                         output_tokens=output_tokens,
                         background=background,
                         revision=revision,

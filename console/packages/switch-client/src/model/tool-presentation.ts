@@ -229,48 +229,32 @@ const VERBS: Record<Exclude<ToolKind, 'switch' | 'mcp' | 'other'>, Verbs> = {
 };
 
 /** What a tool row is drawn from: an activity row's status, title and text. */
-export type ToolItem = { status: string; title: string; text: string; roomId?: string | null };
+export type ToolItem = {
+  status: string;
+  title: string;
+  text: string;
+  roomId?: string | null;
+  targetRoomId?: string | null;
+};
 
 const CROSS_ROOM_POST_TOOLS = new Set(['post_message', 'send_targeted_message', 'send_attachment']);
-
-function roomIdFromOutput(text: string): string | null {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith('{')) return null;
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (isRecord(parsed) && typeof parsed.room_id === 'string' && parsed.room_id.trim()) {
-      return parsed.room_id.trim();
-    }
-  } catch {
-    // Plain text or truncated JSON — not a structured post result.
-  }
-  return null;
-}
 
 /**
  * The target room id when a Switch posting tool (`post_message`,
  * `send_targeted_message`, `send_attachment`) targeted a room other than the
- * turn's own room; null for in-room posts and non-posting tools.
+ * turn's own room; null for in-room posts, non-posting tools, or when the
+ * turn's own room is not known.
  */
 export function crossRoomPostTarget(
-  item: Pick<ToolItem, 'title' | 'text' | 'roomId'>,
-  detail: ToolDetail | null,
+  item: Pick<ToolItem, 'title' | 'roomId' | 'targetRoomId'>,
   turnRoomId?: string | null
 ): string | null {
-  const name = detail?.toolName ?? fromTitle(item.title).name;
-  const tool = switchTool(name) ?? switchTool(item.title);
+  const tool = switchTool(item.title);
   if (!tool || !CROSS_ROOM_POST_TOOLS.has(tool)) return null;
   const origin = turnRoomId ?? item.roomId ?? null;
-  const input = isRecord(detail?.input) ? detail.input : null;
-  const inputRoom = input ? (field(input, 'room_id')?.trim() ?? null) : null;
-  if (inputRoom) {
-    return !origin || inputRoom !== origin ? inputRoom : null;
-  }
-  const outputRoom = roomIdFromOutput(item.text);
-  if (outputRoom && origin && outputRoom !== origin) {
-    return outputRoom;
-  }
-  return null;
+  if (!origin) return null;
+  const target = typeof item.targetRoomId === 'string' ? item.targetRoomId.trim() : '';
+  return target && target !== origin ? target : null;
 }
 
 /** The slug of the custom connector a tool row's call went to, else null. */
@@ -401,7 +385,7 @@ export function presentTool(
         }
       }
       if (tool && CROSS_ROOM_POST_TOOLS.has(tool)) {
-        const crossTarget = crossRoomPostTarget(item, detail, item.roomId);
+        const crossTarget = crossRoomPostTarget(item, item.roomId);
         if (crossTarget !== null) {
           const where = targetRoomName?.trim() || 'another room';
           const crossLabel =

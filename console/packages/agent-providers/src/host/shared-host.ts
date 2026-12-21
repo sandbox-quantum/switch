@@ -600,21 +600,27 @@ export async function runSharedHost(
     // then on rather than refused, and warned about, every two seconds.
     let refusesDescription = false;
     let refusesTool = false;
+    let refusesTargetRoom = false;
     let refusesTokenCount = false;
     let refusesBackground = false;
     const sendCompatible = async (item: Report): Promise<void> => {
       let report = item;
       if (
         report.kind === 'activity' &&
-        (refusesDescription || refusesTool || refusesTokenCount || refusesBackground)
+        (refusesDescription ||
+          refusesTool ||
+          refusesTargetRoom ||
+          refusesTokenCount ||
+          refusesBackground)
       ) {
-        const { description, tool, output_tokens, background, ...row } = report.row;
+        const { description, tool, target_room_id, output_tokens, background, ...row } = report.row;
         report = {
           kind: 'activity',
           row: {
             ...row,
             ...(description !== undefined && !refusesDescription ? { description } : {}),
             ...(tool !== undefined && !refusesTool ? { tool } : {}),
+            ...(target_room_id !== undefined && !refusesTargetRoom ? { target_room_id } : {}),
             ...(output_tokens !== undefined && !refusesTokenCount ? { output_tokens } : {}),
             ...(background !== undefined && !refusesBackground ? { background } : {}),
           },
@@ -661,6 +667,13 @@ export async function runSharedHost(
             refusesTool = true;
             console.warn(
               `Switch refused the name of the tool ${row.item_id} called, so platforms show none: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.target_room_id !== undefined) {
+            const { target_room_id: _targetRoomId, ...row } = report.row;
+            refusesTargetRoom = true;
+            console.warn(
+              `Switch refused the target room of ${row.item_id}, so cross-room post rows are omitted: ${error.message}`
             );
             report = { kind: 'activity', row };
           } else if (report.row.output_tokens !== undefined) {
