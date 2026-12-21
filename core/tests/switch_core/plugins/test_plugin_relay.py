@@ -215,6 +215,25 @@ async def test_open_paths_and_self_checked_prefixes_take_no_pass_for_a_get(
     ]
 
 
+async def test_a_self_checked_prefix_without_trailing_slash_refuses_sibling_paths(
+    seen: list[httpx.Request],
+) -> None:
+    plugin = replace(PLUGIN, self_checked_paths=("/webhook",))
+    async with relay_client(
+        recording(seen, lambda: httpx.Response(200, text="ok")), plugin=plugin
+    ) as client:
+        exact = await client.get(f"{PREFIX}/webhook")
+        subpath = await client.get(f"{PREFIX}/webhook/item")
+        sibling = await client.get(f"{PREFIX}/webhook_admin")
+        plural = await client.get(f"{PREFIX}/webhooks/internal")
+    assert (exact.status_code, subpath.status_code) == (200, 200)
+    assert (sibling.status_code, plural.status_code) == (401, 401)
+    assert [str(r.url) for r in seen] == [
+        f"{STORE}/webhook",
+        f"{STORE}/webhook/item",
+    ]
+
+
 async def test_a_pass_in_the_path_lets_a_view_through_and_redirects_stay_on_the_relay(
     seen: list[httpx.Request],
 ) -> None:

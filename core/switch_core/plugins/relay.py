@@ -150,7 +150,10 @@ def let_through(
     if method in ("GET", "HEAD"):
         if path in plugin.open_paths:
             return None
-        if any(path.startswith(prefix) for prefix in plugin.self_checked_paths):
+        if any(
+            path == prefix or path.startswith(prefix.rstrip("/") + "/")
+            for prefix in plugin.self_checked_paths
+        ):
             return None
     candidates = ([bearer] if bearer else []) + _passes_in(path)
     if not candidates:
