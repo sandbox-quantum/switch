@@ -10,7 +10,9 @@ import {
   SKILL_HEADER_MISSING_MESSAGE,
   skillHeaderProblem,
 } from '@switch-console/chat-ui/model/skill-frontmatter';
+import type { AgentRoomSkills as AgentRoomSkillsJson } from '@switch-console/switch-client/contracts/skills';
 import type {
+  LibraryAgentRoomSkills,
   LibrarySkillChanges,
   LibrarySkillDetail,
   LibrarySkillInput,
@@ -652,6 +654,33 @@ export async function fetchAgentSkills(
     authenticated: true,
   });
   return ((await res.json()) as SkillSummaryJson[]).map(mapSummary);
+}
+
+export async function fetchAgentRoomSkills(
+  server: SwitchServer,
+  agentId: string
+): Promise<LibraryAgentRoomSkills[]> {
+  const res = await gatewayFetch(server, `/agents/${encodeURIComponent(agentId)}/room-skills`, {
+    authenticated: true,
+  });
+  const data = (await res.json()) as AgentRoomSkillsJson[];
+  return data.map((room) => ({
+    roomId: room.room_id,
+    roomName: room.room_name,
+    bridge: room.bridge ?? null,
+    skills: room.skills.map((skill) => ({
+      id: skill.id,
+      name: skill.name,
+      slug: skill.slug || skill.name,
+      title: skill.title,
+      description: skill.description,
+      owner: { id: skill.owner.id, name: skill.owner.name ?? null },
+      shared: skill.shared,
+      onlyOwnerAgents: skill.only_owner_agents,
+      hasScripts: skill.has_scripts,
+      status: skill.status,
+    })),
+  }));
 }
 
 export async function attachSkillToAgent(

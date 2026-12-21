@@ -45,6 +45,9 @@ export function skillDetailQueryOptions(
 export const agentSkillsKey = (workspaceId: string, agentId: string) =>
   ['agent-skills', workspaceId, agentId] as const;
 
+export const agentRoomSkillsKey = (workspaceId: string, agentId: string) =>
+  ['agent-room-skills', workspaceId, agentId] as const;
+
 /** Whether the workspace lets members share skills. */
 export const skillSharingKey = (workspaceId: string) => ['skill-sharing', workspaceId] as const;
 
@@ -59,6 +62,7 @@ export async function invalidateSkills(queryClient: QueryClient, workspaceId: st
     queryClient.invalidateQueries({ queryKey: skillsListKey(workspaceId) }),
     queryClient.invalidateQueries({ queryKey: ['library-skill', workspaceId] }),
     queryClient.invalidateQueries({ queryKey: ['agent-skills', workspaceId] }),
+    queryClient.invalidateQueries({ queryKey: ['agent-room-skills', workspaceId] }),
     queryClient.invalidateQueries({ queryKey: skillSharingKey(workspaceId) }),
     queryClient.invalidateQueries({ queryKey: removalNoticesKey(workspaceId) }),
   ]);

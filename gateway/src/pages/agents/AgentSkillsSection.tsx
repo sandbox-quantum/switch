@@ -1,8 +1,15 @@
-import { Copy, Plus, Snowflake } from "lucide-react";
+import {
+  OVER_COUNT_BANNER,
+  agentRoomSkillDetailLine,
+  agentRoomSkillStatusPill,
+  isRoomOverCount,
+} from "@switch-console/chat-ui/model/agent-room-skills";
+import { ChevronRight, Copy, Hash, Lock, Plus, Snowflake } from "lucide-react";
 import {
   Alert,
   Box,
   Button,
+  Chip,
   CircularProgress,
   FormControl,
   Link as MuiLink,
@@ -15,7 +22,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import type { SkillSummary } from "@switch-console/switch-client/contracts/skills";
+import type { AgentRoomSkills, SkillSummary } from "@switch-console/switch-client/contracts/skills";
 import { skillsClient } from "../../data/clients";
 import { MONO_SX } from "../../theme/format";
 import { statusEdge, statusTone } from "../../theme/theme";
@@ -84,6 +91,10 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
   const location = useLocation();
   const [attached, setAttached] = useState<SkillSummary[] | null>(null);
   const [library, setLibrary] = useState<SkillSummary[]>([]);
+  const [roomSkills, setRoomSkills] = useState<AgentRoomSkills[] | null>(null);
+  const [roomSkillsUnsupported, setRoomSkillsUnsupported] = useState(false);
+  const [roomSkillsLoading, setRoomSkillsLoading] = useState(false);
+  const [roomSkillsError, setRoomSkillsError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -96,7 +107,39 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
   const { sharingOff, settingError, notices, noticesError, dismissError, dismiss, retryDismiss, reload } =
     useSkillSharingState();
   const requestSeqRef = useRef(0);
+  const roomSeqRef = useRef(0);
   const listedOnce = useRef(false);
+
+  const refreshRoomSkills = useCallback(async () => {
+    if (typeof skillsClient.agentRoomSkills !== "function") {
+      setRoomSkillsUnsupported(true);
+      setRoomSkills(null);
+      setRoomSkillsError(null);
+      setRoomSkillsLoading(false);
+      return;
+    }
+    const seq = ++roomSeqRef.current;
+    setRoomSkillsLoading(true);
+    setRoomSkillsError(null);
+    setRoomSkillsUnsupported(false);
+    try {
+      const rooms = await skillsClient.agentRoomSkills(agentId);
+      if (seq !== roomSeqRef.current) return;
+      setRoomSkills(rooms);
+    } catch (err) {
+      if (seq !== roomSeqRef.current) return;
+      if (isSkillGone(err)) {
+        setRoomSkillsUnsupported(true);
+        setRoomSkills(null);
+      } else {
+        setRoomSkillsError(formatSkillApiError(err, "Could not load skills from rooms."));
+      }
+    } finally {
+      if (seq === roomSeqRef.current) {
+        setRoomSkillsLoading(false);
+      }
+    }
+  }, [agentId]);
 
   /** Reload both lists. `notice` is what the reload leaves on screen: why it was needed. */
   const refresh = useCallback(async (notice: string | null = null) => {
@@ -125,8 +168,10 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
   useEffect(() => {
     setSelectedId("");
     setAttached(null);
+    setRoomSkills(null);
     void refresh();
-  }, [refresh]);
+    void refreshRoomSkills();
+  }, [refresh, refreshRoomSkills]);
 
   const handleAttach = async () => {
     if (!selectedId) return;
@@ -135,7 +180,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
     try {
       await skillsClient.attachToAgent(agentId, selectedId);
       setSelectedId("");
-      await refresh();
+      await Promise.all([refresh(), refreshRoomSkills()]);
     } catch (err) {
       if (isSkillGone(err)) {
         // Made private or deleted since the picker loaded: it shouldn't be offered any more.
@@ -154,7 +199,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
     setError(null);
     try {
       await skillsClient.detachFromAgent(agentId, skillId);
-      await refresh();
+      await Promise.all([refresh(), refreshRoomSkills()]);
     } catch (err) {
       setError(formatSkillApiError(err, "Could not detach skill."));
     } finally {
@@ -248,6 +293,11 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
         </Box>
       ) : !loaded ? null : (
         <>
+          {!roomSkillsUnsupported && (
+            <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+              Attached to this agent
+            </Typography>
+          )}
           {available.length > 0 ? (
             <Stack
               direction={{ xs: "column", sm: "row" }}
@@ -444,6 +494,207 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
               })}
             </Stack>
           )}
+
+          {!roomSkillsUnsupported && (
+            <Stack spacing={1.5} sx={{ pt: 1 }} aria-label="From rooms">
+              <Box>
+                <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                  From rooms
+                </Typography>
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  Skills attached to rooms {agentName || "this agent"} belongs to. Sent to the agent
+                  only while in that room; manage them in each room’s Resources tab.
+                </Typography>
+              </Box>
+
+              {roomSkillsLoading ? (
+                <Box sx={{ py: 1 }}>
+                  <CircularProgress size={18} />
+                </Box>
+              ) : roomSkillsError ? (
+                <Alert
+                  severity="error"
+                  action={
+                    <Button color="inherit" size="small" onClick={() => void refreshRoomSkills()}>
+                      Retry
+                    </Button>
+                  }
+                >
+                  {roomSkillsError}
+                </Alert>
+              ) : (roomSkills ?? []).filter((room) => room.skills.length > 0).length === 0 ? (
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  None of {agentName || "this agent"}’s rooms have skills attached yet.
+                </Typography>
+              ) : (
+                <Stack spacing={2}>
+                  {(roomSkills ?? [])
+                    .filter((room) => room.skills.length > 0)
+                    .map((room) => {
+                      const wholeRoomOverCount = isRoomOverCount(room.skills);
+                      const targetAgentName = agentName || "this agent";
+                      return (
+                        <Box
+                          key={room.room_id}
+                          data-agent-room-skills={room.room_id}
+                          sx={{
+                            border: 1,
+                            borderColor: "divider",
+                            borderRadius: 1,
+                            overflow: "hidden",
+                          }}
+                        >
+                          <Stack
+                            direction="row"
+                            spacing={1.5}
+                            useFlexGap
+                            sx={{
+                              flexWrap: "wrap",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              px: 2,
+                              py: 1,
+                              bgcolor: "action.hover",
+                              borderBottom: 1,
+                              borderColor: "divider",
+                            }}
+                          >
+                            <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", minWidth: 0 }}>
+                              <Hash size={14} aria-hidden />
+                              <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
+                                Only in #{room.room_name}
+                              </Typography>
+                              {room.bridge && (
+                                <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                                  · {room.bridge}
+                                </Typography>
+                              )}
+                            </Stack>
+                            <MuiLink
+                              component={RouterLink}
+                              to={`/chats/rooms/${encodeURIComponent(room.room_id)}?tab=resources`}
+                              underline="hover"
+                              color="text.secondary"
+                              sx={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 0.25,
+                                fontSize: "0.75rem",
+                                fontWeight: 500,
+                                flexShrink: 0,
+                              }}
+                            >
+                              Manage in room
+                              <ChevronRight size={14} aria-hidden />
+                            </MuiLink>
+                          </Stack>
+
+                          {wholeRoomOverCount && (
+                            <Alert
+                              severity="warning"
+                              sx={{ borderRadius: 0, borderBottom: 1, borderColor: "divider" }}
+                            >
+                              {OVER_COUNT_BANNER}
+                            </Alert>
+                          )}
+
+                          <Stack divider={<Box sx={{ borderBottom: 1, borderColor: "divider" }} />}>
+                            {room.skills.map((skill) => {
+                              const slug = skill.slug || skill.name;
+                              const pill = agentRoomSkillStatusPill(skill.status, "device");
+                              const detailLine = agentRoomSkillDetailLine({
+                                status: skill.status,
+                                slug,
+                                roomName: room.room_name,
+                                agentName: targetAgentName,
+                                roomBannerShown: wholeRoomOverCount,
+                              });
+                              return (
+                                <Box
+                                  key={`${room.room_id}:${skill.id}`}
+                                  data-agent-room-skill={skill.status}
+                                  sx={{
+                                    px: 2,
+                                    py: 1.25,
+                                    "&:hover": { bgcolor: "action.hover" },
+                                  }}
+                                >
+                                  <MuiLink
+                                    component={RouterLink}
+                                    to={skillPath(skill.id)}
+                                    underline="none"
+                                    color="inherit"
+                                    sx={{ display: "block" }}
+                                  >
+                                    <Stack
+                                      direction="row"
+                                      spacing={1}
+                                      useFlexGap
+                                      sx={{ alignItems: "center", flexWrap: "wrap" }}
+                                    >
+                                      <Typography
+                                        variant="body2"
+                                        sx={{
+                                          fontWeight: 500,
+                                          ...(pill.strikeTitle
+                                            ? {
+                                                color: "text.secondary",
+                                                textDecoration: "line-through",
+                                              }
+                                            : {}),
+                                        }}
+                                      >
+                                        {skill.title}
+                                      </Typography>
+                                      <Typography
+                                        variant="caption"
+                                        sx={{ ...MONO_SX, color: "text.secondary" }}
+                                      >
+                                        {slug}
+                                      </Typography>
+                                      {skill.only_owner_agents && (
+                                        <Chip
+                                          size="small"
+                                          variant="outlined"
+                                          icon={<Lock size={12} />}
+                                          label="Only your agents"
+                                        />
+                                      )}
+                                      <Chip
+                                        size="small"
+                                        variant="outlined"
+                                        color={pill.tone === "warning" ? "warning" : "default"}
+                                        label={pill.label}
+                                      />
+                                    </Stack>
+                                    <Typography
+                                      variant="caption"
+                                      sx={{ color: "text.secondary", display: "block", mt: 0.25 }}
+                                    >
+                                      {skill.owner.name ? `By ${skill.owner.name}` : "Unknown owner"}
+                                      {skill.has_scripts ? " · includes scripts" : ""}
+                                      {skill.description ? ` · ${skill.description}` : ""}
+                                    </Typography>
+                                    {detailLine && (
+                                      <Typography
+                                        variant="caption"
+                                        sx={{ color: "text.secondary", display: "block", mt: 0.5 }}
+                                      >
+                                        {detailLine}
+                                      </Typography>
+                                    )}
+                                  </MuiLink>
+                                </Box>
+                              );
+                            })}
+                          </Stack>
+                        </Box>
+                      );
+                    })}
+                </Stack>
+              )}
+            </Stack>
+          )}
         </>
       )}
 
@@ -461,6 +712,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
               throw new Error(formatSkillApiError(err, "Could not detach skill."));
             }
             void refresh();
+            void refreshRoomSkills();
           }}
           onClose={() => setDetachOpen(false)}
         />

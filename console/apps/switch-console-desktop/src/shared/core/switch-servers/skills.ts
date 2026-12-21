@@ -2,7 +2,37 @@
  * Library skills stored in Switch and attached to managed agents.
  */
 
+import type { RoomSkillStatus } from '@switch-console/switch-client/contracts/skills';
+
 export type { SkillLimits } from '@switch-console/chat-ui/model/skill-files';
+export type { RoomSkillStatus };
+
+export type LibraryRoomSkillPerson = {
+  id: string;
+  name: string | null;
+};
+
+/** One skill an agent's room gives it, on the agent's Skills tab. */
+export type LibraryAgentRoomSkill = {
+  id: string;
+  name: string;
+  slug: string;
+  title: string;
+  description: string;
+  owner: LibraryRoomSkillPerson;
+  shared: boolean;
+  onlyOwnerAgents: boolean;
+  hasScripts: boolean;
+  status: RoomSkillStatus;
+};
+
+/** The skills one of the agent's active rooms gives it, only while in that room. */
+export type LibraryAgentRoomSkills = {
+  roomId: string;
+  roomName: string;
+  bridge: string | null;
+  skills: LibraryAgentRoomSkill[];
+};
 
 export type LibrarySkillAttachedAgent = {
   id: string;
