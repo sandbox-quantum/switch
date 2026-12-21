@@ -32,6 +32,7 @@ import type {
   DecisionTestOutcome,
   DefaultRouting,
 } from '@switch-console/chat-ui/contracts/decision-routing';
+import type { BrowserSignInOptions } from '@switch-console/chat-ui/contracts/machine-logins';
 import type {
   ZulipAccount,
   ZulipAccountChecked,
@@ -40,7 +41,6 @@ import type {
   ZulipBotChecked,
   ZulipServerInfo,
 } from '@switch-console/chat-ui/contracts/switch-servers';
-import type { BrowserSignInOptions } from '@switch-console/chat-ui/contracts/machine-logins';
 import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
   type CloudUpdateOutcome,
