@@ -429,3 +429,50 @@ it('removes the copies the agent’s Codex sessions made of a login it wrote, an
   expect(removed).toContain(copy);
   expect(await readdir(dirname(copy))).toEqual([]);
 });
+
+it('never follows a symbolic link in the sessions directory or login root when clearing logins', async () => {
+  const outside = join(root, 'outside');
+  const victim = join(outside, 'app', 'auth.json');
+  await mkdir(dirname(victim), { recursive: true });
+  await writeFile(victim, 'victim-auth');
+
+  const sessions = join(root, 'sessions-base');
+  const copy = join(sessions, 'session-real', 'provider-home', 'home-a', 'auth.json');
+  await mkdir(dirname(copy), { recursive: true });
+  await writeFile(copy, 'session-copy');
+
+  // Symlink at <session>/provider-home pointing to outside (which has app/auth.json).
+  await mkdir(join(sessions, 'session-link-home'), { recursive: true });
+  await symlink(outside, join(sessions, 'session-link-home', 'provider-home'));
+  // Symlink at <session>/provider-home/<home> pointing to dirname(victim).
+  await symlink(dirname(victim), join(sessions, 'session-real', 'provider-home', 'linked-home'));
+  // Symlink at <session> itself.
+  await symlink(outside, join(sessions, 'linked-session'));
+
+  await materializeHostedProvider(
+    root,
+    {},
+    credential('{"tokens":{"access_token":"fixture-original"}}'),
+    'fixture-cli'
+  );
+  const removed = await clearHostedProvider(root, sessions);
+  expect(removed).toContain(copy);
+  expect(await readFile(victim, 'utf8')).toBe('victim-auth');
+
+  // Symlink at sessionsBase itself.
+  await materializeHostedProvider(
+    root,
+    {},
+    credential('{"tokens":{"access_token":"fixture-original"}}'),
+    'fixture-cli'
+  );
+  const linkedSessions = join(root, 'linked-sessions');
+  await symlink(outside, linkedSessions);
+  await clearHostedProvider(root, linkedSessions);
+  expect(await readFile(victim, 'utf8')).toBe('victim-auth');
+
+  // Symlink at a login directory under root itself.
+  await symlink(dirname(victim), join(root, 'provider-data'));
+  await clearHostedProvider(root, null);
+  expect(await readFile(victim, 'utf8')).toBe('victim-auth');
+});

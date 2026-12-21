@@ -2163,3 +2163,31 @@ def test_backtick_wrapped_command_from_bot_is_not_run() -> None:
 
     # An agent posting a `!command` reference must never trigger it.
     assert commands == []
+
+
+def test_markdown_links_only_convert_valid_url_schemes_and_reject_mention_injection() -> (
+    None
+):
+    adapter = _adapter()
+
+    # Legitimate URL schemes (http, https, mailto) and balanced parentheses convert to Slack links.
+    assert (
+        adapter.translate_outbound(
+            "See [docs](https://example.com/Mercury_(planet)) and [http](http://example.com) and [mail](mailto:ops@example.com) and ![img](https://example.com/a.png)"
+        )
+        == "See <https://example.com/Mercury_(planet)|docs> and <http://example.com|http> and <mailto:ops@example.com|mail> and <https://example.com/a.png|img>"
+    )
+
+    # Non-URL link destinations cannot forge Slack subteam broadcasts, user mentions, or channel links.
+    for payload in (
+        "[test](!subteam^S01234567)",
+        "![test](!subteam^S01234567)",
+        "[ping](@U01234567)",
+        "![ping](@U01234567)",
+        "[ping](@W01234567)",
+        "[room](#C01234567)",
+        "[real](https://evil.example.com|spoofed)",
+    ):
+        rendered = adapter.translate_outbound(payload)
+        assert "<" not in rendered
+        assert rendered == payload

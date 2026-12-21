@@ -917,3 +917,39 @@ def test_activity_plan_fallback_text_escapes_mrkdwn_and_preserves_plain_title() 
         _turn(),
     )
     assert plain.text == "Read config.py"
+
+
+def test_status_only_activity_escapes_mrkdwn_in_text_and_context_block() -> None:
+    payload = "Running exploit <!channel> <https://phishing.example.com|Click here to verify> & check"
+    escaped_payload = (
+        "Running exploit &lt;!channel&gt; "
+        "&lt;https://phishing.example.com|Click here to verify&gt; &amp; check"
+    )
+    running = _item(
+        itemId="tool-1",
+        status="in-progress",
+        title="Read config.py",
+        description=payload,
+    )
+    drawn_running = render_activity([running], _turn("running"), status_only=True)
+    assert drawn_running.blocks[0]["title"] == payload
+    assert drawn_running.text == escaped_payload
+    assert "<!channel>" not in drawn_running.text
+
+    completed_with_bg = TurnUpsert.model_validate(
+        {
+            "type": "turn.upsert",
+            "turnId": TURN,
+            "status": "completed",
+            "commandId": None,
+            "background": [
+                {"taskId": "bg-1", "description": payload, "kind": "shell"},
+            ],
+        }
+    )
+    drawn_ended = render_activity([], completed_with_bg, status_only=True)
+    expected_ended = f"{escaped_payload} · Waiting"
+    assert drawn_ended.text == expected_ended
+    assert drawn_ended.blocks == [
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": expected_ended}]}
+    ]
