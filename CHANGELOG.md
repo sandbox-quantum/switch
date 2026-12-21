@@ -420,11 +420,6 @@ version of their own to them without also giving them a release of their own.
   and the welcome with its Invite buttons. Switch also hears a channel through
   its own bot, so `!invite-agent` and other commands work in a channel with no
   agent in it yet.
-- **The Helm chart can set the creation quotas.** `switchCore.quotas` takes
-  the eight limits on what one person and one workspace may create (agents,
-  subagents, rooms, API keys, machines, enrollment codes), so a server
-  deployed from the chart can raise one without a new release. Empty keeps
-  switch-core's default.
 - **Dev box images on every merge.** A new workflow builds and signs the box
   images on each merge to `main` that touches the box or its workers, tagged
   `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
@@ -706,6 +701,15 @@ version of their own to them without also giving them a release of their own.
   until they were reinstated. Startup moves an existing key over, so it no
   longer shows on the administrator's own API keys page in Switch Console. To
   revoke it, change `AGENT_REGISTRATION_TOKEN` and restart.
+
+### [0.33.4] - 2026-12-14
+
+#### Added
+- **The Helm chart can set the creation quotas.** `switchCore.quotas` takes
+  the eight limits on what one person and one workspace may create (agents,
+  subagents, rooms, API keys, machines, enrollment codes), so a server
+  deployed from the chart can raise one without a new release. Empty keeps
+  switch-core's default.
 
 ### [0.33.3] - 2026-12-09
 
