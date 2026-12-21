@@ -26,6 +26,7 @@ function controller(patch: Partial<ManagementController> & { id: string }): Mana
     deliversSecrets: false,
     connection: null,
     release: null,
+    releaseWithheld: null,
     report: null,
     createdAt: null,
     ...patch,

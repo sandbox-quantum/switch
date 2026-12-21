@@ -125,10 +125,12 @@ import {
 import {
   downloadPackage,
   downloadVerified,
+  installRelease,
   MAX_PACKAGE_BYTES,
   type NpmSetup,
   npmInstall,
   PrefixInstaller,
+  readControllerRelease,
   type ReleaseInstaller,
   ReleasesDirInstaller,
   runInstallCommand,
@@ -156,9 +158,19 @@ import {
   installService,
   LAUNCHD_FINAL_EXIT_CODES,
   restartService,
+  serviceIdentity,
   serviceState,
+  systemdUserDir,
   uninstallService,
 } from './service';
+import {
+  confirmPendingUpdate,
+  dropStalePendingUpdate,
+  readBootId,
+  runStartGuard,
+  systemdStartGuard,
+  type UserSystemctl,
+} from './start-guard';
 import {
   contractPlatform,
   mapAgentProcess,
@@ -167,9 +179,14 @@ import {
   ProviderStatuses,
   toolStatuses,
 } from './status';
-import { ControllerStore } from './store';
+import {
+  ControllerStore,
+  STORE_SCHEMA_VERSION,
+  storeQuickCheck,
+  storeSchemaVersion,
+} from './store';
 import { SystemdRuntime, systemctl } from './systemd-runtime';
-import { installPrefix, isNewer, latestRelease, releasesRepository } from './update';
+import { installPrefix, isNewer, latestRelease, releaseLine, releasesRepository } from './update';
 
 export const VERSION: string = packageJson.version;
 
@@ -272,6 +289,11 @@ Commands:
   update [--check] [--data-dir <dir>]
       Install the newest release with npm, and restart the service if it runs.
       --check only says whether there is one.
+  install-release --prefix <dir> --version <v> --url <https url> --sha256 <hex>
+      Install that release into a new npm prefix, checked against the
+      SHA-256 and the release signature, with no install scripts run, and
+      print the CLI to enroll and install the service from. Switch Console
+      runs it on an SSH host with the release its server names.
 
 When Switch names a release for this controller, run installs it once no
 session runs and exits 7 for its service to start it again on it. run and
@@ -969,6 +991,22 @@ async function runCommand(args: string[], box = false): Promise<number> {
         });
       }
     }
+    // The start guard (`start-guard.ts`) covers a controller run by the
+    // systemd user unit install-service wrote, which passes --releases-dir.
+    const guarded =
+      updatedBy === 'self' &&
+      !selfUpdateOff &&
+      releasesDir !== null &&
+      separateUsers === null &&
+      process.platform === 'linux' &&
+      Boolean(process.env.INVOCATION_ID);
+    if (releasesDir !== null)
+      await dropStalePendingUpdate({
+        releasesDir,
+        database: layout.database,
+        version: VERSION,
+        log,
+      });
     const selfUpdate =
       updatedBy === 'self'
         ? new SelfUpdater({
@@ -979,7 +1017,8 @@ async function runCommand(args: string[], box = false): Promise<number> {
                   separateUsers,
                   releasesDir,
                   updateNpm(dataDir),
-                  process.platform
+                  process.platform,
+                  log
                 ),
             download: (release, signal) =>
               downloadVerified({
@@ -994,6 +1033,25 @@ async function runCommand(args: string[], box = false): Promise<number> {
               last: () => store.updateAttempt(),
               save: (attempt) => store.saveUpdateAttempt(attempt),
             },
+            guard:
+              guarded && releasesDir !== null
+                ? systemdStartGuard({
+                    unit: serviceIdentity(dataDir).unit,
+                    unitDir: systemdUserDir(process.env, homedir()),
+                    releasesDir,
+                    dataDir,
+                    database: layout.database,
+                    node: process.execPath,
+                    path: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+                    pid: process.pid,
+                    snapshot: (path) => store.snapshotTo(path),
+                    quickCheck: storeQuickCheck,
+                    systemctl: userSystemctl,
+                    bootId: readBootId,
+                    log,
+                    now: Date.now,
+                  })
+                : null,
             supervised: isSupervised(separateUsers, values.launchd === true, process.env),
             log,
             now: Date.now,
@@ -1121,6 +1179,17 @@ async function runCommand(args: string[], box = false): Promise<number> {
           : await readDeviceId(SYSTEM_SOURCES, values['device-root'] ?? deviceRoot(dataDir)),
         updatedBy,
         selfUpdate,
+        ...(releasesDir !== null
+          ? {
+              confirmUpdate: () =>
+                confirmPendingUpdate({
+                  releasesDir,
+                  database: layout.database,
+                  version: VERSION,
+                  log,
+                }),
+            }
+          : {}),
         supervised,
         box,
         ...(boxParts ? { boxDeps: boxParts.deps } : {}),
@@ -1298,21 +1367,129 @@ async function statusCommand(args: string[], box: boolean): Promise<number> {
 }
 
 /** Logs that a newer release exists; a check that fails says so at debug and changes nothing. */
-async function announceUpdate(
-  log: ReturnType<typeof createLogger>,
-  dataDir: string
+export async function announceUpdate(
+  log: Logger,
+  dataDir: string,
+  version: string = VERSION,
+  fetchImpl: typeof fetch = fetch
 ): Promise<void> {
+  // The check knows only stable releases, which a development build always
+  // ranks below although they are older code: it would always offer one.
+  if (releaseLine(version) === 'prerelease') return;
   try {
-    const latest = await latestRelease(fetch, releasesRepository(process.env));
-    if (latest && isNewer(latest.version, VERSION))
+    const latest = await latestRelease(fetchImpl, releasesRepository(process.env));
+    if (latest && isNewer(latest.version, version))
       log.warn(
-        `switch-agent-controller ${latest.version} is available (this is ${VERSION}). Install it with: switch-agent-controller update${controllerFlags(dataDir)}`
+        `switch-agent-controller ${latest.version} is available (this is ${version}). Install it with: switch-agent-controller update${controllerFlags(dataDir)}`
       );
   } catch (error) {
     log.debug('Could not check for a newer release', {
       error: errorMessage(error),
     });
   }
+}
+
+/** `install-release`: see `installRelease`. Prints the CLI it installed. */
+async function installReleaseCommand(args: string[]): Promise<number> {
+  const { values } = parseArgs({
+    args,
+    options: {
+      prefix: { type: 'string' },
+      version: { type: 'string' },
+      url: { type: 'string' },
+      sha256: { type: 'string' },
+    },
+    strict: true,
+  });
+  if (!values.prefix)
+    throw new UsageError('install-release needs --prefix <dir>, --version, --url and --sha256.');
+  const { release, problem } = readControllerRelease({
+    version: values.version,
+    url: values.url,
+    sha256: values.sha256,
+  });
+  if (!release) throw new UsageError(`install-release: ${problem ?? 'no release given'}.`);
+  const cli = await installRelease({
+    release,
+    prefix: resolve(values.prefix),
+    npm: { run: runInstallCommand, node: process.execPath, env: process.env },
+    download: (named, dir) =>
+      downloadVerified({
+        fetch,
+        release: named,
+        keys: TRUSTED_RELEASE_KEYS,
+        dir,
+        maxBytes: MAX_PACKAGE_BYTES,
+        signal: null,
+      }),
+  });
+  process.stdout.write(`${cli}\n`);
+  return EXIT_OK;
+}
+
+/** `systemctl --user`, for the service of this user's that runs the controller. */
+const userSystemctl: UserSystemctl = (args) => systemctl(['--user', ...args]);
+
+/**
+ * `start-guard`, which the unit a controller arms before switching releases
+ * runs (`start-guard.ts`): not for people.
+ */
+async function startGuardCommand(args: string[]): Promise<number> {
+  const { values } = parseArgs({
+    args,
+    options: {
+      unit: { type: 'string' },
+      'data-dir': { type: 'string' },
+      'releases-dir': { type: 'string' },
+      attempt: { type: 'string' },
+    },
+    strict: true,
+  });
+  const { unit, attempt } = values;
+  if (!unit || !values['data-dir'] || !values['releases-dir'] || !attempt)
+    throw new UsageError(
+      'start-guard needs --unit, --data-dir, --releases-dir and --attempt; it is run by the unit a controller arms before an update.'
+    );
+  const dataDir = resolve(values['data-dir']);
+  const database = dataLayout(dataDir).database;
+  const log = createLogger({
+    level: process.env.SWITCH_CONTROLLER_LOG_LEVEL,
+    write: (line) => process.stderr.write(line),
+  });
+  const outcome = await runStartGuard({
+    unit,
+    unitDir: systemdUserDir(process.env, homedir()),
+    releasesDir: resolve(values['releases-dir']),
+    database,
+    systemctl: userSystemctl,
+    ownSchema: STORE_SCHEMA_VERSION,
+    schemaOf: storeSchemaVersion,
+    quickCheck: storeQuickCheck,
+    hasIdentity: (path) => ControllerStore.peek(path) !== null,
+    saveAttempt: (saved) => {
+      const store = ControllerStore.open(database);
+      try {
+        store.saveUpdateAttempt(saved);
+      } finally {
+        store.close();
+      }
+    },
+    log,
+    now: Date.now,
+    monotonic: () => performance.now(),
+    sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+    attempt,
+    boot: await readBootId(),
+  });
+  log.info(
+    {
+      confirmed: 'The update is confirmed; the start guard is done',
+      superseded: "Another update's start guard is in charge now",
+      reverted: 'Undid the update',
+    }[outcome],
+    { unit }
+  );
+  return EXIT_OK;
 }
 
 /** Where downloaded releases and npm's cache go: the controller's own data directory. */
@@ -1348,7 +1525,8 @@ export async function installerFor(
   separateUsers: SeparateUsersConfig | null,
   releasesDir: string | null,
   npm: NpmSetup,
-  platform: NodeJS.Platform
+  platform: NodeJS.Platform,
+  log?: Logger
 ): Promise<ReleaseInstaller> {
   if (platform === 'win32')
     return unavailableInstaller(
@@ -1359,6 +1537,7 @@ export async function installerFor(
       ? new ReleasesDirInstaller({
           npm,
           releasesDir: separateUsers.releasesDir,
+          ...(log ? { log } : {}),
         })
       : unavailableInstaller(
           'The setup for agents as users of their own predates releases directories; run sudo switch-agent-controller install-service --separate-users again so this controller can update itself.'
@@ -1366,7 +1545,7 @@ export async function installerFor(
   if (releasesDir) {
     const current = await readCurrent(releasesDir);
     return current.kind === 'link'
-      ? new ReleasesDirInstaller({ npm, releasesDir })
+      ? new ReleasesDirInstaller({ npm, releasesDir, ...(log ? { log } : {}) })
       : unavailableInstaller(
           `--releases-dir ${releasesDir} has no current link, which install-service makes; run switch-agent-controller install-service again so this controller can update itself.`
         );
@@ -1639,7 +1818,7 @@ async function doctorCommand(args: string[]): Promise<number> {
   }
 }
 
-async function updateCommand(args: string[]): Promise<number> {
+export async function updateCommand(args: string[], version: string = VERSION): Promise<number> {
   const { values } = parseArgs({
     args,
     options: {
@@ -1649,18 +1828,22 @@ async function updateCommand(args: string[]): Promise<number> {
     },
     strict: true,
   });
+  if (releaseLine(version) === 'prerelease')
+    throw new ConfigurationError(
+      `This is a development build, ${version}: it follows the development build its Switch server names, and update installs only stable releases, which are older code than this build. To move this machine to a stable release, install it by hand with npm (npm install --global <the release's .tgz URL>) and run switch-agent-controller install-service again.`
+    );
   const latest = await latestRelease(fetch, releasesRepository(process.env));
   if (!latest) {
     process.stdout.write('No switch-agent-controller release is published yet.\n');
     return 1;
   }
-  if (!isNewer(latest.version, VERSION)) {
-    process.stdout.write(`This is the latest release, ${VERSION}.\n`);
+  if (!isNewer(latest.version, version)) {
+    process.stdout.write(`This is the latest release, ${version}.\n`);
     return EXIT_OK;
   }
   if (values.check) {
     process.stdout.write(
-      `${latest.version} is available (this is ${VERSION}). Install it with: switch-agent-controller update${await updateFlags(values)}\n`
+      `${latest.version} is available (this is ${version}). Install it with: switch-agent-controller update${await updateFlags(values)}\n`
     );
     return EXIT_OK;
   }
@@ -1783,6 +1966,10 @@ export async function main(argv: string[], inBox: boolean = insideBox()): Promis
         return await precheckCommand(rest, box);
       case 'update':
         return await updateCommand(rest);
+      case 'start-guard':
+        return await startGuardCommand(rest);
+      case 'install-release':
+        return await installReleaseCommand(rest);
       case undefined:
       case '-h':
       case '--help':

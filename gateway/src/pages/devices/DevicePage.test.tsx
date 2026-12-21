@@ -54,7 +54,9 @@ describe("DevicePage", () => {
     expect(await screen.findByRole("heading", { name: "laptop" })).toBeTruthy();
     expect(screen.getByText("Ada · The CI runner")).toBeTruthy();
     expect(screen.getAllByText("Standalone device").length).toBeGreaterThan(0);
-    expect(screen.getByText("Controller: behind")).toBeTruthy();
+    // It updates itself: its Controller updates card says it is behind.
+    expect(screen.getByText("Controller updates")).toBeTruthy();
+    expect(screen.getByText("Behind")).toBeTruthy();
     expect(screen.getByText("Takes logins")).toBeTruthy();
     expect(screen.getByText("Agents · 1")).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Recheck Claude Code on laptop" })).toBeTruthy();
@@ -181,6 +183,37 @@ describe("DevicePage", () => {
 
     expect(await screen.findByText("At /settings/devices")).toBeTruthy();
     expect(calls.some((call) => call.method === "DELETE" && call.path === "/management/controllers/grace-laptop")).toBe(true);
+  });
+
+  it("tells an admin why someone else's device is on another release line, not only in a hover", async () => {
+    signedInAs("admin");
+    serve([
+      {
+        ...THEIRS,
+        updated_by_console: false,
+        version: "0.33.4-dev.997.g84b768d",
+        release_withheld: { reason: "different_line", named: "0.33.4", running: "0.33.4-dev.997.g84b768d" },
+      },
+    ]);
+    renderAt("grace-laptop");
+    expect(await screen.findByText("Different release line")).toBeTruthy();
+    expect(screen.getByText(/runs a development build \(0\.33\.4-dev\.997\.g84b768d\)/)).toBeTruthy();
+  });
+
+  it("shows an admin whether someone else's self-updating device is up to date or behind", async () => {
+    signedInAs("admin");
+    serve([
+      {
+        ...THEIRS,
+        updated_by_console: false,
+        version: "0.33.4-dev.998.gd043cf2",
+        release: { wanted: "0.33.4-dev.1002.ga99bd0c", running: "0.33.4-dev.998.gd043cf2", current: false, behind: true },
+      },
+    ]);
+    renderAt("grace-laptop");
+    expect(await screen.findByText("Controller updates")).toBeTruthy();
+    expect(screen.getByText("Behind")).toBeTruthy();
+    expect(screen.getByText("Updates itself")).toBeTruthy();
   });
 
   it("stops your cloud device from its page", async () => {
