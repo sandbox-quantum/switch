@@ -1783,8 +1783,18 @@ class TestWhatTheAgentsDeviceSaysOfItsSkills:
                 await note(7, pieces, **built_in("host_outdated"))
                 == "built_in_after_restart"
             )
+            # Worded by what the device says is largest.
+            assert (
+                await note(
+                    8,
+                    pieces,
+                    reason="config_too_large",
+                    config_too_large_part="instructions",
+                )
+                == "config_too_large_instructions"
+            )
             # A controller that takes no Library skills says nothing of them.
-            assert await note(8, [], reason="config_too_large") is None
+            assert await note(9, [], reason="config_too_large") is None
 
     async def test_an_older_controller_with_a_large_set_is_told_to_update(
         self, harness: Harness

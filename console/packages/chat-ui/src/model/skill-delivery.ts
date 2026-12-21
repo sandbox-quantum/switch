@@ -15,6 +15,8 @@ export function skillDeliveryLine(
   switch (skill.status) {
     case 'over_count':
       return 'Not sent: this agent has more skills than it can take. Detach one to make room.';
+    case 'device_previous_version':
+      return `This ${word} is still using the previous version of this skill. Switch is retrying.`;
     case 'device_needs_update':
       return skill.device_code === 'host_outdated'
         ? `Not loaded yet: this ${word} loads this skill when the agent restarts.`
@@ -26,7 +28,7 @@ export function skillDeliveryLine(
         case 'write_failed':
           return `Not loaded yet: this ${word} couldn't save this skill. Switch will try again.`;
         case 'unreadable':
-          return `Not loaded yet: this ${word} couldn't read this skill, so Switch will send it again. If this stays, update Switch on this ${word}.`;
+          return `Not loaded: this ${word} couldn't read this skill. Restarting the agent fetches it again.`;
         case 'too_large':
           return `Not loaded: this skill is larger than this ${word} can take. Update Switch on this ${word}.`;
         default:
@@ -45,13 +47,21 @@ export function skillDeliveryNote(
 ): string | null {
   switch (note) {
     case 'config_too_large':
-      return `This agent's settings are too large for this ${word}, so it keeps running with the ones it had. Shorten its instructions or detach a skill.`;
+      return `This agent's settings are too large for this ${word} to load, so its newest changes haven't reached it.`;
+    case 'config_too_large_instructions':
+      return `This agent's settings are too large for this ${word} to load, so its newest changes haven't reached it. Its instructions are the largest part: shorten them.`;
+    case 'config_too_large_rooms':
+      return `This agent's settings are too large for this ${word} to load, so its newest changes haven't reached it. Its settings in its rooms are the largest part: shorten the instructions it has there.`;
+    case 'config_too_large_skills':
+      return `This agent's settings are too large for this ${word} to load, so its newest changes haven't reached it. Its skills are the largest part: detach one, or update Switch on this ${word}.`;
     case 'skills_retrying':
       return `This ${word} couldn't save the agent's skills. It keeps the ones it had, and Switch will try again.`;
     case 'built_in_not_loaded':
       return `Some of this agent's built-in skills didn't reach this ${word} yet. Switch will try again.`;
     case 'built_in_needs_update':
       return `Some of this agent's built-in skills need an update to Switch on this ${word} to load.`;
+    case 'built_in_previous_version':
+      return `This ${word} is still using the previous version of some of this agent's built-in skills. Switch is retrying.`;
     case 'built_in_after_restart':
       return `Some of this agent's built-in skills load on this ${word} when the agent restarts.`;
     case 'controller_outdated':

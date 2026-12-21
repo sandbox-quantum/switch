@@ -60,6 +60,7 @@ export type SkillDeliveryStatus =
   | 'sent'
   | 'over_count'
   | 'device_needs_update'
+  | 'device_previous_version'
   | 'device_problem'
   | (string & {});
 

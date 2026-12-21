@@ -210,15 +210,17 @@ def test_the_skills_list_says_what_reached_the_device() -> None:
             {"code": "too_large", "names": ["big"]},
             {"code": "launcher_outdated", "names": ["old", 7]},
             {"code": "fetch_failed", "names": ["notes"]},
+            {"code": "fetch_failed", "names": ["spare-edit"], "previous": True},
             {"code": "made_up", "names": ["plain"]},
             "not an object",
         ]
     }
     problems = device_skill_problems(report)
     statuses = skill_list_statuses(
-        ["big", "notes", "old", "plain", "spare"], own, problems
+        ["big", "notes", "old", "plain", "spare", "spare-edit"], own, problems
     )
     assert statuses == {
+        "spare-edit": ("device_previous_version", "fetch_failed"),
         "big": ("device_problem", "too_large"),
         "notes": ("device_problem", "fetch_failed"),
         "old": ("device_needs_update", "launcher_outdated"),
@@ -231,7 +233,13 @@ def test_the_skills_list_says_what_reached_the_device() -> None:
         return skill_list_note(entry, device_skill_problems(entry), **args)
 
     assert note(report) is None
-    assert note({**report, "reason": "config_too_large"}) == "config_too_large"
+    too_large = {**report, "reason": "config_too_large"}
+    assert note(too_large) == "config_too_large"
+    # Worded by what is largest, as the device said; anything else, plainly.
+    for part in ["instructions", "rooms", "skills"]:
+        said = note({**too_large, "config_too_large_part": part})
+        assert said == f"config_too_large_{part}"
+    assert note({**too_large, "config_too_large_part": ["rooms"]}) == "config_too_large"
     assert note({"skills_problem": [{"code": "write_failed", "names": []}]}) == (
         "skills_retrying"
     )
@@ -244,6 +252,8 @@ def test_the_skills_list_says_what_reached_the_device() -> None:
     ]:
         entry = {"skills_problem": [{"code": code, "names": ["built-in"]}]}
         assert note(entry) == said
+    kept = {"code": "fetch_failed", "names": ["built-in"], "previous": True}
+    assert note({"skills_problem": [kept]}) == "built_in_previous_version"
     assert note(None, takes_pieces=False, inline_bytes=INLINE_SKILLS_NOTE_BYTES) is None
     assert note(
         None, takes_pieces=False, inline_bytes=INLINE_SKILLS_NOTE_BYTES + 1

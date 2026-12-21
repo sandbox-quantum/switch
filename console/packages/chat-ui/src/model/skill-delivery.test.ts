@@ -10,17 +10,22 @@ describe('what an agent’s Skills list says about a skill that didn’t reach i
       ['device_problem', 'unreadable'],
       ['device_problem', 'fetch_failed'],
       ['device_problem', 'write_failed'],
+      ['device_previous_version', 'fetch_failed'],
     ];
     const lines = codes.map(([status, device_code]) =>
       skillDeliveryLine({ status, device_code }, 'device')
     );
     expect(new Set(lines).size).toBe(codes.length);
-    for (const line of lines) expect(line).toMatch(/this device/);
+    for (const line of lines) expect(line).toMatch(/this device/i);
     expect(skillDeliveryLine({ status: 'over_count' }, 'machine')).toMatch(/^Not sent/);
     for (const note of [
       'config_too_large',
       'skills_retrying',
+      'config_too_large_instructions',
+      'config_too_large_rooms',
+      'config_too_large_skills',
       'built_in_not_loaded',
+      'built_in_previous_version',
       'built_in_needs_update',
       'built_in_after_restart',
       'controller_outdated',

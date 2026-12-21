@@ -234,7 +234,7 @@ export async function prepareSharedConfig(
       agentSkills = loaded.skills;
       if (loaded.missing.length > 0)
         notices.push(
-          `These skills couldn't be read on this device, so this session started without them: ${loaded.missing.join(', ')}. Switch sends them again.`
+          `These skills couldn't be read on this device, so this session started without them: ${loaded.missing.join(', ')}. Restarting the agent fetches them again.`
         );
     }
     const provider = config.start.provider;
