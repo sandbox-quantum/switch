@@ -202,6 +202,7 @@ class RoomGroupStore:
         color: str | None,
         parent_group_id: str | None,
     ) -> RoomGroup:
+        require_tenant_id()
         _check_new_name(name)
         if parent_group_id is not None:
             parent = await self._get_in_tenant(session, parent_group_id)
@@ -313,8 +314,8 @@ class RoomGroupStore:
         # Lock before reading the group: a rename or reparent committed while
         # we wait would otherwise leave us promoting children under a parent
         # the group no longer has.
-        await self._lock_names(session)
         tenant_id = require_tenant_id()
+        await self._lock_names(session)
         group = await self._get_in_tenant(session, group_id, populate_existing=True)
         if group is None:
             return False

@@ -295,8 +295,14 @@ export function mapMuseApprovalRequest(
   const mcpServer = matchMcpServerName(resolvedToolName, mcpServerNames);
   const connector = mcpServer && connectorMcpServers.has(mcpServer) ? mcpServer : undefined;
   const isFileEdit =
-    (subject.kind === 'fileAccess' && subject.access === 'write') ||
-    FILE_EDIT_TOOL_NAMES.has(resolvedToolName.toLowerCase());
+    subject.kind === 'fileAccess'
+      ? subject.access === 'write'
+      : subject.kind !== 'shell' &&
+        subject.kind !== 'network' &&
+        !mcpServer &&
+        !subject.command?.trim() &&
+        !subject.host?.trim() &&
+        FILE_EDIT_TOOL_NAMES.has(resolvedToolName.toLowerCase());
 
   let requestType: RequestType;
   let title: string;
@@ -349,13 +355,21 @@ function mapApprovalOptions(choices: readonly MuseApprovalChoice[]): ApprovalOpt
 
   for (const choice of choices) {
     // Never offer permanent policies that persist across sessions.
-    if (choice.scope === 'localPersistent') continue;
+    if (
+      choice.scope === 'localPersistent' ||
+      choice.decision === 'approvedPolicyAmendment' ||
+      choice.decision === 'deniedPolicyAmendment'
+    ) {
+      continue;
+    }
     if (choice.decision === 'approved' && choice.scope === 'once') {
       add('accept', choice.label || 'Allow once');
-    } else if (choice.decision === 'approvedForSession' || choice.scope === 'session') {
-      if (choice.decision.startsWith('approved')) {
-        add('acceptForSession', choice.label || 'Allow for session');
-      }
+    } else if (
+      (choice.decision === 'approvedForSession' &&
+        (choice.scope === 'session' || choice.scope === 'once')) ||
+      (choice.scope === 'session' && choice.decision === 'approved')
+    ) {
+      add('acceptForSession', choice.label || 'Allow for session');
     } else if (choice.decision === 'denied') {
       add('decline', choice.label || 'Decline');
     } else if (choice.decision === 'abort') {
@@ -363,8 +377,9 @@ function mapApprovalOptions(choices: readonly MuseApprovalChoice[]): ApprovalOpt
     }
   }
 
-  if (!seen.has('accept')) add('accept', 'Allow once');
-  if (!seen.has('decline')) add('decline', 'Decline');
+  if (!seen.has('decline') && pickMuseApprovalChoice(choices, 'decline')) {
+    add('decline', 'Decline');
+  }
   return options;
 }
 
@@ -386,16 +401,15 @@ export function pickMuseApprovalChoice(
   if (safe.length === 0) return undefined;
 
   if (decision === 'accept') {
-    return (
-      safe.find((c) => c.decision === 'approved' && c.scope === 'once') ??
-      safe.find((c) => c.decision === 'approved')
-    );
+    return safe.find((c) => c.decision === 'approved' && c.scope === 'once');
   }
   if (decision === 'acceptForSession') {
     return (
-      safe.find((c) => c.decision === 'approvedForSession') ??
+      safe.find(
+        (c) => c.decision === 'approvedForSession' && (c.scope === 'session' || c.scope === 'once')
+      ) ??
       safe.find((c) => c.scope === 'session' && c.decision === 'approved') ??
-      safe.find((c) => c.decision === 'approved')
+      safe.find((c) => c.scope === 'once' && c.decision === 'approved')
     );
   }
   if (decision === 'cancel') {

@@ -41,13 +41,14 @@ import uuid
 from collections.abc import Callable, Collection
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import insert, select, text
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core import room_service
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -60,6 +61,7 @@ from switch_core.db.models import (
     Tenant,
     TenantNotBoundError,
     User,
+    require_tenant_id,
     room_agents,
 )
 from switch_core.db.session_scope import tenant_session
@@ -972,6 +974,17 @@ class _InMemoryTenantRoomStore:
                 return room
         return None
 
+    async def get_by_channel_elsewhere(
+        self, session: Any, bridge_id: str, external_channel_id: str
+    ) -> list[Any]:
+        return [
+            room
+            for room in self._rooms.values()
+            if getattr(room, "external_channel_id", None) == external_channel_id
+            and getattr(room, "bridge_id", None) is not None
+            and getattr(room, "bridge_id", None) != bridge_id
+        ]
+
     async def clear_bridge(self, session: Any, room_id: str) -> None:
         self.mutations.append(("clear_bridge", room_id, current_tenant_id()))
 
@@ -1136,6 +1149,8 @@ class TestLoadRoomCrossTenantIsolation:
                 acting_user_id=None,
                 acting_is_operator=True,
             ),
+            lambda: svc.take_over_room("room-b", bridge_id="bridge-1"),
+            lambda: svc.let_go_of_people("room-b", []),
             lambda: svc._validate_attachments(
                 RoomCreateConfig(
                     name="r",
@@ -1191,6 +1206,8 @@ class TestLoadRoomCrossTenantIsolation:
                 acting_user_id=None,
                 acting_is_operator=True,
             ),
+            lambda: svc.take_over_room("room-b", bridge_id="bridge-1"),
+            lambda: svc.let_go_of_people("room-b", []),
             lambda: svc._validate_attachments(
                 RoomCreateConfig(
                     name="r",
@@ -1317,6 +1334,7 @@ class TestRequireTenantBridgeCrossTenantIsolation:
                 RoomCreateConfig(name="r", description="d", bridge_id="bridge-b")
             ),
             lambda: svc.resolve_bridge_users("bridge-b", ["alice"]),
+            lambda: svc.room_for_channel_elsewhere("bridge-b", "C1"),
         ]
         for call in calls:
             with pytest.raises(TenantNotBoundError):
@@ -1350,6 +1368,7 @@ class TestRequireTenantBridgeCrossTenantIsolation:
                 acting_is_operator=True,
             ),
             lambda: svc.resolve_bridge_users("bridge-b", ["alice"]),
+            lambda: svc.room_for_channel_elsewhere("bridge-b", "C1"),
         ]
         with tenant_scope(TENANT_ZERO_ID):
             assert (
@@ -1381,6 +1400,79 @@ class TestRequireTenantBridgeCrossTenantIsolation:
         assert resolved == {"alice": "ext-alice"}
         assert seen_tenants == [TENANT_B, TENANT_B, TENANT_B, TENANT_B]
         assert collab_calls == ["resolve_external_user_id_map"]
+
+    async def test_room_for_channel_elsewhere_isolates_tenants(self) -> None:
+        seen_tenants: list[str | None] = []
+        room_b = SimpleNamespace(
+            id="room-b",
+            tenant_id=TENANT_B,
+            bridge_id="bridge-b-other",
+            external_channel_id="C1",
+        )
+        room_zero = SimpleNamespace(
+            id="room-zero",
+            tenant_id=TENANT_ZERO_ID,
+            bridge_id="bridge-zero-other",
+            external_channel_id="C1",
+        )
+        store = _InMemoryTenantRoomStore({"room-b": room_b, "room-zero": room_zero})
+        bridges = {
+            "bridge-zero": SimpleNamespace(
+                id="bridge-zero",
+                tenant_id=TENANT_ZERO_ID,
+                type="slack",
+                connection_config={"workspace_id": "E1"},
+            ),
+            "bridge-zero-other": SimpleNamespace(
+                id="bridge-zero-other",
+                tenant_id=TENANT_ZERO_ID,
+                type="slack",
+                connection_config={"workspace_id": "E1"},
+            ),
+            "bridge-b-other": SimpleNamespace(
+                id="bridge-b-other",
+                tenant_id=TENANT_B,
+                type="slack",
+                connection_config={"workspace_id": "E1"},
+            ),
+        }
+        adapter = SimpleNamespace(
+            channel_scope=lambda: frozenset({"E1"}),
+        )
+        cores = {
+            bid: SimpleNamespace(
+                bridge_id=bid,
+                tenant_id=b.tenant_id,
+                bridge_type="slack",
+                adapter=adapter,
+            )
+            for bid, b in bridges.items()
+        }
+        svc = _service(
+            lambda: _ScopedFakeSession(seen_tenants),  # type: ignore[arg-type]
+            store=store,  # type: ignore[arg-type]
+            clients=SimpleNamespace(),
+            matrix=_FakeProvisioning(),
+        )
+        svc._collab_bridge_store = _InMemoryTenantBridgeStore(bridges)  # type: ignore[assignment]
+        svc._collab_lifecycle = SimpleNamespace(get=cores.get)  # type: ignore[assignment]
+
+        # When only a foreign tenant's room matches, None is returned.
+        store._rooms = {"room-b": room_b}
+        with tenant_scope(TENANT_ZERO_ID):
+            assert await svc.room_for_channel_elsewhere("bridge-zero", "C1") is None
+
+        # When both a foreign room and a same-tenant room exist, only the same-tenant room is returned.
+        store._rooms = {"room-b": room_b, "room-zero": room_zero}
+        with tenant_scope(TENANT_ZERO_ID):
+            found = await svc.room_for_channel_elsewhere("bridge-zero", "C1")
+        assert found is room_zero
+        assert seen_tenants == [
+            TENANT_ZERO_ID,
+            TENANT_ZERO_ID,
+            TENANT_ZERO_ID,
+            TENANT_ZERO_ID,
+        ]
 
 
 class TestRoomGroupFilingCrossTenantIsolation:
