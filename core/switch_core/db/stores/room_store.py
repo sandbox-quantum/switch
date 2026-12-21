@@ -860,13 +860,20 @@ class RoomStore:
             await restart_agents_on_commit(session, tenant_id, agent_ids)
 
     async def drop_private_skills_of_absent_owners(
-        self, session: AsyncSession, room_ids: Collection[str]
+        self,
+        session: AsyncSession,
+        room_ids: Collection[str],
+        *,
+        only_skill_id: str | None = None,
+        name: str | None = None,
     ) -> set[str]:
         """Take off `room_ids` each private skill whose owner no longer takes
         part in the room (`involves`): it reaches only its owner's agents, so
         it reaches nobody there, nobody else may see it, and it would still
         count toward the room's limit. Each room is told once, unnamed, when
-        this commits. Returns the rooms it came off."""
+        this commits; with `only_skill_id`, only that skill is looked at, and
+        it is named `name` where one is given (a room that saw it added).
+        Returns the rooms it came off."""
         if not room_ids:
             return set()
         tenant_id = require_tenant_id()
@@ -888,9 +895,20 @@ class RoomStore:
                     room_user_skills.c.room_id.in_(list(room_ids)),
                     Skill.read_visibility != "public",
                     ~involves(Skill.owner_id),
+                    *(
+                        [room_user_skills.c.skill_id == only_skill_id]
+                        if only_skill_id is not None
+                        else []
+                    ),
                 )
             )
         ).all()
+        if only_skill_id is not None and name is not None:
+            return await self._drop_room_skills(
+                session,
+                tenant_id,
+                [(room_id, skill_id, name) for room_id, skill_id in orphaned],
+            )
         return await self._drop_room_skills(
             session,
             tenant_id,

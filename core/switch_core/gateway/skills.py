@@ -1842,14 +1842,20 @@ async def unshare_skill(
         if bundle.skill.read_visibility == "public":
             # The rooms it was named in, while sharing is on, are told it
             # now reaches only its owner's agents there.
-            if await store.sharing_on(session):
+            named = await store.sharing_on(session)
+            if named:
                 told = await _active_rooms_of(session, store, bundle.skill.id)
             kept = await store.keep_copies_for_others(session, bundle.skill, "unshared")
             await store.set_read_visibility(session, bundle.skill, "private")
-            # A room its owner no longer takes part in loses it outright
-            # (and is told so), rather than keeping a skill nobody gets.
+            # A room its owner no longer takes part in loses it outright, and
+            # is told so by the name it saw it added under, rather than
+            # keeping a skill nobody gets. Only this skill: the rooms it stays
+            # on are told it went private, whatever else is in them.
             dropped = await RoomStore().drop_private_skills_of_absent_owners(
-                session, await store.room_ids_of_skill(session, bundle.skill.id)
+                session,
+                await store.room_ids_of_skill(session, bundle.skill.id),
+                only_skill_id=bundle.skill.id,
+                name=(bundle.skill.title or bundle.skill.slug) if named else None,
             )
             told = [room for room in told if room.id not in dropped]
             # Attached agents, nobody unless a copy had to take another short

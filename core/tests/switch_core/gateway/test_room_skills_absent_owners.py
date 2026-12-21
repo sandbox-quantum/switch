@@ -312,9 +312,43 @@ async def test_an_absent_owner_unsharing_takes_it_off_the_room(
         assert answer.status_code == 200, answer.text
     await settle_room_notices()
     async with session_factory() as session:
-        assert await _on_room(session, w["room"]) == []
+        # Only the skill he unshared; the room saw it added, so it is named.
+        assert await _on_room(session, w["room"]) == ["maxs-other", "maxs-own"]
     assert admin.sent == [
-        (w["room"].transport_room_id, "🧩 a private skill was removed.")
+        (
+            w["room"].transport_room_id,
+            "🧩 “maxs-shared” was removed; agents here no longer get it.",
+        )
+    ]
+
+
+async def test_unsharing_in_a_room_with_someone_elses_leftovers_says_it_went_private(
+    session_factory: async_sessionmaker[AsyncSession], admin: _Admin
+) -> None:
+    """Olivia, in her room, unshares hers; Max's leftovers there don't stand
+    in for her notice."""
+    w = await _world(session_factory)
+    await _gone_by_an_unpruned_path(session_factory, w)
+    async with session_factory() as session:
+        olivias = await _skill(session, w["olivia"], "olivias", shared=True)
+        await _SKILLS.attach_to_room(session, w["room"].id, olivias, w["olivia"].id)
+        await session.commit()
+    async with gateway_client(
+        session_factory,
+        user_ref=[w["olivia"]],
+        room_store=RoomStore(),
+        client_lifecycle=dependencies._state["client_lifecycle"],
+    ) as client:
+        answer = await client.post(f"/gateway/skills/{olivias}/unshare")
+        assert answer.status_code == 200, answer.text
+    await settle_room_notices()
+    async with session_factory() as session:
+        assert "olivias" in await _on_room(session, w["room"])
+    assert admin.sent == [
+        (
+            w["room"].transport_room_id,
+            "🧩 olivia made “olivias” private; only olivia's agents get it now.",
+        )
     ]
 
 

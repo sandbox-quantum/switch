@@ -128,7 +128,7 @@ async def test_an_unshare_waiting_on_an_attach_resyncs_the_agents_it_reached(
         await asyncio.wait_for(unshare, 10)
         # The unshare ran second and saw the attachment. Ada takes no part in
         # Grace's room, so her now-private skill came off it, and the room was
-        # told so, unnamed; Grace's agent, re-synced, gets nothing of it.
+        # told so by name; Grace's agent, re-synced, gets nothing of it.
         assert sum(bot in changed for changed in notifier.changed) >= 2
         await settle_room_notices()
         async with session_factory() as session:
@@ -136,8 +136,9 @@ async def test_an_unshare_waiting_on_an_attach_resyncs_the_agents_it_reached(
             got = (await resolve_agents_room_skills(session, [bot])).get(bot)
         assert on == []
         assert got is None or got.rooms == {}
+        # Named: the room saw it added.
         assert [body for _room, body in poster.sent] == [
-            "🧩 a private skill was removed."
+            "🧩 “alpha” was removed; agents here no longer get it."
         ]
     finally:
         set_skills_change_notifier(None)
