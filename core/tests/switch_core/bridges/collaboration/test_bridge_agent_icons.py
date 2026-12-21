@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -17,6 +18,7 @@ import httpx
 import pytest
 
 from switch_core.agent_icon import generated_icon_url, initials_icon_url
+from switch_core.bridges.collaboration import agent_icons
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
     AgentPresentation,
@@ -27,6 +29,7 @@ from switch_core.bridges.collaboration.mattermost.adapter import (
     MattermostAdapter,
     MattermostConnectionConfig,
 )
+from switch_core.outbound import OutboundPolicy
 
 _CUSTOM = "https://cdn.example.com/9.x/bottts/png?seed=chosen"
 
@@ -277,3 +280,29 @@ class TestThirdPartyAvatarsOff:
                 "cdn.example.com (ReadTimeout: ); leaving the bot's current image",
             )
         ]
+
+
+async def test_an_icon_that_trickles_in_is_given_up_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each read waits ten seconds at most, which a host sending a byte at a
+    time never trips: the fetch as a whole has a deadline."""
+
+    async def trickle() -> AsyncIterator[bytes]:
+        while True:
+            await asyncio.sleep(0.01)
+            yield b"x"
+
+    def client(policy: OutboundPolicy, **options: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, content=trickle())
+            )
+        )
+
+    monkeypatch.setattr(agent_icons, "guarded_async_client", client)
+    monkeypatch.setattr(agent_icons, "FETCH_DEADLINE_SECONDS", 0.1)
+    with pytest.raises(httpx.ReadTimeout):
+        await agent_icons.fetch_agent_icon(
+            "https://icons.example.com/a.png", OutboundPolicy.parse("")
+        )

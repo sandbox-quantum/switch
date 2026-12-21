@@ -826,6 +826,12 @@ export type RemoteBridge = {
    */
   attention: string | null;
   /**
+   * The email of the account the connection makes a bot per agent with (a
+   * Zulip connection's agent bots owner), shown to a workspace admin; null when
+   * it makes none, to anyone else, and from a server predating the field.
+   */
+  agentBotsOwner: string | null;
+  /**
    * True only for a running bridge on Switch's distributed Microsoft Teams
    * app — the one installed by a Microsoft admin approving Switch's own app,
    * rather than a workspace pasting in its own bot credentials. Drives

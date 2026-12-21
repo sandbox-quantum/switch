@@ -60,11 +60,13 @@
           "attachments": [],
           "opening_message": null,
           "sender_role": null,
+          "platform": null,
           "mid_turn_delivery": "steer",
           "switch_notice": null,
           "routed": false,
           "routed_reason": null,
-          "follow_up": null
+          "follow_up": null,
+          "context": false
         },
         "sequence": 1,
         "missed": {

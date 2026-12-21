@@ -18,9 +18,11 @@ from sqlalchemy import (
     CursorResult,
     Result,
     Text,
+    and_,
     delete,
     func,
     literal_column,
+    or_,
     select,
     text,
     update,
@@ -50,6 +52,7 @@ from switch_core.db.models import (
     room_documents,
 )
 from switch_core.db.stores.agent_controller_operation_store import OPEN_STATES
+from switch_core.db.stores.message_store import DeletedMessages
 
 #: A stored file no attachment names and no staged chat upload is still
 #: waiting to send, for a `media_blobs` row aliased `b`. Shared with erasing a
@@ -247,17 +250,29 @@ class RetentionStore:
         return _rowcount(result)
 
     async def delete_agent_copies(
-        self, session: AsyncSession, message_keys: Collection[str]
+        self, session: AsyncSession, deleted: DeletedMessages
     ) -> None:
         """Delete the copies of these (deleted) messages stored as events for
-        agents (`agent_events`), keyed as `DeletedMessages.message_keys`, which
-        would otherwise outlive them until the event retention sweep."""
-        if not message_keys:
+        agents (`agent_events`), which would otherwise outlive them until the
+        event retention sweep: those keyed as `DeletedMessages.message_keys`,
+        and those passed to an agent as context while it worked, which store
+        no key and name their message by its event id."""
+        if not deleted.event_ids:
             return
         await session.execute(
             delete(AgentEventRow).where(
                 AgentEventRow.tenant_id == require_tenant_id(),
-                AgentEventRow.message_key.in_(list(message_keys)),
+                or_(
+                    AgentEventRow.message_key.in_(list(deleted.message_keys)),
+                    and_(
+                        AgentEventRow.message_key.is_(None),
+                        AgentEventRow.type == "message",
+                        AgentEventRow.room_id.in_(list(deleted.room_ids)),
+                        AgentEventRow.payload["payload"]["message_id"].astext.in_(
+                            deleted.event_ids
+                        ),
+                    ),
+                ),
             )
         )
 
@@ -296,17 +311,27 @@ class RetentionStore:
         )
 
     async def replace_agent_copy_bodies(
-        self, session: AsyncSession, message_key: str, body: str
+        self, session: AsyncSession, message: Message, message_key: str, body: str
     ) -> None:
         """Make the copies of an edited message stored as events for agents
-        (`agent_events`), keyed as `DeletedMessages.message_keys`, say `body`,
-        so an agent reading one from now on is not handed the old words."""
+        (`agent_events`) say `body`, so an agent reading one from now on is not
+        handed the old words: those keyed as `DeletedMessages.message_keys`,
+        and those passed to an agent as context while it worked, which store
+        no key and name the message by its event id."""
         await session.execute(
             update(AgentEventRow)
             .where(
                 AgentEventRow.tenant_id == require_tenant_id(),
-                AgentEventRow.message_key == message_key,
                 AgentEventRow.type == "message",
+                or_(
+                    AgentEventRow.message_key == message_key,
+                    and_(
+                        AgentEventRow.message_key.is_(None),
+                        AgentEventRow.room_id == message.room_id,
+                        AgentEventRow.payload["payload"]["message_id"].astext
+                        == message.transport_event_id,
+                    ),
+                ),
             )
             .values(
                 payload=func.jsonb_set(
