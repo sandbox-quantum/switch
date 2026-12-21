@@ -79,15 +79,23 @@ from switch_core.skill_validation import (
     validate_skill_total_bytes,
 )
 from switch_core.skills_service import (
+    SHARING_OFF_DETAIL as SHARING_OFF_DETAIL,
+)
+from switch_core.skills_service import (
     AttachAgentNotFound,
     AttachNotAgentOwner,
+    KeptCopyNotEditableError,
     SkillAttachConflictError,
     SkillAttachLimitError,
+    SkillNotOwnedError,
     SkillNotReadable,
+    SkillSharingDisabledError,
     attach_skill_for_user,
     remove_skill_from_agent,
+    share_skill_for_user,
     store_new_skill,
     store_skill_changes,
+    unshare_skill_for_user,
 )
 from switch_core.skills_service import (
     SkillsChangeNotifier as SkillsChangeNotifier,
@@ -105,9 +113,7 @@ from switch_core.telemetry.skills import (
     report_skill_deleted,
     report_skill_duplicated,
     report_skill_removed_by_admin,
-    report_skill_shared,
     report_skill_sharing_setting_changed,
-    report_skill_unshared,
 )
 
 router = APIRouter()
@@ -1064,9 +1070,6 @@ async def get_skills_limits(
     return SkillLimitsResponse(**get_skill_limits().as_dict())
 
 
-SHARING_OFF_DETAIL = "Your workspace admin has turned off skill sharing."
-
-
 class SkillSharingSetting(BaseModel):
     """The workspace's "Members can share skills" setting."""
 
@@ -1741,32 +1744,22 @@ async def share_skill(
     agents. Only its owner can, and only its owner goes on changing it.
     Refused while the workspace has sharing off."""
     try:
-        # Before the skill's lock, as every path that takes both does.
-        if not await store.sharing_on(session, lock=True):
-            raise HTTPException(status_code=403, detail=SHARING_OFF_DETAIL)
-        bundle = await _require_owned_bundle(
-            session, store, skill_id, user, for_update=True
-        )
-        if bundle.skill.is_kept_copy:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "A kept copy can't be shared. Duplicate it to your Library "
-                    "and share the duplicate."
-                ),
-            )
-        revisions: dict[str, int] = {}
-        if bundle.skill.read_visibility != "public":
-            await store.set_read_visibility(session, bundle.skill, "public")
-            # Agents still holding a copy kept when it stopped being shared
-            # are back on it, with whatever changed while it was private.
-            rejoined = await store.rejoin_kept_copies(session, bundle.skill)
-            revisions = await _notify_agent_skills_changed(session, rejoined)
-            report_skill_shared(
+        try:
+            bundle, _changed, _rejoined, revisions = await share_skill_for_user(
                 session,
-                current_telemetry(),
-                rejoined_agent_count=len(rejoined),
+                user_id=user.id,
+                skill_id=skill_id,
+                telemetry=current_telemetry(),
+                store=store,
             )
+        except SkillSharingDisabledError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except SkillNotOwnedError as exc:
+            raise _skill_not_found() from exc
+        except SkillFilesMissingError as exc:
+            await _raise_files_missing(session, exc)
+        except KeptCopyNotEditableError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         await session.commit()
     except HTTPException:
         raise
@@ -1794,26 +1787,22 @@ async def unshare_skill(
     Nothing stops it: other people whose agents use the skill keep a copy of
     it as it is now, which gets no further changes, and their agents carry on.
     """
-    revisions: dict[str, int] = {}
     try:
-        bundle = await _require_owned_bundle(
-            session, store, skill_id, user, for_update=True
-        )
-        if bundle.skill.is_kept_copy:
-            # Someone else's content, never the holder's to share or not.
-            raise await _kept_copy_refused(session, store)
-        if bundle.skill.read_visibility == "public":
-            kept = await store.keep_copies_for_others(session, bundle.skill, "unshared")
-            await store.set_read_visibility(session, bundle.skill, "private")
-            # Nobody, unless a copy had to take another short name.
-            revisions = await _notify_agent_skills_changed(
-                session, kept.restart_agent_ids
-            )
-            report_skill_unshared(
+        try:
+            bundle, _changed, _kept_count, revisions = await unshare_skill_for_user(
                 session,
-                current_telemetry(),
-                kept_copy_count=len(kept.copies),
+                user_id=user.id,
+                skill_id=skill_id,
+                telemetry=current_telemetry(),
+                store=store,
             )
+        except SkillNotOwnedError as exc:
+            raise _skill_not_found() from exc
+        except SkillFilesMissingError as exc:
+            await _raise_files_missing(session, exc)
+        except KeptCopyNotEditableError as exc:
+            # Someone else's content, never the holder's to share or not.
+            raise await _kept_copy_refused(session, store) from exc
         await session.commit()
     except HTTPException:
         raise
