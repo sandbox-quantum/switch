@@ -593,6 +593,9 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
   /** What each member agent runs with in this room in place of its own
    * settings, by agent id; an agent that runs here as everywhere is missing. */
   agentRoomSettings: Record<string, RoomAgentSettings>;
+  /** Whether the viewer may put skills on the room or take them off (its
+   * owner and room admins). Absent where the server has no skills on rooms. */
+  canAttachSkills?: boolean;
   /** The member agents whose settings for this room the viewer may change. */
   agentSettingsEditable: string[];
   /** For each of those agents, the advanced settings its provider takes for a room. */

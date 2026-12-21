@@ -19,6 +19,7 @@ import {
 } from '../primitives/dialog';
 import { InfoTooltip } from '../primitives/info-tooltip';
 import { Input } from '../primitives/input';
+import { RoomSkillsSection } from './room-skills-section';
 import { LOCKED_ROW_HINT, LockedMark, OpensMark } from './row-access';
 
 const KIND_LABEL: Record<
@@ -64,9 +65,13 @@ export function RoomResources({
   permissions,
   viewer,
   host,
+  skills,
 }: {
   roomId: string;
   permissions: Pick<RoomPermissions, 'canWrite' | 'canAttach' | 'canUnlink'>;
+  /** The room's skills, where the server has skills on rooms (its room
+   * detail says `canAttachSkills`); absent hides the section. */
+  skills?: { canAttach: boolean; roomName: string; archived: boolean };
   /** Who is looking, to tell which attached items their Resources page opens for. */
   viewer: { id: string | null; isAdmin: boolean };
   host: RoomSettingsHost;
@@ -74,7 +79,19 @@ export function RoomResources({
   const { canWrite, canAttach, canUnlink } = permissions;
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-[880px] flex-col gap-8 px-10 py-8">
+      <div className="mx-auto flex w-full max-w-[880px] flex-col gap-8 px-4 py-5 sm:px-10 sm:py-8">
+        {skills && host.roomSkills && (
+          <RoomSkillsSection
+            scope={host.scope}
+            roomId={roomId}
+            roomName={skills.roomName}
+            canAttach={skills.canAttach}
+            archived={skills.archived}
+            viewerId={viewer.id}
+            skills={host.roomSkills}
+            describe={host.describe}
+          />
+        )}
         {(['references', 'documents', 'packages'] as const).map((kind) => (
           <ResourceSection
             key={kind}

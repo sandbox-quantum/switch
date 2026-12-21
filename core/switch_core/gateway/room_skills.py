@@ -53,7 +53,7 @@ from switch_core.gateway.dependencies import (
     get_session,
 )
 from switch_core.room_policy import RoomAction, RoomCaller
-from switch_core.room_read_only import RoomReadOnly
+from switch_core.room_read_only import RoomReadOnly, read_only_state
 from switch_core.room_skill_notices import tell_room_skill_change
 from switch_core.room_skills import RoomSkillsResolution, RoomSkillStatus
 from switch_core.skill_access import can_read_skill
@@ -624,7 +624,13 @@ async def list_skill_room_candidates(
         # As the attach refuses it.
         raise HTTPException(status_code=409, detail=str(KeptCopyNotAttachable()))
     principal = caller_principal(user, is_admin)
-    readable = await room_store.list_readable(session, principal)
+    # Never a read-only room (archived rooms aren't listed; frozen ones are
+    # dropped here): the attach would refuse it.
+    readable = [
+        room
+        for room in await room_store.list_readable(session, principal)
+        if read_only_state(room) is None
+    ]
     # The room's owner (or the operator) without asking who is in it; the
     # rest by one read of the rooms the caller is a room admin of.
     outside = [

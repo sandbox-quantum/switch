@@ -833,6 +833,8 @@ async def test_a_skills_page_lists_its_rooms_and_where_it_may_still_go(
         spare_id = spare.id
         gone = await _room(session, world.ada)
         gone.archived_at = datetime.now(UTC)
+        frozen = await _room(session, world.ada)
+        frozen.frozen_at = datetime.now(UTC)
         await session.commit()
     async with world.client() as client:
         alpha = await world.skill(client)
@@ -862,7 +864,7 @@ async def test_a_skills_page_lists_its_rooms_and_where_it_may_still_go(
             await client.get(f"/gateway/skills/{alpha}/room-candidates")
         ).json()
         by_id = {c["id"]: c for c in candidates}
-        assert set(by_id) == {world.room.id, spare_id}  # never the archived one
+        assert set(by_id) == {world.room.id, spare_id}  # never archived or frozen
         assert by_id[world.room.id]["already_attached"] is True
         assert by_id[spare_id] == {
             "id": spare_id,

@@ -10,7 +10,10 @@ import {
   SKILL_HEADER_MISSING_MESSAGE,
   skillHeaderProblem,
 } from '@switch-console/chat-ui/model/skill-frontmatter';
-import type { AgentRoomSkills as AgentRoomSkillsJson } from '@switch-console/switch-client/contracts/skills';
+import type {
+  AgentRoomSkills as AgentRoomSkillsJson,
+  RoomSkill,
+} from '@switch-console/switch-client/contracts/skills';
 import type {
   LibraryAgentRoomSkills,
   LibrarySkillChanges,
@@ -706,4 +709,36 @@ export async function detachSkillFromAgent(
     `/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
     { method: 'DELETE', authenticated: true }
   );
+}
+
+const roomSkillPath = (roomId: string, skillId?: string) =>
+  `/rooms/${encodeURIComponent(roomId)}/skills${skillId === undefined ? '' : `/${encodeURIComponent(skillId)}`}`;
+
+/** The skills on a room the caller may use, with what each sends to the agents there. */
+export async function fetchRoomSkills(server: SwitchServer, roomId: string): Promise<RoomSkill[]> {
+  const res = await gatewayFetch(server, roomSkillPath(roomId), { authenticated: true });
+  return (await res.json()) as RoomSkill[];
+}
+
+export async function attachSkillToRoom(
+  server: SwitchServer,
+  roomId: string,
+  skillId: string
+): Promise<RoomSkill> {
+  const res = await gatewayFetch(server, roomSkillPath(roomId, skillId), {
+    method: 'POST',
+    authenticated: true,
+  });
+  return (await res.json()) as RoomSkill;
+}
+
+export async function detachSkillFromRoom(
+  server: SwitchServer,
+  roomId: string,
+  skillId: string
+): Promise<void> {
+  await gatewayFetch(server, roomSkillPath(roomId, skillId), {
+    method: 'DELETE',
+    authenticated: true,
+  });
 }

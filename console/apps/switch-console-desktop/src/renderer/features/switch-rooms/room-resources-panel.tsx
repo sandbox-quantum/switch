@@ -6,6 +6,7 @@ import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { administersWorkspaceById } from '@renderer/features/switch-servers/workspace-admin';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
+import { roomTitle } from './room-labels';
 import { useRoomDetail } from './room-participants';
 import { useRoomSettingsHost } from './room-settings-host';
 
@@ -49,6 +50,11 @@ export const RoomResourcesPanel = observer(function RoomResourcesPanel({
         isAdmin: administersWorkspaceById(workspaceId),
       }}
       host={host}
+      skills={
+        room !== null && room.canAttachSkills !== undefined && !opensAsConsoleChat(roomId)
+          ? { canAttach: room.canAttachSkills, roomName: roomTitle(room), archived: room.archived }
+          : undefined
+      }
     />
   );
 });

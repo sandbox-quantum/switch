@@ -5,6 +5,7 @@ import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree-data';
 import { navigateHome } from '@renderer/features/switch-servers/home-target';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
+import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import { openContentLink } from '@renderer/lib/content-link';
@@ -136,5 +137,35 @@ export function useRoomSettingsHost(workspaceId: string, roomId: string): RoomSe
       }),
     platformLabel: bridgePlatformLabel,
     Markdown: CompactMarkdown,
+    roomSkills: {
+      list: () => rpc.workspaces.listRoomSkills({ workspaceId, roomId }),
+      attach: (skillId) => rpc.workspaces.attachRoomSkill({ workspaceId, roomId, skillId }),
+      detach: (skillId) => rpc.workspaces.detachRoomSkill({ workspaceId, roomId, skillId }),
+      library: async () => {
+        const viewerId =
+          libraryServerId !== null
+            ? (switchServersStore.statusFor(libraryServerId)?.user?.id ?? null)
+            : null;
+        return (await rpc.workspaces.listSkills({ workspaceId, scope: 'all', includeKept: true }))
+          .filter((skill) => !skill.hiddenBySharingOff)
+          .map((skill) => ({
+            id: skill.id,
+            slug: skill.slug,
+            title: skill.title || skill.slug,
+            ownerName: skill.ownerName,
+            mine: skill.ownerId === viewerId,
+            shared: skill.readVisibility === 'public',
+            hasScripts: skill.hasScripts,
+            kept: skill.kept !== null,
+            updatedAt: skill.updatedAt,
+          }));
+      },
+      openSkill: (skillId) => {
+        if (libraryServerId !== null) {
+          navigate('library', { serverId: libraryServerId, kind: 'skills', skillId });
+        }
+      },
+      vocabulary: 'machine',
+    },
   };
 }

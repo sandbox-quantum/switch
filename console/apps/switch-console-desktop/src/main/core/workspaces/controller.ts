@@ -3,6 +3,7 @@ import type {
   CustomConnectorEdit,
   NewCustomConnector,
 } from '@switch-console/chat-ui/model/custom-connectors';
+import type { RoomSkill } from '@switch-console/switch-client/contracts/skills';
 import { managedAgentLocator } from '@main/core/agent-migration/managed-agent-location';
 import { appService } from '@main/core/app/service';
 import { backfillAgentIcons } from '@main/core/switch-servers/backfill-agent-icons';
@@ -163,13 +164,16 @@ import {
 } from '@main/core/switch-servers/skill-fs-picker';
 import {
   attachSkillToAgent,
+  attachSkillToRoom,
   createSkill,
   deleteSkill,
   detachSkillFromAgent,
+  detachSkillFromRoom,
   dismissSkillRemovalNotice,
   duplicateSkill,
   fetchAgentRoomSkills,
   fetchAgentSkills,
+  fetchRoomSkills,
   fetchSkill,
   fetchSkillLimits,
   fetchSkillRemovalNotices,
@@ -1381,6 +1385,29 @@ export const workspacesController = createRPCController({
         params.resourceId,
         params.attached
       )
+    ),
+
+  /** The skills on a room the caller may use, with what each sends to its agents. */
+  listRoomSkills: (params: { workspaceId: string; roomId: string }): Promise<RoomSkill[]> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchRoomSkills(server, params.roomId)),
+
+  /** Put a skill on a room. Refusals propagate in the gateway's words. */
+  attachRoomSkill: (params: {
+    workspaceId: string;
+    roomId: string;
+    skillId: string;
+  }): Promise<RoomSkill> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      attachSkillToRoom(server, params.roomId, params.skillId)
+    ),
+
+  detachRoomSkill: (params: {
+    workspaceId: string;
+    roomId: string;
+    skillId: string;
+  }): Promise<void> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      detachSkillFromRoom(server, params.roomId, params.skillId)
     ),
 
   /** A document attached to a room, read in full. */
