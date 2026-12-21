@@ -544,8 +544,6 @@ class AgentSessionActivityPublisher:
                     error,
                     exc_info=error,
                 )
-                self._forget_turn(key)
-                self._open_cards.pop(key, None)
                 return
             # The delivery loop: one key failing must not stop the rest.
             delay = self._retries.next(key)
@@ -1622,6 +1620,7 @@ class AgentSessionActivityPublisher:
                 marked = self._unposted[key] = self._unposted_turn(
                     view, target, asked_on
                 )
+        prior_backoff = self._retries.until.get(key)
         await self._marks(key, marked, view, target, waiting_behind=bool(unended))
         await self._steered_marks(key, view, target, steered_refs, steered_marks)
 
@@ -1713,10 +1712,11 @@ class AgentSessionActivityPublisher:
                     stored.external_post_id = anchor
         previous = drawing.drawn_on
         if previous is not None and previous != anchor:
-            drawing.drawn_on = None
             if previous not in drawn.refused_posts:
                 try:
                     await self._adapter.show_status_on_post(channel, previous, None)
+                except RichContentThrottled:
+                    raise
                 except Exception:
                     logger.warning(
                         "Could not take turn %s's status off %s in %s; it stays there.",
@@ -1725,6 +1725,7 @@ class AgentSessionActivityPublisher:
                         channel,
                         exc_info=True,
                     )
+            drawing.drawn_on = None
             if previous == drawing.alone:
                 drawing.alone = None
 
@@ -1748,8 +1749,17 @@ class AgentSessionActivityPublisher:
             except Exception as error:
                 if self._adapter.classify_refusal(error) == "permanent":
                     drawn.refused_posts.add(anchor)
-                raise
-        self._retries.clear(key)
+                    logger.warning(
+                        "Could not draw turn %s's status on %s in %s; skipping that post: %s",
+                        turn_id,
+                        anchor,
+                        channel,
+                        error,
+                    )
+                else:
+                    raise
+        if self._retries.until.get(key) == prior_backoff:
+            self._retries.clear(key)
         if settled:
             self._live_turns.pop(key, None)
             self._on_posts.pop(key, None)
