@@ -2377,7 +2377,9 @@ describe('a service sign-in', () => {
       mode: 'loopback',
       url: vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
     });
-    expect((await startServiceConnection(SERVER, 'example', input)).mode).toBe('loopback');
+    expect((await startServiceConnection(SERVER, 'example', input, 'Example')).mode).toBe(
+      'loopback'
+    );
     answer({ warning: null, consent: 'write', account: 'ada@example.test' });
     expect(
       await completeServiceConnection(SERVER, 'example', state, 'SYNTHETIC-CODE', 'b'.repeat(43))
@@ -2398,11 +2400,12 @@ describe('a service sign-in', () => {
       mode: 'loopback',
       url: vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
     });
-    await startServiceConnection(SERVER, 'example', {
-      ...start,
-      choices: { site: 'datadoghq.eu' },
-      level: null,
-    });
+    await startServiceConnection(
+      SERVER,
+      'example',
+      { ...start, choices: { site: 'datadoghq.eu' }, level: null },
+      'Example'
+    );
     const [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
     expect(url).toBe(flows);
     expect(JSON.parse(init.body as string)).toEqual({
@@ -2417,7 +2420,7 @@ describe('a service sign-in', () => {
       mode: 'loopback',
       url: vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
     });
-    await startServiceConnection(SERVER, 'example', { ...input, level: 'read' });
+    await startServiceConnection(SERVER, 'example', { ...input, level: 'read' }, 'Example');
     const [, picked] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
     expect(JSON.parse(picked.body as string)).toEqual({ ...start, level: 'read' });
 
@@ -2426,7 +2429,7 @@ describe('a service sign-in', () => {
       mode: 'loopback',
       url: vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
     });
-    await startServiceConnection(SERVER, 'example', input);
+    await startServiceConnection(SERVER, 'example', input, 'Example');
     const [, unpicked] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
     expect(JSON.parse(unpicked.body as string)).toEqual(start);
   });
@@ -2453,7 +2456,7 @@ describe('a service sign-in', () => {
 
   it('accepts Core’s own authorize step on this server in core mode', async () => {
     answer({ id: state, mode: 'core', url: `${flows}/authorize?state=${state}` });
-    expect(await startServiceConnection(SERVER, 'example', input)).toEqual({
+    expect(await startServiceConnection(SERVER, 'example', input, 'Example')).toEqual({
       id: state,
       mode: 'core',
       url: `${flows}/authorize?state=${state}`,
@@ -2469,7 +2472,7 @@ describe('a service sign-in', () => {
       url: `${flows}/authorize?state=${state}`,
       callback_url: `${flows}/callback`,
     });
-    expect((await startServiceConnection(SERVER, 'example', input)).callback_url).toBe(
+    expect((await startServiceConnection(SERVER, 'example', input, 'Example')).callback_url).toBe(
       `${flows}/callback`
     );
   });
@@ -2483,7 +2486,9 @@ describe('a service sign-in', () => {
       callback_url: shared,
       callback_service: 'example-suite',
     });
-    expect((await startServiceConnection(SERVER, 'example', input)).callback_url).toBe(shared);
+    expect((await startServiceConnection(SERVER, 'example', input, 'Example')).callback_url).toBe(
+      shared
+    );
   });
 
   it('refuses a callback other than the one of the service the server names', async () => {
@@ -2494,7 +2499,7 @@ describe('a service sign-in', () => {
       callback_url: `${flows.replace('/example/', '/other/')}/callback`,
       callback_service: 'example-suite',
     });
-    await expect(startServiceConnection(SERVER, 'example', input)).rejects.toThrow(
+    await expect(startServiceConnection(SERVER, 'example', input, 'Example')).rejects.toThrow(
       'invalid sign-in URL'
     );
   });
@@ -2519,7 +2524,7 @@ describe('a service sign-in', () => {
           : vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
       callback_url: callback,
     });
-    await expect(startServiceConnection(SERVER, 'example', input)).rejects.toThrow(
+    await expect(startServiceConnection(SERVER, 'example', input, 'Example')).rejects.toThrow(
       'invalid sign-in URL'
     );
   });
@@ -2527,7 +2532,7 @@ describe('a service sign-in', () => {
   it('accepts Core’s authorize step on the separate dashboard host an older server keeps', async () => {
     const url = `https://switch-dashboard.example.com/gateway/service-connections/example/flows/authorize?state=${state}`;
     answer({ id: state, mode: 'core', url });
-    expect((await startServiceConnection(SPLIT, 'example', input)).url).toBe(url);
+    expect((await startServiceConnection(SPLIT, 'example', input, 'Example')).url).toBe(url);
   });
 
   it.each([
@@ -2537,9 +2542,19 @@ describe('a service sign-in', () => {
       `http://switch-dashboard.example.com/gateway/service-connections/example/flows/authorize?state=${state}`,
     ],
     [
-      'another server in core mode',
+      'another server in core mode over plain HTTP',
       'core',
-      `https://other.example.com/gateway/service-connections/example/flows/authorize?state=${state}`,
+      `http://other.example.com/gateway/service-connections/example/flows/authorize?state=${state}`,
+    ],
+    [
+      'another server in core mode on another path',
+      'core',
+      `https://other.example.com/gateway/service-connections/other/flows/authorize?state=${state}`,
+    ],
+    [
+      'another server in core mode with another state',
+      'core',
+      `https://other.example.com/gateway/service-connections/example/flows/authorize?state=wrong`,
     ],
     [
       'a vendor page returning elsewhere',
@@ -2563,8 +2578,22 @@ describe('a service sign-in', () => {
     ],
   ])('refuses %s', async (_name, mode, url) => {
     answer({ id: state, mode, url });
-    await expect(startServiceConnection(SPLIT, 'example', input)).rejects.toThrow(
+    await expect(startServiceConnection(SPLIT, 'example', input, 'Example')).rejects.toThrow(
       'invalid sign-in URL'
+    );
+  });
+
+  it('names both addresses when Core’s authorize step is well formed but on another server', async () => {
+    answer({
+      id: state,
+      mode: 'core',
+      url: `https://other.example.com/gateway/service-connections/example/flows/authorize?state=${state}`,
+      callback_url: 'https://other.example.com/gateway/service-connections/example/flows/callback',
+    });
+    await expect(startServiceConnection(SPLIT, 'example', input, 'Example')).rejects.toThrow(
+      'Console reaches this server at https://switch.example.com, but Example returns its ' +
+        'sign-ins to https://other.example.com. Ask whoever runs Switch to have Example ' +
+        'return sign-ins to https://switch.example.com.'
     );
   });
 

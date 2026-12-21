@@ -7772,13 +7772,15 @@ version of their own to them without also giving them a release of their own.
   slightly differently.
 
 #### Fixed
-- **Connecting GitHub to a server whose GitHub App is on another address says
-  so.** When the server's GitHub App returns sign-ins to a different address
-  from the one Console reaches the server at, Console used to refuse with
-  "The server returned an invalid GitHub authorization URL." It now names
-  both addresses and asks whoever runs Switch to have GitHub return sign-ins
-  to the address Console uses. A link that is wrong in any other way is still
-  called invalid.
+- **Connecting a service whose sign-ins return to another address says so.**
+  When the server sends a sign-in through a different address from the one
+  Console reaches it at (a GitHub App set up on another address, or another
+  connector when the server's public address isn't the one Console uses),
+  Console used to refuse with "The server returned an invalid GitHub
+  authorization URL" or "…an invalid sign-in URL." It now names both
+  addresses and the service, and asks whoever runs Switch to have the service
+  return sign-ins to the address Console uses. A link that is wrong in any
+  other way is still called invalid.
 - **Codex agents on a ChatGPT sign-in keep working after it renews.** Each
   Codex session used to take its own copy of the computer's `auth.json`. A
   ChatGPT sign-in renews with a token that works once, so after the first
