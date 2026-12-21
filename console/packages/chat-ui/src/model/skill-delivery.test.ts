@@ -33,6 +33,12 @@ describe('what an agent’s Skills list says about a skill that didn’t reach i
       expect(skillDeliveryNote(note, 'machine')).toMatch(/this machine/i);
   });
 
+  it('blames the number of rooms with settings of their own, not their instructions, when rooms are largest', () => {
+    expect(skillDeliveryNote('config_too_large_rooms', 'device')).toBe(
+      "This agent's settings are too large for this device to load, so its newest changes haven't reached it. Its settings for particular rooms are the largest part, since each of those rooms carries a full copy of its setup: clear them in rooms that don't need them, or take it out of rooms it doesn't need."
+    );
+  });
+
   it('says nothing for a skill that arrived, or a value it doesn’t know', () => {
     expect(skillDeliveryLine({ status: 'sent' }, 'device')).toBeNull();
     expect(skillDeliveryLine({}, 'device')).toBeNull();

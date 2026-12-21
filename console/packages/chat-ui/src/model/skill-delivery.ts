@@ -7,6 +7,14 @@
 
 export type MachineWord = 'machine' | 'device';
 
+/**
+ * Each room an agent has settings of its own in carries a full copy of its
+ * setup (instructions and Switch's context), so the room count, not the room
+ * instructions, is what makes that part large.
+ */
+const ROOMS_ARE_LARGEST =
+  "Its settings for particular rooms are the largest part, since each of those rooms carries a full copy of its setup: clear them in rooms that don't need them, or take it out of rooms it doesn't need.";
+
 /** The line under one skill, or null when there's nothing to say. */
 export function skillDeliveryLine(
   skill: { status?: string | null; device_code?: string | null },
@@ -51,7 +59,7 @@ export function skillDeliveryNote(
     case 'config_too_large_instructions':
       return `This agent's settings are too large for this ${word} to load, so its newest changes haven't reached it. Its instructions are the largest part: shorten them.`;
     case 'config_too_large_rooms':
-      return `This agent's settings are too large for this ${word} to load, so its newest changes haven't reached it. Its settings in its rooms are the largest part: shorten the instructions it has there.`;
+      return `This agent's settings are too large for this ${word} to load, so its newest changes haven't reached it. ${ROOMS_ARE_LARGEST}`;
     case 'config_too_large_skills':
       return `This agent's settings are too large for this ${word} to load, so its newest changes haven't reached it. Its skills are the largest part: detach one, or update Switch on this ${word}.`;
     case 'skills_retrying':

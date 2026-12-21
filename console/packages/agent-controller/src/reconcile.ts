@@ -771,7 +771,10 @@ export function configTooLargeDetail(part: ConfigPart, running: boolean): string
     : "This agent's settings are too large for this device to load, so it isn't running.";
   const fix = {
     instructions: 'Its instructions are the largest part: shorten them.',
-    rooms: 'Its settings in its rooms are the largest part: shorten the instructions it has there.',
+    // Each room with settings of its own carries a full copy of the agent's
+    // setup: the count of rooms, not their instructions, makes it large.
+    rooms:
+      "Its settings for particular rooms are the largest part, since each of those rooms carries a full copy of its setup: clear them in rooms that don't need them, or take it out of rooms it doesn't need.",
     skills: 'Its skills are the largest part: detach one, or update Switch on this device.',
   }[part];
   return `${what} ${fix}`;
