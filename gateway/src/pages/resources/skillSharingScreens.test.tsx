@@ -516,7 +516,9 @@ describe("attaching from the skill page", () => {
     fireEvent.click(attachBtn);
 
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Yours. Changes you save reach these agents automatically.")).toBeTruthy();
+    expect(
+      within(dialog).getByText("Agents you pick get this skill, and every change you save after that."),
+    ).toBeTruthy();
     expect(within(dialog).queryByRole("status")).toBeNull();
 
     const input = within(dialog).getByRole<HTMLInputElement>("combobox", { name: "Add agents" });
@@ -827,7 +829,7 @@ describe("sticky save bar on own skill", () => {
     openSkill();
     const titleInput = await screen.findByRole<HTMLInputElement>("textbox", { name: /^Title/ });
     const descInput = screen.getByRole<HTMLInputElement>("textbox", {
-      name: /^When should an agent use this skill/,
+      name: /^Description/,
     });
 
     fireEvent.change(titleInput, { target: { value: "Updated" } });
@@ -948,7 +950,7 @@ describe("sticky save bar on own skill", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Attach to agents/ }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/includes scripts/)).toBeTruthy();
-    expect(within(dialog).getByText(/Updates reach these agents automatically\./)).toBeTruthy();
+    expect(within(dialog).getByText(/Agents you pick get each update automatically\./)).toBeTruthy();
   });
 
   it("caps the SKILL.md editor to a fixed 14-row scrollable box in both own-skill and read-only views", async () => {
