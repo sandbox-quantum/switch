@@ -570,6 +570,15 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **Connecting from the wrong address names both addresses.** When a
+  connector can't start because the page is open on a different host from the
+  one the vendor returns sign-ins to, the message now says which is which:
+  "You're on <this address>; GitHub returns sign-ins to <that address>. Open
+  Switch at <that address> and connect from there." Before, it named only
+  the second address, which read as the same address twice. Because a proxy
+  may send that address straight back, it adds: "If that brings you back
+  here, ask whoever runs Switch to have GitHub return sign-ins to <this
+  address>."
 - **An agent's rooms on a messaging app show that app's logo and the room's
   own name in the dashboard's chat panel**, even in rooms the person isn't
   in, instead of the generic room icon and a name like "Zulip: sandbox". A
@@ -7763,6 +7772,15 @@ version of their own to them without also giving them a release of their own.
   slightly differently.
 
 #### Fixed
+- **Connecting a service whose sign-ins return to another address says so.**
+  When the server sends a sign-in through a different address from the one
+  Console reaches it at (a GitHub App set up on another address, or another
+  connector when the server's public address isn't the one Console uses),
+  Console used to refuse with "The server returned an invalid GitHub
+  authorization URL" or "…an invalid sign-in URL." It now names both
+  addresses and the service, and asks whoever runs Switch to have the service
+  return sign-ins to the address Console uses. A link that is wrong in any
+  other way is still called invalid.
 - **Codex agents on a ChatGPT sign-in keep working after it renews.** Each
   Codex session used to take its own copy of the computer's `auth.json`. A
   ChatGPT sign-in renews with a token that works once, so after the first

@@ -6075,20 +6075,41 @@ export async function startGitHubConnection(
     ).json()
   );
   const url = new URL(value.url);
-  // Core names its public address, which on an older server whose dashboard
-  // has a host of its own is not where Console opens dashboard pages.
   if (
     !isHttpsOrLoopback(url) ||
-    ![server.url, server.dashboardUrl].some(
-      (own) => own !== null && new URL(own).origin === url.origin
-    ) ||
     url.pathname !== '/gateway/provider-connections/github/authorize' ||
     url.searchParams.get('state') !== value.id ||
     url.username ||
     url.password
   )
     throw new Error('The server returned an invalid GitHub authorization URL.');
+  // A GitHub App set up in a file keeps the address it was set up with, which
+  // can be neither of the server's.
+  if (!onServer(server, url)) throw signInsReturnElsewhere(server, url, 'GitHub');
   return value;
+}
+
+/**
+ * Whether Core's sign-in step at `url` is on this server. Core names its public
+ * address, which on an older server whose dashboard has a host of its own is
+ * not where Console opens dashboard pages, so either is accepted.
+ */
+function onServer(server: SwitchServer, url: URL): boolean {
+  return [server.url, server.dashboardUrl].some(
+    (own) => own !== null && new URL(own).origin === url.origin
+  );
+}
+
+/**
+ * A well-formed sign-in step on another address than Console reaches the
+ * server at: a setting for whoever runs Switch to change, not a broken link.
+ */
+function signInsReturnElsewhere(server: SwitchServer, url: URL, name: string): Error {
+  const here = new URL(server.url).origin;
+  return new Error(
+    `Console reaches this server at ${here}, but ${name} returns its sign-ins to ${url.origin}. ` +
+      `Ask whoever runs Switch to have ${name} return sign-ins to ${here}.`
+  );
 }
 export async function getGitHubFlow(server: SwitchServer, id: string) {
   return gitHubFlowSchema.parse(
@@ -6146,7 +6167,8 @@ const serviceFlows = (service: string) =>
  * host the vendor returns the browser to and whose cookie ties that return to
  * the browser. That is normally the server's own address; an older server that
  * still keeps its dashboard on a host of its own may name that host instead, so
- * either is accepted, over HTTPS.
+ * either is accepted, over HTTPS. A well-formed step on any other address is
+ * refused with a message naming both addresses and the service as `name`.
  *
  * `choices` are what the person picked before signing in (a vendor's site),
  * sent only where there are some: a server from before choices refuses a start
@@ -6162,7 +6184,8 @@ export async function startServiceConnection(
     completion_secret: string;
     choices: Record<string, string>;
     level: ConnectLevel | null;
-  }
+  },
+  name: string
 ): Promise<ServiceFlowStart> {
   if (!isHttpsOrLoopback(new URL(server.url)))
     throw new Error('Service connections require HTTPS, unless the server is on this computer.');
@@ -6187,9 +6210,6 @@ export async function startServiceConnection(
     !url.password &&
     (value.mode === 'core'
       ? isHttpsOrLoopback(url) &&
-        [server.url, server.dashboardUrl].some(
-          (own) => own !== null && new URL(own).origin === url.origin
-        ) &&
         url.pathname === `/gateway${serviceFlows(service)}/authorize` &&
         url.searchParams.get('state') === value.id &&
         (value.callback_url === null ||
@@ -6200,6 +6220,8 @@ export async function startServiceConnection(
           `http://127.0.0.1:${input.port}${SERVICE_CALLBACK_PATH}` &&
         value.callback_url === null);
   if (!valid) throw new Error('The server returned an invalid sign-in URL.');
+  if (value.mode === 'core' && !onServer(server, url))
+    throw signInsReturnElsewhere(server, url, name);
   return value;
 }
 
