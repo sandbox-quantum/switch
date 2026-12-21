@@ -1091,6 +1091,10 @@ describe('the release Switch names', () => {
   it('confirms the update to this release before it takes an offer, and takes none until a confirm has run and no revert is under way', async () => {
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     core.controllerRelease = release;
+    // Three answers are needed. The reports starting up sends may be fewer
+    // when they come close together (a loaded CI runner), and the next
+    // periodic one would be a minute off: a second keeps the test short.
+    core.reportWithinS = 1;
     const { updater, installed } = selfUpdate();
     // A confirm that throws is tried again on the next answer, as is one under way.
     const answers: (Confirmation | Error)[] = [new Error('EACCES'), 'reverting', 'none'];
