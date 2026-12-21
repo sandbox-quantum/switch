@@ -2586,6 +2586,59 @@ describe('StatusCollector', () => {
     expect(statusFingerprint(third)).not.toBe(statusFingerprint(resolved));
   });
 
+  it('reports skills that didn’t reach an agent, and what is largest in a config too large to write', async () => {
+    const runtime = new FakeRuntime();
+    const providers = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: false,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    const collector = new StatusCollector({
+      box: false,
+      store,
+      runtime,
+      providers,
+      tools: async () => [],
+      attached: () => true,
+      skillsProblems: () => [
+        { code: 'fetch_failed', names: ['runbook'], previous: true },
+        { code: 'fetch_failed', names: ['checklist'] },
+      ],
+      configTooLarge: () => 'rooms',
+      dataDir: dir,
+      workspacesDir: join(dir, 'workspaces'),
+      context: () => ({ dataDir: dir, workspaces: join(dir, 'workspaces'), policy: null }),
+      deviceId: 'd'.repeat(64),
+      version: '0.1.0',
+      updatedBy: 'self',
+      supervised: false,
+      deliversSecrets: false,
+      now: () => NOW,
+    });
+    const assignment = { revision: 7, agents: [entry()] };
+    store.recordFailure(
+      'agent-1',
+      { revision: entry().revision, reason: 'config_too_large', detail: 'Too large.' },
+      '2026-01-01T11:00:00Z'
+    );
+    const report = await collector.collect(assignment);
+    expect(statusReportSchema.safeParse({ ...report, seq: 1 }).success).toBe(true);
+    expect(report.agents[0]).toMatchObject({
+      reason: 'config_too_large',
+      config_too_large_part: 'rooms',
+      skills_problem: [
+        { code: 'fetch_failed', names: ['runbook'], previous: true },
+        { code: 'fetch_failed', names: ['checklist'] },
+      ],
+    });
+  });
+
   it('in box mode, builds a report the protocol accepts, with what only a box reports', async () => {
     let clock = NOW;
     const runtime = new FakeRuntime();

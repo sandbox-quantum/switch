@@ -1,7 +1,9 @@
+import { dirname } from 'node:path';
 import {
   type ManagedSkill,
   pieceOf,
   prunePieces,
+  readSkillIndexFile,
   type SkillIndex,
   type SkillPiece,
   type SkillRef,
@@ -21,21 +23,19 @@ import type { AgentDefinition } from './schemas';
  * older server sends the bodies inline, which become pieces here. Where the
  * agent host can read pieces, they are written to the agent's store and the
  * config names them by digest (`execution.skillIndex`, written beside
- * `config.json`, never in it); elsewhere (a runtime
- * without a store, or a host on an older bundle) the bodies go in the config
- * as before.
+ * `config.json`, never in it); elsewhere (a runtime without a store, or a
+ * host on an older bundle) the bodies go in the config as before.
  *
- * Any piece that can't be got fails the attempt: the agent keeps the config,
- * and so the skills, it has, and the attempt is retried with backoff against
- * a freshly pulled assignment. Only a digest that has kept failing for
- * `WAY_OUT_MS`, across at least one fresh assignment that still names it, is
- * published without, so one bad skill can't hold the agent's other changes
- * forever.
+ * A piece that can't be got never holds back the rest of the agent's
+ * config: the skill keeps the version the agent already has, when it has
+ * one, or is left out until it comes; the status says which, and that skill
+ * alone is tried again with backoff. What the agent has is read from what was
+ * written (the index beside its config), so a controller that restarts picks
+ * up where it was. Only a store that can't be asked at all (a launcher's link
+ * down) holds the agent as it is, since nothing could be written.
  */
 
-/** How long one digest may keep failing before the agent's set goes out without it. */
-export const WAY_OUT_MS = 15 * 60_000;
-/** Waits between attempts while a piece keeps failing. */
+/** Waits between tries of a skill that keeps failing, and of a store that can't be asked. */
 export const SKILL_RETRY_DELAYS_MS = [30_000, 60_000, 120_000, 240_000, 480_000, 900_000];
 /** At most this many downloads at once, each one piece in memory. */
 const PARALLEL_DOWNLOADS = 4;
@@ -48,15 +48,18 @@ export type SkillsProblemCode =
   | 'launcher_outdated'
   | 'host_outdated';
 
-/** What the agent's status says about skills that didn't reach it, by name. */
-export type SkillsProblem = { code: SkillsProblemCode; names: string[] };
+/**
+ * What the agent's status says about skills that didn't reach it, by name.
+ * `previous`: the agent still runs the version it had of each.
+ */
+export type SkillsProblem = { code: SkillsProblemCode; names: string[]; previous?: true };
 
 export type Delivered =
   /** The pieces are in the agent's store; the config names them by digest. */
   | { kind: 'index'; index: SkillIndex }
   /** The bodies go in the config, as before pieces. */
   | { kind: 'inline'; skills: ManagedSkill[] }
-  /** A piece couldn't be got: keep the agent as it is and try again later. */
+  /** The store couldn't be asked: keep the agent as it is and try again later. */
   | { kind: 'wait'; problem: SkillsProblem };
 
 type IndexEntry = SkillRef & { bytes: number };
@@ -73,17 +76,21 @@ export interface PieceStore {
   write(piece: SkillPiece): Promise<void>;
   /** Deletes every piece `keep` doesn't name. */
   prune(keep: ReadonlySet<string>): Promise<void>;
+  /** The index the agent's config was last written with, or null when there is none. */
+  written(): Promise<SkillIndex | null>;
 }
 
 /**
- * A store in a folder this controller writes: `gid`, where the agent host runs
- * as a user of its own, is the group that reads the pieces and never writes them.
+ * A store in a folder this controller writes, beside the agent's config: `gid`,
+ * where the agent host runs as a user of its own, is the group that reads the
+ * pieces and never writes them.
  */
 export function localPieceStore(path: string, gid?: number): PieceStore {
   return {
     present: (refs) => verifiedPieces(path, refs),
     write: (piece) => writePiece(path, piece, gid === undefined ? {} : { gid }),
     prune: (keep) => prunePieces(path, keep),
+    written: async () => (await readSkillIndexFile(dirname(path)))?.index ?? null,
   };
 }
 
@@ -95,29 +102,39 @@ export interface SkillDeliveryDeps {
   fetch(agentId: string, ref: IndexEntry): Promise<SkillPiece>;
   /** How a download's error reads as a status code. */
   classify(error: unknown): PieceFailure['code'];
-  /** Counts the assignments pulled in full; a fresh one moves it on. */
-  assignmentSerial(): number;
   /** Has the next assignment pulled in full, not answered from its ETag. */
   refreshAssignment(): void;
   now(): number;
   log: Pick<Logger, 'warn' | 'info'>;
 }
 
-type Failing = { since: number; serial: number; code: PieceFailure['code']; name: string };
+type Retry = { at: number; step: number };
+
+/** What `deliver` gave, which becomes the agent's once its config is written (`committed`). */
+type Pending = {
+  /** Digests the config names; null for inline skills. */
+  digests: Set<string> | null;
+  index: SkillIndex | null;
+  problems: SkillsProblem[];
+  /** Whether a piece failed: that skill is tried again. */
+  failed: boolean;
+};
 
 export class SkillDelivery {
-  /** Per agent, the digests failing now and since when. */
-  private readonly failing = new Map<string, Map<string, Failing>>();
-  /** Per agent, when the next attempt is due after a failure. */
-  private readonly backoff = new Map<string, { at: number; step: number }>();
   /** Per agent, what its status reports. */
   private readonly problems = new Map<string, SkillsProblem[]>();
-  /** Per agent running without a waived skill, when its next try is due. */
-  private readonly waivedRetry = new Map<string, { at: number; step: number }>();
-  /** Per agent, the digests of the set `deliver` gave last, not yet committed. */
-  private readonly attempt = new Map<string, Set<string>>();
-  /** Per agent, the digests of the set published before this one, kept for a host still copying them. */
+  /** Per agent whose last written config lacks a skill it should have, when it is tried again. */
+  private readonly retries = new Map<string, Retry>();
+  /** Per agent whose store couldn't be asked, when, and for which revision. */
+  private readonly storeWaits = new Map<string, Retry & { revision: number }>();
+  /** Per agent, what `deliver` gave last, not yet written. */
+  private readonly pending = new Map<string, Pending>();
+  /** Per agent, the index its config was last written with (also on disk beside it). */
+  private readonly written = new Map<string, SkillIndex>();
+  /** Per agent, the digests written before the last, kept for a host still copying them. */
   private readonly previous = new Map<string, Set<string>>();
+  /** Agents whose pieces were checked against their assignment since this controller started. */
+  private readonly checked = new Set<string>();
 
   constructor(private readonly deps: SkillDeliveryDeps) {}
 
@@ -127,75 +144,115 @@ export class SkillDelivery {
   }
 
   /**
-   * Skills left out of an agent's config after its delivery (an older host
-   * that takes them only inline, and only so much): said in its status with
-   * whatever the delivery said.
+   * Skills left out of an agent's next config after its delivery (an older
+   * host that takes them only inline, and only so much): said in its status,
+   * once the config is written, with whatever the delivery said.
    */
   noteDropped(agentId: string, problem: SkillsProblem): void {
-    this.problems.set(agentId, [...(this.problems.get(agentId) ?? []), problem]);
+    const pending = this.pending.get(agentId);
+    if (pending) pending.problems = [...pending.problems, problem];
   }
 
-  /** False while an agent's last attempt failed and its retry isn't due yet. */
-  due(agentId: string): boolean {
-    const wait = this.backoff.get(agentId);
-    return wait === undefined || this.deps.now() >= wait.at;
+  /**
+   * False while the agent's store couldn't be asked for `revision` and its
+   * retry isn't due yet. Any other revision goes at once.
+   */
+  due(agentId: string, revision: number): boolean {
+    const wait = this.storeWaits.get(agentId);
+    return wait === undefined || wait.revision !== revision || this.deps.now() >= wait.at;
   }
 
-  /** Agents running without a waived skill whose next try is due. */
+  /** Agents due another try: a skill they lack, or a store that couldn't be asked. */
   retryDue(): Set<string> {
     const now = this.deps.now();
     return new Set(
-      [...this.waivedRetry, ...this.backoff]
+      [...this.retries, ...this.storeWaits]
         .filter(([, retry]) => now >= retry.at)
         .map(([agentId]) => agentId)
     );
   }
 
+  /** Whether the agent's pieces are still to be checked since this controller started. */
+  unchecked(agentId: string): boolean {
+    return !this.checked.has(agentId);
+  }
+
+  /**
+   * Whether the store holds every piece of the agent's assigned set, intact,
+   * and its written config names each: false when one is missing (deleted, or
+   * never got), so the agent is published again. Asked once per agent after
+   * this controller starts; a store that can't be asked counts as fine, and
+   * is asked again on the next publish.
+   */
+  async check(
+    agentId: string,
+    definition: Pick<AgentDefinition, 'skills' | 'skill_index'>,
+    store: PieceStore
+  ): Promise<boolean> {
+    this.checked.add(agentId);
+    const { pool } = poolOf(definition);
+    if (pool.length === 0) return true;
+    try {
+      const written = await store.written();
+      const present = await store.present(pool);
+      const named = new Set(written?.skills.map((ref) => ref.digest) ?? []);
+      return pool.every((entry) => present.has(entry.digest) && named.has(entry.digest));
+    } catch (error) {
+      this.deps.log.warn('Could not check the agent’s skills on this machine', {
+        agentId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return true;
+    }
+  }
+
   /** The agent is gone from this machine. */
   forget(agentId: string): void {
-    this.waivedRetry.delete(agentId);
-    this.attempt.delete(agentId);
-    this.failing.delete(agentId);
-    this.backoff.delete(agentId);
     this.problems.delete(agentId);
+    this.retries.delete(agentId);
+    this.storeWaits.delete(agentId);
+    this.pending.delete(agentId);
+    this.written.delete(agentId);
     this.previous.delete(agentId);
+    this.checked.delete(agentId);
   }
 
   /**
    * The agent's skills for its next config: written to `store` and named by
-   * an index when there is a store, inline otherwise; or `wait` when a piece
-   * couldn't be got and the agent keeps what it has.
+   * an index when there is a store, inline otherwise; `wait` only when the
+   * store couldn't be asked. A skill whose piece couldn't be got keeps the
+   * version the agent has (named by the index its config was last written
+   * with), or is left out.
    */
   async deliver(
     agentId: string,
+    revision: number,
     definition: Pick<AgentDefinition, 'skills' | 'skill_index'>,
     store: PieceStore | null
   ): Promise<Delivered> {
     const { pool, own, rooms, known } = poolOf(definition);
-    const failing = this.failing.get(agentId) ?? new Map<string, Failing>();
-    // A digest no longer named is no longer anyone's problem.
-    for (const digest of failing.keys())
-      if (!pool.some((entry) => entry.digest === digest)) failing.delete(digest);
-
     let present: Set<string>;
+    let had: SkillIndex | null = null;
     try {
-      present = store ? await store.present(pool) : new Set<string>();
+      if (store) {
+        had = this.written.get(agentId) ?? (await store.written());
+        // The versions it has are checked too: one may stand in for a newer one.
+        present = await store.present(uniqueRefs([...pool, ...(had?.skills ?? [])]));
+      } else present = new Set<string>();
     } catch (error) {
-      // The store couldn't be asked (a launcher's link down or slow): a failed
-      // attempt, retried with backoff. Not a skill's fault, so it never counts
-      // toward going out without one.
+      // The store couldn't be asked (a launcher's link down or slow): nothing
+      // can be written, so the agent stays as it is, and this is tried again.
       this.deps.log.warn(
         'Could not list the agent’s skills on this machine; it keeps the ones it has',
-        {
-          agentId,
-          error: error instanceof Error ? error.message : String(error),
-        }
+        { agentId, error: error instanceof Error ? error.message : String(error) }
       );
-      return this.waitFor(agentId, { code: 'write_failed', names: [] });
+      return this.waitFor(agentId, revision, { code: 'write_failed', names: [] });
     }
+    this.storeWaits.delete(agentId);
+
     const got = new Map<string, SkillPiece>();
     const failed = new Map<string, PieceFailure['code']>();
-    const needed = pool.filter((entry) => !present.has(entry.digest));
+    const needed = uniqueRefs(pool).filter((entry) => !present.has(entry.digest));
     for (let at = 0; at < needed.length; at += PARALLEL_DOWNLOADS) {
       await Promise.all(
         needed.slice(at, at + PARALLEL_DOWNLOADS).map(async (entry) => {
@@ -225,76 +282,87 @@ export class SkillDelivery {
       );
     }
 
-    const now = this.deps.now();
-    const serial = this.deps.assignmentSerial();
-    for (const [digest, code] of failed) {
-      const entry = pool.find((candidate) => candidate.digest === digest)!;
-      const before = failing.get(digest);
-      failing.set(
-        digest,
-        before ? { ...before, code } : { since: now, serial, code, name: entry.name }
-      );
+    // Each skill whose piece failed: the version the agent has, when the store
+    // still holds it, or none.
+    const standIn = new Map<string, string>();
+    const previousNames = new Map<PieceFailure['code'], Set<string>>();
+    const missingNames = new Map<PieceFailure['code'], Set<string>>();
+    for (const entry of pool) {
+      const code = failed.get(entry.digest);
+      if (code === undefined) continue;
+      const before = store
+        ? had?.skills.find((ref) => ref.name === entry.name && present.has(ref.digest))
+        : undefined;
+      const names = before ? previousNames : missingNames;
+      if (before) standIn.set(entry.digest, before.digest);
+      if (!names.has(code)) names.set(code, new Set());
+      names.get(code)!.add(entry.name);
     }
-    for (const digest of [...failing.keys()]) if (!failed.has(digest)) failing.delete(digest);
-    this.failing.set(agentId, failing);
-
-    // Only a digest past the way out may be left out; any other failure waits.
-    const waived = new Set(
-      [...failing]
-        .filter(([, f]) => now - f.since >= WAY_OUT_MS && serial > f.serial)
-        .map(([d]) => d)
-    );
-    if ([...failed.keys()].some((digest) => !waived.has(digest))) {
-      const problem = problemOf([...failing.values()]);
+    const problems: SkillsProblem[] = [
+      ...[...previousNames].map(([code, names]) => ({
+        code,
+        names: [...names].sort(),
+        previous: true as const,
+      })),
+      ...[...missingNames].map(([code, names]) => ({ code, names: [...names].sort() })),
+    ];
+    if (failed.size > 0) {
       this.deps.log.warn(
-        'Could not get every skill onto this machine; the agent keeps the ones it has',
-        { agentId, skills: problem.names }
+        'Could not get every skill onto this machine; it keeps the version it has or goes without, and tries again',
+        { agentId, skills: problems.flatMap((problem) => problem.names) }
       );
-      return this.waitFor(agentId, problem);
+      this.deps.refreshAssignment();
     }
-    this.backoff.delete(agentId);
-    if (waived.size > 0) {
-      // Out without them: tried again, with backoff, until they come back.
-      const step = Math.min(
-        (this.waivedRetry.get(agentId)?.step ?? -1) + 1,
-        SKILL_RETRY_DELAYS_MS.length - 1
-      );
-      this.waivedRetry.set(agentId, { at: now + SKILL_RETRY_DELAYS_MS[step]!, step });
-    } else this.waivedRetry.delete(agentId);
-    this.problems.set(
-      agentId,
-      waived.size > 0 ? [problemOf([...waived].map((digest) => failing.get(digest)!))] : []
-    );
 
-    const kept = pool.filter((entry) => !waived.has(entry.digest));
     if (!store) {
       const skills: ManagedSkill[] = [];
-      for (const entry of kept) {
-        const skill = skillOfPiece(got.get(entry.digest)!);
+      for (const entry of pool) {
+        const piece = got.get(entry.digest);
+        const skill = piece && skillOfPiece(piece);
         if (skill) skills.push(skill);
       }
+      this.pending.set(agentId, { digests: null, index: null, problems, failed: failed.size > 0 });
       return { kind: 'inline', skills };
     }
-    const index = reindexed(pool, own, rooms, waived);
-    this.attempt.set(agentId, new Set(kept.map((entry) => entry.digest)));
+    const index = reindexed(pool, own, rooms, failed, standIn);
+    this.pending.set(agentId, {
+      digests: new Set(index.skills.map((ref) => ref.digest)),
+      index,
+      problems,
+      failed: failed.size > 0,
+    });
     return { kind: 'index', index };
   }
 
   /**
-   * The config naming the set `deliver` just gave was written: only now may
-   * pieces go, and only those neither it nor the set it replaced names (a
-   * host may still be copying those). A controller that restarted doesn't
-   * know the set before, so nothing goes until the next commit. A prune that
-   * fails costs nothing but space: it is logged and left for the next one.
+   * The config `deliver` gave last was written: its skills are the agent's
+   * now. What failed is tried again, with backoff; only now may pieces go,
+   * and only those neither it nor the set it replaced names (a host may still
+   * be copying those). A config that was never written changes nothing here,
+   * so a retry whose launch went unanswered is still due. A prune that fails
+   * costs nothing but space: it is logged and left for the next one.
    */
-  async committed(agentId: string, store: PieceStore): Promise<void> {
-    const current = this.attempt.get(agentId);
-    if (!current) return;
-    const previous = this.previous.get(agentId);
-    this.previous.set(agentId, current);
-    if (!previous) return;
+  async committed(agentId: string, store: PieceStore | null): Promise<void> {
+    const pending = this.pending.get(agentId);
+    if (!pending) return;
+    this.pending.delete(agentId);
+    // What it was written with is known: no check owed after this.
+    this.checked.add(agentId);
+    this.problems.set(agentId, pending.problems);
+    if (pending.failed) {
+      const step = Math.min(
+        (this.retries.get(agentId)?.step ?? -1) + 1,
+        SKILL_RETRY_DELAYS_MS.length - 1
+      );
+      this.retries.set(agentId, { at: this.deps.now() + SKILL_RETRY_DELAYS_MS[step]!, step });
+    } else this.retries.delete(agentId);
+    if (!pending.digests || !pending.index || !store) return;
+    this.written.set(agentId, pending.index);
+    const before = this.previous.get(agentId);
+    this.previous.set(agentId, pending.digests);
+    if (!before) return;
     try {
-      await store.prune(new Set([...current, ...previous]));
+      await store.prune(new Set([...pending.digests, ...before]));
     } catch (error) {
       this.deps.log.warn('Could not tidy the agent’s skill pieces; leaving them for next time', {
         agentId,
@@ -303,17 +371,26 @@ export class SkillDelivery {
     }
   }
 
-  /** A failed attempt: keep the agent as it is, back off, and have a fresh assignment pulled. */
-  private waitFor(agentId: string, problem: SkillsProblem): Delivered {
+  /** The store couldn't be asked: keep the agent as it is, back off, and have a fresh assignment pulled. */
+  private waitFor(agentId: string, revision: number, problem: SkillsProblem): Delivered {
     const step = Math.min(
-      (this.backoff.get(agentId)?.step ?? -1) + 1,
+      (this.storeWaits.get(agentId)?.step ?? -1) + 1,
       SKILL_RETRY_DELAYS_MS.length - 1
     );
-    this.backoff.set(agentId, { at: this.deps.now() + SKILL_RETRY_DELAYS_MS[step]!, step });
+    this.storeWaits.set(agentId, {
+      at: this.deps.now() + SKILL_RETRY_DELAYS_MS[step]!,
+      step,
+      revision,
+    });
     this.deps.refreshAssignment();
     this.problems.set(agentId, [problem]);
     return { kind: 'wait', problem };
   }
+}
+
+function uniqueRefs<T extends SkillRef>(refs: T[]): T[] {
+  const seen = new Set<string>();
+  return refs.filter((ref) => !seen.has(ref.digest) && seen.add(ref.digest));
 }
 
 function poolOf(definition: Pick<AgentDefinition, 'skills' | 'skill_index'>): {
@@ -342,19 +419,25 @@ function poolOf(definition: Pick<AgentDefinition, 'skills' | 'skill_index'>): {
   return { pool, own: pool.map((_, at) => at), rooms: undefined, known };
 }
 
-/** The index without `waived`, its own and room lists pointing at the same pieces as before. */
+/**
+ * The index for the next config: each failed piece named by the version that
+ * stands in for it (`standIn`), or left out, the own and room lists pointing
+ * at the same skills as before.
+ */
 function reindexed(
   pool: IndexEntry[],
   own: number[],
   rooms: Record<string, number[]> | undefined,
-  waived: Set<string>
+  failed: Map<string, unknown>,
+  standIn: Map<string, string>
 ): SkillIndex {
   const moved = new Map<number, number>();
   const skills: SkillRef[] = [];
   pool.forEach((entry, at) => {
-    if (waived.has(entry.digest)) return;
+    const digest = failed.has(entry.digest) ? standIn.get(entry.digest) : entry.digest;
+    if (digest === undefined) return;
     moved.set(at, skills.length);
-    skills.push({ name: entry.name, digest: entry.digest });
+    skills.push({ name: entry.name, digest });
   });
   const map = (list: number[]) => list.flatMap((at) => (moved.has(at) ? [moved.get(at)!] : []));
   return {
@@ -366,13 +449,4 @@ function reindexed(
         }
       : {}),
   };
-}
-
-function problemOf(failing: Failing[]): SkillsProblem {
-  const code = failing.some((f) => f.code === 'fetch_failed')
-    ? 'fetch_failed'
-    : failing.some((f) => f.code === 'write_failed')
-      ? 'write_failed'
-      : 'too_large';
-  return { code, names: [...new Set(failing.map((f) => f.name))].sort() };
 }

@@ -107,4 +107,9 @@ export class AgentRuntimes implements AgentRuntime {
   skillStore(agentId: string): PieceStore {
     return this.shared.skillStore(agentId);
   }
+
+  /** The same for both, in the root they share. */
+  writtenConfig(agentId: string): Promise<SharedHostConfig | null> {
+    return this.shared.writtenConfig(agentId);
+  }
 }

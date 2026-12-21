@@ -4,6 +4,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import {
   pieceDigest,
   prunePieces,
+  readSkillIndexFile,
   SKILL_PIECE_MAX_BYTES,
   sharedConfigSchema,
   sweepSessionSecrets,
@@ -476,6 +477,15 @@ export class Launcher {
             files,
           });
           return this.reply(order.id, true);
+        }
+        case 'skills-index': {
+          const written = await readSkillIndexFile(dirname(this.deps.skillStore(order.agentId)));
+          return this.report({
+            kind: 'reply',
+            id: order.id,
+            ok: true,
+            ...(written?.index ? { index: written.index } : {}),
+          });
         }
         case 'skills-prune':
           await prunePieces(this.deps.skillStore(order.agentId), new Set(order.keep));

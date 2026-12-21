@@ -403,6 +403,8 @@ export const agentStatusSchema = z
      * keeps failing (the agent runs the skills it had), one too large for this
      * machine, or a launcher too old to take them. Absent when every skill did.
      */
+    /** With `reason: config_too_large`: the largest part of the config it couldn't write. */
+    config_too_large_part: z.enum(['instructions', 'rooms', 'skills']).optional(),
     skills_problem: z
       .array(
         z.object({
@@ -415,6 +417,8 @@ export const agentStatusSchema = z
             'host_outdated',
           ]),
           names: z.array(z.string()).max(64),
+          /** The agent still runs the version it had of each: a newer one didn't arrive. */
+          previous: z.literal(true).optional(),
         })
       )
       .optional(),

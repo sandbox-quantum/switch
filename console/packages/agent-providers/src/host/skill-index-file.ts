@@ -73,6 +73,20 @@ export async function withSkillIndexFile(
   config: SharedHostConfig
 ): Promise<SharedHostConfig> {
   if (!config.execution) return config;
+  const skills = await readSkillIndexFile(root);
+  if (!skills) return config;
+  const execution = { ...config.execution };
+  if (skills.index && execution.skillIndex === undefined) execution.skillIndex = skills.index;
+  if (skills.refs && execution.skillRefs === undefined) execution.skillRefs = skills.refs;
+  return { ...config, execution };
+}
+
+/**
+ * What `skill-index.json` in `root` names, or null when it is missing,
+ * unreadable or malformed (said in the log): what a config there was last
+ * written with.
+ */
+export async function readSkillIndexFile(root: string): Promise<SkillIndexFile | null> {
   let text: string | null;
   try {
     text = await readUntrusted(join(root, SKILL_INDEX_FILE), {
@@ -81,20 +95,15 @@ export async function withSkillIndexFile(
     });
   } catch (error) {
     console.warn(`The skill index beside ${root}/config.json is unreadable: ${String(error)}`);
-    return config;
+    return null;
   }
-  if (text === null) return config;
-  let skills: SkillIndexFile;
+  if (text === null) return null;
   try {
-    skills = skillIndexFileSchema.parse(JSON.parse(text));
+    return skillIndexFileSchema.parse(JSON.parse(text));
   } catch (error) {
     console.warn(`The skill index beside ${root}/config.json is malformed: ${String(error)}`);
-    return config;
+    return null;
   }
-  const execution = { ...config.execution };
-  if (skills.index && execution.skillIndex === undefined) execution.skillIndex = skills.index;
-  if (skills.refs && execution.skillRefs === undefined) execution.skillRefs = skills.refs;
-  return { ...config, execution };
 }
 
 async function writeAtomic(path: string, text: string): Promise<void> {

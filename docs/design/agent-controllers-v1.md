@@ -113,11 +113,19 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
     anything else is `404 not_found`. `503` (retryable) when the skill's stored files can't be
     read right now.
 - `PUT  /v1/management/controllers/{id}/status`
-  - Body: a `StatusReport`. An agent's entry may carry `skills_problem: [{code, names}]`, the
-    skills that didn't reach it and why: `too_large`, `unreadable`, `fetch_failed`,
-    `write_failed`, `launcher_outdated` (a split box's launcher too old for pieces) or
-    `host_outdated` (an agent host on an older bundle, until it is restarted onto the
-    controller's). Absent when every skill did.
+  - Body: a `StatusReport`. An agent's entry may carry `skills_problem: [{code, names,
+    previous?}]`, the skills that didn't reach it and why: `too_large`, `unreadable`,
+    `fetch_failed`, `write_failed`, `launcher_outdated` (a split box's launcher too old for
+    pieces) or `host_outdated` (an agent host on an older bundle, until it is restarted onto
+    the controller's). `previous: true` when the agent still runs the version it had of each;
+    absent, it runs without them. Absent when every skill did. With `reason:
+    config_too_large`, `config_too_large_part` names the largest part of the config it
+    couldn't write: `instructions`, `rooms` or `skills`.
+  - A skill whose piece can't be got never holds back the rest of the agent's config: it keeps
+    the version the agent has, or goes without, and is retried with backoff; only a store that
+    can't be asked at all holds the agent as it is. The index a config was written with lives
+    in `skill-index.json` beside its `config.json`, never inside it, so an older controller or
+    host reads the config after a downgrade.
   - Returns `{assignment_revision, report_within_s, controller_release, offered_providers}`: `offered_providers` is the providers the deployment's feature flags offer, and a box offers a flagged provider only once it names it.
     `controller_release` is `{version, url, sha256}`, the controller package the
     deployment names (`CONTROLLER_RELEASE_*`), or null when it names none, for a

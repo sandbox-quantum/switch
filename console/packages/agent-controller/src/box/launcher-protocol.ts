@@ -193,6 +193,17 @@ export const launcherOrderSchema = z.discriminatedUnion('kind', [
         .max(129),
     })
     .strict(),
+  /**
+   * The index the agent's config was last written with (`skill-index.json`
+   * beside it), answered in `index`; none when there is no such file.
+   */
+  z
+    .object({
+      kind: z.literal('skills-index'),
+      id: requestId,
+      agentId,
+    })
+    .strict(),
   /** Deletes the agent's pieces `keep` doesn't name. */
   z
     .object({
@@ -290,6 +301,8 @@ export const launcherReportSchema = z.discriminatedUnion('kind', [
       disk: z.object({ free: bytes, total: bytes }).strict().optional(),
       /** `skills-present`: the digests held intact. */
       present: z.array(pieceDigest).max(4096).optional(),
+      /** `skills-index`: what the agent's config was last written with; checked again by the controller. */
+      index: z.record(z.string(), z.unknown()).optional(),
     })
     .strict(),
   z

@@ -215,6 +215,13 @@ export interface AgentRuntime extends AgentRunner, WarmsRooms {
    * then go in the config instead.
    */
   skillStore?(agentId: string): PieceStore | null;
+  /**
+   * The config the agent's host was last written with, its skills put back
+   * on it: what it starts on when a newer one can't be written
+   * (`config_too_large`). Null when there is none, or it can't be read;
+   * absent where this controller can't read it (a split box).
+   */
+  writtenConfig?(agentId: string): Promise<SharedHostConfig | null>;
   /** Where the agent host of an agent of `provider` reads its credentials file. */
   credentialsPath(agentId: string, provider: Provider): string;
   /** The credentials file as written, or null when there is none or it cannot be read. */
@@ -664,6 +671,22 @@ export async function readRoot(
     };
   }
   return { configured, ...(await readRootRest(root)) };
+}
+
+/**
+ * The config in `root` as its host reads it, skills beside it put back
+ * (`withSkillIndexFile`); null when there is none, or it is too large or
+ * unreadable.
+ */
+export async function readWrittenConfig(root: string): Promise<SharedHostConfig | null> {
+  const configPath = join(root, 'config.json');
+  try {
+    const text = await readUntrusted(configPath, { maxBytes: MAX_CONFIG_BYTES, within: root });
+    if (text === null) return null;
+    return await withSkillIndexFile(root, parseUntrustedJson(text, sharedConfigSchema, configPath));
+  } catch {
+    return null;
+  }
 }
 
 /** Everything `readRoot` reads but the configuration. */
@@ -1119,6 +1142,10 @@ export class InProcessRuntime implements AgentRuntime {
 
   skillStore(agentId: string): PieceStore {
     return localPieceStore(join(this.deps.layout.watcherRoot(agentId), SKILL_PIECES_DIR));
+  }
+
+  writtenConfig(agentId: string): Promise<SharedHostConfig | null> {
+    return readWrittenConfig(this.deps.layout.watcherRoot(agentId));
   }
 
   /** False when the agent host does not run in this process. */

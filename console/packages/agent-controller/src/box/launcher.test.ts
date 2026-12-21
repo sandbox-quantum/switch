@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   createSessionSecretsDir,
+  pieceDigest,
   pieceOf,
   readPiece,
   SDK_SESSIONS_DIR_ENV,
+  SKILL_INDEX_FILE,
   type SkillPiece,
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -804,6 +806,30 @@ describe('skills as pieces, through real launcher orders', () => {
     const forged = { ...piece, files: new Map([['SKILL.md', Buffer.from('# Something else\n')]]) };
     await expect(store.write(forged)).rejects.toThrow('did not write the skill runbook');
     expect(await store.present([piece])).toEqual(new Set());
+  });
+
+  it('refuses a piece with a path that leaves its folder, even when its digest matches', async () => {
+    const l = launcher();
+    const store = throughLine(l).pieceStore(X);
+    const files = new Map([
+      ['SKILL.md', Buffer.from('# Runbook\n')],
+      ['../../escape.md', Buffer.from('out')],
+    ]);
+    const hostilePiece = { name: 'runbook', digest: pieceDigest('runbook', files), files };
+    await expect(store.write(hostilePiece)).rejects.toThrow('did not write the skill runbook');
+    expect(existsSync(join(dir, 'agents', X, 'escape.md'))).toBe(false);
+    expect(existsSync(join(dir, 'agents', 'escape.md'))).toBe(false);
+    expect(await store.present([hostilePiece])).toEqual(new Set());
+  });
+
+  it('says which index the agent’s config was last written with, or none', async () => {
+    const l = launcher();
+    const store = throughLine(l).pieceStore(X);
+    expect(await store.written()).toBeNull();
+    const index = { skills: [{ name: 'runbook', digest: 'a'.repeat(64) }], own: [0] };
+    mkdirSync(join(dir, 'agents', X), { recursive: true });
+    writeFileSync(join(dir, 'agents', X, SKILL_INDEX_FILE), JSON.stringify({ index }));
+    expect(await store.written()).toEqual(index);
   });
 
   it('keeps only the pieces it is told to', async () => {

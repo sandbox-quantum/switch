@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -20,11 +20,12 @@ import {
   reconcile,
   type ReconcileDeps,
   UNREADABLE_CONFIG_DETAIL,
+  configTooLargeDetail,
 } from './reconcile';
 import { emptyObservation } from './runtime';
 import { type AgentAssignment, type Assignment, PROVIDERS } from './schemas';
 import type { GivenLogin } from './sealed-logins';
-import { localPieceStore, SkillDelivery, WAY_OUT_MS } from './skill-delivery';
+import { localPieceStore, SkillDelivery } from './skill-delivery';
 import { LAUNCH_GRACE_MS, mapAgentProcess } from './status';
 import { ControllerStore } from './store';
 import { FakeRuntime, type RuntimeCall } from './testing/fake-runtime';
@@ -878,7 +879,6 @@ describe("an agent's skills as pieces", () => {
         return piece;
       },
       classify: () => 'fetch_failed',
-      assignmentSerial: () => 1,
       refreshAssignment: () => {},
       now: () => clock,
       log: silentLogger,
@@ -911,14 +911,27 @@ describe("an agent's skills as pieces", () => {
     expect(launch!.template.execution).not.toHaveProperty('skillIndex');
   });
 
-  it('leaves the agent as it is, not applied, while a piece can’t be got', async () => {
+  it('starts a new agent at once without a skill it can’t get, then adds it once it comes', async () => {
     const skills = withSkills();
-    await reconcile(assignment(agent()), skills);
-    expect(runtime.launches('agent-1')).toHaveLength(1);
     fails = true;
-    await reconcile(assignment(indexed(2)), skills);
-    expect(runtime.launches('agent-1')).toHaveLength(1);
+    await reconcile(assignment(indexed()), skills);
+    const [first] = runtime.launches('agent-1');
+    expect(first!.template.execution!.skillIndex!.skills).toEqual([]);
     expect(store.agent('agent-1')?.appliedRevision).toBe(1);
+    expect(skills.skills!.problemsOf('agent-1')).toEqual([
+      { code: 'fetch_failed', names: ['runbook'] },
+    ]);
+    // Not yet due: nothing again.
+    runtime.observation('agent-1').alive = true;
+    fails = false;
+    await reconcile(assignment(indexed()), skills);
+    expect(runtime.launches('agent-1')).toHaveLength(1);
+    clock += 30_000;
+    await reconcile(assignment(indexed()), skills);
+    const last = runtime.launches('agent-1').at(-1)!;
+    expect(last.template.execution!.skillIndex!.skills.map((ref) => ref.name)).toEqual(['runbook']);
+    expect(last.options.restart).toBe(false);
+    expect(skills.skills!.problemsOf('agent-1')).toEqual([]);
   });
 });
 
@@ -962,99 +975,210 @@ it('leaves an agent whose saved config it can’t read as it is, and goes on wit
   expect(runtime.launches('agent-2')).toHaveLength(2);
 });
 
-it('tries again a skill an agent went out without, once its retry is due, without restarting it', async () => {
-  const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
-  const indexed = agent(
-    {},
-    {
-      skill_index: {
-        skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
-        own: [0],
-      },
-    }
-  );
-  runtime.skillStore = (agentId) => localPieceStore(join(dir, 'pieces', agentId));
-  let fails = true;
-  let serial = 1;
-  const skills = new SkillDelivery({
-    fetch: async () => {
-      if (fails) throw new Error('down');
-      return piece;
-    },
-    classify: () => 'fetch_failed',
-    assignmentSerial: () => serial,
-    refreshAssignment: () => {
-      serial += 1;
-    },
-    now: () => clock,
-    log: silentLogger,
+describe('a skill that can’t be got holds back nothing else', () => {
+  const v1 = pieceOf({ name: 'runbook', content: '# Runbook\n', files: { 'steps.md': 'one' } });
+  const v2 = pieceOf({ name: 'runbook', content: '# Runbook, edited\n' });
+  const other = pieceOf({ name: 'checklist', content: '# Checklist\n' });
+  const entry = (piece: SkillPiece) => ({
+    name: piece.name,
+    digest: piece.digest,
+    bytes: pieceSize(piece),
   });
-  const withSkills = { ...deps(), skills };
-  await reconcile(assignment(indexed), withSkills);
-  expect(runtime.launches('agent-1')).toHaveLength(0);
-  // Past the way out: it goes without the skill.
-  clock += WAY_OUT_MS;
-  await reconcile(assignment(indexed), withSkills);
-  expect(runtime.launches('agent-1').at(-1)!.template.execution!.skillIndex!.skills).toEqual([]);
-
-  // The server heals; once the retry is due, the skill comes back.
-  fails = false;
-  await reconcile(assignment(indexed), withSkills);
-  expect(runtime.launches('agent-1')).toHaveLength(1);
-  clock += 30_000;
-  await reconcile(assignment(indexed), withSkills);
-  const last = runtime.launches('agent-1').at(-1)!;
-  expect(last.template.execution!.skillIndex!.skills.map((s) => s.name)).toEqual(['runbook']);
-  expect(last.options.restart).toBe(false);
-});
-
-it('forgets the retry of an agent removed from this machine', async () => {
-  const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
-  const indexed = agent(
-    {},
-    {
-      skill_index: {
-        skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
-        own: [0],
+  const withSet = (revision: number, pieces: SkillPiece[], definition = {}) =>
+    agent(
+      { revision },
+      {
+        ...definition,
+        skill_index: { skills: pieces.map(entry), own: pieces.map((_, at) => at) },
+      }
+    );
+  const storeDir = () => join(dir, 'pieces', 'agent-1');
+  let failing: Set<string>;
+  let fetches: string[];
+  const delivery = () =>
+    new SkillDelivery({
+      fetch: async (_agentId, ref) => {
+        fetches.push(ref.name);
+        if (failing.has(ref.digest)) throw new Error('404 from a pod that renders it otherwise');
+        return [v1, v2, other].find((piece) => piece.digest === ref.digest)!;
       },
-    }
-  );
-  runtime.skillStore = (agentId) => localPieceStore(join(dir, 'pieces', agentId));
-  let serial = 1;
-  const skills = new SkillDelivery({
-    fetch: async () => {
-      throw new Error('down');
-    },
-    classify: () => 'fetch_failed',
-    assignmentSerial: () => serial,
-    refreshAssignment: () => {
-      serial += 1;
-    },
-    now: () => clock,
-    log: silentLogger,
+      classify: () => 'fetch_failed',
+      refreshAssignment: () => {},
+      now: () => clock,
+      log: silentLogger,
+    });
+  /** The index the last launch wrote, as a store reads it back from beside the config. */
+  const lastWritten = () =>
+    runtime.launches('agent-1').at(-1)?.template.execution?.skillIndex ?? null;
+  const skillsOf = (at = -1) =>
+    runtime.launches('agent-1').at(at)!.template.execution!.skillIndex!.skills;
+
+  beforeEach(() => {
+    failing = new Set();
+    fetches = [];
+    runtime.skillStore = () => ({
+      ...localPieceStore(storeDir()),
+      written: async () => lastWritten(),
+    });
   });
-  const withSkills = { ...deps(), skills };
-  await reconcile(assignment(indexed), withSkills);
-  clock += WAY_OUT_MS;
-  await reconcile(assignment(indexed), withSkills);
-  clock += 30_000;
-  expect(skills.retryDue()).toEqual(new Set(['agent-1']));
-  await reconcile(assignment(), withSkills);
-  expect(skills.retryDue()).toEqual(new Set());
+
+  it('keeps the version it has of an edited skill, byte for byte, while another change lands', async () => {
+    const skills = delivery();
+    const withSkills = { ...deps(), skills };
+    await reconcile(assignment(withSet(1, [v1])), withSkills);
+    runtime.observation('agent-1').alive = true;
+    const before = readFileSync(join(storeDir(), v1.digest, 'steps.md'));
+    // The edit's piece fails, and the instructions change too.
+    failing.add(v2.digest);
+    await reconcile(assignment(withSet(2, [v2], { instructions: 'Be brief.' })), withSkills);
+    const launch = runtime.launches('agent-1').at(-1)!;
+    expect(launch.template.execution!.instructions).toBe('Be brief.');
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
+    expect(readFileSync(join(storeDir(), v1.digest, 'steps.md'))).toEqual(before);
+    expect(store.agent('agent-1')?.appliedRevision).toBe(2);
+    expect(skills.problemsOf('agent-1')).toEqual([
+      { code: 'fetch_failed', names: ['runbook'], previous: true },
+    ]);
+    // Once due and back, the edit lands.
+    failing.clear();
+    clock += 30_000;
+    await reconcile(assignment(withSet(2, [v2], { instructions: 'Be brief.' })), withSkills);
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v2.digest }]);
+    expect(skills.problemsOf('agent-1')).toEqual([]);
+  });
+
+  it('detaches a failing skill at once, mid-backoff', async () => {
+    const skills = delivery();
+    const withSkills = { ...deps(), skills };
+    failing.add(v1.digest);
+    await reconcile(assignment(withSet(1, [v1, other])), withSkills);
+    runtime.observation('agent-1').alive = true;
+    expect(skillsOf().map((ref) => ref.name)).toEqual(['checklist']);
+    // Detached while its retry waits: applied now, and nothing left to retry.
+    await reconcile(assignment(withSet(2, [other])), withSkills);
+    expect(runtime.launches('agent-1')).toHaveLength(2);
+    expect(store.agent('agent-1')?.appliedRevision).toBe(2);
+    expect(skills.problemsOf('agent-1')).toEqual([]);
+    expect(skills.retryDue()).toEqual(new Set());
+    clock += 900_000;
+    expect(skills.retryDue()).toEqual(new Set());
+  });
+
+  it('tries a skill again when the launch of its retry went unanswered', async () => {
+    const skills = delivery();
+    const withSkills = { ...deps(), skills };
+    failing.add(v1.digest);
+    await reconcile(assignment(withSet(1, [v1])), withSkills);
+    runtime.observation('agent-1').alive = true;
+    // It comes back, but the launch that would add it goes unanswered.
+    failing.clear();
+    clock += 30_000;
+    runtime.failNextLaunch = new LaunchOutcomeUnknown('timed_out');
+    await reconcile(assignment(withSet(1, [v1])), withSkills);
+    expect(runtime.launches('agent-1')).toHaveLength(2);
+    expect(skills.problemsOf('agent-1')).toEqual([{ code: 'fetch_failed', names: ['runbook'] }]);
+    expect(skills.retryDue()).toEqual(new Set(['agent-1']));
+    // Still due, so tried again, and this time written.
+    await reconcile(assignment(withSet(1, [v1])), withSkills);
+    expect(runtime.launches('agent-1')).toHaveLength(3);
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
+    expect(skills.problemsOf('agent-1')).toEqual([]);
+  });
+
+  it('after a restart, publishes an agent whose pieces don’t match what is assigned, and restores them', async () => {
+    await reconcile(assignment(withSet(1, [v1, other])), { ...deps(), skills: delivery() });
+    runtime.observation('agent-1').alive = true;
+    // While the controller was down, a piece was deleted.
+    rmSync(join(storeDir(), other.digest), { recursive: true });
+    const restarted = delivery();
+    fetches = [];
+    await reconcile(assignment(withSet(1, [v1, other])), { ...deps(), skills: restarted });
+    expect(fetches).toEqual(['checklist']);
+    expect(existsSync(join(storeDir(), other.digest, 'SKILL.md'))).toBe(true);
+    expect(runtime.launches('agent-1')).toHaveLength(2);
+    // Checked once: another pass with everything there launches nothing.
+    await reconcile(assignment(withSet(1, [v1, other])), { ...deps(), skills: restarted });
+    expect(runtime.launches('agent-1')).toHaveLength(2);
+  });
+
+  it('after a restart, still says a skill it kept at its previous version, and tries it again', async () => {
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: delivery() });
+    runtime.observation('agent-1').alive = true;
+    failing.add(v2.digest);
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: delivery() });
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
+    // A new controller knows nothing but what was written.
+    const restarted = delivery();
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: restarted });
+    expect(restarted.problemsOf('agent-1')).toEqual([
+      { code: 'fetch_failed', names: ['runbook'], previous: true },
+    ]);
+    failing.clear();
+    clock += 30_000;
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: restarted });
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v2.digest }]);
+  });
+
+  it('forgets the retry of an agent removed from this machine', async () => {
+    const skills = delivery();
+    const withSkills = { ...deps(), skills };
+    failing.add(v1.digest);
+    await reconcile(assignment(withSet(1, [v1])), withSkills);
+    clock += 30_000;
+    expect(skills.retryDue()).toEqual(new Set(['agent-1']));
+    await reconcile(assignment(), withSkills);
+    expect(skills.retryDue()).toEqual(new Set());
+  });
 });
 
 it('never writes a config its host could not read back, and says so, leaving the agent as it was', async () => {
   await reconcile(assignment(agent()), deps());
+  runtime.observation('agent-1').alive = true;
   const rooms = Object.fromEntries(
     Array.from({ length: 40 }, (_, at) => [`room-${at}`, { instructions: 'x'.repeat(30 * 1024) }])
   );
-  await reconcile(assignment(agent({ revision: 2 }, { room_settings: rooms })), deps());
+  const tooLarge = new Map();
+  await reconcile(assignment(agent({ revision: 2 }, { room_settings: rooms })), {
+    ...deps(),
+    configTooLarge: tooLarge,
+  });
   expect(runtime.launches('agent-1')).toHaveLength(1);
   expect(store.agent('agent-1')?.appliedRevision).toBe(1);
-  expect(store.agent('agent-1')?.failure).toMatchObject({
+  expect(store.agent('agent-1')?.failure).toEqual({
     reason: 'config_too_large',
     revision: 2,
+    detail: configTooLargeDetail('rooms', true),
   });
+  // Its rooms are what is large, not its skills.
+  expect(tooLarge.get('agent-1')).toBe('rooms');
+});
+
+it('starts a stopped host on its last settings when its new ones are too large, or says it isn’t running', async () => {
+  await reconcile(assignment(agent()), deps());
+  const firstConfig = runtime.launches('agent-1')[0]!.template;
+  // Stopped and started: its host is down, and the new settings are too large.
+  runtime.observation('agent-1').alive = false;
+  runtime.observation('agent-1').configured = {
+    provider: 'claude',
+    cwd: firstConfig.start.input.cwd,
+    runtimeMode: null,
+    permissionMode: null,
+  };
+  const big = agent({ revision: 2 }, { instructions: 'x'.repeat(1100 * 1024) });
+  await reconcile(assignment(big), deps());
+  const launches = runtime.launches('agent-1');
+  expect(launches).toHaveLength(2);
+  expect(launches[1]!.template).toEqual(firstConfig);
+  expect(store.agent('agent-1')?.failure?.detail).toBe(configTooLargeDetail('instructions', true));
+  // Where what was written can't be read back, it says it isn't running.
+  runtime.readsWrittenConfig = false;
+  runtime.observation('agent-1').alive = false;
+  await reconcile(
+    assignment(agent({ revision: 3 }, { instructions: 'y'.repeat(1100 * 1024) })),
+    deps()
+  );
+  expect(runtime.launches('agent-1')).toHaveLength(2);
+  expect(store.agent('agent-1')?.failure?.detail).toBe(configTooLargeDetail('instructions', false));
 });
 
 it('fits inline skills for a host that can’t read pieces into the config it reads, saying which it left out', async () => {
@@ -1064,7 +1188,6 @@ it('fits inline skills for a host that can’t read pieces into the config it re
       throw new Error('unused');
     },
     classify: () => 'fetch_failed',
-    assignmentSerial: () => 1,
     refreshAssignment: () => {},
     now: () => clock,
     log: silentLogger,
@@ -1105,7 +1228,6 @@ it('keeps the running set’s pieces until a launch that replaces it is written'
   const skills = new SkillDelivery({
     fetch: async (_agentId, ref) => byDigest.get(ref.digest)!,
     classify: () => 'fetch_failed',
-    assignmentSerial: () => 1,
     refreshAssignment: () => {},
     now: () => clock,
     log: silentLogger,
@@ -1156,7 +1278,6 @@ it('retries an agent already current whose store couldn’t be listed, without f
   const skills = new SkillDelivery({
     fetch: async () => piece,
     classify: () => 'fetch_failed',
-    assignmentSerial: () => 1,
     refreshAssignment: () => {},
     now: () => clock,
     log: silentLogger,
@@ -1184,7 +1305,6 @@ it('names an older host on this machine, not a launcher, when inline skills had 
       throw new Error('unused');
     },
     classify: () => 'fetch_failed',
-    assignmentSerial: () => 1,
     refreshAssignment: () => {},
     now: () => clock,
     log: silentLogger,
@@ -1221,7 +1341,6 @@ it('counts an unanswered launch as unknown: nothing failed, nothing pruned, and 
   const skills = new SkillDelivery({
     fetch: async (_agentId, ref) => byDigest.get(ref.digest)!,
     classify: () => 'fetch_failed',
-    assignmentSerial: () => 1,
     refreshAssignment: () => {},
     now: () => clock,
     log: silentLogger,

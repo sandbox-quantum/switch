@@ -7,6 +7,7 @@ import {
   providerLoginEnvironment,
   providerUnsupportedReason,
   runtimeModeFor,
+  type SharedHostConfig,
 } from '@switch-console/agent-providers';
 import type { AgentRemovalDeps, LeftoverWatch } from './box/agent-removal';
 import {
@@ -214,8 +215,9 @@ export function planReconcile(input: {
   /** Box mode (`ControllerDeps.box`). */
   box?: boolean;
   /**
-   * Agents running without a skill that kept failing (`SkillDelivery`),
-   * whose next try is due: started again, not restarted, to fetch it.
+   * Agents whose last config lacks a skill they should have, or whose store
+   * couldn't be asked (`SkillDelivery`), whose next try is due: started
+   * again, not restarted, to fetch it.
    */
   skillsRetryDue?: Set<string>;
   /**
@@ -493,6 +495,12 @@ export type ReconcileDeps = {
    * Gets each agent's skills onto this machine as pieces (`skill-delivery.ts`).
    * Absent (tests), the definition's inline skills go in the config as before.
    */
+  /**
+   * Per agent whose newest config was too large to write, its largest part,
+   * for its status (`config_too_large_part`). In memory: the next pass finds
+   * it again.
+   */
+  configTooLarge?: Map<string, ConfigPart>;
   skills?: SkillDelivery;
   /** What definitions are checked against here, as it stands now (`definitionProblem`). */
   context: () => DefinitionContext;
@@ -563,8 +571,9 @@ export async function startAgent(
   deps: ReconcileDeps
 ): Promise<StartFailure | null> {
   const { agentId, entry } = action;
-  // A skill that couldn't be got waits for its retry; the agent runs as it is.
-  if (deps.skills && !deps.skills.due(agentId)) return null;
+  // A store that couldn't be asked for this revision waits for its retry;
+  // the agent runs as it is. Any other revision goes at once.
+  if (deps.skills && !deps.skills.due(agentId, entry.revision)) return null;
   const definition = effectiveDefinition(entry, deps.context());
   const nowMs = deps.now();
   const now = new Date(nowMs).toISOString();
@@ -636,7 +645,12 @@ export async function startAgent(
       const store = deps.runtime.skillStore?.(agentId) ?? null;
       const readsPieces =
         store !== null && (restart || !(observation.alive && observation.outdated));
-      const delivered = await deps.skills.deliver(agentId, definition, readsPieces ? store : null);
+      const delivered = await deps.skills.deliver(
+        agentId,
+        entry.revision,
+        definition,
+        readsPieces ? store : null
+      );
       if (delivered.kind === 'wait') return null;
       delete template.execution.skills;
       if (delivered.kind === 'index') {
@@ -661,13 +675,34 @@ export async function startAgent(
           });
       }
     }
-    // A config its host couldn't read back is never written: the agent stays
-    // as it is, and says why, rather than getting stuck.
-    if (Buffer.byteLength(JSON.stringify(template)) > MAX_CONFIG_BYTES)
-      throw new ReasonedError(
-        'config_too_large',
-        "This agent's settings are too large for this device to load, so it keeps running as it was."
-      );
+    // A config its host couldn't read back is never written: the agent keeps
+    // the last one it has, started on it if its host is down, and says why
+    // and what is large, rather than getting stuck.
+    if (Buffer.byteLength(JSON.stringify(template)) > MAX_CONFIG_BYTES) {
+      const part = largestConfigPart(template);
+      deps.configTooLarge?.set(agentId, part);
+      let running = observation.alive;
+      const written =
+        !running && observation.configured !== null
+          ? ((await deps.runtime.writtenConfig?.(agentId)) ?? null)
+          : null;
+      if (written) {
+        await deps.runtime.launch(agentId, written, {
+          isolation: definition.isolation === 'isolated' || login ? 'isolated' : 'shared',
+          restart: false,
+          replaceIdentity: false,
+          clearTakenOver: action.clearTakenOver,
+        });
+        running = true;
+        deps.log.warn(
+          'Started the agent on its last settings; its new ones are too large to load',
+          {
+            agentId,
+          }
+        );
+      }
+      throw new ReasonedError('config_too_large', configTooLargeDetail(part, running));
+    }
     // Box mode: the host it starts writes the login it is given now, so a copy
     // of one withdrawn or replaced since must not outlive the host that used it.
     if (deps.box && (restart || !observation.alive))
@@ -680,7 +715,8 @@ export async function startAgent(
       ...(action.asked === false ? { asked: false } : {}),
       ...(deps.runtime.skillsAtLaunch ? { skills: [] } : {}),
     });
-    if (piecesIn) await deps.skills?.committed(agentId, piecesIn);
+    await deps.skills?.committed(agentId, piecesIn);
+    deps.configTooLarge?.delete(agentId);
     deps.store.recordApplied(agentId, entry.revision, now);
     // Whatever (re)started its host (a reconcile, a wake, an owner's
     // restart), it now runs on the credentials as written: no restart is owed
@@ -712,6 +748,64 @@ export async function startAgent(
     });
     return { reason, detail };
   }
+}
+
+/** The part of an agent's config that is largest, when it is too large to write. */
+export type ConfigPart = 'instructions' | 'rooms' | 'skills';
+
+export function largestConfigPart(template: SharedHostConfig): ConfigPart {
+  const size = (value: unknown) =>
+    value === undefined ? 0 : Buffer.byteLength(JSON.stringify(value));
+  const parts: [ConfigPart, number][] = [
+    ['instructions', size(template.execution?.context) + size(template.execution?.instructions)],
+    ['rooms', size(template.rooms)],
+    ['skills', size(template.execution?.skills)],
+  ];
+  return parts.reduce((largest, part) => (part[1] > largest[1] ? part : largest))[0];
+}
+
+/** What an agent's status says when its config is too large to write. */
+export function configTooLargeDetail(part: ConfigPart, running: boolean): string {
+  const what = running
+    ? "This agent's settings are too large for this device to load, so it keeps running with its last settings."
+    : "This agent's settings are too large for this device to load, so it isn't running.";
+  const fix = {
+    instructions: 'Its instructions are the largest part: shorten them.',
+    rooms: 'Its settings in its rooms are the largest part: shorten the instructions it has there.',
+    skills: 'Its skills are the largest part: detach one, or update Switch on this device.',
+  }[part];
+  return `${what} ${fix}`;
+}
+
+/**
+ * The agents due another try at their skills (`SkillDelivery.retryDue`), and
+ * any running at their revision whose pieces, checked once after this
+ * controller starts, don't all match what is assigned: one left out or kept
+ * at its previous version before a restart, or a piece deleted since. What
+ * was written is the record, not this controller's memory.
+ */
+async function skillsRetryDue(
+  assignment: Assignment,
+  rows: AgentRow[],
+  observations: Map<string, AgentObservation>,
+  deps: ReconcileDeps
+): Promise<Set<string>> {
+  const skills = deps.skills!;
+  const due = skills.retryDue();
+  const applied = new Map(rows.map((row) => [row.agentId, row.appliedRevision]));
+  for (const entry of assignment.agents) {
+    const agentId = entry.agent_id;
+    if (
+      entry.desired_state !== 'running' ||
+      !observations.get(agentId)?.alive ||
+      applied.get(agentId) !== entry.revision ||
+      !skills.unchecked(agentId)
+    )
+      continue;
+    const store = deps.runtime.skillStore?.(agentId) ?? null;
+    if (store && !(await skills.check(agentId, entry.definition, store))) due.add(agentId);
+  }
+  return due;
 }
 
 /**
@@ -994,14 +1088,16 @@ export async function reconcile(
     for (const agentId of loginOnly) owedRestarts.owe(agentId, deps.now());
     for (const agentId of owedRestarts.owed().keys()) credentialsChanged.add(agentId);
   }
+  const rows = deps.store.agents();
+  const skillsDue = deps.skills ? await skillsRetryDue(assignment, rows, observations, deps) : null;
   const actions = planReconcile({
     assignment,
     context,
-    rows: deps.store.agents(),
+    rows,
     observations,
     credentialsChanged,
     nowMs: deps.now(),
-    ...(deps.skills ? { skillsRetryDue: deps.skills.retryDue() } : {}),
+    ...(skillsDue ? { skillsRetryDue: skillsDue } : {}),
     ...(deps.box ? { box: true } : hostCapOf(deps.maxAgentHosts ?? agentHostCap(deps.log))),
     ...(owedRestarts ? { credentialsOwedSince: owedRestarts.owed() } : {}),
     ...(deps.rest

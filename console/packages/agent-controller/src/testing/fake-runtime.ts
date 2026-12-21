@@ -192,6 +192,15 @@ export class FakeRuntime implements AgentRuntime {
     if (observation.health) observation.health = { ...observation.health, current: false };
   }
 
+  /** Set false for a runtime that can't read what it wrote (a split box). */
+  readsWrittenConfig = true;
+
+  /** The template of the last launch that went through, as written. */
+  async writtenConfig(agentId: string): Promise<SharedHostConfig | null> {
+    if (!this.readsWrittenConfig) return null;
+    return structuredClone(this.launches(agentId).at(-1)?.template ?? null);
+  }
+
   launches(agentId?: string) {
     return this.calls.filter(
       (call): call is Extract<RuntimeCall, { kind: 'launch' }> =>

@@ -27,6 +27,7 @@ import { bypassWithheldDetail, type DefinitionContext } from './device-policy';
 import { ReasonedError } from './errors';
 import { errorMessage, type Logger } from './log';
 import { loginChecker } from './model-logins';
+import type { ConfigPart } from './reconcile';
 import type { AgentObservation, AgentRuntime, ProbeOptions } from './runtime';
 import {
   type AgentAssignment,
@@ -1662,6 +1663,8 @@ export class StatusCollector {
       runtime: AgentRuntime;
       /** Skills that didn't reach an agent, by name (`SkillDelivery.problemsOf`). */
       skillsProblems?: (agentId: string) => SkillsProblem[];
+      /** The largest part of an agent's config too large to write (`ReconcileDeps.configTooLarge`). */
+      configTooLarge?: (agentId: string) => ConfigPart | undefined;
       providers: ProviderStatuses;
       /** The tools sessions are set up with (`toolStatuses`). */
       tools: () => Promise<ToolStatus[]>;
@@ -1828,6 +1831,9 @@ export class StatusCollector {
         ...(mapped.reason ? { reason: mapped.reason } : {}),
         ...(detail ? { detail: truncate(detail) } : {}),
         ...skillsProblemField(this.deps.skillsProblems?.(entry.agent_id) ?? []),
+        ...(mapped.reason === 'config_too_large' && this.deps.configTooLarge?.(entry.agent_id)
+          ? { config_too_large_part: this.deps.configTooLarge(entry.agent_id) }
+          : {}),
       });
     }
     for (const agentId of this.previous.keys())
@@ -2054,6 +2060,12 @@ function gatewayCountsOf(counts: GatewayCounts | null): {
 /** What an agent's status says about skills that didn't reach it: absent when nothing. */
 function skillsProblemField(problems: SkillsProblem[]): { skills_problem?: SkillsProblem[] } {
   return problems.length > 0
-    ? { skills_problem: problems.map((p) => ({ code: p.code, names: p.names.slice(0, 64) })) }
+    ? {
+        skills_problem: problems.map((p) => ({
+          code: p.code,
+          names: p.names.slice(0, 64),
+          ...(p.previous ? { previous: true as const } : {}),
+        })),
+      }
     : {};
 }

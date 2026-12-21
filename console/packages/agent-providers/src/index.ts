@@ -112,12 +112,14 @@ export {
   readPiece,
   SKILL_PIECE_MAX_BYTES,
   SKILL_PIECES_DIR,
+  skillIndexSchema,
   skillOfPiece,
   verifiedPieces,
   writePiece,
 } from './host/skill-pieces';
 export type { SkillIndex, SkillPiece, SkillRef } from './host/skill-pieces';
 export {
+  readSkillIndexFile,
   SKILL_INDEX_FILE,
   splitSkillIndex,
   withSkillIndexFile,

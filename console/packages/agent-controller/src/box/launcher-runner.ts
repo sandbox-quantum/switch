@@ -2,6 +2,7 @@ import {
   loginVariables,
   PROVIDER_RUNTIMES,
   type SharedHostConfig,
+  skillIndexSchema,
   watcherHealthFileSchema,
 } from '@switch-console/agent-providers';
 import { z } from 'zod';
@@ -209,6 +210,15 @@ export class LauncherRunner implements AgentRunner {
           'tidy the agent’s skills',
           await this.deps.link.order({ kind: 'skills-prune', agentId, keep: [...keep] })
         );
+      },
+      written: async () => {
+        const reply = await this.deps.link.order({ kind: 'skills-index', agentId });
+        done('say which skills the agent’s config names', reply);
+        if (reply.index === undefined) return null;
+        const index = skillIndexSchema.safeParse(reply.index);
+        if (!index.success)
+          throw new Error('The launcher answered with an index of another shape.');
+        return index.data;
       },
     };
   }

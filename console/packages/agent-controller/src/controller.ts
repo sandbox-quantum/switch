@@ -42,6 +42,7 @@ import { type OperationDeps, processPendingOperations } from './operations';
 import type { ProviderRechecks } from './provider-rechecks';
 import { additionalProvidersOffered, offeredOnBox, providersFor } from './providers';
 import {
+  type ConfigPart,
   type CredentialChange,
   definitionProblem,
   reconcile,
@@ -721,8 +722,11 @@ export async function runController(
   });
   providers.seed(deps.providerSeed);
   boxed?.setProviders(providers);
+  /** Per agent whose newest config is too large to write, its largest part (`ReconcileDeps`). */
+  const configTooLarge = new Map<string, ConfigPart>();
   const collector = new StatusCollector({
     skillsProblems: (agentId) => skills.problemsOf(agentId),
+    configTooLarge: (agentId) => configTooLarge.get(agentId),
     store,
     runtime,
     providers,
@@ -741,12 +745,9 @@ export async function runController(
     now: deps.now,
     ...boxed?.collectorDeps(hub),
   });
-  /** How many assignments were pulled in full: a fresh one moves it on (`SkillDelivery`). */
-  let assignmentsPulled = 0;
   const skills = new SkillDelivery({
     fetch: (agentId, ref) => client.skillPiece(agentId, ref),
     classify: (error) => (error instanceof SkillPieceError ? error.code : 'fetch_failed'),
-    assignmentSerial: () => assignmentsPulled,
     refreshAssignment: () => {
       etag = null;
     },
@@ -757,6 +758,7 @@ export async function runController(
     store,
     runtime,
     skills,
+    configTooLarge,
     context: definitionContext,
     ensureCredentials: async (agentId, provider, modelLogin) =>
       ensureRelayCredentials(
@@ -851,7 +853,6 @@ export async function runController(
           // let in again the same revision would start nothing.
           assignment = suspended ? allStopped(assignment ?? pulled.assignment) : pulled.assignment;
           etag = suspended ? null : pulled.etag;
-          assignmentsPulled += 1;
           store.saveAssignment(assignment, etag, new Date(deps.now()).toISOString());
           log.info('Pulled assignment', { revision: assignment.revision, why });
           placeAgents(assignment);

@@ -42,6 +42,7 @@ import {
   readOptional,
   readHealth,
   readRoot,
+  readWrittenConfig,
   type RelayCredentials,
   relayCredentialsBody,
   removeOptional,
@@ -369,6 +370,10 @@ export class SystemdRuntime implements AgentRuntime {
       join(agentRoot(this.deps.config, this.claim(agentId)), 'watcher', SKILL_PIECES_DIR),
       this.deps.config.gid
     );
+  }
+
+  writtenConfig(agentId: string): Promise<SharedHostConfig | null> {
+    return readWrittenConfig(join(agentRoot(this.deps.config, this.claim(agentId)), 'watcher'));
   }
 
   async observe(agentId: string): Promise<AgentObservation> {
