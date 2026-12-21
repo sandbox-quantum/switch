@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -16,11 +17,13 @@ from switch_core.bridges.collaboration.collaboration_core import _no_agents_noti
 from switch_core.bridges.collaboration.inbound_files import FileTooLarge
 from switch_core.bridges.collaboration.models import (
     BridgeOperationError,
+    InboundAppJoin,
     InboundChannelRemoved,
     InboundCommand,
     InboundMessage,
     InboundMessageDeleted,
     InboundMessageEdited,
+    InboundUserJoin,
     OutboundAttachment,
     PendingFile,
 )
@@ -1826,9 +1829,127 @@ class _FakeConversationsInfoClient:
         return {"channel": self._channel}
 
 
-def test_bot_join_fires_on_app_joined() -> None:
-    from switch_core.bridges.collaboration.models import InboundAppJoin
+class _FakeJoinClient(_FakeConversationsInfoClient):
+    """Answers `users_info` from `users`; anyone else Slack will not describe."""
 
+    def __init__(self, users: dict[str, dict[str, Any]]) -> None:
+        super().__init__({})
+        self._users = users
+        self.described: list[str] = []
+        # How many lookups Slack answers `ratelimited` before answering.
+        self.rate_limited = 0
+
+    async def users_info(self, *, user: str) -> dict[str, Any]:
+        self.described.append(user)
+        if self.rate_limited:
+            self.rate_limited -= 1
+            raise SlackApiError("ratelimited", {"error": "ratelimited"})
+        if user not in self._users:
+            raise SlackApiError("user_not_found", {"error": "user_not_found"})
+        return {"user": self._users[user]}
+
+
+def _joins_of(adapter: SlackAdapter, *user_ids: str) -> list[InboundUserJoin]:
+    adapter._bot_user_id = "UBOT"
+    adapter._channel_name_cache["C123"] = "general"
+    joins: list[InboundUserJoin] = []
+
+    async def on_user_joined(join: InboundUserJoin) -> None:
+        joins.append(join)
+
+    adapter._on_user_joined = on_user_joined
+    for user_id in user_ids:
+        _run(
+            adapter._handle_member_joined_channel(
+                {"type": "member_joined_channel", "user": user_id, "channel": "C123"}
+            )
+        )
+    return joins
+
+
+def test_another_apps_bot_joining_is_not_a_person() -> None:
+    adapter = _adapter()
+    client = _FakeJoinClient(
+        {"UDEV": {"name": "agent_switch", "is_bot": True, "team_id": "T1"}}
+    )
+    adapter._web_client = client  # type: ignore[assignment]
+
+    assert _joins_of(adapter, "UDEV", "UDEV") == []
+    # Asked each time: a kept "not a person" can't tell a bot from an account
+    # that was deactivated and may be on again.
+    assert client.described == ["UDEV", "UDEV"]
+
+
+def test_a_bot_joining_while_slack_rate_limits_is_still_not_a_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _no_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(
+        "switch_core.bridges.collaboration.slack.adapter.asyncio.sleep", _no_sleep
+    )
+    adapter = _adapter()
+    client = _FakeJoinClient(
+        {"UDEV": {"name": "agent_switch", "is_bot": True, "team_id": "T1"}}
+    )
+    client.rate_limited = 2
+    adapter._web_client = client  # type: ignore[assignment]
+
+    assert _joins_of(adapter, "UDEV") == []
+    assert client.described == ["UDEV", "UDEV", "UDEV"]
+
+
+def test_a_person_known_as_one_is_not_asked_about_again() -> None:
+    adapter = _adapter()
+    client = _FakeJoinClient({"U1": {"name": "alice"}})
+    adapter._web_client = client  # type: ignore[assignment]
+
+    assert len(_joins_of(adapter, "U1", "U1")) == 2
+    assert client.described == ["U1"]
+
+
+def test_an_account_turned_back_on_is_taken_in_when_it_joins() -> None:
+    adapter = _adapter()
+    users = {"U3": {"name": "cleo", "deleted": True}}
+    adapter._web_client = _FakeJoinClient(users)  # type: ignore[assignment]
+    assert _joins_of(adapter, "U3") == []
+
+    users["U3"] = {"name": "cleo"}
+
+    assert [j.external_user_id for j in _joins_of(adapter, "U3")] == ["U3"]
+
+
+def test_a_person_joining_is_taken_in_and_named() -> None:
+    adapter = _adapter()
+    adapter._web_client = _FakeJoinClient(  # type: ignore[assignment]
+        {"U1": {"name": "alice", "profile": {"display_name": "Alice"}}}
+    )
+
+    joins = _joins_of(adapter, "U1")
+
+    assert [(j.external_user_id, j.external_username) for j in joins] == [
+        ("U1", "alice")
+    ]
+
+
+def test_someone_slack_will_not_describe_is_taken_in_and_said(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter = _adapter()
+    adapter._web_client = _FakeJoinClient({})  # type: ignore[assignment]
+
+    with caplog.at_level(logging.WARNING):
+        joins = _joins_of(adapter, "U2")
+
+    assert [(j.external_user_id, j.external_username) for j in joins] == [("U2", "U2")]
+    assert any(
+        "taking them into the room as a person" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_bot_join_fires_on_app_joined() -> None:
     adapter = _adapter()
     adapter._bot_user_id = "UBOT"
     adapter._web_client = _FakeConversationsInfoClient({})  # type: ignore[assignment]
@@ -1861,16 +1982,10 @@ def test_bot_join_fires_on_app_joined() -> None:
 
 
 def test_user_join_does_not_fire_on_app_joined() -> None:
-    from switch_core.bridges.collaboration.models import (
-        InboundAppJoin,
-        InboundUserJoin,
-    )
-
     adapter = _adapter()
     adapter._bot_user_id = "UBOT"
-    adapter._web_client = _FakeConversationsInfoClient({})  # type: ignore[assignment]
+    adapter._web_client = _FakeJoinClient({"U1": {"name": "alice"}})  # type: ignore[assignment]
     adapter._channel_name_cache["C123"] = "general"
-    adapter._user_cache["U1"] = SlackUser(name="alice", display_name="Alice")
 
     app_joins: list[InboundAppJoin] = []
     user_joins: list[InboundUserJoin] = []

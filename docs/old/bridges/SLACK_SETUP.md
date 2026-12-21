@@ -225,9 +225,8 @@ lets it be added to any workspace in your own org and nowhere else.
 One app also means one set of slash commands, so the clash described under
 [Interactivity and slash commands](#interactivity-and-slash-commands) goes away.
 People can run them only in workspaces the app was added to. Agent user groups
-are made in the home workspace, and Slack offers a user group only in the
-workspace it was made in: elsewhere in the org, agent names don't autocomplete
-and people type them instead, which still reaches the agent.
+are made in the home workspace, and Slack's `@` menu offers the groups of every
+workspace in the org, so agent names autocomplete everywhere the app is.
 
 ### Moving channels over from another Switch app
 
@@ -375,6 +374,24 @@ by id, so the bridges pool what they mint and read each other's, which is what
 keeps an agent taggable from either workspace. It follows that both workspaces
 must be bridged to the **same** Switch server; two servers cannot see each
 other's groups, and a mention that crossed between them stays unresolved.
+
+**Leftovers from deleted connections are switched off.** Because the `@` menu
+shows every workspace's groups side by side, a group a deleted connection left
+on shows its agent a second time, and once that app is uninstalled nothing can
+change its groups but another app in the org. So each Slack connection that
+stays switches those off, in every workspace its token reaches: as soon as
+another connection of the same Switch workspace is deleted, and every hour. It
+switches off a second group for an agent that already has this connection's,
+when the connection that made it no longer exists or is this one, and this
+connection's own groups for deleted agents. It never touches a workspace's own groups, groups of a
+connection that still exists, or groups it cannot trace to an agent and a
+connection, such as another Switch server's or ones from before groups named
+their connection. Those are counted in the log ("cannot be traced … left
+alone"); disable them in Slack if nobody needs them. It goes at about 20 groups
+a minute, Slack's limit, and a workspace that refuses (no permission, not on a
+paid plan, not granted to an org-wide app) is named once in the log and skipped.
+A connection with a workspace token reaches only its own workspace, so to clear
+up after a deleted connection elsewhere in the org, keep an org-wide one.
 
 ### Knowing an agent is working
 

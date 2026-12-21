@@ -4996,7 +4996,9 @@ class CollaborationCore:
                     taken.room_id,
                     self._bridge_display_name,
                 )
-        await self._room_service.let_go_of_people(taken.room_id, taken.people)
+        await self._room_service.let_go_of_people(
+            taken.room_id, bridge_id=taken.from_bridge_id
+        )
         return carried, links
 
     async def _say_in_channel(
