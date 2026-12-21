@@ -568,6 +568,63 @@ describe('messages sent while Junie works', () => {
     expect(server.received.filter((m) => m.method === 'session/prompt')).toHaveLength(1);
   });
 
+  it('ends a steered turn as answered when Junie dropped the tool call it was making (Junie 26.12.1)', async () => {
+    const { adapter, events, server } = await setup({ runtimeMode: 'full-access' });
+    await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'run sleep 30, then 2+2' });
+    const prompt = await server.waitFor('session/prompt');
+    server.notify('session/update', {
+      sessionId: 'native',
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'connect',
+        title: 'switch/connect_to_room',
+        status: 'in_progress',
+        _meta: { is_mcp_tool_call: true },
+      },
+    });
+    await flush();
+    server.reply('_session/steering', { outcome: 'injected' });
+    await adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't2',
+      text: 'also say banana',
+      expectedTurnId: 't1',
+    });
+    // One it starts as it takes the message is dropped too.
+    server.notify('session/update', {
+      sessionId: 'native',
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'post',
+        title: 'switch/post_message',
+        status: 'in_progress',
+        _meta: { is_mcp_tool_call: true },
+      },
+    });
+    server.notify('session/update', {
+      sessionId: 'native',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '2+2 = 4. banana' },
+      },
+    });
+    server.send({ id: prompt.id, result: { stopReason: 'end_turn' } });
+    await flush();
+    expect(events.find((e) => e.type === 'turn.completed')).toMatchObject({
+      turnId: 't1',
+      outcome: 'completed',
+    });
+    for (const title of ['switch/connect_to_room', 'switch/post_message'])
+      expect(
+        events.find((e) => e.type === 'item.completed' && e.item.title === title)
+      ).toMatchObject({
+        item: {
+          status: 'failed',
+          text: 'Junie dropped this call when a message was steered into the turn.',
+        },
+      });
+  });
+
   it('leaves a message to queue when this Junie refuses the steer', async () => {
     const { adapter, server } = await setup();
     await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });

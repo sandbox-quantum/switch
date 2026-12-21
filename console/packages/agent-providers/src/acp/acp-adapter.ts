@@ -190,6 +190,14 @@ interface State {
   interrupted: boolean;
   /** Whether someone cancelled or declined one of this turn's approval requests. */
   refusedRequest: boolean;
+  /**
+   * Whether a message was steered into the turn (`hooks.steerMethod`): Junie
+   * drops the tool call it is making when it takes the message, one it
+   * started as the message came included, and never closes it, so a call
+   * still open at the end of such a turn is closed as dropped rather than
+   * failing the turn.
+   */
+  steered: boolean;
   context: string;
   /** The session's skills folder (`noAskSkillsDir`), or null for none. */
   skillsDir: string | null;
@@ -388,6 +396,7 @@ export class AcpAdapter implements ProviderAdapter {
       stopping: false,
       interrupted: false,
       refusedRequest: false,
+      steered: false,
       context: input.systemContext ?? '',
       skillsDir,
       runtimeMode: input.runtimeMode,
@@ -582,6 +591,7 @@ export class AcpAdapter implements ProviderAdapter {
             throw new SteerNotSentError(`${this.hooks.label} refused the steer: ${answer.refused}`);
         } else if (answer.outcome === 'injected') {
           if (state.context === context) state.context = '';
+          state.steered = true;
           return { turnId: input.turnId, steeredInto: running };
         } else {
           if (answer.outcome !== 'promptRequired')
@@ -654,6 +664,7 @@ export class AcpAdapter implements ProviderAdapter {
     state.undelivered = [];
     state.interrupted = false;
     state.refusedRequest = false;
+    state.steered = false;
     state.messageId = randomUUID();
     state.thought = null;
     state.usage = [];
@@ -1487,17 +1498,21 @@ export class AcpAdapter implements ProviderAdapter {
     this.finishMessage(state, outcome === 'completed' ? 'completed' : 'failed');
     for (const item of state.items.values())
       if (item.status === 'in_progress') {
-        if (outcome === 'completed') {
+        const dropped = state.steered
+          ? `${this.hooks.label} dropped this call when a message was steered into the turn.`
+          : undefined;
+        if (outcome === 'completed' && !dropped) {
           outcome = 'error';
           message = `${this.hooks.label} ended the turn without confirming a pending tool result.`;
         }
+        const note = dropped ?? message;
         this.emit(state, {
           type: 'item.completed',
           turnId,
           item: {
             ...item,
             status: 'failed',
-            ...(message ? { text: [item.text, message].filter(Boolean).join('\n') } : {}),
+            ...(note ? { text: [item.text, note].filter(Boolean).join('\n') } : {}),
           },
         });
       }
