@@ -647,6 +647,47 @@ describe('bindTurns', () => {
     expect(turnTools(turn).map((each) => each.title)).toEqual(['switch.read_context']);
   });
 
+  it('shows cross-room post_message and send_targeted_message while keeping in-room posts hidden', () => {
+    const inRoom = row('t1', 'in-room', {
+      title: 'mcp__switch__post_message',
+      roomId: 'room-a',
+      text: '{"event_id":"e0","room_id":"room-a"}',
+    });
+    const crossByOutput = row('t1', 'cross-out', {
+      title: 'mcp__switch__post_message',
+      roomId: 'room-a',
+      text: '{"event_id":"e1","room_id":"room-b"}',
+    });
+    const crossByDetail = row('t1', 'cross-detail', {
+      title: 'mcp__switch__send_targeted_message',
+      roomId: 'room-a',
+      status: 'in-progress',
+      text: '',
+    });
+    const turn = {
+      ...turnOf([inRoom, crossByOutput, crossByDetail], 'running'),
+      roomId: 'room-a',
+    };
+    const details = new Map([
+      [
+        crossByDetail.itemId,
+        {
+          itemId: crossByDetail.itemId,
+          type: 'mcp_tool_call',
+          toolName: 'mcp__switch__send_targeted_message',
+          input: { room_id: 'room-b', body: 'ping', target_names: ['helper'] },
+          output: null,
+          exitCode: null,
+          truncated: false,
+        },
+      ],
+    ]);
+    expect(turnTools(turn, details).map((each) => each.itemId)).toEqual([
+      'cross-out',
+      'cross-detail',
+    ]);
+  });
+
   it('shows an unfinished tool of an interrupted turn as failed', () => {
     const tool = row('t', 'tool', { status: 'in-progress' });
     expect(toolState(tool, 'running')).toBe('running');

@@ -229,7 +229,49 @@ const VERBS: Record<Exclude<ToolKind, 'switch' | 'mcp' | 'other'>, Verbs> = {
 };
 
 /** What a tool row is drawn from: an activity row's status, title and text. */
-export type ToolItem = { status: string; title: string; text: string };
+export type ToolItem = { status: string; title: string; text: string; roomId?: string | null };
+
+const CROSS_ROOM_POST_TOOLS = new Set(['post_message', 'send_targeted_message', 'send_attachment']);
+
+function roomIdFromOutput(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (isRecord(parsed) && typeof parsed.room_id === 'string' && parsed.room_id.trim()) {
+      return parsed.room_id.trim();
+    }
+  } catch {
+    // Plain text or truncated JSON — not a structured post result.
+  }
+  return null;
+}
+
+/**
+ * The target room id when a Switch posting tool (`post_message`,
+ * `send_targeted_message`, `send_attachment`) targeted a room other than the
+ * turn's own room; null for in-room posts and non-posting tools.
+ */
+export function crossRoomPostTarget(
+  item: Pick<ToolItem, 'title' | 'text' | 'roomId'>,
+  detail: ToolDetail | null,
+  turnRoomId?: string | null
+): string | null {
+  const name = detail?.toolName ?? fromTitle(item.title).name;
+  const tool = switchTool(name) ?? switchTool(item.title);
+  if (!tool || !CROSS_ROOM_POST_TOOLS.has(tool)) return null;
+  const origin = turnRoomId ?? item.roomId ?? null;
+  const input = isRecord(detail?.input) ? detail.input : null;
+  const inputRoom = input ? (field(input, 'room_id')?.trim() ?? null) : null;
+  if (inputRoom) {
+    return !origin || inputRoom !== origin ? inputRoom : null;
+  }
+  const outputRoom = roomIdFromOutput(item.text);
+  if (outputRoom && origin && outputRoom !== origin) {
+    return outputRoom;
+  }
+  return null;
+}
 
 /** The slug of the custom connector a tool row's call went to, else null. */
 export function customConnectorSlug(item: ToolItem, detail: ToolDetail | null): string | null {
@@ -240,7 +282,8 @@ export function customConnectorSlug(item: ToolItem, detail: ToolDetail | null): 
 export function presentTool(
   item: ToolItem,
   detail: ToolDetail | null,
-  connectorName?: string | null
+  connectorName?: string | null,
+  targetRoomName?: string | null
 ): ToolPresentation {
   const running = item.status === 'in-progress';
   const titled = fromTitle(item.title);
@@ -352,6 +395,27 @@ export function presentTool(
             ...base,
             verb: running ? 'Reading skill' : 'Read skill',
             subject: skillSubject,
+            code: false,
+            details: shown || output ? { kind: 'generic', input: shown, output } : null,
+          };
+        }
+      }
+      if (tool && CROSS_ROOM_POST_TOOLS.has(tool)) {
+        const crossTarget = crossRoomPostTarget(item, detail, item.roomId);
+        if (crossTarget !== null) {
+          const where = targetRoomName?.trim() || 'another room';
+          const crossLabel =
+            tool === 'send_attachment'
+              ? running
+                ? `Switch: sending attachment to ${where}`
+                : `Switch: sent attachment in ${where}`
+              : running
+                ? `Switch: posting in ${where}`
+                : `Switch: posted in ${where}`;
+          return {
+            ...base,
+            verb: crossLabel,
+            subject: null,
             code: false,
             details: shown || output ? { kind: 'generic', input: shown, output } : null,
           };
