@@ -829,8 +829,8 @@ async def test_a_skills_page_lists_its_rooms_and_where_it_may_still_go(
         world.who[0] = world.grace
         graces = await world.skill(client)  # Grace's private "postmortem"
         world.who[0] = world.ada
-        # Grace's private skill on Ada's spare room, put there by the store:
-        # Ada can't see it, so it changes neither flag for her.
+        # Grace's private skill of the same name on Ada's spare room, put there
+        # by the store: Ada can't see it, so it is no same name for her.
         async with session_factory() as session:
             await _STORE.attach_to_room(session, spare_id, graces, world.grace.id)
             await session.commit()
@@ -865,8 +865,14 @@ async def test_a_skills_page_lists_its_rooms_and_where_it_may_still_go(
             limited = (
                 await client.get(f"/gateway/skills/{alpha}/room-candidates")
             ).json()
+            # Every skill counts toward the limit, Grace's hidden one too: the
+            # attach would be refused there as well.
             assert {c["id"]: c["at_skill_limit"] for c in limited} == {
                 world.room.id: True,
+                spare_id: True,
+            }
+            assert {c["id"]: c["has_same_slug"] for c in limited} == {
+                world.room.id: False,
                 spare_id: False,
             }
         finally:

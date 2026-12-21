@@ -580,7 +580,8 @@ class SkillRoomCandidate(BaseModel):
     already_attached: bool = False
     # Another skill of its name is on the room, of those the viewer can read.
     has_same_slug: bool = False
-    # The room holds as many skills as it may, of those the viewer can read.
+    # The room holds as many skills as it may, whoever's they are: the attach
+    # would be refused.
     at_skill_limit: bool = False
 
 
@@ -595,8 +596,9 @@ async def list_skill_room_candidates(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[SkillRoomCandidate]:
     """The active rooms where the caller may attach skills (their owner or
-    a room admin), for a skill they may use. What blocks a room counts only
-    skills the caller can read, so it names nothing they may not see."""
+    a room admin), for a skill they may use. A same name is looked for only
+    among skills the caller can read, so nothing they may not see is named;
+    the room's limit counts every skill on it, as the attach does."""
     sharing_on = await _store.sharing_on(session)
     skill = await _store.get(session, skill_id)
     if skill is None or not can_read_skill(skill, user.id, sharing_on=sharing_on):
@@ -612,9 +614,14 @@ async def list_skill_room_candidates(
     if not rooms:
         return []
     on: dict[str, list[Skill]] = {}
+    held: dict[str, int] = {}
     for attachment in await _store.list_room_attachments(
         session, [room.id for room in rooms]
     ):
+        # Every skill counts toward the room's limit, as the attach counts
+        # them (a number names nothing); only those the caller can read are
+        # looked at for a name.
+        held[attachment.room_id] = held.get(attachment.room_id, 0) + 1
         if can_read_skill(attachment.skill, user.id, sharing_on=sharing_on):
             on.setdefault(attachment.room_id, []).append(attachment.skill)
     limit = get_skill_limits().max_skills_per_room
@@ -628,7 +635,7 @@ async def list_skill_room_candidates(
             has_same_slug=any(
                 s.slug == skill.slug and s.id != skill.id for s in on.get(room.id, [])
             ),
-            at_skill_limit=len(on.get(room.id, [])) >= limit,
+            at_skill_limit=held.get(room.id, 0) >= limit,
         )
         for room in sorted(rooms, key=lambda r: (r.name.lower(), r.id))
     ]
