@@ -118,9 +118,10 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
     `fetch_failed`, `write_failed`, `launcher_outdated` (a split box's launcher too old for
     pieces) or `host_outdated` (an agent host on an older bundle, until it is restarted onto
     the controller's). `previous: true` when the agent still runs the version it had of each;
-    absent, it runs without them. Absent when every skill did. With `reason:
+    absent, it runs without them. `{code: unreadable, names: []}` when the index beside its config is missing or doesn't read, so it runs without any. Absent when every skill did. With `reason:
     config_too_large`, `config_too_large_part` names the largest part of the config it
-    couldn't write: `instructions`, `rooms` or `skills`.
+    couldn't write: `instructions`, `rooms` or `skills`. An agent running on its last settings
+    meanwhile reports `process: running` with that reason, not `failed`.
   - A skill whose piece can't be got never holds back the rest of the agent's config: it keeps
     the version the agent has, or goes without, and is retried with backoff; only a store that
     can't be asked at all holds the agent as it is. The index a config was written with lives

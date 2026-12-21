@@ -393,7 +393,8 @@ export function AgentSkillsTab({
                     {delivery && (
                       <p
                         data-skill-delivery={skill.delivery?.status ?? undefined}
-                        className="text-muted-foreground mt-0.5 text-xs"
+                        // A warning's tint, as the notice above: a skill that didn't load stands out.
+                        className="mt-0.5 text-xs text-amber-800 emdark:text-amber-300"
                       >
                         {delivery}
                       </p>

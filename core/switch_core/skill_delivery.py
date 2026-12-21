@@ -301,6 +301,7 @@ SkillDeviceNote = Literal[
     "config_too_large_rooms",
     "config_too_large_skills",
     "skills_retrying",
+    "skills_unreadable",
     "built_in_not_loaded",
     "built_in_previous_version",
     "built_in_needs_update",
@@ -310,7 +311,9 @@ SkillDeviceNote = Literal[
 """What an agent's status says about its skills as a whole (`skills_note`):
 its config was too large for its device, with its largest part when the
 device said (`config_too_large_instructions`, `_rooms`, `_skills`); its device
-couldn't save or list its skills and is trying again (`skills_retrying`); one
+couldn't save or list its skills and is trying again (`skills_retrying`), or
+couldn't read the index naming them, so it runs without them
+(`skills_unreadable`); one
 of its built-in skills (its template's, which no Skills list shows) didn't
 load, for a reason Switch retries (`built_in_not_loaded`), still runs its
 previous version (`built_in_previous_version`), needs the device updated
@@ -410,6 +413,8 @@ def skill_list_note(
             if isinstance(part, str)
             else "config_too_large"
         )
+    if any(not p.names and p.code == "unreadable" for p in problems):
+        return "skills_unreadable"
     if any(not problem.names for problem in problems):
         return "skills_retrying"
     mine = [p for p in problems if built_in.intersection(p.names)]

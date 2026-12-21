@@ -408,7 +408,13 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
                         <Typography
                           variant="caption"
                           data-skill-delivery={skill.status}
-                          sx={{ color: kept ? "inherit" : "text.secondary", display: "block", mt: 0.25 }}
+                          // A warning's tint, so a skill that didn't load stands out.
+                          sx={{
+                            color: kept ? "inherit" : "warning.dark",
+                            '[data-mui-color-scheme="dark"] &': kept ? {} : { color: "warning.light" },
+                            display: "block",
+                            mt: 0.25,
+                          }}
                         >
                           {delivery}
                         </Typography>
