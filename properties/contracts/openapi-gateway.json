@@ -6161,6 +6161,22 @@
         ]
       }
     },
+    "/skills/{skill_id}/room-candidates": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/skills/{skill_id}/share": {
       "POST": {
         "has_request_body": false,
@@ -7065,5 +7081,5 @@
       }
     }
   },
-  "route_count": 476
+  "route_count": 481
 }
