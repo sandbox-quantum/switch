@@ -292,6 +292,29 @@ describe("DevicePage: a Switch Cloud box", () => {
     expect(screen.queryByText("Updated with Switch Console")).toBeNull();
   });
 
+  it("warns of no provider merely not signed in, when no agent here runs on it", async () => {
+    signedInAs("member");
+    serveBox([report("claude", "ok"), report("codex", "missing"), report("pi", "missing")]);
+    renderAt("cloud-1");
+
+    expect(await screen.findByText("Software")).toBeTruthy();
+    expect(screen.queryByText(/cannot run agents/)).toBeNull();
+  });
+
+  it("warns of a provider an agent here runs on that is not signed in, and of an expired sign-in", async () => {
+    signedInAs("member");
+    serveBox(
+      [report("claude", "ok"), report("codex", "missing"), report("pi", "missing"), report("goose", "expired")],
+      [managed("coder", { provider: "codex", controller_id: "cloud-1", controller_kind: "ec2" })],
+    );
+    renderAt("cloud-1");
+
+    expect(await screen.findByText("Some providers cannot run agents")).toBeTruthy();
+    const notice = screen.getByText("Some providers cannot run agents").parentElement as HTMLElement;
+    expect(notice.textContent).toContain("not signed in");
+    expect(notice.textContent).toContain("sign-in expired");
+    expect(notice.textContent).not.toMatch(/pi: /i);
+  });
 });
 
 describe("DevicePage: updating a cloud device", () => {

@@ -78,7 +78,8 @@ export function DeviceDetails({
   const removed = machine.state === 'revoked';
   const cloudUpdate = removed ? null : host.cloudUpdate(machine);
   // A cloud device's update section says what the controller release's notice would.
-  const notices = machineNotices(machine).filter(
+  const usedProviders = mine === null ? null : new Set(placed.map((agent) => agent.providerId));
+  const notices = machineNotices(machine, usedProviders).filter(
     (notice) => !(cloudUpdate && notice.key === 'release')
   );
   const actions = host.useDeviceActions(machine, placedState);
