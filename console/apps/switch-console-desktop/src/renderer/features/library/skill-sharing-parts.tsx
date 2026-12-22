@@ -57,7 +57,8 @@ export function SharedBadge({ mine = false }: { mine?: boolean }) {
     <Tooltip>
       <TooltipTrigger render={badge} />
       <TooltipContent>
-        Everyone in the workspace can see it and attach it to their agents. Only you change it.
+        Everyone in the workspace can see it and attach it to their agents. Only you and your agents
+        can change it.
       </TooltipContent>
     </Tooltip>
   );
@@ -137,7 +138,7 @@ export function shareQuestion(skill: Asked): Question {
   return {
     title: `Share "${skill.title}"?`,
     description: lines(
-      'Everyone in the workspace will be able to see it and attach it to their agents. Only you can change it.',
+      'Everyone in the workspace will be able to see it and attach it to their agents. Only you and your agents can change it.',
       <>
         <strong>Every change you save reaches their agents</strong>
         {skill.hasScripts ? ', including its scripts.' : '.'}

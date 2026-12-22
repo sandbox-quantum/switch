@@ -52,6 +52,8 @@ SKILL_LIBRARY_TOOLS = {
     "save_skill",
     "attach_skill",
     "detach_skill",
+    "share_skill",
+    "unshare_skill",
 }
 
 

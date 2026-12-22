@@ -293,6 +293,7 @@ async def test_sharing_off_takes_only_other_peoples_skills_off_and_on_puts_them_
             SimpleNamespace(  # type: ignore[arg-type]
                 session_factory=harness.session_factory,
                 config=SimpleNamespace(feature_flags={"skills": True}),
+                agent_store=AgentStore(),
                 telemetry=None,
             )
         )

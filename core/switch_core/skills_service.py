@@ -37,6 +37,7 @@ from switch_core.db.stores.skill_store import (
     SkillStore,
     built_in_skill_names,
 )
+from switch_core.db.stores.user_store import UserStore
 from switch_core.feature_flags import skills_enabled
 from switch_core.room_read_only import require_postable
 from switch_core.room_skills import (
@@ -65,7 +66,18 @@ from switch_core.telemetry.skills import (
     report_skill_created,
     report_skill_detached,
     report_skill_detached_from_room,
+    report_skill_shared,
+    report_skill_unshared,
     report_skill_updated,
+)
+
+SHARING_OFF_DETAIL = "Your workspace admin has turned off skill sharing."
+KEPT_COPY_NOT_SHAREABLE_DETAIL = (
+    "A kept copy can't be shared. Duplicate it to your Library and share the duplicate."
+)
+KEPT_COPY_READ_ONLY_DETAIL = (
+    "A kept copy can't be changed. Duplicate it to your Library and change "
+    "the duplicate."
 )
 
 _SKILL_STORE = SkillStore()
@@ -95,6 +107,24 @@ class SkillNotReadable(LookupError):
 
 class AttachRoomNotFound(LookupError):
     """Raised when the room does not exist in the current tenant."""
+
+
+class SkillSharingDisabledError(PermissionError):
+    """Raised when sharing is attempted while workspace skill sharing is off."""
+
+    def __init__(self, message: str = SHARING_OFF_DETAIL) -> None:
+        super().__init__(message)
+
+
+class SkillNotOwnedError(LookupError):
+    """Raised when the skill does not exist or is not owned by the acting user."""
+
+    def __init__(self, message: str = "Skill not found") -> None:
+        super().__init__(message)
+
+
+class KeptCopyNotEditableError(ValueError):
+    """Raised when trying to share or unshare a kept copy of another user's skill."""
 
 
 class SharedSkillHoldRequiredError(ValueError):
@@ -884,3 +914,180 @@ async def note_rooms_used(
     after = inputs.resolve(used_now=dict.fromkeys(stale, now))[agent_id]
     if after.rooms != before.rooms:
         await skill_delivery.restart_agents_on_commit(session, tenant_id, [agent_id])
+
+
+@dataclass(frozen=True)
+class ShareSkillResult:
+    """Outcome of `share_skill_for_user`."""
+
+    bundle: SkillBundle
+    changed: bool
+    rejoined_count: int
+    revisions: dict[str, int]
+
+
+@dataclass(frozen=True)
+class UnshareSkillResult:
+    """Outcome of `unshare_skill_for_user`."""
+
+    bundle: SkillBundle
+    changed: bool
+    kept_copy_count: int
+    revisions: dict[str, int]
+
+
+async def active_rooms_of(
+    session: AsyncSession, store: SkillStore, skill_id: str
+) -> list[Room]:
+    """The active rooms `skill_id` is on, to tell them it changed."""
+    room_ids = await store.room_ids_of_skill(session, skill_id)
+    if not room_ids:
+        return []
+    return list(
+        (
+            await session.execute(
+                select(Room).where(
+                    Room.tenant_id == require_tenant_id(),
+                    Room.id.in_(room_ids),
+                    Room.archived_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+async def share_skill_for_user(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    skill_id: str,
+    telemetry: TelemetryService | None,
+    store: SkillStore = _SKILL_STORE,
+) -> ShareSkillResult:
+    """Share `skill_id` with the workspace for `user_id` under the full lock order.
+
+    Locks the workspace sharing switch (`FOR SHARE`), then the Skill row
+    (`FOR UPDATE`, checking ownership), loads the bundle, refuses kept copies,
+    flips visibility to `"public"`, rejoins kept copies, bumps affected agent
+    revisions, and schedules `skill_shared` after commit.
+
+    The caller commits the session and calls `nudge_after_commit(result.revisions)`
+    afterwards.
+    """
+    # Lock order: sharing setting FOR SHARE before the skill row FOR UPDATE; tests don't catch a swap.
+    if not await store.sharing_on(session, lock=True):
+        raise SkillSharingDisabledError()
+    skill = await store.get(session, skill_id, for_update=True)
+    if skill is None or skill.owner_id != user_id:
+        raise SkillNotOwnedError()
+    bundle = await store.load_bundle(session, skill)
+    if bundle.skill.is_kept_copy:
+        raise KeptCopyNotEditableError(KEPT_COPY_NOT_SHAREABLE_DETAIL)
+    if bundle.skill.read_visibility == "public":
+        return ShareSkillResult(
+            bundle=bundle, changed=False, rejoined_count=0, revisions={}
+        )
+    await store.set_read_visibility(session, bundle.skill, "public")
+    # Agents still holding a copy kept when it stopped being shared are back on
+    # it, with whatever changed while it was private.
+    rejoined = await store.rejoin_kept_copies(session, bundle.skill)
+    # And other people's agents in the rooms it is on now get it.
+    revisions = await notify_agent_skills_changed(
+        session,
+        sorted(
+            set(rejoined)
+            | set(await store.agents_in_rooms_with(session, [bundle.skill.id]))
+        ),
+    )
+    report_skill_shared(
+        session,
+        telemetry,
+        rejoined_agent_count=len(rejoined),
+    )
+    return ShareSkillResult(
+        bundle=bundle,
+        changed=True,
+        rejoined_count=len(rejoined),
+        revisions=revisions,
+    )
+
+
+async def unshare_skill_for_user(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    skill_id: str,
+    telemetry: TelemetryService | None,
+    store: SkillStore = _SKILL_STORE,
+) -> UnshareSkillResult:
+    """Make `skill_id` private again for `user_id`.
+
+    Allowed even while workspace skill sharing is turned off. Other members'
+    agents using the skill receive frozen kept copies, affected controllers are
+    marked for revision bump, and `skill_unshared` is scheduled after commit.
+
+    The caller commits the session and calls `nudge_after_commit(result.revisions)`
+    afterwards.
+    """
+    skill = await store.get(session, skill_id, for_update=True)
+    if skill is None or skill.owner_id != user_id:
+        raise SkillNotOwnedError()
+    bundle = await store.load_bundle(session, skill)
+    if bundle.skill.is_kept_copy:
+        raise KeptCopyNotEditableError(KEPT_COPY_READ_ONLY_DETAIL)
+    if bundle.skill.read_visibility != "public":
+        return UnshareSkillResult(
+            bundle=bundle, changed=False, kept_copy_count=0, revisions={}
+        )
+    # The rooms it was named in, while sharing is on, are told it now
+    # reaches only its owner's agents there.
+    named = await store.sharing_on(session)
+    told = await active_rooms_of(session, store, bundle.skill.id) if named else []
+    kept = await store.keep_copies_for_others(session, bundle.skill, "unshared")
+    await store.set_read_visibility(session, bundle.skill, "private")
+    # A room its owner no longer takes part in loses it outright, and is told
+    # so by the name it saw it added under, rather than keeping a skill nobody
+    # gets. Only this skill: the rooms it stays on are told it went private,
+    # whatever else is in them.
+    from switch_core.db.stores.room_store import RoomStore
+    from switch_core.room_skill_notices import (
+        skill_made_private_notice,
+        tell_rooms_on_commit,
+    )
+
+    dropped = await RoomStore().drop_private_skills_of_absent_owners(
+        session,
+        await store.room_ids_of_skill(session, bundle.skill.id),
+        only_skill_id=bundle.skill.id,
+        name=(bundle.skill.title or bundle.skill.slug) if named else None,
+    )
+    told = [room for room in told if room.id not in dropped]
+    if told:
+        owner = (await UserStore().names_by_id(session, {user_id})).get(user_id)
+        tell_rooms_on_commit(
+            session,
+            told,
+            skill_made_private_notice(actor=owner or "its owner", skill=bundle.skill),
+        )
+    # Attached agents, nobody unless a copy had to take another short name;
+    # but other people's agents in the rooms it is on lose it.
+    revisions = await notify_agent_skills_changed(
+        session,
+        sorted(
+            set(kept.restart_agent_ids)
+            | set(await store.agents_in_rooms_with(session, [bundle.skill.id]))
+        ),
+    )
+    report_skill_unshared(
+        session,
+        telemetry,
+        kept_copy_count=len(kept.copies),
+    )
+    return UnshareSkillResult(
+        bundle=bundle,
+        changed=True,
+        kept_copy_count=len(kept.copies),
+        revisions=revisions,
+    )

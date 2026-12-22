@@ -1009,11 +1009,6 @@ class SkillsMachine(RuleBasedStateMachine):
             return multiple()
         existing = self._named(spec.workspace, spec.owner, name)
         if existing is not None:
-            # Changing what another agent wears is managing that agent.
-            if self._wearers(existing.id) - {agent} and not spec.manages:
-                may_not = (PermissionError, _MAY_NOT_MANAGE.format(agent))
-                self._told(what, refused, may_not)
-                return multiple()
             self._told(what, refused, None)
             assert answer is not None
             assert (answer["id"], answer["created"]) == (existing.id, False), what
@@ -1142,13 +1137,27 @@ class SkillsMachine(RuleBasedStateMachine):
         answer, refused = self._tool(agent, "read_skill", name=name)
         what = f"{agent} reads {name}"
         worn = [skill for skill in self._wears(agent) if skill.name == name]
-        if not worn:
+        if worn:
+            self._told(what, refused, None)
+            assert answer is not None
+            assert _shown(answer["content"]) == (name, worn[0].tokens), (
+                f"{what}: {answer}"
+            )
+            assert answer["files"] == [path for path, _ in worn[0].files], what
+            return
+        if agent in self.gone:
+            unknown = _NO_SUCH_AGENT.format(self.agent_ids[agent])
+            self._told(what, refused, (ValueError, unknown))
+            return
+        spec = AGENTS[agent]
+        own = self._named(spec.workspace, spec.owner, name)
+        if own is None:
             self._told(what, refused, (ValueError, _NOT_WORN.format(name)))
             return
         self._told(what, refused, None)
         assert answer is not None
-        assert _shown(answer["content"]) == (name, worn[0].tokens), f"{what}: {answer}"
-        assert answer["files"] == [path for path, _ in worn[0].files], what
+        assert _shown(answer["content"]) == (name, own.tokens), f"{what}: {answer}"
+        assert answer["files"] == [path for path, _ in own.files], what
 
     # ── The world ────────────────────────────────────────────────────────────
 

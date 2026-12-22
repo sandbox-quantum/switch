@@ -71,13 +71,16 @@ properties:
   - id: skills.owner-turn-only
     title: An agent changes or lists its owner's skills only when its owner asked
     statement: >
-      An agent's `list_skills`, `save_skill`, `attach_skill`,
-      `detach_skill`, `attach_skill_to_room` and `detach_skill_from_room` act only in a turn every message of which is the owner's
-      own, or, when Switch cannot tell who asked, only for an agent nobody but
-      its owner and their agents can address, none of which takes requests
-      from anyone else. A call that reaches another agent also needs leave to
-      manage agents, and that agent has to be the same owner's. A call that is
-      refused writes nothing.
+      An agent's `list_skills`, `save_skill`, `attach_skill`, `detach_skill`,
+      `share_skill`, `unshare_skill`, `attach_skill_to_room` and
+      `detach_skill_from_room` — and `read_skill` when reading an
+      unattached skill of its owner's — act only in a turn every message of
+      which is the owner's own, or, when Switch cannot tell who asked, only
+      for an agent nobody but its owner and their agents can address, none of
+      which takes requests from anyone else. Attaching or detaching a skill on
+      another agent also needs leave to manage agents, and that agent has to
+      be the same owner's; editing, sharing or unsharing the owner's own
+      Library skill does not. A call that is refused writes nothing.
     kind: safety
     formality: semi-formal
     levels: [code]
@@ -117,12 +120,12 @@ properties:
       of the skills operation group, read from the registry with the group
       switched on, plus any declared tool with `skill` in its name; one the
       table does not list fails the test, and so does a group without the
-      four tools.
-      `read_skill` is in the table as the one skill tool the owner's turn
-      does not gate, because it reads only a skill the agent wears or its
-      template carries, which the agent is delivered anyway, so reading one
-      is not acting for the owner; its columns assert that a skill of the
-      owner's the agent does not wear is not read in any row. Someone else's
+      six tools.
+      `read_skill` is in the table with two paths: reading a skill the agent
+      wears or its template carries is not gated on the owner's turn, because
+      the agent is delivered that skill anyway; reading an unattached skill of
+      the owner's from the Library is gated on the owner's turn, and on any
+      other turn is answered as not attached so it leaks nothing. Someone else's
       skills are in the table too, with columns that list what is shared and
       attach by an id: here they show that those calls wait on the owner's
       turn like the rest, and what they reach where the row lets them through
@@ -219,9 +222,11 @@ properties:
     statement: >
       In a workspace where nobody has shared a skill: what an agent's
       controller is handed, what the agent's own `list_skills` (default
-      scope) and `read_skill` show, and what its page in the gateway lists
-      are the skills attached to it and no others, each under its current
-      name with its current text and files. A skill is attached only to an
+      scope) shows, and what its page in the gateway lists are the skills
+      attached to it and no others, each under its current name with its
+      current text and files; and `read_skill` shows those attached skills
+      plus, on the owner's turn, the owner's own unattached Library skills
+      and no others. A skill is attached only to an
       agent of its owner's in its own workspace, and to no agent beyond the
       limit. A deleted skill is delivered to nobody; a deleted agent's
       attachments go with it, and its owner's skills and every other agent's

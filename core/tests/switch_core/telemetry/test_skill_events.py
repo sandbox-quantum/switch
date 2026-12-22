@@ -22,6 +22,8 @@ from switch_core.bridges.agent.operations.skills import (
     attach_skill,
     detach_skill,
     save_skill,
+    share_skill,
+    unshare_skill,
 )
 from switch_core.clients.agent_admin import ChangeRequest
 from switch_core.db.models import Room, Skill, TenantMember, User, require_tenant_id
@@ -607,6 +609,98 @@ async def _door_skill_unshared(
     )
 
 
+async def _door_agent_share(
+    sf: async_sessionmaker[AsyncSession],
+    telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-ag-share")
+        grace = await _add_member(session, "grace-ag-share")
+        ada_agent = await add_agent(session, name="ada-ag-share-agent", owner_id=ada.id)
+        ada_agent.addressing_policy = owner_only_policy([]).model_dump()
+        grace_agent = await add_agent(
+            session, name="grace-ag-share-agent", owner_id=grace.id
+        )
+        skill = await _seed_skill(session, ada, read_visibility="public")
+        await _STORE.attach_to_agent(session, grace_agent.id, skill.id)
+        await _STORE.keep_copies_for_others(session, skill, "unshared")
+        await _STORE.set_read_visibility(session, skill, "private")
+        await session.commit()
+
+    init_operations_protocol(_SkillToolProtocol(sf, telemetry))  # type: ignore[arg-type]
+    sink.sent.clear()
+    with (
+        attributed("agent", person=None),
+        call_context(
+            CallContext(agent_id=ada_agent.id, session_key=None, session=None)
+        ),
+    ):
+        res = await share_skill(name=_SEED_SLUG)
+    assert res["shared"] is True
+
+    return _EmittedCase(
+        event="skill_shared",
+        expected={"rejoined_agent_count": 1},
+        secrets=[
+            _SEED_SLUG,
+            _SEED_TITLE,
+            skill.id,
+            ada_agent.id,
+            grace_agent.id,
+            ada.id,
+            grace.id,
+        ],
+        expect_agent_attribution=True,
+    )
+
+
+async def _door_agent_unshare(
+    sf: async_sessionmaker[AsyncSession],
+    telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-ag-unshare")
+        grace = await _add_member(session, "grace-ag-unshare")
+        ada_agent = await add_agent(
+            session, name="ada-ag-unshare-agent", owner_id=ada.id
+        )
+        ada_agent.addressing_policy = owner_only_policy([]).model_dump()
+        grace_agent = await add_agent(
+            session, name="grace-ag-unshare-agent", owner_id=grace.id
+        )
+        skill = await _seed_skill(session, ada, read_visibility="public")
+        await _STORE.attach_to_agent(session, grace_agent.id, skill.id)
+        await session.commit()
+
+    init_operations_protocol(_SkillToolProtocol(sf, telemetry))  # type: ignore[arg-type]
+    sink.sent.clear()
+    with (
+        attributed("agent", person=None),
+        call_context(
+            CallContext(agent_id=ada_agent.id, session_key=None, session=None)
+        ),
+    ):
+        res = await unshare_skill(name=_SEED_SLUG)
+    assert res["shared"] is False
+
+    return _EmittedCase(
+        event="skill_unshared",
+        expected={"kept_copy_count": 1},
+        secrets=[
+            _SEED_SLUG,
+            _SEED_TITLE,
+            skill.id,
+            ada_agent.id,
+            grace_agent.id,
+            ada.id,
+            grace.id,
+        ],
+        expect_agent_attribution=True,
+    )
+
+
 async def _door_skill_duplicated(
     sf: async_sessionmaker[AsyncSession],
     _telemetry: TelemetryService,
@@ -866,7 +960,9 @@ _SUCCESS_DOORS: list[
     ("agent_detach", _door_agent_detach),
     ("gateway_delete", _door_skill_deleted),
     ("gateway_share", _door_skill_shared),
+    ("agent_share", _door_agent_share),
     ("gateway_unshare", _door_skill_unshared),
+    ("agent_unshare", _door_agent_unshare),
     ("gateway_duplicate", _door_skill_duplicated),
     ("gateway_duplicate_own", _door_skill_duplicated_own),
     ("gateway_duplicate_kept_copy", _door_skill_duplicated_kept_copy),

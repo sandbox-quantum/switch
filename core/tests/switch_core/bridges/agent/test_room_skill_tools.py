@@ -303,8 +303,10 @@ async def test_what_an_agent_is_told_and_can_read_of_a_rooms_skills(
         pytest.raises(ValueError, match="not attached"),
     ):
         await read_skill("secret-plan")
-    with _as(w["ada_bot"]), pytest.raises(ValueError, match="not attached"):
-        await read_skill("secret-plan")  # not connected to the room
+    # Out of the room it is nobody else's to read either. (Ada's own agent
+    # may read it there too, as any skill in her own Library on her turn.)
+    with _as(w["grace_bot"]), pytest.raises(ValueError, match="not attached"):
+        await read_skill("secret-plan")
 
 
 def test_a_private_skill_is_never_named_and_names_cant_mention_anyone() -> None:
@@ -354,8 +356,10 @@ async def test_a_skill_from_a_room_past_the_cap_is_not_read(
 ) -> None:
     w = await _world(session_factory)
     init_operations_protocol(_Protocol(session_factory))  # type: ignore[arg-type]
-    older = await _skill(session_factory, w["ada"], "older-room-skill")
-    newer = await _skill(session_factory, w["ada"], "newer-room-skill")
+    # Grace's, shared: Ada's agent gets them only through the rooms, not as
+    # skills of its owner's own Library.
+    older = await _skill(session_factory, w["grace"], "older-room-skill", shared=True)
+    newer = await _skill(session_factory, w["grace"], "newer-room-skill", shared=True)
     async with session_factory() as session:
         other = Room(
             transport_room_id=f"!{uuid.uuid4().hex}:test",
@@ -369,8 +373,8 @@ async def test_a_skill_from_a_room_past_the_cap_is_not_read(
         await session.execute(
             insert(room_agents).values(room_id=other.id, agent_id=w["ada_bot"].id)
         )
-        await _STORE.attach_to_room(session, w["room"].id, older.id, w["ada"].id)
-        await _STORE.attach_to_room(session, other.id, newer.id, w["ada"].id)
+        await _STORE.attach_to_room(session, w["room"].id, older.id, w["grace"].id)
+        await _STORE.attach_to_room(session, other.id, newer.id, w["grace"].id)
         await session.commit()
     set_skill_limits(SkillLimits(max_skill_rooms_per_agent=1))
     try:

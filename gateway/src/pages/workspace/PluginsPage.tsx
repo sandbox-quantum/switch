@@ -375,7 +375,7 @@ function PluginCard({
         <Line label={plugin.hosted ? "Address" : "Screens"}>
           {plugin.urls.length === 0 ? (
             <Typography variant="body2">
-              {plugin.hosted ? "None: this server has no address to serve plug-ins at" : "None"}
+              {plugin.hosted ? "None: Switch has no address set to serve plug-ins at" : "None"}
             </Typography>
           ) : (
             plugin.urls.map((url) => {

@@ -2711,10 +2711,10 @@ async def request_plugin_version_live(plugin: str, version: int) -> dict[str, An
     """
     protocol = get_protocol()
     caller_id = get_agent_id()
-    room_id = await require_connected_room()
     _agent, owner = await protocol.plugin_publisher(
         caller_id, "ask for a plug-in's version to be made live"
     )
+    room_id = await require_connected_room()
     if _plugins().is_declared(plugin):
         raise declared_plugin(plugin)
     async with protocol.session_factory() as session:
