@@ -211,6 +211,11 @@ EXPORTED: dict[str, Scope] = {
     "service_connections": "workspace",
     "custom_connectors": "workspace",
     "plugins": "workspace",
+    # The packages of plug-ins Switch hosts and the items it keeps for them:
+    # each version, its files, and the files' bytes (base64 in the row).
+    "plugin_versions": "workspace",
+    "plugin_files": "workspace",
+    "plugin_blobs": "workspace",
     "service_grants": "workspace",
     "service_token_issuances": "workspace",
     "collaboration_bridges": "workspace",

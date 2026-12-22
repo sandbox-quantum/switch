@@ -35,8 +35,9 @@ import { randomUUID } from 'node:crypto';
 // a 403, as the gateway does for a route off its allow-list, to check that a
 // CLI carries on without one (Claude Code's Bedrock model-profile listing).
 import { appendFileSync, readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import { posix } from 'node:path';
 import { crc32 } from 'node:zlib';
 
 const PORT = Number(process.env.STUB_PORT ?? 8080);
@@ -117,7 +118,29 @@ function bodyFacts(body) {
 
 /** The path with a gateway token prefix (`/t/<token>`) taken off, as the gateway does. */
 function routePath(pathname) {
-  return pathname.replace(/^\/t\/[^/]+/, '') || '/';
+  return pathname.replace(/^\/(?:t|%74)\/[^/]+/, '') || '/';
+}
+
+function isSafePath(rawUrl, path) {
+  if (rawUrl.includes('#')) return false;
+  const rawPath = rawUrl.split('?')[0];
+  if (!rawPath.startsWith('/') || rawPath.startsWith('//') || path.startsWith('//')) return false;
+  if (rawPath.includes('\\') || /%2e|%2f|%5c|%25|%00/i.test(rawPath)) return false;
+  try {
+    const decodedRaw = decodeURIComponent(rawPath);
+    const decodedPath = decodeURIComponent(path);
+    if (decodedRaw.includes('\\') || decodedPath.includes('\\')) return false;
+    if (
+      decodedRaw.split('/').some((part) => part === '.' || part === '..') ||
+      decodedPath.split('/').some((part) => part === '.' || part === '..')
+    )
+      return false;
+    return (
+      posix.normalize(decodedRaw) === decodedRaw && posix.normalize(decodedPath) === decodedPath
+    );
+  } catch {
+    return false;
+  }
 }
 
 // ---- replies -------------------------------------------------------------
@@ -415,7 +438,6 @@ function answer(req, res, path, url, body) {
     });
     return 'bad-request';
   }
-
   // Bedrock runtime: /model/{id}/converse[-stream] and /model/{id}/invoke[-with-response-stream].
   const bedrock =
     /^\/model\/([^/]+)\/(converse-stream|converse|invoke-with-response-stream|invoke)$/.exec(
@@ -530,14 +552,27 @@ function answer(req, res, path, url, body) {
 }
 
 function forward(req, res, path, url, body) {
-  const target = new URL(path + url.search, FORWARD_ORIGIN);
+  const origin = new URL(FORWARD_ORIGIN);
+  const normalized = posix.normalize(decodeURIComponent(path));
+  const target = new URL(path + url.search, origin);
+  if (
+    target.origin !== origin.origin ||
+    !normalized.startsWith(FORWARD_PREFIX) ||
+    !posix.normalize(decodeURIComponent(target.pathname)).startsWith(FORWARD_PREFIX)
+  ) {
+    json(res, 400, {
+      error: { type: 'bad_request', message: `stub: malformed path ${path}` },
+    });
+    return Promise.resolve(400);
+  }
   const headers = {};
   for (const [name, value] of Object.entries(req.headers))
     if (!DROPPED.has(name)) headers[name] = value;
   headers.authorization = `Bearer ${forwardKey}`;
   headers['content-length'] = String(body.length);
+  const send = target.protocol === 'http:' ? httpRequest : httpsRequest;
   return new Promise((resolve) => {
-    const upstream = httpsRequest(target, { method: req.method, headers }, (reply) => {
+    const upstream = send(target, { method: req.method, headers }, (reply) => {
       res.writeHead(reply.statusCode ?? 502, reply.headers);
       reply.pipe(res);
       reply.on('end', () => resolve(reply.statusCode));
@@ -554,20 +589,21 @@ const server = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = Buffer.concat(chunks);
+  const rawUrl = req.url ?? '/';
   // An absolute URI is a request made through this as an HTTP proxy: record the host it wanted.
   let url;
   try {
-    if (/^https?:\/\//.test(req.url ?? '')) {
-      const target = new URL(req.url);
+    if (/^https?:\/\//.test(rawUrl)) {
+      const target = new URL(rawUrl);
       record({ method: req.method, proxiedTo: target.host, path: target.pathname, refused: true });
       return json(res, 502, { error: { message: `stub: refused proxying to ${target.host}` } });
     }
-    url = new URL(req.url ?? '/', 'http://stub');
+    url = new URL(rawUrl, 'http://stub');
   } catch {
     json(res, 400, {
-      error: { type: 'bad_request', message: `stub: malformed url ${req.url}` },
+      error: { type: 'bad_request', message: `stub: malformed url ${rawUrl}` },
     });
-    return record({ method: req.method, path: req.url ?? '', answered: 'bad-request' });
+    return record({ method: req.method, path: rawUrl, answered: 'bad-request' });
   }
   if (url.pathname === '/__stub/health') return json(res, 200, { ok: true });
   const path = routePath(url.pathname);
@@ -579,11 +615,23 @@ const server = createServer(async (req, res) => {
     keyIn: keyPlaces(req, url),
     ...bodyFacts(body),
   };
-  if (REFUSE?.test(path)) {
+  if (url.origin !== 'http://stub' || !isSafePath(rawUrl, path)) {
+    json(res, 400, {
+      error: { type: 'bad_request', message: `stub: malformed path ${path}` },
+    });
+    return record({ ...entry, answered: 'bad-request' });
+  }
+  const normalizedPath = posix.normalize(decodeURIComponent(path));
+  const trimmedPath = normalizedPath.replace(/\/+$/, '') || '/';
+  if (REFUSE?.test(path) || REFUSE?.test(normalizedPath) || REFUSE?.test(trimmedPath)) {
     json(res, 403, { error: { type: 'forbidden', message: 'stub: route refused (STUB_REFUSE)' } });
     return record({ ...entry, answered: 'refused' });
   }
-  if (FORWARD_ORIGIN && path.startsWith(FORWARD_PREFIX)) {
+  if (
+    FORWARD_ORIGIN &&
+    path.startsWith(FORWARD_PREFIX) &&
+    normalizedPath.startsWith(FORWARD_PREFIX)
+  ) {
     const status = await forward(req, res, path, url, body);
     return record({ ...entry, forwardedTo: new URL(FORWARD_ORIGIN).host, status });
   }

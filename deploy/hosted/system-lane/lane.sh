@@ -167,7 +167,7 @@ rollout() {
   # Critical (deadline 0), published a minute ago: past its deadline, so Core stops every idle box on the old image at
   # once, and inside the 15 minutes (CUT_IN) before it would stop a box mid-turn.
   python3 -I -c '
-import datetime, json
+import datetime, json, sys
 published = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=1)
 json.dump({"urgency": "critical", "published_at": published.isoformat()}, sys.stdout)
 ' > "$state/rollout.json"

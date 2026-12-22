@@ -235,7 +235,9 @@ def create_gateway_app(
     # Read by the Origin check, sign-in and `GET /auth/config` before a
     # workspace is known; the plug-ins service forgets it on each write.
     app_urls = installed_app_urls(
-        session_factory, enabled=plugins_enabled(config.feature_flags)
+        session_factory,
+        enabled=plugins_enabled(config.feature_flags),
+        apps_url=config.plugin_apps_url,
     )
     app.state.app_urls = app_urls
     set_app_urls(app_urls)

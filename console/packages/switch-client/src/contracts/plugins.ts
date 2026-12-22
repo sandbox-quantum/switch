@@ -38,10 +38,13 @@ export type PluginItemType = z.infer<typeof pluginItemTypeSchema>;
  * The plug-in's store: where it is and the types of item it keeps. Agents
  * reach it through Switch's relay, which forwards to `relayUrl` (or
  * `baseUrl`) and lets through with no pass the GETs of `openPaths` and those
- * under `selfCheckedPaths`.
+ * under `selfCheckedPaths`. A store Switch keeps itself (`kept`) has no
+ * address of its own, and its `baseUrl` is null.
  */
 export const pluginStoreSchema = z.object({
-  baseUrl: z.string(),
+  baseUrl: z.string().nullable(),
+  /** Switch keeps the items itself. False from a server that predates kept stores. */
+  kept: z.boolean().default(false),
   itemTypes: z.array(pluginItemTypeSchema),
   relayUrl: z.string().nullable(),
   openPaths: z.array(z.string()),
@@ -72,9 +75,65 @@ export const pluginSchema = z.object({
   settings: z.record(z.string(), z.unknown()),
   /** Installed by the server's configuration rather than by an admin. */
   declared: z.boolean(),
+  /**
+   * Switch serves its screens from an uploaded package: `urls` is then their
+   * one address. False from a server that predates hosted plug-ins.
+   */
+  hosted: z.boolean().default(false),
+  /** The version of the package being served; null until one is made live. */
+  liveVersion: z.number().int().nullable().default(null),
+  /**
+   * Where any version of a hosted plug-in is served, with `{version}` for
+   * its number; null where the server has no address for plug-ins.
+   */
+  previewUrlTemplate: z.string().nullable().default(null),
   createdAt: z.string(),
 });
 export type Plugin = z.infer<typeof pluginSchema>;
+
+/** Who uploaded a version: a person, or an agent publishing from its machine. */
+export const pluginPublisherSchema = z.object({
+  kind: z.enum(['user', 'agent']),
+  id: z.string(),
+  name: z.string(),
+});
+export type PluginPublisher = z.infer<typeof pluginPublisherSchema>;
+
+/**
+ * One uploaded package of a plug-in Switch hosts. A version is kept as
+ * uploaded and never changes; nothing people see changes until one is made
+ * live.
+ */
+export const pluginVersionSchema = z.object({
+  slug: z.string(),
+  version: z.number().int(),
+  note: z.string(),
+  /** The files of its screens, and their bytes together. */
+  files: z.number().int(),
+  bytes: z.number().int(),
+  publishedBy: pluginPublisherSchema,
+  createdAt: z.string(),
+  live: z.boolean(),
+  /** Where this version is served, live or not; null where the server has no address for plug-ins. */
+  previewUrl: z.string().nullable(),
+});
+export type PluginVersion = z.infer<typeof pluginVersionSchema>;
+
+/** A plug-in's versions, newest first, and which one is live: null where none is, or it is not installed yet. */
+export const pluginVersionListSchema = z.object({
+  versions: z.array(pluginVersionSchema),
+  liveVersion: z.number().int().nullable(),
+});
+export type PluginVersionList = z.infer<typeof pluginVersionListSchema>;
+
+/** A slug with versions uploaded and no plug-in installed yet, named as its newest version's manifest names it. */
+export const pluginDraftSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  versions: z.number().int(),
+  latest: pluginVersionSchema,
+});
+export type PluginDraft = z.infer<typeof pluginDraftSchema>;
 
 /**
  * What installing or changing a plug-in answers: the plug-in, and the secret
@@ -97,13 +156,16 @@ export type PluginManifest = {
   name: string;
   description?: string;
   items?: {
-    baseUrl: string;
+    /** Left out with `store: 'switch'`, where Switch keeps the items itself. */
+    baseUrl?: string;
+    store?: 'switch';
     types: unknown[];
     relayUrl?: string;
     openPaths?: string[];
     selfCheckedPaths?: string[];
   };
-  screens?: { urls: string[] };
+  /** Either the `urls` the screens are served at, or `hosted: true` for Switch to serve them from a package. */
+  screens?: { urls?: string[]; hosted?: boolean };
   rooms?: { kinds: string[]; actions: unknown[] };
   agents?: { key: string; description: string; instructions: string }[];
   settings?: Record<string, unknown>;

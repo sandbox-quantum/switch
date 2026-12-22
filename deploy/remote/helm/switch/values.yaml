@@ -82,6 +82,9 @@ ingress:
     # secret each shares with Switch, and agents reaching plug-ins' stores
     # through Switch's relay, with a pass.
     - /plugins
+    # The screens of plug-ins Switch hosts. switch-core answers them only on
+    # the apps address (plugins.appsUrl) and 404 on any other host.
+    - /apps
     - /health
   # Path prefixes served by the Teams bridge listener rather than the FastAPI
   # app, because that listener is a separate HTTP server on its own port. Used
@@ -163,6 +166,14 @@ plugins:
   # switchCore.outbound.allowedPrivateHosts, and its own NetworkPolicy must
   # admit switch-core.
   relayMaxBytes: 52428800
+  # The apps address (PLUGIN_APPS_URL): the public https origin, on a host
+  # that is NOT the dashboard's, at which switch-core serves to browsers the
+  # screens of plug-ins it hosts and the items of plug-ins whose store it
+  # keeps, e.g. https://apps.example.com (no path). A plug-in with hosted
+  # screens or a kept store is refused while this is empty. The chart renders
+  # no Ingress for that host: route every path on it (/apps, /plugins and
+  # /gateway) to switch-core's API port.
+  appsUrl: ""
 
 # ── Secrets ───────────────────────────────────────────────────────────────────
 # Two ways to supply secrets:

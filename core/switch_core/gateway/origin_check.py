@@ -152,7 +152,7 @@ def allowed_origins(config: SwitchConfig) -> frozenset[str]:
         normalise_origin(url)
         for plugin in config.switch_plugins
         if plugin.screens is not None
-        for url in plugin.screens.urls
+        for url in plugin.screens.urls or []
     )
     found.extend(check_extra_origin(e) for e in config.gateway_extra_origins)
     return frozenset(o for o in found if o is not None)

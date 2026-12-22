@@ -42,6 +42,7 @@ from switch_core.feature_flags import (
 from switch_core.gateway.origin_check import check_extra_origin
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
+from switch_core.plugins.apps_address import check_apps_url
 from switch_core.plugins.declared import DeclaredPlugin, check_declared_plugins
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
 from switch_core.skill_storage import (
@@ -1155,6 +1156,26 @@ class SwitchConfig(BaseSettings):
     # relay (`plugins/relay.py`), and the largest answer it passes back: a
     # design's upload, say. Checked before anything reads the body.
     plugin_relay_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
+
+    # The public address, on a host that is not the dashboard's, at which
+    # Switch serves to browsers the screens of plug-ins it hosts
+    # (`plugins/hosted.py`) and the items of plug-ins whose store it keeps
+    # (`plugins/kept_store.py`): scheme, host and optional port only, https
+    # except on a loopback host, e.g. https://apps.example.com. A host of its
+    # own, because what is served there is code a workspace uploaded, and a
+    # page's reach in a browser is its host. Unset, installing a plug-in with
+    # hosted screens or a kept store is refused. Ignored with the `plugins`
+    # feature flag off.
+    plugin_apps_url: str | None = None
+
+    @field_validator("plugin_apps_url", mode="before")
+    @classmethod
+    def _check_plugin_apps_url(cls, value: object) -> object:
+        if value is None or value == "":
+            return None
+        if not isinstance(value, str):
+            raise ValueError("PLUGIN_APPS_URL is an address")
+        return check_apps_url(value)
 
     # Hosts callers reach Switch at over TLS that is ended in front of it by
     # something that sends no forwarded headers Switch trusts (a load

@@ -306,7 +306,7 @@ def resolve_plain_reply(
     if not said:
         return None
     position: int | None = None
-    if said.isdigit() and len(said) <= 2:
+    if said.isdecimal() and len(said) <= 2:
         position = int(said) if 1 <= int(said) <= len(question.options) else None
     else:
         matching = [

@@ -169,9 +169,13 @@ _AFTER_SEVENTEENTH = (
     "3b7e1c9a5d24",  # cloud_machines box rollback and no-room retries
     "44f12dc6c6a7",  # collaboration_bridges.adapter_state
     "52f9cd717c8f",  # the index for the turns running in a room
-    "c4a7e2d9b815",  # room_user_skills
+    "c9e2f5a7d314",  # plug-ins hosted by Switch: files, versions, kept stores
 )
-_HEAD = _AFTER_SEVENTEENTH[-1]
+# Ours on a branch of its own from `52f9cd717c8f` (room_user_skills), and the
+# eighteenth merge, joining it with the last above: the head.
+_ROOM_USER_SKILLS = "c4a7e2d9b815"
+_EIGHTEENTH_MERGE = "cf05faad0ccd"
+_HEAD = _EIGHTEENTH_MERGE
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -416,6 +420,14 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
+    # The eighteenth merge last, and room_user_skills once, somewhere after
+    # its parent.
+    assert ran[-1] == _EIGHTEENTH_MERGE
+    ran = ran[:-1]
+    assert ran.count(_ROOM_USER_SKILLS) == 1
+    if "52f9cd717c8f" in ran:
+        assert ran.index(_ROOM_USER_SKILLS) > ran.index("52f9cd717c8f")
+    ran = [r for r in ran if r != _ROOM_USER_SKILLS]
     # Ours after the seventeenth merge last, in order, then that merge, and
     # the support requests revision once, somewhere after its parent.
     assert ran[-len(_AFTER_SEVENTEENTH) :] == list(_AFTER_SEVENTEENTH)
@@ -517,6 +529,16 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    eighteenth = script.get_revision(_EIGHTEENTH_MERGE)
+    assert eighteenth is not None
+    assert set(eighteenth._all_down_revisions) == {
+        _AFTER_SEVENTEENTH[-1],
+        _ROOM_USER_SKILLS,
+    }
+    assert (
+        script.get_revision(_ROOM_USER_SKILLS).down_revision  # type: ignore[union-attr]
+        == "52f9cd717c8f"
+    )
     # Ours after the seventeenth merge, a straight line down to it; it joins
     # the last of ours after the sixteenth with the support requests revision.
     below = _SEVENTEENTH_MERGE

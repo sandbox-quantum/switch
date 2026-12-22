@@ -1883,6 +1883,32 @@ ROUTES: dict[str, Case] = {
         admins(ok=404),
         why="Only an admin removes one; there is no such plug-in here.",
     ),
+    "GET /gateway/plugins/drafts": get(
+        f"{G}/plugins/drafts",
+        admins(),
+        why="Only an admin sees the versions uploaded for plug-ins not installed yet.",
+    ),
+    "POST /gateway/plugins/packages": post(
+        f"{G}/plugins/packages",
+        admins(ok=415),
+        json={"not": "multipart"},
+        why="Only an admin uploads a package; refused then, the body being no multipart form.",
+    ),
+    "GET /gateway/plugins/{slug}/versions": get(
+        f"{G}/plugins/no-such-plugin/versions",
+        admins(),
+        why="Only an admin lists a plug-in's versions; a slug with none has an empty list.",
+    ),
+    "POST /gateway/plugins/{slug}/versions/{version}/live": post(
+        f"{G}/plugins/no-such-plugin/versions/1/live",
+        admins(ok=404),
+        why="Only an admin makes a version live; there is no such version here.",
+    ),
+    "DELETE /gateway/plugins/{slug}/versions/{version}": delete(
+        f"{G}/plugins/no-such-plugin/versions/1",
+        admins(ok=404),
+        why="Only an admin deletes a version; there is no such version here.",
+    ),
     "POST /gateway/plugins/{slug}/actions/{name}": post(
         f"{G}/plugins/no-such-plugin/actions/start",
         anyone(ok=404),

@@ -10,7 +10,8 @@ with items, and that env var from the Secret named; the migrating containers
 get neither. Without the `plugins` feature flag the render fails. A plug-in
 with items and no Secret, one with a Secret and no
 items, one setting `secretEnv` itself, and a bad slug fail the render.
-`plugins.ingressFrom` is admitted to switch-core's API port.
+`plugins.ingressFrom` is admitted to switch-core's API port, and
+`plugins.appsUrl` is handed on as `PLUGIN_APPS_URL` when set.
 
 Needs `helm` on PATH and PyYAML. Run from the repo root:
 
@@ -166,6 +167,14 @@ def check_none_declares_nothing() -> None:
     assert "SWITCH_PLUGINS" not in serving, serving["SWITCH_PLUGINS"]
 
 
+def check_the_apps_address_is_passed_when_set() -> None:
+    address = "https://apps.example.com"
+    set_ = documents({"plugins": {"appsUrl": address}})
+    assert env_of(core(set_)["containers"][0])["PLUGIN_APPS_URL"] == address
+    unset = env_of(core(documents({}))["containers"][0])
+    assert "PLUGIN_APPS_URL" not in unset, unset["PLUGIN_APPS_URL"]
+
+
 def main() -> int:
     checks = [
         check_the_plugins_are_declared,
@@ -173,6 +182,7 @@ def main() -> int:
         check_they_need_the_flag,
         check_their_pods_reach_the_api,
         check_none_declares_nothing,
+        check_the_apps_address_is_passed_when_set,
     ]
     failed = 0
     for check in checks:

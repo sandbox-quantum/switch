@@ -1,0 +1,418 @@
+"""The store Switch keeps for a plug-in that has none of its own.
+
+A plug-in whose manifest says `"items": {"store": "switch", ...}` hosts
+nothing: Switch keeps each item's versions itself, as files
+(`db/stores/plugin_file_store.py`, under `item:<room item id>`), and serves
+them here, under `/plugins/v1/kept/<plugin id>`, on the public side of Switch
+beside the relay. The contract is the one an outside store of pages offers,
+so an item's instructions read the same either way:
+
+- `GET  /publish.py`: the script an agent publishes with (`publish.py`,
+  beside this module), open.
+- `POST /items/{ref}/versions`: `Authorization: Bearer <write pass>` and a zip
+  with `index.html` at its top (one shared top folder is taken off). Stored as
+  the item's next version, and the item's room is told in the same
+  transaction. Answers 201 `{"version", "files", "bytes"}`.
+- `GET  /view/{pass}[/{path}]`: redirects to the item's latest version under
+  `/v/{token}/`, a view token that lasts an hour and names that one version.
+- `GET  /v/{token}/{path}`: a file of that version.
+- `GET  /export/{pass}?name=`: the latest version as a zip.
+
+A pass is one Switch signed for the plug-in with the secret it still has,
+exactly as for an outside store (`passes.py`); nothing but Switch holds that
+secret here.
+
+What is served is pages agents wrote. On the apps address
+(`apps_address.py`) a page runs, in a sandbox that gives it no origin: it can
+read no cookie and no storage of that host, and its requests carry no
+session. On any other address (agents reach Switch at its API address, which
+may be the dashboard's) a page is inert, as the relay makes its answers, and
+a request carrying the dashboard's session cookie is refused.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import re
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse, Response
+
+from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.plugin_file_store import (
+    NewFile,
+    PluginFileStore,
+    item_owner,
+)
+from switch_core.db.stores.plugin_store import RoomItemStore
+from switch_core.gateway.origin_check import COOKIE
+from switch_core.plugins.apps_address import KEPT_PREFIX, is_apps_host
+from switch_core.plugins.files import (
+    PackedFile,
+    content_type_of,
+    unzip,
+    without_top_folder,
+    zipped,
+)
+from switch_core.plugins.manifest import PluginError
+from switch_core.plugins.passes import (
+    PassClaims,
+    PassInvalid,
+    b64url,
+    unb64url,
+    verify_pass,
+)
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from switch_core.plugins.items import KnownPlugin, RoomItems
+
+logger = logging.getLogger(__name__)
+
+PUBLISH_SCRIPT = Path(__file__).resolve().parent / "publish.py"
+VIEW_TOKEN_VERSION = "vt1"
+VIEW_TOKEN_SECONDS = 3600
+VIEW_TOKEN_KEY_LABEL = b"kept-store view tokens"
+INDEX = "index.html"
+# A page on the apps address runs, with no origin of its own.
+RUNNING_SANDBOX = "sandbox allow-scripts allow-forms allow-modals allow-popups"
+INERT_SANDBOX = "sandbox"
+_EXPORT_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+class ViewTokenInvalid(ValueError):
+    """A view token that is malformed, not this plug-in's, or expired."""
+
+
+@dataclass(frozen=True)
+class ViewClaims:
+    item: str
+    version: int
+    exp: int
+
+
+def _view_key(secret: str) -> bytes:
+    return hmac.new(secret.encode(), VIEW_TOKEN_KEY_LABEL, hashlib.sha256).digest()
+
+
+def sign_view_token(secret: str, claims: ViewClaims) -> str:
+    payload = json.dumps(
+        {"item": claims.item, "version": claims.version, "exp": claims.exp},
+        separators=(",", ":"),
+    ).encode()
+    signed = f"{VIEW_TOKEN_VERSION}.{b64url(payload)}"
+    signature = hmac.new(_view_key(secret), signed.encode("ascii"), hashlib.sha256)
+    return f"{signed}.{b64url(signature.digest())}"
+
+
+def verify_view_token(secret: str, token: str, now: int) -> ViewClaims:
+    parts = token.split(".")
+    if len(parts) != 3 or parts[0] != VIEW_TOKEN_VERSION:
+        raise ViewTokenInvalid("Not a view token.")
+    signed = f"{parts[0]}.{parts[1]}"
+    expected = hmac.new(_view_key(secret), signed.encode("ascii"), hashlib.sha256)
+    try:
+        signature = unb64url(parts[2])
+        payload = json.loads(unb64url(parts[1]))
+    except ValueError as error:
+        raise ViewTokenInvalid("The view token is not base64url JSON.") from error
+    if not hmac.compare_digest(signature, expected.digest()):
+        raise ViewTokenInvalid("The view token is not this plug-in's.")
+    try:
+        claims = ViewClaims(
+            item=str(payload["item"]),
+            version=int(payload["version"]),
+            exp=int(payload["exp"]),
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise ViewTokenInvalid("The view token does not carry its claims.") from error
+    if claims.exp <= now:
+        raise ViewTokenInvalid(
+            "This link to the page has expired; open the item from Switch again."
+        )
+    return claims
+
+
+def _bearer(request: Request) -> str | None:
+    value = request.headers.get("authorization", "")
+    scheme, _, token = value.partition(" ")
+    return token.strip() if scheme.lower() == "bearer" and token.strip() else None
+
+
+class _Refused(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def create_kept_store_router(
+    room_items: RoomItems,
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    apps_url: str | None,
+    max_bytes: int,
+) -> APIRouter:
+    """The kept stores' routes, on the public side of Switch beside the
+    relay. `apps_url` is the apps address, the one host a page runs on;
+    `max_bytes` the largest version taken, zipped or unpacked."""
+    router = APIRouter()
+    files = PluginFileStore()
+    items = RoomItemStore()
+    prefix = KEPT_PREFIX + "{plugin_id}"
+
+    def headers(request: Request) -> dict[str, str]:
+        on_apps_host = is_apps_host(request.headers.get("host"), apps_url)
+        return {
+            "Content-Security-Policy": (
+                RUNNING_SANDBOX if on_apps_host else INERT_SANDBOX
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "private, max-age=300",
+        }
+
+    def refusal(request: Request, status: int, message: str) -> JSONResponse:
+        return JSONResponse(
+            status_code=status,
+            content={"detail": message},
+            headers={**headers(request), "Cache-Control": "no-store"},
+        )
+
+    async def kept_plugin(request: Request, plugin_id: str) -> KnownPlugin:
+        if COOKIE in request.cookies and not is_apps_host(
+            request.headers.get("host"), apps_url
+        ):
+            raise _Refused(
+                400,
+                "This address is for agents; it takes no signed-in browser. "
+                "Open the item from Switch instead.",
+            )
+        plugin = await room_items.plugin_by_id(plugin_id)
+        if plugin is None or not plugin.kept:
+            raise _Refused(
+                404, f"There is no plug-in {plugin_id!r} whose items Switch keeps."
+            )
+        return plugin
+
+    def claims_of(plugin: KnownPlugin, token: str) -> PassClaims:
+        try:
+            claims = verify_pass(plugin.secret, token, int(time.time()))
+        except PassInvalid as error:
+            raise _Refused(401, str(error)) from error
+        if claims.plugin != plugin.id or claims.tenant != plugin.tenant_id:
+            raise _Refused(401, "The pass is not one Switch signed for this plug-in.")
+        return claims
+
+    def view_claims_of(plugin: KnownPlugin, token: str) -> ViewClaims:
+        try:
+            return verify_view_token(plugin.secret, token, int(time.time()))
+        except ViewTokenInvalid as error:
+            raise _Refused(401, str(error)) from error
+
+    @router.get(prefix + "/publish.py", include_in_schema=False)
+    async def publish_script(plugin_id: str, request: Request) -> Response:
+        try:
+            await kept_plugin(request, plugin_id)
+        except _Refused as refused:
+            return refusal(request, refused.status, refused.message)
+        return Response(
+            content=PUBLISH_SCRIPT.read_bytes(),
+            media_type="text/x-python; charset=utf-8",
+            headers={**headers(request), "Cache-Control": "no-store"},
+        )
+
+    @router.post(prefix + "/items/{ref}/versions", include_in_schema=False)
+    async def publish_version(plugin_id: str, ref: str, request: Request) -> Response:
+        try:
+            plugin = await kept_plugin(request, plugin_id)
+            token = _bearer(request)
+            if token is None:
+                raise _Refused(
+                    401,
+                    "Send the write pass from get_item_pass as "
+                    "`Authorization: Bearer <pass>`.",
+                )
+            claims = claims_of(plugin, token)
+            if claims.access != "write":
+                raise _Refused(
+                    403,
+                    'That pass is for reading: ask get_item_pass with access "write".',
+                )
+            if claims.ref != ref:
+                raise _Refused(
+                    403, f"The pass is for item {claims.ref!r}, not {ref!r}."
+                )
+            body = await request.body()
+            try:
+                packed = without_top_folder(
+                    await asyncio.to_thread(unzip, body, max_bytes)
+                )
+                if all(file.path != INDEX for file in packed):
+                    raise PluginError(
+                        422, "INVALID_PACKAGE", "The zip has no index.html at its top."
+                    )
+                size = sum(len(file.data) for file in packed)
+                async with tenant_session(session_factory, plugin.tenant_id) as session:
+                    # Before the item is read: two uploads for one item take
+                    # one version number each.
+                    await files.lock(session)
+                    found = await items.get(session, claims.item)
+                    if found is None or found[1].id != plugin.id or found[0].ref != ref:
+                        raise _Refused(404, "This plug-in keeps no such item.")
+                    version = found[0].revision + 1
+                    await files.put_version(
+                        session,
+                        item_owner(claims.item),
+                        version,
+                        [
+                            NewFile(
+                                path=file.path,
+                                content_type=content_type_of(file.path),
+                                data=file.data,
+                            )
+                            for file in packed
+                        ],
+                    )
+                    summary = {"version": version, "files": len(packed), "bytes": size}
+                    routed = await room_items.change_in(
+                        session,
+                        plugin,
+                        item_id=claims.item,
+                        revision=version,
+                        summary=summary,
+                        title=None,
+                    )
+                    assert routed is not None, "the item's revision was read locked"
+                    await session.commit()
+                routed.committed()
+            except PluginError as error:
+                raise _Refused(error.status, error.message) from error
+        except _Refused as refused:
+            return refusal(request, refused.status, refused.message)
+        return JSONResponse(
+            status_code=201,
+            content=summary,
+            headers={**headers(request), "Cache-Control": "no-store"},
+        )
+
+    async def view(plugin_id: str, token: str, path: str, request: Request) -> Response:
+        try:
+            plugin = await kept_plugin(request, plugin_id)
+            claims = claims_of(plugin, token)
+        except _Refused as refused:
+            return refusal(request, refused.status, refused.message)
+        async with tenant_session(session_factory, plugin.tenant_id) as session:
+            latest = await files.latest_version(session, item_owner(claims.item))
+        if latest is None:
+            return Response(
+                content=(
+                    "<!doctype html><meta charset=utf-8><title>Nothing yet</title>"
+                    "<p>Nothing is published yet.</p>"
+                ),
+                media_type="text/html; charset=utf-8",
+                headers={**headers(request), "Cache-Control": "no-store"},
+            )
+        view_token = sign_view_token(
+            plugin.secret,
+            ViewClaims(
+                item=claims.item,
+                version=latest,
+                exp=int(time.time()) + VIEW_TOKEN_SECONDS,
+            ),
+        )
+        base = request.url.path[: request.url.path.index("/view/")]
+        return Response(
+            status_code=303,
+            headers={
+                **headers(request),
+                "Cache-Control": "no-store",
+                "Location": f"{base}/v/{view_token}/{path}",
+            },
+        )
+
+    @router.get(prefix + "/view/{token}", include_in_schema=False)
+    async def view_item(plugin_id: str, token: str, request: Request) -> Response:
+        return await view(plugin_id, token, "", request)
+
+    @router.get(prefix + "/view/{token}/{path:path}", include_in_schema=False)
+    async def view_item_path(
+        plugin_id: str, token: str, path: str, request: Request
+    ) -> Response:
+        return await view(plugin_id, token, path, request)
+
+    @router.get(prefix + "/v/{token}", include_in_schema=False)
+    async def version_root(plugin_id: str, token: str, request: Request) -> Response:
+        return Response(
+            status_code=308,
+            headers={**headers(request), "Location": f"{request.url.path}/"},
+        )
+
+    @router.get(prefix + "/v/{token}/{path:path}", include_in_schema=False)
+    async def version_file(
+        plugin_id: str, token: str, path: str, request: Request
+    ) -> Response:
+        try:
+            plugin = await kept_plugin(request, plugin_id)
+            claims = view_claims_of(plugin, token)
+        except _Refused as refused:
+            return refusal(request, refused.status, refused.message)
+        if path == "" or path.endswith("/"):
+            path += INDEX
+        async with tenant_session(session_factory, plugin.tenant_id) as session:
+            file = await files.get(
+                session, item_owner(claims.item), claims.version, path
+            )
+        if file is None:
+            return refusal(request, 404, f"This version has no file {path!r}.")
+        return Response(
+            content=file.data,
+            media_type=file.content_type,
+            headers={**headers(request), "Access-Control-Allow-Origin": "*"},
+        )
+
+    @router.get(prefix + "/export/{token}", include_in_schema=False)
+    async def export(plugin_id: str, token: str, request: Request) -> Response:
+        try:
+            plugin = await kept_plugin(request, plugin_id)
+            claims = claims_of(plugin, token)
+        except _Refused as refused:
+            return refusal(request, refused.status, refused.message)
+        owner = item_owner(claims.item)
+        async with tenant_session(session_factory, plugin.tenant_id) as session:
+            latest = await files.latest_version(session, owner)
+            stored = (
+                await files.all_of_version(session, owner, latest)
+                if latest is not None
+                else []
+            )
+        if latest is None:
+            return refusal(request, 404, "Nothing is published yet.")
+        name = (
+            _EXPORT_NAME.sub("-", request.query_params.get("name", "")).strip("-.")
+            or "item"
+        )
+        archive = await asyncio.to_thread(
+            zipped, [PackedFile(path=file.path, data=file.data) for file in stored]
+        )
+        return Response(
+            content=archive,
+            media_type="application/zip",
+            headers={
+                **headers(request),
+                "Cache-Control": "no-store",
+                "Access-Control-Allow-Origin": "*",
+                "Content-Disposition": f'attachment; filename="{name}-v{latest}.zip"',
+            },
+        )
+
+    return router
