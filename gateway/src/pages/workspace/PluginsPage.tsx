@@ -44,6 +44,15 @@ function describe(cause: unknown): string {
   return cause instanceof Error && cause.message ? cause.message : "Something went wrong.";
 }
 
+function safeHttpUrl(value: string): string | null {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /** `text` read as a manifest, or a sentence saying why it is not one. */
 export function parseManifest(text: string): PluginManifest | string {
   let value: unknown;
@@ -369,13 +378,20 @@ function PluginCard({
               {plugin.hosted ? "None: this server has no address to serve plug-ins at" : "None"}
             </Typography>
           ) : (
-            plugin.urls.map((url) => (
-              <Typography key={url} variant="body2">
-                <Link href={url} target="_blank" rel="noreferrer">
-                  {url}
-                </Link>
-              </Typography>
-            ))
+            plugin.urls.map((url) => {
+              const href = safeHttpUrl(url);
+              return (
+                <Typography key={url} variant="body2">
+                  {href ? (
+                    <Link href={href} target="_blank" rel="noreferrer">
+                      {url}
+                    </Link>
+                  ) : (
+                    url
+                  )}
+                </Typography>
+              );
+            })
           )}
         </Line>
         {plugin.hosted && (

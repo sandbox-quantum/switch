@@ -2729,6 +2729,7 @@ class AgentCore:
                 "without thread_id."
             )
 
+        await self.require_room_member(agent_id, room_id)
         participants = await self.list_participants(room_id)
         if room_wide:
             await self._refuse_room_wide_mention_collisions(room_id, participants)

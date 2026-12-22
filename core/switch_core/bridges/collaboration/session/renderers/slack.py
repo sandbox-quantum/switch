@@ -1676,11 +1676,15 @@ def _at_work(items: list[Item], turn: TurnUpsert) -> tuple[list[Item], list[str]
     well.
     """
     listed = turn.status in ("running", "completed") and turn.background is not None
-    jobs = [" ".join(task.description.split()) for task in turn.background or []]
+    jobs = [
+        " ".join((task.description or "").split()) for task in turn.background or []
+    ]
     started_by = {
-        " ".join((item.description or item.title).split()): item.item_id
+        name: item.item_id
         for item in items
-        if item.kind == "tool-activity" and item.status != "failed"
+        if item.kind == "tool-activity"
+        and item.status != "failed"
+        and (name := " ".join((item.description or item.title or "").split()))
     }
     claimed = {started_by[job] for job in jobs if listed and job in started_by}
     at_work = [
@@ -1923,7 +1927,7 @@ def _plan_task(item: Item) -> dict[str, Any]:
     to tell a code span from a word.
     """
     if item.kind == "user-message":
-        excerpt = " ".join(item.text.split()) or "(attachment)"
+        excerpt = " ".join((item.text or "").split()) or "(attachment)"
         return {
             "task_id": _task_id(item.item_id),
             "title": _truncate(f"{STEERED_MARKER}: {excerpt}", _MAX_PLAN_TASK_TITLE),
@@ -1931,14 +1935,14 @@ def _plan_task(item: Item) -> dict[str, Any]:
             "status": "complete",
         }
     if item.kind == "assistant-message":
-        preview = f"{SAID_MARKER} {' '.join(plain_text(item.text).split())}"
+        preview = f"{SAID_MARKER} {' '.join(plain_text(item.text or '').split())}"
         return {
             "task_id": _task_id(item.item_id),
             "title": _truncate(preview, _MAX_PLAN_TASK_TITLE),
             "hide_title": True,
             "icon": {"type": "icon", "name": _SAID_ICON},
             "status": "complete",
-            "details": _rich_text(_truncate_prose(item.text, _MAX_SAID_DETAILS)),
+            "details": _rich_text(_truncate_prose(item.text or "", _MAX_SAID_DETAILS)),
         }
     title = plain_text(item.title) if item.title else ""
     if is_subagent(item):
