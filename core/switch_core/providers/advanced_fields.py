@@ -133,7 +133,7 @@ _COMPACT_AT_TOKENS = _field(
     "Compact early at (tokens)",
     "number",
     placeholder="e.g. 150000 — blank leaves it to the provider",
-    help="Compact the conversation as soon as a turn ends with at least this many tokens in context, instead of waiting for the provider to do it when its window is nearly full. Each turn's summary shows how full the context is. A compaction that cannot get under this is not retried until the context is under it again.",
+    help="Compact the conversation as soon as a turn ends with at least this many tokens in context, instead of waiting for the provider to do it when its window is nearly full. The next message waits until the compaction finishes. A compaction that cannot get under this is not retried until the context is under it again. `!usage` shows how full the context is and when it last compacted. Only agents run by the agent controller apply it.",
 )
 
 CLAUDE_FIELDS: tuple[AdvancedField, ...] = (
