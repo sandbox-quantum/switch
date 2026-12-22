@@ -819,6 +819,21 @@
           "description": "The PEM bundle that signs Core's box-facing certificate (Amazon's roots for an ACM certificate)."
         }
       }
+    },
+    "storageClass": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The boxes' disk class: EBS gp3 via the CSI driver, encrypted.",
+      "properties": {
+        "create": {
+          "type": "boolean",
+          "description": "Make it (off if the cluster has it)."
+        },
+        "kmsKeyId": {
+          "type": "string",
+          "description": "KMS key for the disks; empty uses the account's default EBS key."
+        }
+      }
     }
   }
 }

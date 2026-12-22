@@ -199,6 +199,13 @@ nodeGate:
   responder:
     port: 8080
 
+# The boxes' disk class (named by operator.storage_class): EBS gp3 via the CSI driver, encrypted. Off if the cluster
+# already has it.
+storageClass:
+  create: true
+  # Empty uses the account's default EBS key.
+  kmsKeyId: ""
+
 runtimeClass:
   create: true
   name: gvisor
