@@ -62,6 +62,11 @@ export type ActivityRow = {
    */
   tool?: string;
   /**
+   * On a Switch posting tool call: the target `room_id` the agent passed.
+   * Left out otherwise, so a server that predates it takes every other row.
+   */
+  target_room_id?: string;
+  /**
    * On the turn's own row: tokens the agent has written so far. Left out
    * where the provider does not count them, so a server that predates it
    * takes the row.
@@ -260,6 +265,9 @@ export class ActivityReporter {
                 : {}),
               ...(item.kind === 'tool-activity' && item.tool
                 ? { tool: truncate(item.tool, MAX_LABEL) }
+                : {}),
+              ...(item.kind === 'tool-activity' && item.targetRoomId
+                ? { target_room_id: truncate(item.targetRoomId, MAX_LABEL) }
                 : {}),
             },
           },

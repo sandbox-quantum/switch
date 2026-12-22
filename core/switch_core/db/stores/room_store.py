@@ -234,7 +234,7 @@ class RoomStore:
                 (Room.id == room_agents.c.room_id)
                 & (room_agents.c.agent_id == agent_id),
             )
-            .where(Room.id == room_id)
+            .where(Room.id == room_id, Room.tenant_id == require_tenant_id())
         )
         row = result.one_or_none()
         if row is None:

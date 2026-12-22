@@ -6,12 +6,14 @@ import {
   type ToolState,
 } from '@switch-console/switch-client/model/activity-join';
 import {
+  crossRoomPostTarget,
   customConnectorSlug,
   presentTool,
   shortPath,
   type ToolDetailView,
   type ToolPresentation,
 } from '@switch-console/switch-client/model/tool-presentation';
+import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { useChatHost } from '../host';
 import { cn } from '../model/cn';
@@ -137,20 +139,28 @@ function Details({ view }: { view: ToolDetailView }) {
  * failed is tinted red and says so. It opens only when the session host gave
  * it something to show.
  */
-export function ToolRow({
+export const ToolRow = observer(function ToolRow({
   item,
   state,
   detail,
   serverId,
+  turnRoomId,
 }: {
   item: ChatActivityItem;
   state: ToolState;
   detail: ToolDetail | null;
   serverId: string;
+  turnRoomId?: string | null;
 }) {
   const [open, setOpen] = useState(false);
-  const connectorName = useChatHost().useConnectorName(serverId, customConnectorSlug(item, detail));
-  const presentation = presentTool(item, detail, connectorName);
+  const host = useChatHost();
+  const connectorName = host.useConnectorName(serverId, customConnectorSlug(item, detail));
+  const originRoomId = turnRoomId ?? item.roomId;
+  const targetRoomId = crossRoomPostTarget(item, originRoomId);
+  const targetRoomName = targetRoomId
+    ? (host.roomName?.(targetRoomId) ?? host.chats.chat(targetRoomId)?.name ?? null)
+    : null;
+  const presentation = presentTool(item, detail, connectorName, targetRoomName, originRoomId);
   const { details, truncated } = presentation;
   const failed = state === 'failed';
   return (
@@ -181,4 +191,4 @@ export function ToolRow({
       )}
     </WorkLogRow>
   );
-}
+});

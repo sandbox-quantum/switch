@@ -21,6 +21,7 @@ import { ServiceNotices } from '../service-notices';
 import { connectParent, type ParentChannel } from '../session-channel';
 import {
   actedInSwitch,
+  postedToRoom,
   parkAfterMs,
   READ_ONLY_SWITCH_TOOLS,
   refusalCode,
@@ -2211,15 +2212,30 @@ it('posts for a silent room turn that only read, not for one that acted through 
   }
 });
 
-it('counts any Switch tool that succeeded as acting, except one that only reads', () => {
+it('counts any non-posting Switch tool that succeeded as acting, except one that only reads', () => {
   const ok = { content: [{ type: 'text', text: '{}' }] };
-  expect(actedInSwitch('post_message', ok)).toBe(true);
+  expect(actedInSwitch('post_message', ok)).toBe(false);
+  expect(actedInSwitch('send_targeted_message', ok)).toBe(false);
+  expect(actedInSwitch('send_attachment', ok)).toBe(false);
   expect(actedInSwitch('update_room', ok)).toBe(true);
   // A tool this host has never heard of acts: the list names only what reads.
   expect(actedInSwitch('finalise_task', ok)).toBe(true);
   expect(actedInSwitch('update_room', { ...ok, isError: true })).toBe(false);
   expect(actedInSwitch('read_context', ok)).toBe(false);
   expect(actedInSwitch('download_attachment', ok)).toBe(false);
+});
+
+it('says whether a post landed, and the room it reached when the result names one', () => {
+  const ok = { content: [{ type: 'text', text: '{}' }] };
+  expect(postedToRoom('read_context', ok)).toBeNull();
+  expect(postedToRoom('post_message', { ...ok, isError: true })).toBeNull();
+  expect(postedToRoom('post_message', ok)).toEqual({});
+  expect(
+    postedToRoom('send_targeted_message', { ...ok, structuredContent: { room_id: 'b' } })
+  ).toEqual({ roomId: 'b' });
+  expect(postedToRoom('send_attachment', { ...ok, structuredContent: { room_id: 'c' } })).toEqual({
+    roomId: 'c',
+  });
 });
 
 it('names as read-only only tools in the Switch skill tool index', async () => {

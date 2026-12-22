@@ -82,6 +82,7 @@ logger = logging.getLogger(__name__)
 _WRITER_ANNOUNCES = text(f"SELECT {SET_WRITER_ANNOUNCES}")
 
 MAX_TITLE_CHARS = 500
+MAX_ID_CHARS = 200
 # How much of an agent's background work a turn's row keeps.
 MAX_BACKGROUND_TASKS = 20
 MAX_TEXT_CHARS = 8000
@@ -251,6 +252,7 @@ class AgentSessionActivityService:
         error_kind: str | None = None,
         description: str | None = None,
         tool: str | None = None,
+        target_room_id: str | None = None,
         output_tokens: int | None = None,
         background: list[dict[str, str]] | None = None,
         announcer: Announcer | None = None,
@@ -291,6 +293,13 @@ class AgentSessionActivityService:
             raise SessionError(
                 "INVALID_EVENT",
                 f"A tool's name is at most {MAX_TITLE_CHARS} characters.",
+            )
+        if target_room_id is not None and kind != "tool-activity":
+            raise SessionError("INVALID_EVENT", "Only a tool call names a target room.")
+        if target_room_id is not None and len(target_room_id) > MAX_ID_CHARS:
+            raise SessionError(
+                "INVALID_EVENT",
+                f"A target room id is at most {MAX_ID_CHARS} characters.",
             )
         if description is not None and len(description) > MAX_TITLE_CHARS:
             raise SessionError(
@@ -355,6 +364,16 @@ class AgentSessionActivityService:
                 await db.execute(_WRITER_ANNOUNCES)
             if room_id is not None:
                 await self._require_member(db, agent_id, room_id)
+            stored_target_room_id = target_room_id
+            if stored_target_room_id is not None:
+                target_found = await self._rooms.get_with_membership(
+                    db, stored_target_room_id, agent_id
+                )
+                if target_found is None or not target_found[1]:
+                    # Never store a non-member/unknown room id, but keep an
+                    # empty-string sentinel on failed cross-room calls so
+                    # Console can still show "couldn't post in another room".
+                    stored_target_room_id = "" if status == "failed" else None
             prior_status, prior_background = (
                 await self._activity.prior_for_update(
                     db, agent_id, session_id, turn_id, item_id
@@ -388,6 +407,7 @@ class AgentSessionActivityService:
                         delivery=delivery,
                         description=description,
                         tool=tool,
+                        target_room_id=stored_target_room_id,
                         output_tokens=output_tokens,
                         background=background,
                         revision=revision,

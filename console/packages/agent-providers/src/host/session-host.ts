@@ -944,9 +944,16 @@ export class HostedSession {
     if (this.activeTurn) this.actedTurns.add(this.activeTurn);
   }
 
-  /** The agent's post to a room landed: a refused post earlier in the turn is not reported. */
-  agentPostedToRoom(): void {
-    if (this.activeTurn) this.postedTurns.add(this.activeTurn);
+  /**
+   * The agent's post to a room landed. When that is the room the running turn
+   * came from, or the room is not known (older server), the turn has answered,
+   * so the host has nothing to post for it. A post to another room (`room_id`)
+   * leaves the asking room still waiting.
+   */
+  agentPostedToRoom(roomId?: string): void {
+    if (!this.activeTurn) return;
+    const origin = this.originOf(this.activeTurn)?.roomId;
+    if (roomId === undefined || !origin || roomId === origin) this.postedTurns.add(this.activeTurn);
   }
 
   /**
@@ -959,9 +966,17 @@ export class HostedSession {
     this.unaskedTurns.add(commandId);
   }
 
-  /** A post to the room in the running turn was refused: why, the last one kept. */
-  agentPostFailed(reason: string): void {
-    if (this.activeTurn) this.failedPosts.set(this.activeTurn, reason);
+  /**
+   * A post in the running turn was refused: why, the last one kept — only when
+   * it was meant for the asking room (or the room is not known), so an error
+   * from another room (roster, roles, Trust reason) is never echoed here.
+   */
+  agentPostFailed(reason: string, roomId?: string): void {
+    if (!this.activeTurn) return;
+    const origin = this.originOf(this.activeTurn)?.roomId;
+    if (roomId === undefined || !origin || roomId === origin) {
+      this.failedPosts.set(this.activeTurn, reason);
+    }
   }
 
   /** Where the command that started `turnId` came from, if a command started it. */
