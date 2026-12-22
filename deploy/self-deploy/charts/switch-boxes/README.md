@@ -44,6 +44,16 @@ entry a service wrote, and an uninstall leaves them: the add-only lists are the 
 `values.schema.json` refuses any key it doesn't know. The namespace names, the box machines' label and taint, and the
 gVisor class name are fixed to today's values in this cut: the controller's code and the contract name them.
 
+### Values from Terraform, not by hand
+
+`tools/values_from_terraform.py` writes the values from `terraform output -json`, `release.json`, where each image was
+copied (`images.json`, each digest checked equal to the release's) and the public CA bundle. It refuses a missing
+output, a box machine label or taint other than the controller's, and secret names outside one `switch/<d>/shared/`.
+Terraform outputs it reads: `region`, `boxes_cluster_name`, `box_node_selector`, `box_node_toleration`,
+`boxes_api_host` (Core's box-facing host, also the operator's `server_host`), `private_subnet_cidrs` (what that host
+resolves to), `availability_zones`, `squid_cluster_ip`, `secret_names`, and optionally `image_registry`,
+`pod_identity_roles`, `box_node_gate_taint`.
+
 ## RBAC: from the contract, checked in CI
 
 `templates/rbac.yaml` is generated from `deploy/hosted/contract/rbac.json` by `tools/gen_rbac.py`, never edited by
