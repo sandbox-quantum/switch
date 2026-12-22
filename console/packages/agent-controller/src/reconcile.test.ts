@@ -1273,7 +1273,7 @@ describe('a skill that can’t be got holds back nothing else', () => {
     });
     const restarted = delivery();
     await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: restarted });
-    expect(restarted.problemsOf('agent-1')).toEqual([{ code: 'write_failed', names: [] }]);
+    expect(restarted.problemsOf('agent-1')).toEqual([{ code: 'check_failed', names: [] }]);
     expect(store.agent('agent-1')?.failure).toBeNull();
     // It waits, then checks again once the store answers.
     const launches = runtime.launches('agent-1').length;
@@ -1283,6 +1283,25 @@ describe('a skill that can’t be got holds back nothing else', () => {
     clock += 30_000;
     await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: restarted });
     expect(restarted.problemsOf('agent-1')).toEqual([]);
+  });
+
+  it('launches again a revision whose launch died between its config and its index', async () => {
+    const skills = delivery();
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills });
+    runtime.observation('agent-1').alive = true;
+    // The config of revision 2 was written, its index never was: the launch failed.
+    runtime.failNextLaunch = new Error('could not put the skill index in place');
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills });
+    expect(written?.skills).toEqual([{ name: 'runbook', digest: v1.digest }]);
+    expect(store.agent('agent-1')?.appliedRevision).toBe(1);
+    // Never recorded applied, so the next pass launches it again, and the pair is in step.
+    clock += LAUNCH_GRACE_MS;
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills });
+    expect(written?.skills).toEqual([{ name: 'runbook', digest: v2.digest }]);
+    expect(store.agent('agent-1')?.appliedRevision).toBe(2);
+    // A controller that crashed in that window instead finds, on its first
+    // check, the written index short of the assignment, and publishes again
+    // ('after a restart, still says a skill it kept at its previous version').
   });
 
   it('forgets the retry of an agent removed from this machine', async () => {

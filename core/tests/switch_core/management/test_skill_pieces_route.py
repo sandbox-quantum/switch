@@ -300,11 +300,15 @@ async def test_a_piece_whose_stored_files_went_missing_is_asked_again_later(
             # controller keeps the version it has and says the skill failed,
             # rather than publishing the agent without it.
             index = (await _definitions(client, controller))[agent_id]["skill_index"]
+            [entry] = [s for s in index["skills"] if s["name"] == "runbook"]
+            # Asked for, it is a retryable 503, like the files themselves.
+            stand_in = await _fetch(client, controller, agent_id, entry["digest"])
         # Not "no such skill": the controller keeps it and asks again.
         assert got.status_code == 503, got.text
         assert got.json()["error"]["retryable"] is True
-        [entry] = [s for s in index["skills"] if s["name"] == "runbook"]
         assert entry["digest"] != digest
         assert index["own"] == [0]
+        assert stand_in.status_code == 503, stand_in.text
+        assert stand_in.json()["error"]["retryable"] is True
     finally:
         reset_skill_blob_store()

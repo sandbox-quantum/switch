@@ -25,6 +25,7 @@ describe('what an agent’s Skills list says about a skill that didn’t reach i
       'config_too_large_rooms',
       'config_too_large_skills',
       'skills_unreadable',
+      'skills_check_failed',
       'built_in_not_loaded',
       'built_in_previous_version',
       'built_in_needs_update',

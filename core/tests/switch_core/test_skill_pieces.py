@@ -246,6 +246,9 @@ def test_the_skills_list_says_what_reached_the_device() -> None:
     assert note({"skills_problem": [{"code": "unreadable", "names": []}]}) == (
         "skills_unreadable"
     )
+    assert note({"skills_problem": [{"code": "check_failed", "names": []}]}) == (
+        "skills_check_failed"
+    )
     # A built-in skill's problem, which no Skills list shows, worded by cause.
     for code, said in [
         ("fetch_failed", "built_in_not_loaded"),

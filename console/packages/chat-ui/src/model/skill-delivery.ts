@@ -64,6 +64,8 @@ export function skillDeliveryNote(
       return `This agent's settings are too large for this ${word} to load, so its newest changes haven't reached it. Its skills are the largest part: detach one, or update Switch on this ${word}.`;
     case 'skills_retrying':
       return `This ${word} couldn't save the agent's skills. It keeps the ones it had, and Switch will try again.`;
+    case 'skills_check_failed':
+      return `This ${word} couldn't check this agent's skills, so it keeps its current setup and tries again.`;
     case 'skills_unreadable':
       return `This ${word} couldn't read the list of this agent's skills, so it runs without them. Restarting the agent fetches them again.`;
     case 'built_in_not_loaded':

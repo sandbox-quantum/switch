@@ -69,6 +69,7 @@ export type SkillDeviceCode =
   | 'unreadable'
   | 'fetch_failed'
   | 'write_failed'
+  | 'check_failed'
   | 'launcher_outdated'
   | 'host_outdated'
   | (string & {});

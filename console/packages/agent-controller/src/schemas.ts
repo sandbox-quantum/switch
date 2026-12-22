@@ -413,6 +413,7 @@ export const agentStatusSchema = z
             'unreadable',
             'fetch_failed',
             'write_failed',
+            'check_failed',
             'launcher_outdated',
             'host_outdated',
           ]),

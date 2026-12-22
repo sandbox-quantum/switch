@@ -537,6 +537,36 @@ describe('skills by digest on disk', () => {
     expect((await readdir(input.root)).filter((name) => name.includes('.json.'))).toEqual([]);
   });
 
+  it('heals a config written without its index: the next launch puts the pair in step', async () => {
+    const input = await written('index', true);
+    // The index can't be put in place after the config commits (a crash would leave the same).
+    await rm(join(input.root, SKILL_INDEX_FILE));
+    await mkdir(join(input.root, SKILL_INDEX_FILE, 'in-the-way'), { recursive: true });
+    input.config.execution!.instructions = 'Be brief.';
+    input.config.execution!.skillIndex = {
+      skills: [{ name: 'runbook', digest: digest(2) }],
+      own: [0],
+    };
+    await expect(ensureSharedProcess(input)).rejects.toThrow();
+    // In the window: the new config, and no index of its own yet. A reader
+    // sees the config with the skills it had (here none), never a set mixed
+    // from two configs.
+    const between = await withSkillIndexFile(
+      input.root,
+      sharedConfigSchema.parse(JSON.parse(await readFile(join(input.root, 'config.json'), 'utf8')))
+    );
+    expect(between.execution?.instructions).toBe('Be brief.');
+    // The next launch of the same config (the controller's next pass, as the
+    // revision was never recorded applied) writes the pair.
+    await rm(join(input.root, SKILL_INDEX_FILE), { recursive: true, force: true });
+    await ensureSharedProcess(input);
+    const after = await withSkillIndexFile(
+      input.root,
+      sharedConfigSchema.parse(JSON.parse(await readFile(join(input.root, 'config.json'), 'utf8')))
+    );
+    expect(after.execution?.skillIndex).toEqual(input.config.execution!.skillIndex);
+  });
+
   it('drops a stale index when the config no longer names skills by digest', async () => {
     const input = await written('index', true);
     delete input.config.execution!.skillIndex;

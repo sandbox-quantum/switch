@@ -115,7 +115,7 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
 - `PUT  /v1/management/controllers/{id}/status`
   - Body: a `StatusReport`. An agent's entry may carry `skills_problem: [{code, names,
     previous?}]`, the skills that didn't reach it and why: `too_large`, `unreadable`,
-    `fetch_failed`, `write_failed`, `launcher_outdated` (a split box's launcher too old for
+    `fetch_failed`, `write_failed`, `check_failed` (with no names: the store couldn't be asked which pieces it holds, and the agent keeps its setup), `launcher_outdated` (a split box's launcher too old for
     pieces) or `host_outdated` (an agent host on an older bundle, until it is restarted onto
     the controller's). `previous: true` when the agent still runs the version it had of each;
     absent, it runs without them. `{code: unreadable, names: []}` when the index beside its config is missing or doesn't read, so it runs without any. Absent when every skill did. With `reason:

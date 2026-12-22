@@ -45,6 +45,8 @@ export type SkillsProblemCode =
   | 'unreadable'
   | 'fetch_failed'
   | 'write_failed'
+  /** The store couldn't be asked which pieces it holds: the agent keeps its setup. */
+  | 'check_failed'
   | 'launcher_outdated'
   | 'host_outdated';
 
@@ -223,7 +225,7 @@ export class SkillDelivery {
         SKILL_RETRY_DELAYS_MS.length - 1
       );
       this.retries.set(agentId, { at: this.deps.now() + SKILL_RETRY_DELAYS_MS[step]!, step });
-      this.problems.set(agentId, [{ code: 'write_failed', names: [] }]);
+      this.problems.set(agentId, [{ code: 'check_failed', names: [] }]);
       return true;
     }
   }
@@ -293,7 +295,7 @@ export class SkillDelivery {
         'Could not list the agent’s skills on this machine; it keeps the ones it has',
         { agentId, error: error instanceof Error ? error.message : String(error) }
       );
-      return this.waitFor(agentId, revision, { code: 'write_failed', names: [] });
+      return this.waitFor(agentId, revision, { code: 'check_failed', names: [] });
     }
     this.storeWaits.delete(agentId);
 
