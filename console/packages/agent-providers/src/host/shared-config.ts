@@ -49,6 +49,7 @@ export const roomDefinitionSchema = z.strictObject({
   skill: z.string(),
   context: z.string(),
   instructions: z.string().optional(),
+  compactAtTokens: z.number().int().positive().optional(),
 });
 export type RoomDefinition = z.infer<typeof roomDefinitionSchema>;
 
@@ -74,6 +75,12 @@ export const sharedConfigSchema = z.strictObject({
    * Absent from every other session, and from configurations written before it.
    */
   importHistory: z.boolean().optional(),
+  /**
+   * Compact the provider's context as soon as a turn ends with at least this
+   * many tokens in it, rather than leaving it to the provider. Absent leaves
+   * compaction to the provider.
+   */
+  compactAtTokens: z.number().int().positive().optional(),
   /**
    * A watcher template's definitions for the rooms where its agent has
    * settings of its own, by room id. Written only when there are some, so a

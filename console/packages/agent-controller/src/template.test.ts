@@ -45,6 +45,47 @@ describe('buildWatcherTemplate', () => {
     }
   );
 
+  it('carries the context size to compact early at, for the agent and for a room of its own, to the host and not the provider', () => {
+    const template = buildWatcherTemplate({
+      agentId: 'agent-1',
+      provider: 'claude',
+      definition: {
+        ...definition,
+        advanced_config: { effort: 'high', compactAtTokens: 150000 },
+        room_settings: {
+          'room-1': { advanced_config: { compactAtTokens: 90000 } },
+          'room-2': { instructions: 'Be brief.' },
+        },
+      },
+      cwd: '/work/scout',
+      credentialsPath: '/data/agents/agent-1/credentials.json',
+      binaryPath: '/usr/bin/claude',
+    });
+    expect(sharedConfigSchema.safeParse(template).success).toBe(true);
+    expect(template.compactAtTokens).toBe(150000);
+    expect(template.rooms?.['room-1']?.compactAtTokens).toBe(90000);
+    expect(template.rooms?.['room-2']?.compactAtTokens).toBe(150000);
+    expect(JSON.stringify(template.start.input.agentDefinition)).not.toContain('compactAtTokens');
+    expect(
+      advancedConfigDefinitionProblem('claude', {
+        ...definition,
+        advanced_config: { compactAtTokens: 150000 },
+      })
+    ).toBeNull();
+  });
+
+  it('leaves compaction to the provider when the agent sets no size to compact early at', () => {
+    const template = buildWatcherTemplate({
+      agentId: 'agent-1',
+      provider: 'claude',
+      definition,
+      cwd: '/work/scout',
+      credentialsPath: '/data/agents/agent-1/credentials.json',
+      binaryPath: '/usr/bin/claude',
+    });
+    expect(template).not.toHaveProperty('compactAtTokens');
+  });
+
   it('carries no room definitions for an agent with no settings of its own in any room', () => {
     const template = buildWatcherTemplate({
       agentId: 'agent-1',
