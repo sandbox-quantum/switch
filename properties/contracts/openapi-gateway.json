@@ -4068,6 +4068,24 @@
         ]
       }
     },
+    "/plugins/drafts": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/plugins/packages": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201"
+        ]
+      }
+    },
     "/plugins/{slug}": {
       "DELETE": {
         "has_request_body": false,
@@ -4156,6 +4174,64 @@
           {
             "in": "path",
             "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/versions": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/versions/{version}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/versions/{version}/live": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "version",
             "required": true
           }
         ],
@@ -6993,5 +7069,5 @@
       }
     }
   },
-  "route_count": 476
+  "route_count": 481
 }

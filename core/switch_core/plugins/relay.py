@@ -49,6 +49,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from switch_core.body_limit import PLUGIN_RELAY_PREFIX
 from switch_core.gateway.origin_check import COOKIE
 from switch_core.outbound import OutboundURLRefused
+from switch_core.plugins.apps_address import KEPT_PREFIX
 from switch_core.plugins.passes import PassInvalid, verify_pass
 
 if TYPE_CHECKING:
@@ -86,18 +87,32 @@ INERT_HEADERS = {
 }
 
 
-def relay_url(switch_url: str, plugin_id: str, https_hosts: frozenset[str]) -> str:
-    """Where an agent that reached Switch at `switch_url` reaches the store
-    of the plug-in `plugin_id`. A request on one of `https_hosts` came over
-    TLS ended in front of Switch, so it looks like http here: its address is
-    https (`SwitchConfig.https_hosts`)."""
+def address_on_switch(switch_url: str, https_hosts: frozenset[str]) -> str:
+    """`switch_url`, the address a caller reached Switch at, as the caller
+    names it, with no trailing slash. A request on one of `https_hosts` came
+    over TLS ended in front of Switch, so it looks like http here: its
+    address is https (`SwitchConfig.https_hosts`)."""
     parts = urlsplit(switch_url.rstrip("/"))
     scheme, netloc = parts.scheme, parts.netloc
     if scheme == "http" and parts.hostname and parts.hostname.lower() in https_hosts:
         scheme = "https"
         if parts.port == 80:
             netloc = netloc.rsplit(":", 1)[0]
-    return f"{scheme}://{netloc}{parts.path}{PLUGIN_RELAY_PREFIX}{plugin_id}"
+    return f"{scheme}://{netloc}{parts.path}"
+
+
+def relay_url(switch_url: str, plugin_id: str, https_hosts: frozenset[str]) -> str:
+    """Where an agent that reached Switch at `switch_url` reaches the store
+    of the plug-in `plugin_id`."""
+    return (
+        f"{address_on_switch(switch_url, https_hosts)}{PLUGIN_RELAY_PREFIX}{plugin_id}"
+    )
+
+
+def kept_store_url(switch_url: str, plugin_id: str, https_hosts: frozenset[str]) -> str:
+    """Where an agent that reached Switch at `switch_url` reaches the store
+    Switch keeps for the plug-in `plugin_id` (`kept_store.py`)."""
+    return f"{address_on_switch(switch_url, https_hosts)}{KEPT_PREFIX}{plugin_id}"
 
 
 def _refusal(status: int, message: str) -> JSONResponse:
@@ -216,6 +231,13 @@ def create_plugin_relay_router(
         plugin = await room_items.plugin_by_id(plugin_id)
         if plugin is None:
             return _refusal(404, f"There is no plug-in {plugin_id!r} with a store.")
+        if plugin.kept:
+            return _refusal(
+                404,
+                f"Switch keeps plug-in {plugin.slug!r}'s items itself, so there "
+                "is no store to forward to: use the address get_item_pass "
+                "answers.",
+            )
         store_path = "/" + path
         if not _is_store_path(store_path):
             return _refusal(400, "The address names no path inside the store.")

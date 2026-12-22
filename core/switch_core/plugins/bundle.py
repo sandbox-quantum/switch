@@ -23,9 +23,12 @@ part after the name is optional:
   Switch reaches it when that is not `baseUrl` (an address inside the
   cluster), `openPaths` the GET paths it serves with no pass (its publish
   script), `selfCheckedPaths` the GET path prefixes it checks a token of its
-  own on (its view pages).
+  own on (its view pages). Or `{"store": "switch", "types": [...]}` with no
+  address at all: Switch keeps the items itself (`kept_store.py`).
 - `screens`: where its web app is served; Switch's sign-in hands back to it
-  and the Origin check lets it call the gateway.
+  and the Origin check lets it call the gateway. Or `{"hosted": true}`:
+  Switch serves it itself, from a package uploaded for the plug-in
+  (`packages.py`, `hosted.py`).
 - `rooms`: the kinds of room only its actions make, and the actions, each a
   version 2 template run with the caller's inputs (`actions.py`).
 - `agents`: the agents it needs, each with the instructions it brings. An
@@ -40,7 +43,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -63,6 +66,11 @@ RELAY_PATHS_MAX = 20
 RELAY_PATH_MAX_CHARS = 200
 AGENTS_MAX = 20
 SETTINGS_MAX_BYTES = 16 * 1024
+# What `plugins.base_url` holds for a plug-in whose items Switch keeps: no
+# address, and never shown as one.
+KEPT_STORE = "switch:kept"
+# Slugs the gateway's own routes under `/plugins/` are named by.
+RESERVED_SLUGS = frozenset({"drafts", "packages"})
 
 
 def invalid(message: str) -> PluginError:
@@ -72,7 +80,9 @@ def invalid(message: str) -> PluginError:
 class ItemsPart(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
-    base_url: str = Field(alias="baseUrl")
+    base_url: str | None = Field(default=None, alias="baseUrl")
+    # "switch": Switch keeps the items itself, and `baseUrl` is left out.
+    store: Literal["switch"] | None = None
     types: list[dict[str, Any]]
     relay_url: str | None = Field(default=None, alias="relayUrl")
     open_paths: list[str] = Field(default_factory=list, alias="openPaths")
@@ -84,7 +94,9 @@ class ItemsPart(BaseModel):
 class ScreensPart(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    urls: list[str]
+    urls: list[str] | None = None
+    # Switch serves the screens itself, and `urls` is left out.
+    hosted: bool = False
 
 
 class ActionManifest(BaseModel):
@@ -145,6 +157,10 @@ class CheckedPlugin:
     actions: list[dict[str, Any]]
     agents: list[dict[str, Any]]
     settings: dict[str, Any]
+    # Switch keeps its items (`base_url` is then `KEPT_STORE`), and serves
+    # its screens (`urls` is then empty until the install says where).
+    kept: bool
+    hosted: bool
 
     @property
     def has_store(self) -> bool:
@@ -165,6 +181,8 @@ class CheckedPlugin:
             "actions": self.actions,
             "agents": self.agents,
             "settings": self.settings,
+            "kept": self.kept,
+            "hosted": self.hosted,
         }
 
 
@@ -208,6 +226,8 @@ class Basics:
     room_kinds: list[str]
     agents: list[dict[str, Any]]
     settings: dict[str, Any]
+    kept: bool
+    hosted: bool
 
 
 def _check_relay_paths(paths: list[str], what: str) -> list[str]:
@@ -232,6 +252,18 @@ def _check_relay_paths(paths: list[str], what: str) -> list[str]:
 def _check_urls(screens: ScreensPart | None) -> list[str]:
     if screens is None:
         return []
+    if screens.hosted:
+        if screens.urls is not None:
+            raise invalid(
+                "A plug-in's screens are either hosted by Switch or served at "
+                "`urls`, not both: leave `urls` out of hosted screens."
+            )
+        return []
+    if screens.urls is None:
+        raise invalid(
+            "A plug-in's screens name the `urls` they are served at, or say "
+            '`"hosted": true` for Switch to serve them.'
+        )
     if len(screens.urls) > MAX_CLIENT_APPS:
         raise invalid(
             f"A plug-in's screens are served at most at {MAX_CLIENT_APPS} URLs."
@@ -282,6 +314,11 @@ def _check_agents(agents: list[AgentPart]) -> list[dict[str, Any]]:
 
 def check_basics(manifest: PluginManifest) -> Basics:
     slug = require_slug(manifest.slug, "The plug-in's slug")
+    if slug in RESERVED_SLUGS:
+        raise invalid(
+            f"A plug-in cannot be called {slug!r}, which Switch's own routes "
+            "use; pick another slug."
+        )
     name = require_name(manifest.name)
     description = (
         require_text(manifest.description, "Its description", DESCRIPTION_MAX_CHARS)
@@ -293,7 +330,27 @@ def check_basics(manifest: PluginManifest) -> Basics:
     relay_url: str | None = None
     open_paths: list[str] = []
     self_checked_paths: list[str] = []
-    if manifest.items is not None:
+    kept = manifest.items is not None and manifest.items.store is not None
+    if manifest.items is not None and kept:
+        if (
+            manifest.items.base_url is not None
+            or manifest.items.relay_url is not None
+            or manifest.items.open_paths
+            or manifest.items.self_checked_paths
+        ):
+            raise invalid(
+                'Items with `"store": "switch"` are kept by Switch and name '
+                "only their `types`: leave out `baseUrl`, `relayUrl`, "
+                "`openPaths` and `selfCheckedPaths`."
+            )
+        base_url = KEPT_STORE
+        item_types = [t.as_json() for t in item_types_of(manifest.items.types)]
+    elif manifest.items is not None:
+        if manifest.items.base_url is None:
+            raise invalid(
+                "A plug-in's items name the `baseUrl` of the store that keeps "
+                'them, or say `"store": "switch"` for Switch to keep them.'
+            )
         base_url = require_base_url(manifest.items.base_url)
         item_types = [t.as_json() for t in item_types_of(manifest.items.types)]
         if manifest.items.relay_url is not None:
@@ -317,4 +374,6 @@ def check_basics(manifest: PluginManifest) -> Basics:
         room_kinds=_check_kinds(manifest.rooms),
         agents=_check_agents(manifest.agents),
         settings=manifest.settings,
+        kept=kept,
+        hosted=manifest.screens is not None and manifest.screens.hosted,
     )

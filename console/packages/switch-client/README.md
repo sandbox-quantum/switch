@@ -132,7 +132,9 @@ its own cookie, from its own origins.
 
 `PluginsClient` (`client/plugins-client`): `plugins()`, `plugin(slug)`,
 `manifest`, `install`, `replace`, `rotateSecret`, `remove`, and `runAction`
-for a plug-in's actions (types in `contracts/plugins`).
+for a plug-in's actions; for a plug-in Switch hosts, `publishPackage`,
+`versions`, `makeLive`, `deleteVersion` and `drafts` (types in
+`contracts/plugins`).
 
 `TemplateLibraryClient` (`client/template-library-client`): the saved
 templates, `list`, `get`, `create`, `update`, `delete`, `content` (the stored

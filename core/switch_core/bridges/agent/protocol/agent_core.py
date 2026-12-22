@@ -147,7 +147,7 @@ from switch_core.events import (
 )
 from switch_core.platform_access import administers_on_record
 from switch_core.plugins.items import agent_item, agent_item_types, issue_pass
-from switch_core.plugins.relay import relay_url
+from switch_core.plugins.relay import kept_store_url, relay_url
 from switch_core.plugins.service import kind_refusal
 from switch_core.quotas import UNLIMITED, CreationQuotas, require_agent_room
 from switch_core.room_invites import (
@@ -240,6 +240,7 @@ if TYPE_CHECKING:
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
     from switch_core.organization_directory import OrganizationDirectory
     from switch_core.plugins.items import RoomItems
+    from switch_core.plugins.packages import PluginPackages
     from switch_core.plugins.service import Plugins
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
@@ -530,6 +531,9 @@ class AgentCore:
     # the process wiring; None where nothing set it, and anything about a
     # plug-in is refused.
     plugins: Plugins | None = None
+    # The packages of plug-ins Switch hosts (`plugins/packages.py`), set by
+    # the process wiring with `plugins`.
+    plugin_packages: PluginPackages | None = None
 
     def __init__(
         self,
@@ -4448,7 +4452,8 @@ class AgentCore:
         room, for an access the item's type lists, and the address to use it
         at: the plug-in's store through Switch's relay, at `switch_url`, the
         address the agent reached Switch at (`plugins/relay.py`). An agent
-        may be somewhere the store itself cannot be reached from."""
+        may be somewhere the store itself cannot be reached from. A store
+        Switch keeps is at that same address (`plugins/kept_store.py`)."""
         async with self._bound_session() as session:
             found = await _ROOM_ITEMS.get(session, item_id)
         if found is None:
@@ -4462,12 +4467,40 @@ class AgentCore:
             access=access,
             subject=agent_id,
             subject_kind="agent",
+            url=lambda plugin: (
+                kept_store_url(switch_url, plugin.id, self.config.https_hosts)
+                if plugin.kept
+                else relay_url(switch_url, plugin.id, self.config.https_hosts)
+            ),
         )
         return {
             "pass": issued.token,
-            "url": relay_url(switch_url, plugin.id, self.config.https_hosts),
+            "url": issued.url,
             "expires_at": issued.expires_at.isoformat(),
         }
+
+    async def plugin_publisher(self, agent_id: str, doing: str) -> tuple[Agent, User]:
+        """The agent and its owner, for what only a workspace admin's agent
+        does with the plug-ins Switch hosts (`doing`, as "publish a plug-in").
+
+        Raises PermissionError, with a sentence to relay, unless the agent's
+        owner administers the workspace: a plug-in is installed for everyone
+        in it."""
+        async with self._bound_session() as session:
+            agent, acting = await self._resolve_acting_identity(session, agent_id)
+            owner = (
+                await session.get(User, acting.id)
+                if acting.is_admin and acting.id is not None
+                else None
+            )
+        if owner is None:
+            raise PermissionError(
+                f"Only a workspace admin's agent can {doing}: your owner is not "
+                "an admin of this workspace. Tell them a workspace admin does "
+                "this from the Plug-ins page of the dashboard, or with an "
+                "agent of their own."
+            )
+        return agent, owner
 
     async def list_room_roles(
         self, agent_id: str, room_id: str
