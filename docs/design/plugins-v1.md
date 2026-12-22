@@ -107,10 +107,12 @@ People, signed in (`/gateway`, cookie session):
 itemTypes, relayUrl, openPaths, selfCheckedPaths} | null, urls, roomKinds,
 actions: [{name, title, agentsMayRun, params}], agents, settings, declared,
 hosted, liveVersion, previewUrlTemplate, createdAt}`; `secret` is null where
-the write made none; `item` is
+the write made none, and for a store Switch keeps (`kept`), whose secret is
+shown to nobody; `item` is
 `{itemId, roomId, plugin: {slug, name, baseUrl, kept}, type, ref, title,
-summary, revision, updatedAt}`. `baseUrl` is null for a store Switch keeps
-(`kept`). A refusal is `{"detail": {"code", "message"}}`.
+summary, revision, updatedAt}`. For a store Switch keeps, `baseUrl` is where
+people's browsers reach it, `<apps address>/plugins/v1/kept/<plugin id>`. A
+refusal is `{"detail": {"code", "message"}}`.
 
 Agents: `list_room_items(room_id?)`, `get_item_pass(item_id, access)` and
 `add_room_item`; `list_plugins` and `run_plugin_action(plugin, action,
@@ -251,11 +253,15 @@ answers both.
   plug-in is installed: its number, a note, the manifest it carried, how many
   files and bytes, and who uploaded it (a person or an agent).
 - `plugins.hosted`, `plugins.live_version` (the version served, null until
-  one is made live) and `plugins.kept`. A kept store has no address:
-  `plugins.base_url` holds `switch:kept`, so that "has a store" stays "has a
-  base URL and a secret", and it is never shown; the manifest reads back
-  `"store": "switch"` and the views show `baseUrl: null, kept: true`. A
-  secret is still made, and passes are signed with it as for any store.
+  one is made live) and `plugins.kept`. A kept store's address is not the
+  manifest's to give: installing, changing or declaring the plug-in writes
+  `plugins.base_url` as where people's browsers reach the store, `<apps
+  address>/plugins/v1/kept/<plugin id>`, so that "has a store" stays "has a
+  base URL and a secret" and a client that expects a store's address has
+  one. The manifest reads back `"store": "switch"` and the views show that
+  address with `kept: true`. A secret is still made and kept encrypted, and
+  passes are signed with it as for any store; no answer shows it, nobody
+  outside Switch having a use for it.
 
 Removing a plug-in deletes its versions, its screens' files and its items'
 files; removing an item deletes the item's files; bytes no file points at are
@@ -283,7 +289,10 @@ the manifest: a package has no `instructionsFile`. Workspace admins:
 | `DELETE /plugins/{slug}/versions/{n}` | | 204 |
 
 `version` is `{slug, version, note, files, bytes, publishedBy: {kind, id,
-name}, createdAt, live, previewUrl}`.
+name}, createdAt, live, previewUrl}`. `previewUrl` ends in `?ticket=<preview
+ticket>` ("Hosted screens" below), so the admin it is answered to opens the
+preview without being signed in on the apps address; `previewUrlTemplate`
+and an agent's `preview_url` are the address alone.
 
 Uploading checks the package as an install would and keeps it as the slug's
 next version. It changes nothing that is live and needs no plug-in installed;
@@ -348,9 +357,24 @@ check and the sign-in landing take whatever is installed, so a first
 version's preview signs in and calls the gateway like any plug-in's screens.
 
 A version by its number is a preview, served only to a person signed in on
-the apps address who administers the workspace: 401 with nobody signed in,
-404 for anyone else, both a line of plain text saying so, and never kept by
-a shared cache. The live version is served to anyone.
+the apps address who administers the workspace, or to the holder of a
+preview ticket: otherwise 401 with nobody signed in and 404 for anyone else,
+both a line of plain text saying so. A preview is never kept by a shared
+cache (`private, no-cache`). The live version is served to anyone.
+
+An admin looking at versions is signed in on the dashboard, not on the apps
+address, so the gateway's admin routes answer each `previewUrl` with a
+ticket (`plugins/preview_tickets.py`):
+`pv1.<payload>.<signature>`, payload `{tenant, slug, version, exp}`, signed
+with the key publish passes are signed with, and good for an hour. Only
+those routes hand one out. `GET …/@<n>/<path>?ticket=<ticket>` with a ticket
+for that workspace, plug-in and version is answered 303 to the same path
+without the query, setting the ticket as the cookie `switch_preview`
+(`HttpOnly`, `SameSite=Lax`, for an hour, its path that version's
+`/apps/<tenant id>/<slug>/@<n>/`); the cookie then opens that version and no
+other, and the draft's own code never sees the ticket. A ticket that is
+expired, forged, or for another workspace, plug-in or version is ignored,
+and the session decides as above.
 
 ### The kept store
 
@@ -395,8 +419,12 @@ Every answer carries nosniff and no-referrer, and a sandbox by host:
 - A version that is not live is served at its `@<n>` address to the
   workspace's admins alone, with that same session. Whoever can upload a
   version can therefore have code run as an admin who opens its preview.
-- A preview needs a session on the apps address, and a draft of a plug-in
-  not installed yet has no live page there to sign in on.
+- An agent's `preview_url` carries no ticket, so the admin it is passed to
+  opens it from the dashboard's list of versions, or is signed in on the
+  apps address already; a draft of a plug-in not installed yet has no live
+  page there to sign in on.
+- A preview ticket is the whole of the access it gives: whoever is handed
+  the address with it sees that version for the hour.
 - Files live in Postgres, and each is read whole to be served; object storage
   is a later change behind the same stores.
 - Passes are still HMAC with the plug-in's secret.

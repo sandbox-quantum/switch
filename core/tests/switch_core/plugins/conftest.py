@@ -218,7 +218,10 @@ async def world(
     )
     await plugins.declare_in(TENANT)
     packages = PluginPackages(
-        plugins=plugins, apps_url=APPS_URL, max_bytes=PACKAGE_MAX_BYTES
+        plugins=plugins,
+        keyring=TEST_KEYRING,
+        apps_url=APPS_URL,
+        max_bytes=PACKAGE_MAX_BYTES,
     )
 
     kickoffs = RecordingSystemActor()
@@ -271,7 +274,12 @@ async def world(
         return Viewer.ADMIN if asking == admin.id else Viewer.MEMBER
 
     app.include_router(
-        create_hosted_router(session_factory, apps_url=APPS_URL, viewer_of=viewer_of)
+        create_hosted_router(
+            session_factory,
+            apps_url=APPS_URL,
+            keyring=TEST_KEYRING,
+            viewer_of=viewer_of,
+        )
     )
     app.include_router(
         create_kept_store_router(

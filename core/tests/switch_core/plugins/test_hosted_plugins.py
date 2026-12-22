@@ -5,7 +5,10 @@ nowhere else, and the manifest says so either way."""
 from __future__ import annotations
 
 import json
+import time
+from http.cookies import SimpleCookie
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -16,12 +19,21 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Plugin, PluginBlob, PluginFile, PluginVersion
 from switch_core.gateway.origin_check import REFUSAL, OriginCheckMiddleware
+from switch_core.keys import Keyring
 from switch_core.plugins.actions import check_manifest
+from switch_core.plugins.apps_address import kept_url
 from switch_core.plugins.bundle import KEPT_STORE, manifest_of
 from switch_core.plugins.declared import DeclaredPlugin
 from switch_core.plugins.hosted import Viewer, create_hosted_router
 from switch_core.plugins.manifest import PluginError
 from switch_core.plugins.packages import PluginPackages, Publisher
+from switch_core.plugins.preview_tickets import (
+    PREVIEW_TICKET_SECONDS,
+    TICKET_COOKIE,
+    PreviewClaims,
+    sign_preview_ticket,
+    ticket_opens,
+)
 from switch_core.plugins.service import Plugins
 from switch_core.plugins.urls import installed_app_urls
 from tests.conftest import TEST_KEYRING
@@ -75,6 +87,39 @@ async def _preview(world: World, path: str, user: Any = None) -> httpx.Response:
     """A request on the apps address by someone signed in there: the admin,
     unless `user` says who."""
     return await _apps(world, path, **world.as_user(user or world.admin))
+
+
+def _ticket_of(preview_url: str) -> str:
+    """The ticket a preview address from the gateway's admin routes carries."""
+    address, _, query = preview_url.partition("?")
+    name, _, ticket = query.partition("=")
+    assert (name, address[-1]) == ("ticket", "/"), preview_url
+    assert ticket.startswith("pv1."), preview_url
+    return ticket
+
+
+def _ticket(version: int, **overrides: Any) -> str:
+    claims: dict[str, Any] = {
+        "tenant": TENANT,
+        "slug": "studio",
+        "version": version,
+        "exp": int(time.time()) + 60,
+        **overrides,
+    }
+    return sign_preview_ticket(TEST_KEYRING, PreviewClaims(**claims))
+
+
+async def _open_with(world: World, path: str, ticket: str) -> httpx.Response:
+    """A browser with no session opening `path` with `ticket` in its query.
+    The cookie an answer sets is read from the answer, never kept by the
+    client, so each test says which cookie a request carries."""
+    answer = await _apps(world, f"{path}?ticket={ticket}")
+    world.client.cookies.clear()
+    return answer
+
+
+def _cookie(ticket: str) -> dict[str, str]:
+    return {"cookie": f"{TICKET_COOKIE}={ticket}"}
 
 
 async def _counts(factory: async_sessionmaker[AsyncSession]) -> tuple[int, int, int]:
@@ -173,7 +218,9 @@ async def test_with_no_apps_address_hosted_and_kept_are_refused_and_the_rest_wor
         urls=installed_app_urls(world.factory, enabled=True, apps_url=None),
         apps_url=None,
     )
-    packages = PluginPackages(plugins=plugins, apps_url=None, max_bytes=1024)
+    packages = PluginPackages(
+        plugins=plugins, keyring=TEST_KEYRING, apps_url=None, max_bytes=1024
+    )
     async with world.factory() as session:
         for manifest in (
             hosted_manifest(items=None),
@@ -224,6 +271,17 @@ async def test_a_package_is_kept_as_a_version_and_changes_nothing_live(
     uploaded = await _upload(world, package(), note="  first cut ")
     assert uploaded.status_code == 201, uploaded.text
     view = uploaded.json()
+    # An admin's preview address carries a ticket that opens that version.
+    preview_url = view.pop("previewUrl")
+    assert preview_url.partition("?")[0] == f"{STUDIO_URL}@1/"
+    assert ticket_opens(
+        TEST_KEYRING,
+        _ticket_of(preview_url),
+        tenant=TENANT,
+        slug="studio",
+        version=1,
+        now=int(time.time()),
+    )
     assert {k: v for k, v in view.items() if k != "createdAt"} == {
         "slug": "studio",
         "version": 1,
@@ -236,7 +294,6 @@ async def test_a_package_is_kept_as_a_version_and_changes_nothing_live(
             "name": world.admin.name,
         },
         "live": False,
-        "previewUrl": f"{STUDIO_URL}@1/",
     }
     # No plug-in yet: it is a draft, and its versions are listed all the same.
     missing = await world.client.get(
@@ -273,14 +330,15 @@ async def test_making_a_version_live_installs_the_plugin_from_its_manifest(
     live = await _make_live(world, 1)
     assert live.status_code == 200, live.text
     body = live.json()
-    # It keeps items, so the install made the secret passes are signed with.
-    assert body["secret"]
+    # Switch keeps its items, so the secret the install made for its passes
+    # is Switch's alone: none is shown.
+    assert body["secret"] is None
     plugin = body["plugin"]
     assert (plugin["hosted"], plugin["liveVersion"]) == (True, 1)
     assert plugin["urls"] == [STUDIO_URL]
     assert plugin["previewUrlTemplate"] == f"{STUDIO_URL}@{{version}}/"
     assert plugin["store"]["kept"] is True
-    assert plugin["store"]["baseUrl"] is None
+    assert plugin["store"]["baseUrl"] == kept_url(APPS_URL, plugin["pluginId"])
     assert [t["name"] for t in plugin["store"]["itemTypes"]] == ["page"]
     assert plugin["settings"] == {"colour": "green"}
 
@@ -294,8 +352,8 @@ async def test_making_a_version_live_installs_the_plugin_from_its_manifest(
     assert listed.json()["liveVersion"] == 1
     assert [v["live"] for v in listed.json()["versions"]] == [True]
 
-    # The stored address is never shown as one, and the manifest reads back
-    # as it was written.
+    # The manifest reads back as it was written, with no address for the
+    # store, and the marker a checked manifest holds for one is never shown.
     manifest = await world.client.get(
         "/plugins/studio/manifest", headers=world.as_user(world.admin)
     )
@@ -332,7 +390,7 @@ async def test_a_later_version_changes_the_plugin_and_an_older_one_goes_back(
 
     second = await _make_live(world, 2)
     assert second.status_code == 200, second.text
-    # The same plug-in, with the secret it had: none is shown again.
+    # The same plug-in, with the secret it had: none is shown.
     assert second.json()["secret"] is None
     assert second.json()["plugin"]["pluginId"] == plugin_id
     assert second.json()["plugin"]["name"] == "Studio two"
@@ -602,6 +660,179 @@ async def test_a_preview_is_for_a_signed_in_admin_and_what_is_live_for_anyone(
     assert (live.status_code, live.content) == (200, INDEX)
 
 
+async def test_a_ticket_opens_its_version_and_is_kept_as_a_cookie_for_it_alone(
+    world: World,
+) -> None:
+    await _upload(world, package())
+    await _upload(world, package(ui={"index.html": b"<p>two"}))
+    ticket = _ticket(2)
+
+    # Nobody is signed in: the ticket is taken out of the address, which is
+    # answered again without it.
+    opened = await _open_with(world, f"{STUDIO_PATH}/@2/", ticket)
+    assert opened.status_code == 303, opened.text
+    assert opened.headers["location"] == f"{STUDIO_PATH}/@2/"
+    assert opened.headers["cache-control"] == "no-store"
+    assert b"<p>two" not in opened.content
+    kept = SimpleCookie(opened.headers["set-cookie"])[TICKET_COOKIE]
+    assert kept.value == ticket
+    assert kept["path"] == f"{STUDIO_PATH}/@2/"
+    assert kept["max-age"] == str(PREVIEW_TICKET_SECONDS)
+    assert (kept["httponly"], kept["secure"]) == (True, True)
+    assert kept["samesite"].lower() == "lax"
+
+    page = await _apps(world, f"{STUDIO_PATH}/@2/", **_cookie(ticket))
+    assert (page.status_code, page.content) == (200, b"<p>two")
+    assert page.headers["cache-control"] == "private, no-cache"
+    assert "set-cookie" not in page.headers
+    # A single-page app's own routes too.
+    route = await _apps(world, f"{STUDIO_PATH}/@2/rooms/42", **_cookie(ticket))
+    assert (route.status_code, route.content) == (200, b"<p>two")
+
+    # A path under the version is opened the same way.
+    deep = await _open_with(world, f"{STUDIO_PATH}/@1/assets/app-1a2b.js", _ticket(1))
+    assert deep.status_code == 303
+    assert deep.headers["location"] == f"{STUDIO_PATH}/@1/assets/app-1a2b.js"
+    assert SimpleCookie(deep.headers["set-cookie"])[TICKET_COOKIE]["path"] == (
+        f"{STUDIO_PATH}/@1/"
+    )
+    script = await _apps(
+        world, f"{STUDIO_PATH}/@1/assets/app-1a2b.js", **_cookie(_ticket(1))
+    )
+    assert (script.status_code, script.content) == (200, SCRIPT)
+
+    # The cookie is that version's: sent for another, it opens nothing.
+    other = await _apps(world, f"{STUDIO_PATH}/@1/", **_cookie(ticket))
+    assert other.status_code == 401
+    assert INDEX not in other.content
+    # And with no cookie the version is as closed as it was.
+    assert (await _apps(world, f"{STUDIO_PATH}/@2/")).status_code == 401
+
+    # A ticket for a version there is not opens nothing there is.
+    missing = _ticket(9)
+    assert (await _open_with(world, f"{STUDIO_PATH}/@9/", missing)).status_code == 303
+    assert (
+        await _apps(world, f"{STUDIO_PATH}/@9/", **_cookie(missing))
+    ).status_code == 404
+
+
+async def test_a_ticket_that_does_not_open_the_version_leaves_the_session_to_decide(
+    world: World,
+) -> None:
+    await _upload(world, package())
+    await _upload(world, package(ui={"index.html": b"<p>two"}))
+    path = f"{STUDIO_PATH}/@2/"
+    elsewhere = Keyring.parse("other:" + "z" * 40, legacy_secret=None)
+    tickets = {
+        "another version's": _ticket(1),
+        "another plug-in's": _ticket(2, slug="other"),
+        "another workspace's": _ticket(
+            2, tenant="11111111-1111-1111-1111-111111111111"
+        ),
+        "expired": _ticket(2, exp=int(time.time()) - 1),
+        "forged": sign_preview_ticket(
+            elsewhere,
+            PreviewClaims(
+                tenant=TENANT, slug="studio", version=2, exp=int(time.time()) + 60
+            ),
+        ),
+        # Version 2's claims under the signature of version 1's.
+        "changed": ".".join([*_ticket(2).split(".")[:2], _ticket(1).split(".")[2]]),
+        "no ticket": "pv1.e30.e30",
+        "empty": "",
+    }
+    for what, ticket in tickets.items():
+        signed_out = await _open_with(world, path, ticket)
+        assert signed_out.status_code == 401, what
+        assert "sign in to Switch" in signed_out.text
+        assert "set-cookie" not in signed_out.headers, what
+        assert b"<p>two" not in signed_out.content
+        as_cookie = await _apps(world, path, **_cookie(ticket))
+        assert as_cookie.status_code == 401, what
+
+        member = await world.client.get(
+            f"{path}?ticket={ticket}",
+            headers={**APPS_HOST, **world.as_user(world.alice)},
+        )
+        assert member.status_code == 404, what
+        assert "admin of its workspace" in member.text
+        assert b"<p>two" not in member.content
+
+        # An admin signed in there needs none, and is not sent elsewhere.
+        admin = await world.client.get(
+            f"{path}?ticket={ticket}",
+            headers={**APPS_HOST, **world.as_user(world.admin)},
+        )
+        assert (admin.status_code, admin.content) == (200, b"<p>two"), what
+        assert "set-cookie" not in admin.headers, what
+
+
+async def test_the_gateway_gives_an_admin_a_ticket_and_an_agents_address_has_none(
+    world: World,
+) -> None:
+    uploaded = await _upload(world, package())
+    await _upload(world, package(ui={"index.html": b"<p>two"}))
+    drafts = await world.client.get(
+        "/plugins/drafts", headers=world.as_user(world.admin)
+    )
+    listed = await world.client.get(
+        "/plugins/studio/versions", headers=world.as_user(world.admin)
+    )
+    addresses = {
+        1: [uploaded.json()["previewUrl"], listed.json()["versions"][1]["previewUrl"]],
+        2: [
+            drafts.json()["drafts"][0]["latest"]["previewUrl"],
+            listed.json()["versions"][0]["previewUrl"],
+        ],
+    }
+    shown = {1: INDEX, 2: b"<p>two"}
+    for version, given in addresses.items():
+        for address in given:
+            parts = urlsplit(address)
+            assert f"{parts.scheme}://{parts.netloc}" == APPS_URL
+            assert parts.path == f"{STUDIO_PATH}/@{version}/"
+            ticket = _ticket_of(address)
+            # Opened by a browser signed in nowhere on the apps address.
+            opened = await _open_with(world, parts.path, ticket)
+            assert opened.status_code == 303, address
+            assert opened.headers["location"] == parts.path
+            page = await _apps(world, parts.path, **_cookie(ticket))
+            assert (page.status_code, page.content) == (200, shown[version])
+            # It is that version's ticket and no other's.
+            other = f"{STUDIO_PATH}/@{3 - version}/"
+            assert (await _open_with(world, other, ticket)).status_code == 401
+
+    # What an agent is told, and the template a plug-in's view carries, hold
+    # the address alone.
+    async with world.factory() as session:
+        versions = await world.packages.versions(session, "studio")
+    for uploaded_version in versions:
+        bare = world.packages.preview_url(uploaded_version)
+        assert bare == f"{STUDIO_URL}@{uploaded_version.version}/"
+        ticketed = world.packages.ticketed_preview_url(uploaded_version)
+        assert ticketed is not None
+        assert ticketed.partition("?")[0] == bare
+    live = await _make_live(world, 1)
+    assert live.json()["plugin"]["previewUrlTemplate"] == f"{STUDIO_URL}@{{version}}/"
+
+
+async def test_a_ticket_opens_nothing_but_a_preview(world: World) -> None:
+    await _upload(world, package())
+    await _make_live(world, 1)
+    ticket = _ticket(1)
+    # What is live is served to anyone, the ticket ignored and kept nowhere.
+    live = await _open_with(world, f"{STUDIO_PATH}/", ticket)
+    assert (live.status_code, live.content) == (200, INDEX)
+    assert "set-cookie" not in live.headers
+    # On any other host there is nothing to open.
+    elsewhere = await world.client.get(
+        f"{STUDIO_PATH}/@1/?ticket={ticket}", headers={"host": "switch.test"}
+    )
+    assert elsewhere.status_code == 404
+    assert "set-cookie" not in elsewhere.headers
+    world.client.cookies.clear()
+
+
 @pytest.mark.parametrize(
     "host",
     [
@@ -642,7 +873,9 @@ async def test_a_server_with_no_apps_address_serves_no_hosted_screens(
         return Viewer.ADMIN
 
     app.include_router(
-        create_hosted_router(world.factory, apps_url=None, viewer_of=admin)
+        create_hosted_router(
+            world.factory, apps_url=None, keyring=TEST_KEYRING, viewer_of=admin
+        )
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=APPS_URL
@@ -716,13 +949,59 @@ async def test_a_hosted_apps_origin_may_sign_in_and_make_changes(world: World) -
         assert (refused.status_code, refused.json()) == (403, {"detail": REFUSAL})
 
 
-async def test_the_plugin_row_holds_no_address_for_a_kept_store(world: World) -> None:
+async def test_the_plugin_row_holds_the_kept_stores_address_for_people(
+    world: World,
+) -> None:
     await _upload(world, package())
-    await _make_live(world, 1)
+    live = await _make_live(world, 1)
     async with world.factory() as session:
         plugin = await session.scalar(select(Plugin).where(Plugin.slug == "studio"))
         assert plugin is not None
         assert (plugin.kept, plugin.hosted, plugin.live_version) == (True, True, 1)
-        assert plugin.base_url == KEPT_STORE
+        assert plugin.id == live.json()["plugin"]["pluginId"]
+        assert plugin.base_url == f"{APPS_URL}/plugins/v1/kept/{plugin.id}"
+        # Shown to nobody, and kept: passes to its items are signed with it.
         assert plugin.encrypted_secret is not None
+        assert len(TEST_KEYRING.decrypt(plugin.encrypted_secret)) >= 40
         assert plugin.relay_url is None
+    # A later version is the same plug-in at the same address.
+    await _upload(world, package(hosted_manifest(name="Studio two")))
+    await _make_live(world, 2)
+    async with world.factory() as session:
+        again = await session.scalar(select(Plugin).where(Plugin.slug == "studio"))
+        assert again is not None
+        assert (again.id, again.base_url) == (plugin.id, plugin.base_url)
+        assert again.encrypted_secret == plugin.encrypted_secret
+
+
+async def test_a_declared_plugin_kept_by_switch_holds_its_address_across_starts(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SWITCH_PLUGIN_SECRET_NOTES", "notes-secret-" + "x" * 24)
+    declared = DeclaredPlugin.model_validate(
+        {
+            "slug": "notes",
+            "name": "Notes",
+            "items": {"store": "switch", "types": ITEM_TYPES},
+            "secretEnv": "SWITCH_PLUGIN_SECRET_NOTES",
+        }
+    )
+
+    async def started() -> tuple[str, str | None, Any]:
+        plugins = Plugins(
+            session_factory=world.factory,
+            keyring=TEST_KEYRING,
+            declared=[declared],
+            urls=installed_app_urls(world.factory, enabled=True, apps_url=None),
+            apps_url=APPS_URL,
+        )
+        await plugins.declare_in(TENANT)
+        async with world.factory() as session:
+            plugin = await plugins.get(session, "notes")
+            return plugin.id, plugin.base_url, plugin.updated_at
+
+    plugin_id, address, written = await started()
+    assert address == kept_url(APPS_URL, plugin_id)
+    # The address names the plug-in's id, so a second start finds the row as
+    # declared and rewrites nothing.
+    assert await started() == (plugin_id, address, written)

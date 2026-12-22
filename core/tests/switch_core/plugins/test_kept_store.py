@@ -21,7 +21,14 @@ from fastapi import FastAPI
 from sqlalchemy import func, select
 
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
-from switch_core.db.models import Message, PluginBlob, PluginFile, Room, RoomItem
+from switch_core.db.models import (
+    Message,
+    Plugin,
+    PluginBlob,
+    PluginFile,
+    Room,
+    RoomItem,
+)
 from switch_core.messages.recorded_types import ITEM_EVENT_TYPE
 from switch_core.plugins.items import KnownPlugin, issue_pass, store_url_for_people
 from switch_core.plugins.kept_store import (
@@ -132,6 +139,12 @@ async def kept(world: World) -> Kept:
     )
     assert installed.status_code == 201, installed.text
     plugin_id = installed.json()["plugin"]["pluginId"]
+    # The install shows no secret for a store Switch keeps: it is read as
+    # Switch reads it, from the plug-in's row.
+    async with world.factory() as session:
+        plugin = await session.get(Plugin, (TENANT, plugin_id))
+        assert plugin is not None and plugin.encrypted_secret is not None
+        secret = TEST_KEYRING.decrypt(plugin.encrypted_secret)
     room = await _room(world, "pages")
     item, _ = await world.items.create_item(
         TENANT,
@@ -146,7 +159,7 @@ async def kept(world: World) -> Kept:
     return Kept(
         world=world,
         plugin_id=plugin_id,
-        secret=installed.json()["secret"],
+        secret=secret,
         room=room,
         item=item,
         prefix=f"/plugins/v1/kept/{plugin_id}",
@@ -533,10 +546,10 @@ async def test_the_relay_forwards_nothing_for_a_kept_store() -> None:
         tenant_id="t1",
         slug="pages",
         name="Pages",
-        base_url="switch:kept",
+        base_url=f"{APPS_URL}/plugins/v1/kept/p1",
         secret="s" * 43,
         item_types=[ItemType(name="page", instructions="", accesses=("read", "write"))],
-        relay_url="switch:kept",
+        relay_url=f"{APPS_URL}/plugins/v1/kept/p1",
         open_paths=(),
         self_checked_paths=(),
         kept=True,
@@ -687,7 +700,49 @@ async def test_an_items_files_go_with_the_item_and_with_the_plugin(kept: Kept) -
     assert await counts() == (0, 0)
 
 
-async def test_the_item_is_shown_with_no_address_for_its_store(kept: Kept) -> None:
+async def test_installing_it_shows_no_secret_and_keeps_one(world: World) -> None:
+    """Nobody outside Switch signs a kept store's passes, so the secret an
+    install makes is kept encrypted and shown to nobody; changing the plug-in
+    keeps it and shows none either."""
+    manifest = {
+        "slug": "notes",
+        "name": "Notes",
+        "items": {"store": "switch", "types": ITEM_TYPES},
+    }
+    installed = await world.client.post(
+        "/plugins", json=manifest, headers=world.as_user(world.admin)
+    )
+    assert installed.status_code == 201, installed.text
+    assert installed.json()["secret"] is None
+    plugin_id = installed.json()["plugin"]["pluginId"]
+    address = f"{APPS_URL}/plugins/v1/kept/{plugin_id}"
+    assert installed.json()["plugin"]["store"]["baseUrl"] == address
+    assert installed.json()["plugin"]["store"]["kept"] is True
+
+    async def stored() -> tuple[str | None, str]:
+        async with world.factory() as session:
+            plugin = await session.get(Plugin, (TENANT, plugin_id))
+            assert plugin is not None and plugin.encrypted_secret is not None
+            assert plugin.relay_url is None
+            return plugin.base_url, TEST_KEYRING.decrypt(plugin.encrypted_secret)
+
+    stored_address, secret = await stored()
+    assert stored_address == address
+    assert len(secret) >= 40
+
+    changed = await world.client.put(
+        "/plugins/notes",
+        json={**manifest, "name": "Notes two"},
+        headers=world.as_user(world.admin),
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["secret"] is None
+    assert changed.json()["plugin"]["pluginId"] == plugin_id
+    assert changed.json()["plugin"]["store"]["baseUrl"] == address
+    assert await stored() == (address, secret)
+
+
+async def test_the_item_is_shown_with_the_kept_stores_address(kept: Kept) -> None:
     async with kept.world.factory() as session:
         item, plugin = await kept.world.items.item_in_room(
             session, kept.room.id, kept.item.id
@@ -696,6 +751,6 @@ async def test_the_item_is_shown_with_no_address_for_its_store(kept: Kept) -> No
     assert shown["plugin"] == {
         "slug": "pages",
         "name": "Pages",
-        "baseUrl": None,
+        "baseUrl": f"{APPS_URL}{kept.prefix}",
         "kept": True,
     }

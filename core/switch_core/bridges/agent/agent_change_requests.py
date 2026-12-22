@@ -1558,7 +1558,7 @@ def _plugin_live_lines(going: GoingLive) -> tuple[str, ...]:
         + (f": {_shown(version.note)}" if version.note else ", with no note"),
         "installs the plug-in for the whole workspace: it is not installed yet"
         if going.installed is None
-        else f"version {going.live_version} is live now"
+        else f"takes over from version {going.live_version}, the one live"
         if going.live_version is not None
         else "the plug-in is installed with no version live",
         *plugin_change_lines(going.brings, going.installed),

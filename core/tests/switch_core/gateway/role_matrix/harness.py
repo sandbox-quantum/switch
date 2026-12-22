@@ -465,7 +465,10 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
         apps_url=None,
     )
     gateway.state.plugin_packages = PluginPackages(
-        plugins=gateway.state.plugins, apps_url=None, max_bytes=1024 * 1024
+        plugins=gateway.state.plugins,
+        keyring=settings.keyring,
+        apps_url=None,
+        max_bytes=1024 * 1024,
     )
     gateway.state.service_broker = github_broker(
         session_factory, settings.keyring, FakeVendor()
