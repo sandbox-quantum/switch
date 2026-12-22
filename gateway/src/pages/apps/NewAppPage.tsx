@@ -94,7 +94,7 @@ export default function NewAppPage() {
           You have the web app as a package. Switch hosts it at an address of its own.
         </HostChoice>
         <HostChoice selected={host === "self"} title="Connect one I host" onSelect={() => choose("self")}>
-          The app runs on your own server. Switch only needs its manifest, which names its address.
+          You run the app yourself. Switch only needs its manifest, which names its address.
         </HostChoice>
       </Stack>
       {host === "switch" && (

@@ -61,6 +61,7 @@ function AppCard({ app }: { app: AppEntry }) {
         display: "flex",
         flexDirection: "column",
         alignItems: "stretch",
+        justifyContent: "flex-start",
         textAlign: "left",
         border: "1px solid",
         borderColor: "divider",
