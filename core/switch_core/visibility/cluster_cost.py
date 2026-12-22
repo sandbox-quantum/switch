@@ -60,7 +60,9 @@ CostState = Literal["ok", "account_wide", "unavailable"]
 #: Core has no AWS identity (`not_connected`), its identity may not read Cost
 #: Explorer (`no_permission`), or the figure is the whole account's
 #: (`account_wide`).
-CostNote = Literal["not_connected", "no_permission", "account_wide"]
+#: `loading`: the first read hasn't answered yet (just after Core starts), so
+#: nothing is known about the connection either way.
+CostNote = Literal["not_connected", "no_permission", "account_wide", "loading"]
 
 _DENIED = frozenset({"AccessDeniedException", "AccessDenied", "UnauthorizedOperation"})
 
@@ -208,7 +210,7 @@ class CostCache:
             )
             if kept is not None and kept[0] == tag_value:
                 return kept[1]
-            return CostReading("unavailable", None, None, None, "not_connected")
+            return CostReading("unavailable", None, None, None, "loading")
 
     async def _refresh(self, tag_value: str | None, now: datetime) -> CostReading:
         """Held by `_refreshing` until done. Never raises: anything `_read`

@@ -308,7 +308,7 @@ class Cost(BaseModel):
     month_to_date_usd: float | None
     forecast_usd: float | None
     updated_at: datetime | None
-    note: Literal["not_connected", "no_permission", "account_wide"] | None
+    note: Literal["not_connected", "no_permission", "account_wide", "loading"] | None
 
 
 class SelfcheckLine(BaseModel):
@@ -606,7 +606,7 @@ _COST_PENDING = Cost(
     month_to_date_usd=None,
     forecast_usd=None,
     updated_at=None,
-    note="not_connected",
+    note="loading",
 )
 
 

@@ -985,11 +985,18 @@ async def test_c10_1_a_slow_cost_read_never_holds_up_the_page(dash) -> None:
         first = await client.get(f"/org/{organization_id}/cluster")
         assert time.monotonic() - started < 3
         assert first.status_code == 200
-        assert first.json()["cost"]["state"] == "unavailable"
+        # Slow, not disconnected: nothing is known yet, and it says so.
+        assert first.json()["cost"] == {
+            "state": "unavailable",
+            "month_to_date_usd": None,
+            "forecast_usd": None,
+            "updated_at": None,
+            "note": "loading",
+        }
         assert first.json()["devices"]["ceiling"] == 50
         # A second admin meanwhile isn't held up either, and starts no second read.
         second = await client.get(f"/org/{organization_id}/cluster")
-        assert second.json()["cost"]["state"] == "unavailable"
+        assert second.json()["cost"]["note"] == "loading"
         release.set()
         for _ in range(50):
             await asyncio.sleep(0.05)
