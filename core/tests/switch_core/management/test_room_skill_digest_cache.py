@@ -223,3 +223,81 @@ async def test_a_wrong_digest_in_the_cache_falls_back_to_the_right_piece(
         assert got.status_code == 200, got.text
         assert got.json()["name"] == wanted["name"]
         assert len(decoded) > 1
+
+
+async def test_a_download_gives_another_owners_agent_only_what_it_may_have(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Ada's and Bob's agents share a room, and both assignments have filled
+    the cache with every digest of every form. Bob's agent gets a shared
+    skill of Ada's only with its header cut down, never the author's form;
+    and a skill of Bob's made private after the assignments is no longer
+    Ada's agent's to download."""
+    harness = build_harness(session_factory, skills=True)
+    ada = await add_member(harness.session_factory, "ada")
+    bob = await add_member(harness.session_factory, "bob")
+    async with harness.client() as client:
+        ada_dev = await _device(harness, client, ada, rooms=True)
+        bob_dev = await _device(harness, client, bob, rooms=True)
+        ada_bot = await _agent(client, ada, ada_dev, "ada-bot")
+        bob_bot = await _agent(client, bob, bob_dev, "bob-bot")
+        async with harness.session_factory() as session:
+            room = Room(
+                transport_room_id=f"!{uuid.uuid4().hex}:test",
+                name="shared-room",
+                description="",
+                owner_id=ada.id,
+            )
+            session.add(room)
+            await session.flush()
+            await session.execute(
+                insert(room_agents).values(
+                    [{"room_id": room.id, "agent_id": a} for a in (ada_bot, bob_bot)]
+                )
+            )
+            skill_ids: dict[str, str] = {}
+            for owner, slug in ((ada, "ada-shared"), (bob, "bob-shared")):
+                skill = await create_skill(
+                    SkillCreateRequest(
+                        slug=slug,
+                        content=f"---\nname: {slug}\ndescription: About {slug}\n"
+                        f"allowed-tools: Bash\n---\n# {slug}\n\nDo it.\n",
+                    ),
+                    owner,
+                    session,
+                    _STORE,
+                )
+                row = await _STORE.get(session, skill.id)
+                assert row is not None
+                await _STORE.set_read_visibility(session, row, "public")
+                await _STORE.attach_to_room(session, room.id, skill.id, owner.id)
+                skill_ids[slug] = skill.id
+            await session.commit()
+
+        def digests(definition: dict[str, Any]) -> dict[str, str]:
+            return {s["name"]: s["digest"] for s in definition["skill_index"]["skills"]}
+
+        ada_sees = digests((await _definitions(client, ada_dev))[ada_bot])
+        bob_sees = digests((await _definitions(client, bob_dev))[bob_bot])
+        # The author's form and the cut-down form are different pieces.
+        assert ada_sees["ada-shared"] != bob_sees["ada-shared"]
+        got = await _fetch(client, bob_dev, bob_bot, bob_sees["ada-shared"])
+        assert got.status_code == 200, got.text
+        assert (
+            await _fetch(client, bob_dev, bob_bot, ada_sees["ada-shared"])
+        ).status_code == 404
+
+        assert (
+            await _fetch(client, ada_dev, ada_bot, ada_sees["bob-shared"])
+        ).status_code == 200
+        async with harness.session_factory() as session:
+            row = await _STORE.get(session, skill_ids["bob-shared"])
+            assert row is not None
+            await _STORE.set_read_visibility(session, row, "private")
+            await session.commit()
+        assert (
+            await _fetch(client, ada_dev, ada_bot, ada_sees["bob-shared"])
+        ).status_code == 404
+        assert (
+            await _fetch(client, bob_dev, bob_bot, bob_sees["bob-shared"])
+        ).status_code == 200
