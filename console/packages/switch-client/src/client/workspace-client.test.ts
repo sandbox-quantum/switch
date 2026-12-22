@@ -92,7 +92,7 @@ describe('WorkspaceClient URL encoding', () => {
       amount_limit: 100,
       period_hours: 24,
     });
-    await workspace.updateBudget('../tenant', '../budget', {
+    await workspace.updateBudget('../tenant', '../../admin/override', {
       amount_limit: 200,
       period_hours: 24,
     });
@@ -102,7 +102,7 @@ describe('WorkspaceClient URL encoding', () => {
       '/tenants/..%2Fother_tenant%2Fcustom_route/usage?since=2026-01-01T00%3A00%3A00.000Z&until=2026-01-02T00%3A00%3A00.000Z',
       '/tenants/..%2F..%2Fapi%2Finternal%2Fsecrets/budgets',
       '/tenants/..%2Fother-tenant/budgets',
-      '/tenants/..%2Ftenant/budgets/..%2Fbudget',
+      '/tenants/..%2Ftenant/budgets/..%2F..%2Fadmin%2Foverride',
       '/tenants/..%2Ftenant/budgets/..%2Fbudget',
     ]);
   });
