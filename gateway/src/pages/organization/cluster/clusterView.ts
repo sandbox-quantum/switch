@@ -25,6 +25,10 @@ export type Tone = "ok" | "warning" | "critical" | "unknown";
 export interface ViewLine {
   tone: Tone;
   text: string;
+  /** A card's main figure ("headline"), or one shown quieter ("secondary"). */
+  style?: "headline" | "secondary";
+  /** An alert's code, shown in grey after the words. */
+  code?: string;
 }
 
 export interface CardView {
@@ -37,6 +41,10 @@ export interface CardView {
   /** Set when the card's data couldn't be read: the card says so and the
    * other cards still show. */
   unreadable?: true;
+  /** False on cards of plain facts (Version, Devices, Cost): a tick there would read as "checked and fine". */
+  icons?: false;
+  /** A small grey pill beside the title, read out with it. */
+  tag?: string;
   /** Every line, behind "Show every check", where the card shows a summary. */
   details?: ViewLine[];
 }
@@ -46,6 +54,8 @@ export interface Problem {
   text: string;
   /** What to do about it. */
   action: string;
+  /** An alert's code (A4), with how many are open, shown in grey. */
+  code?: string;
 }
 
 /** Where the steps to update, change or roll back are. */
@@ -100,6 +110,35 @@ const ACTIONS: Record<HealthLineKey, string> = {
   devices: "Run the self-check from a terminal: it names the device's problem.",
   spares: "Spares refill on their own. If this stays, run the self-check from a terminal.",
   proxy: "Run the self-check from a terminal, and give your agent its output.",
+};
+
+/** Each alert's code, in words a customer can act on. A code not listed reads as "An alert is open". */
+export const ALERT_WORDS: Record<string, string> = {
+  A1: "A device was stopped by the cluster to free room",
+  A2: "A device keeps restarting",
+  A3: "A safety check failed",
+  A4: "One of the cluster's computers is low on memory or can't be read",
+  A5: "A device's memory use can't be read",
+  A6: "A Switch service is running fewer copies than it should",
+  A7: "The cluster's report to Switch is late",
+  A8: "A device couldn't be paused",
+  A9: "A device couldn't be turned off",
+  A10: "The most devices allowed has been reached",
+  A11: "The cluster's manager made many changes at once",
+  A12: "A device was removed without a reason on record",
+  A13: "A device's removal is stuck",
+  A14: "The cluster's device list is nearly full",
+  A15: "Devices from the older version are waiting to be moved",
+  A16: "Devices from the older version are overdue to be moved",
+  A17: "A device update was moved back",
+  A18: "A device update is stuck",
+  A19: "A device wasn't moved to the new version",
+  A20: "A device woke on an old version",
+  A23: "A device's move back to the previous version failed",
+  A24: "A device was held back from an urgent update",
+  A25: "Updates are paused until there's room",
+  A26: "A device couldn't find room to start and gave up",
+  A27: "A device update needs a person to look at it",
 };
 
 const TONE_ORDER: Record<Tone, number> = { ok: 0, unknown: 1, warning: 2, critical: 3 };
@@ -229,7 +268,7 @@ export function versionCard(version: Version | null): CardView {
   if (version.blocked > 0) {
     lines.push({ tone: "warning", text: "The cloud devices' update is paused." });
   }
-  return { title: "Version", tone: worst(lines.map((l) => l.tone)), lines, footer: "How to update" };
+  return { title: "Version", tone: worst(lines.map((l) => l.tone)), lines, footer: "How to update", icons: false };
 }
 
 export function devicesCard(devices: Devices | null): CardView {
@@ -253,6 +292,7 @@ export function devicesCard(devices: Devices | null): CardView {
   return {
     title: "Devices",
     tone: worst(lines.map((l) => l.tone)),
+    icons: false,
     lines,
     footer: "Limits are set at install. Change them by re-running the install from a terminal.",
   };
@@ -263,13 +303,18 @@ const COST_WHY: Record<string, string> = {
   no_permission: "Switch isn't allowed to read your AWS cost.",
 };
 
+export const ACCOUNT_WIDE_TITLE = "Cost: whole AWS account";
+export const ACCOUNT_WIDE_TAG = "Not just Switch";
+export const ACCOUNT_WIDE_NOTE =
+  "This is everything billed to this AWS account. To see Switch's cost on its own, turn on the switch:deployment cost tag in AWS Billing. Switch's figure then appears here within 24 hours.";
+
 export function costCard(cost: Cost | null, now: Date): CardView {
   if (cost === null) return unreadable("Cost", "the cost");
   const updated = when(cost.updatedAt, now);
   const footer = `From your AWS billing${updated === null ? "" : ` · updated ${updated}`}`;
   if (cost.state === "unavailable" && cost.note === "loading") {
     // Just after a restart, before the first reading: not a problem to fix, and still no figure.
-    return { title: "Cost", tone: "unknown", lines: [{ tone: "unknown", text: "Cost is loading…" }], footer: "" };
+    return { title: "Cost", tone: "unknown", lines: [{ tone: "unknown", text: "Cost is loading…" }], footer: "", icons: false };
   }
   if (cost.state === "unavailable" || cost.monthToDateUsd === null) {
     // Never a figure: an unknown cost is not $0.
@@ -277,12 +322,28 @@ export function costCard(cost: Cost | null, now: Date): CardView {
     const lines: ViewLine[] = [{ tone: "unknown", text: "Cost isn't connected yet." }];
     if (why !== null) lines.push({ tone: "unknown", text: why });
     lines.push({ tone: "unknown", text: "See How to update to turn it on." });
-    return { title: "Cost", tone: "unknown", lines, footer: "" };
+    return { title: "Cost", tone: "unknown", lines, footer: "", icons: false };
   }
-  const lines: ViewLine[] = [{ tone: "ok", text: `About ${dollars(cost.monthToDateUsd)} so far this month` }];
+  if (cost.state === "account_wide") {
+    // Everything billed to the account, not Switch's own cost: said in the title and a tag, the figure quiet, and
+    // no forecast (a whole-account projection says nothing about Switch).
+    return {
+      title: ACCOUNT_WIDE_TITLE,
+      tag: ACCOUNT_WIDE_TAG,
+      tone: "unknown",
+      icons: false,
+      lines: [
+        { tone: "unknown", text: `${dollars(cost.monthToDateUsd)} so far this month`, style: "secondary" },
+        { tone: "unknown", text: ACCOUNT_WIDE_NOTE },
+      ],
+      footer: "From your AWS billing · updated daily",
+    };
+  }
+  const lines: ViewLine[] = [
+    { tone: "ok", text: `About ${dollars(cost.monthToDateUsd)} so far this month`, style: "headline" },
+  ];
   if (cost.forecastUsd !== null) lines.push({ tone: "ok", text: `Estimate for the month: ~${dollars(cost.forecastUsd)}` });
-  if (cost.state === "account_wide") lines.push({ tone: "ok", text: "Whole AWS account, not just Switch" });
-  return { title: "Cost", tone: "ok", lines, footer };
+  return { title: "Cost", tone: "ok", lines, footer, icons: false };
 }
 
 export function selfcheckStale(selfcheck: SelfCheck | null, now: Date): boolean {
@@ -370,12 +431,14 @@ export function problems(report: ClusterReport, now: Date): Problem[] {
       if (line === null || (line.state !== "warning" && line.state !== "critical")) continue;
       found.push({ tone: line.state, text: `${LINE_LABELS[key]}: ${lineWords(key, line.state, line.reason)}`, action: ACTIONS[key] });
     }
+    const emailSet = report.deployment?.alertTargetSet === true;
     for (const alert of health.alerts) {
       if (alert.severity === "info") continue;
       found.push({
         tone: alert.severity,
-        text: `Alert ${alert.id} is open${alert.count > 1 ? ` (${alert.count} times)` : ""}.`,
-        action: "Your alert email has the details.",
+        text: `${ALERT_WORDS[alert.id] ?? "An alert is open"}.`,
+        action: `Details: run ${RUN_SELFCHECK}${emailSet ? ". Your alert email has more." : ""}`,
+        code: alert.count > 1 ? `${alert.id}, ${alert.count} open` : alert.id,
       });
     }
   }
@@ -410,7 +473,11 @@ export function problemsCard(report: ClusterReport, now: Date): CardView {
     lines:
       found.length === 0
         ? [{ tone: "ok", text: "None right now" }]
-        : found.map((p): ViewLine => ({ tone: p.tone, text: `${p.text} ${p.action}` })),
+        : found.map((p): ViewLine => ({
+            tone: p.tone,
+            text: `${p.text} ${p.action}`,
+            ...(p.code === undefined ? {} : { code: p.code }),
+          })),
     footer: "Shown here if a check fails, a device won't start, or a limit is near.",
   };
 }

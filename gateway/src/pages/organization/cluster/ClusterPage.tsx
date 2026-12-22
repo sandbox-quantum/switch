@@ -68,18 +68,35 @@ function ClusterCard({ card }: { card: CardView }) {
       aria-label={card.title}
       sx={{ p: 2.5, display: "flex", flexDirection: "column", gap: 1.5, minHeight: 200 }}
     >
-      <Typography variant="subtitle1" component="h2" sx={{ fontWeight: 600 }}>
-        {card.title}
-      </Typography>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+        <Typography variant="subtitle1" component="h2" sx={{ fontWeight: 600 }}>
+          {card.title}
+        </Typography>
+        {card.tag !== undefined && <Chip size="small" variant="outlined" label={card.tag} sx={{ color: "text.secondary" }} />}
+      </Stack>
       <Stack component="ul" spacing={0.75} sx={{ listStyle: "none", m: 0, p: 0, flex: 1 }}>
         {card.lines.map((line, i) => (
           <Stack component="li" key={i} direction="row" spacing={1} sx={{ alignItems: "flex-start" }}>
-            <ToneIcon tone={line.tone} />
-            <Typography variant="body2">
-              <Box component="span" sx={visuallyHidden}>
-                {TONE_WORD[line.tone]}:{" "}
-              </Box>
+            {card.icons !== false && <ToneIcon tone={line.tone} />}
+            <Typography
+              variant={line.style === "headline" ? "subtitle1" : "body2"}
+              sx={{
+                ...(line.style === "headline" ? { fontWeight: 600, lineHeight: 1.4 } : {}),
+                ...(line.style === "secondary" ? { color: "text.secondary" } : {}),
+              }}
+            >
+              {card.icons !== false && (
+                <Box component="span" sx={visuallyHidden}>
+                  {TONE_WORD[line.tone]}:{" "}
+                </Box>
+              )}
               {line.text}
+              {line.code !== undefined && (
+                <Box component="span" sx={{ color: "text.secondary" }}>
+                  {" "}
+                  ({line.code})
+                </Box>
+              )}
             </Typography>
           </Stack>
         ))}
@@ -173,9 +190,9 @@ export default function ClusterPage() {
           </Button>
         }
       />
-      <Alert severity="info" icon={false}>
-        {READ_ONLY_BANNER}
-      </Alert>
+      <Box role="note" sx={{ bgcolor: "action.hover", color: "text.primary", borderRadius: 1, px: 2, py: 1.25 }}>
+        <Typography variant="body2">{READ_ONLY_BANNER}</Typography>
+      </Box>
       {error !== null && (
         <Alert
           severity="error"
