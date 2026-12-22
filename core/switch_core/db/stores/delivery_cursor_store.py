@@ -65,7 +65,7 @@ _ADVANCE = text(
     )
     INSERT INTO delivery_cursors AS cursor (tenant_id, client_id, room_id, last_seq)
     SELECT tenant_id, client_id, room_id, seq FROM fenced
-    ON CONFLICT (client_id, room_id) DO UPDATE
+    ON CONFLICT (tenant_id, client_id, room_id) DO UPDATE
     SET last_seq = GREATEST(cursor.last_seq, EXCLUDED.last_seq),
         updated_at = now()
     RETURNING cursor.client_id, cursor.room_id
@@ -86,12 +86,12 @@ _SEED_MEMBERSHIPS = text(
     INSERT INTO delivery_cursors (tenant_id, client_id, room_id, last_seq)
     SELECT member.tenant_id, member.client_id, member.room_id,
            GREATEST(COALESCE(
-               (SELECT max(m.seq) FROM messages m WHERE m.room_id = member.room_id),
+               (SELECT max(m.seq) FROM messages m WHERE m.room_id = member.room_id AND m.tenant_id = member.tenant_id),
                0
            ), 0)
     FROM client_rooms member
     WHERE member.client_id = :client_id AND member.room_id = ANY(:room_ids)
-    ON CONFLICT (client_id, room_id) DO NOTHING
+    ON CONFLICT (tenant_id, client_id, room_id) DO NOTHING
     """
 ).bindparams(bindparam("room_ids", type_=ARRAY(Text)))
 
@@ -146,7 +146,11 @@ class DeliveryCursorStore:
             insert(DeliveryCursor)
             .values(client_id=client_id, room_id=room_id, last_seq=_room_head(room_id))
             .on_conflict_do_nothing(
-                index_elements=[DeliveryCursor.client_id, DeliveryCursor.room_id]
+                index_elements=[
+                    DeliveryCursor.tenant_id,
+                    DeliveryCursor.client_id,
+                    DeliveryCursor.room_id,
+                ]
             )
         )
 

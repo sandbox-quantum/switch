@@ -44,7 +44,7 @@ _SEED_CURSORS = """
 INSERT INTO delivery_cursors (tenant_id, client_id, room_id, last_seq)
 SELECT m.tenant_id, m.client_id, m.room_id,
        GREATEST(COALESCE(
-           (SELECT max(seq) FROM messages WHERE messages.room_id = m.room_id), 0
+           (SELECT max(seq) FROM messages WHERE messages.room_id = m.room_id AND messages.tenant_id = m.tenant_id), 0
        ), 0)
 FROM client_rooms m
 """
@@ -109,7 +109,7 @@ def upgrade() -> None:
             name="fk_delivery_cursors_membership",
             ondelete="CASCADE",
         ),
-        sa.PrimaryKeyConstraint("client_id", "room_id"),
+        sa.PrimaryKeyConstraint("tenant_id", "client_id", "room_id"),
     )
     op.create_index("ix_delivery_cursors_tenant_id", "delivery_cursors", ["tenant_id"])
     op.execute("ALTER TABLE delivery_cursors ENABLE ROW LEVEL SECURITY")
