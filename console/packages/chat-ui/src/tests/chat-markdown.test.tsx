@@ -1,19 +1,10 @@
-import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { withChatHost } from '../testing';
 import { ChatMarkdown } from '../ui/chat-markdown';
 
 function render(markdown: string, props?: { breaks?: boolean }): string {
-  return renderToStaticMarkup(
-    withChatHost(
-      React.createElement(
-        ChatMarkdown,
-        (props ?? null) as React.ComponentProps<typeof ChatMarkdown> | null,
-        markdown
-      )
-    )
-  );
+  return renderToStaticMarkup(withChatHost(<ChatMarkdown {...props}>{markdown}</ChatMarkdown>));
 }
 
 describe('ChatMarkdown', () => {
@@ -62,6 +53,26 @@ describe('ChatMarkdown', () => {
     expect(html).toMatch(
       /<strong[^>]*>First line<\/strong><br\s*\/?>\s*<strong[^>]*>Second line<\/strong>/
     );
+  });
+
+  it.each([
+    [
+      'list item',
+      '- First line\n  second line',
+      /<li[\s>][\s\S]*First line<br\s*\/?>\s*second line[\s\S]*<\/li>/,
+    ],
+    [
+      'blockquote',
+      '> First line\n> second line',
+      /<blockquote[\s>][\s\S]*First line<br\s*\/?>\s*second line[\s\S]*<\/blockquote>/,
+    ],
+    [
+      'link text',
+      '[First line\nsecond line](https://example.com)',
+      /<a[\s>][\s\S]*First line<br\s*\/?>\s*second line[\s\S]*<\/a>/,
+    ],
+  ])('renders a single line break inside a %s', (_label, markdown, pattern) => {
+    expect(render(markdown)).toMatch(pattern);
   });
 
   it('keeps exact whitespace inside a fenced code block without inserting <br>', () => {
