@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import SelfDeployPage, { COMMANDS } from "./SelfDeployPage";
 
 // The self-deploy package's AGENT.md, read through Vite rather than node:fs, which the gateway has no types for.
-// Absent on a branch without the package, where the check below says so and is skipped.
+// The package is on this branch, so a missing file fails the check below rather than skipping it.
 const AGENT_MD = Object.values(
   import.meta.glob<string>("../../../../../deploy/self-deploy/AGENT.md", {
     query: "?raw",
@@ -46,7 +46,8 @@ describe("SelfDeployPage", () => {
     }
   });
 
-  it.skipIf(AGENT_MD === undefined)("C5-1 every command is word for word AGENT.md's", () => {
+  it("C5-1 every command is word for word AGENT.md's", () => {
+    expect(AGENT_MD, "deploy/self-deploy/AGENT.md is missing").toBeDefined();
     // AGENT.md's section for the person: the login and the self-check are its two sh blocks, and each
     // sentence is the backticked text after its label.
     const doc = AGENT_MD ?? "";
