@@ -46,6 +46,10 @@ _AGENT_EMAIL = re.compile(r"^switch-[0-9a-f]{32}-bot@", re.IGNORECASE)
 # another account's that holds it (`numbered`).
 _NUMBERED_UP_TO = 50
 _NUMBERED = re.compile(r"^.* \((?P<number>[0-9]+)\)$", re.DOTALL)
+# How many bots `retire_all` deactivates at once. Zulip takes seconds over
+# each, so one at a time keeps a connection with hundreds of agents an hour;
+# eight still leaves most of the owner's allowance.
+_RETIRING_AT_ONCE = 8
 # What Zulip answers a name another account keeps from being given
 # (`check_full_name`, `check_bot_name_available`).
 _NAME_HELD = (
@@ -405,24 +409,35 @@ class AgentBots:
     async def retire_all(self, agent_ids: Collection[str]) -> list[str]:
         """Deactivate the bots of `agent_ids`, each as `retire` does, from one
         look at the organization's accounts, each call paced to Zulip's rate
-        limit, since there may be hundreds: the ids of the agents whose bot
-        Zulip wouldn't deactivate, each said in the log."""
+        limit, since there may be hundreds, and `_RETIRING_AT_ONCE` at a time:
+        the ids of the agents whose bot Zulip wouldn't deactivate, each said
+        in the log."""
         async with self._lock:
             roster = await self._roster()
+            if self._owner_id is None:
+                await self.owner_account()
+            gate = asyncio.Semaphore(_RETIRING_AT_ONCE)
             left: list[str] = []
-            deactivated = 0
-            for agent_id in sorted(agent_ids):
-                user = roster.of_short_name(short_name(agent_id))
-                try:
-                    if await self._retire_user(agent_id, user):
-                        deactivated += 1
-                except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
-                    logger.warning(
-                        "Could not deactivate the Zulip bot of agent %s: %s",
-                        agent_id,
-                        exc,
-                    )
-                    left.append(agent_id)
+
+            async def retire(agent_id: str) -> bool:
+                async with gate:
+                    user = roster.of_short_name(short_name(agent_id))
+                    try:
+                        return await self._retire_user(agent_id, user)
+                    except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
+                        logger.warning(
+                            "Could not deactivate the Zulip bot of agent %s: %s",
+                            agent_id,
+                            exc,
+                        )
+                        left.append(agent_id)
+                        return False
+
+            retired = await asyncio.gather(
+                *(retire(agent_id) for agent_id in sorted(agent_ids))
+            )
+            deactivated = sum(retired)
+            left.sort()
             logger.info(
                 "Deactivated the Zulip bots of %d of %d agents",
                 deactivated,

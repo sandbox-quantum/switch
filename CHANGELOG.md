@@ -576,7 +576,7 @@ version of their own to them without also giving them a release of their own.
   refused the rest, and they stayed active, along with the Switch bot Switch
   had made. The Switch bot now goes first, and the agents' bots follow at the
   pace the owner's rate limit allows, waiting when Zulip says to rather than
-  giving up. What isn't done within a few seconds carries on in the
+  giving up, eight at a time, since Zulip takes several seconds over each. What isn't done within a few seconds carries on in the
   background, and what it leaves active is logged when it ends. A connection
   removed while it isn't running on the server handling the removal (it
   crashed, say) is cleaned up the same way, from what it stored.

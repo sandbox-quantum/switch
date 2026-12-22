@@ -214,6 +214,10 @@ class FakeZulip:
         self.rate_limits: dict[int, tuple[int, float]] = {}
         self.refused_for_rate: list[httpx.Request] = []
         self._calls_by: dict[int, list[float]] = {}
+        # How long deactivating a bot takes, as it takes Zulip seconds.
+        self.deactivation_seconds = 0.0
+        self.deactivating = 0
+        self.most_deactivating = 0
         self._ids = itertools.count(100)
         self._stream_ids = itertools.count(1)
         self._submessage_ids = itertools.count(1)
@@ -947,6 +951,12 @@ class FakeZulip:
                 refused = self._not_owner(int(bot_id), caller)
                 if refused is not None:
                     return refused
+                self.deactivating += 1
+                self.most_deactivating = max(self.most_deactivating, self.deactivating)
+                try:
+                    await asyncio.sleep(self.deactivation_seconds)
+                finally:
+                    self.deactivating -= 1
                 self.users[int(bot_id)]["is_active"] = False
                 return ok()
             case ("GET", ["bots", bot_id, "api_key"]):

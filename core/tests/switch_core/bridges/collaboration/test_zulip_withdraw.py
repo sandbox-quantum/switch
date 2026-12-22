@@ -13,6 +13,7 @@ import pytest
 
 from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.collaboration.zulip import adapter as zulip_adapter
+from switch_core.bridges.collaboration.zulip import agent_bots as zulip_agent_bots
 from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
 from switch_core.bridges.collaboration.zulip.client import Pace
 from switch_core.bridges.collaboration.zulip.config import ZulipConnectionConfig
@@ -309,6 +310,7 @@ async def test_every_agents_bot_goes_within_the_owners_rate_limit(
     adapter, _ = await _holding(zulip, config=MADE_CONFIG)
     assert await adapter.sync_agent_identities(_agents(30)) == []
     zulip.limit(OWNER_ID, 10, 0.3)
+    zulip.deactivation_seconds = 0.01
 
     await adapter.withdraw([])
     await adapter.stop()
@@ -317,6 +319,22 @@ async def test_every_agents_bot_goes_within_the_owners_rate_limit(
     assert len(active) == 31
     assert not any(active.values())
     assert zulip.refused_for_rate == []
+    assert zulip.most_deactivating > 1
+
+
+async def test_the_agents_bots_go_several_at_once(zulip: FakeZulip) -> None:
+    """Zulip takes seconds over each deactivation, so one at a time keeps a
+    connection with hundreds of agents an hour, long enough for a restart to
+    cut it short: several go at once, never more than `_RETIRING_AT_ONCE`."""
+    adapter, _ = await _holding(zulip, config=MADE_CONFIG)
+    assert await adapter.sync_agent_identities(_agents(20)) == []
+    zulip.deactivation_seconds = 0.05
+
+    await adapter.withdraw([])
+    await adapter.stop()
+
+    assert not any(_active(zulip).values())
+    assert 1 < zulip.most_deactivating <= zulip_agent_bots._RETIRING_AT_ONCE
 
 
 async def test_the_switch_bot_goes_first(zulip: FakeZulip) -> None:

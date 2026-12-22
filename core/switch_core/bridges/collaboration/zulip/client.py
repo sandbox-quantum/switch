@@ -205,18 +205,19 @@ def answer(response: httpx.Response) -> dict[str, Any]:
 
 class Pace:
     """Keeps one account's calls inside Zulip's rate limit, for work that
-    makes many in a row with an account a person uses too: the agent bots
-    owner making, renaming or deactivating hundreds of bots.
+    makes many with an account a person uses too, several at once: the agent
+    bots owner making, renaming or deactivating hundreds of bots.
 
     Zulip answers every call with what is left of the account's allowance
     (`X-RateLimit-Remaining`, out of `X-RateLimit-Limit`) and when it is
     whole again (`X-RateLimit-Reset`, seconds since the epoch by Zulip's
-    clock). Once a tenth or less is left, the next call waits for that
-    moment, so the person keeps the rest. A call refused for the limit all
-    the same waits as long as Zulip asks and is made again, up to
-    `_PACED_TRIES` times in all, and never longer than `_LONGEST_PACED_WAIT`:
-    a refusal asking for more is raised. `account` names the account in the
-    log."""
+    clock). A call is made only while more than a tenth of what was last
+    said to be left would still be left with it and every call not yet
+    answered spent; otherwise it waits for the allowance to be whole, so the
+    person keeps the rest. A call refused for the limit all the same waits
+    as long as Zulip asks and is made again, up to `_PACED_TRIES` times in
+    all, and never longer than `_LONGEST_PACED_WAIT`: a refusal asking for
+    more is raised. `account` names the account in the log."""
 
     #: Added to each wait: Zulip gives the moment in whole seconds, rounded
     #: down, and its clock is read from its `Date` header, also in seconds.
@@ -225,16 +226,26 @@ class Pace:
     def __init__(self, account: str) -> None:
         self._account = account
         self._resume_at = 0.0
+        self._in_flight = 0
+        # The allowance as last said: what was left (None until Zulip says,
+        # and once it is whole), out of how many (0 until Zulip says), and
+        # when, by this machine's monotonic clock, it is whole again.
+        self._left: float | None = None
+        self._limit = 0.0
+        self._whole_at = 0.0
 
     async def call(
         self, http: httpx.AsyncClient, method: str, path: str, **kwargs: Any
     ) -> dict[str, Any]:
         tries = 0
         while True:
-            wait = self._resume_at - time.monotonic()
-            if wait > 0:
+            while (wait := self._wait()) > 0:
                 await asyncio.sleep(wait)
-            response = await http.request(method, path, **kwargs)
+            self._in_flight += 1
+            try:
+                response = await http.request(method, path, **kwargs)
+            finally:
+                self._in_flight -= 1
             self._note(response)
             try:
                 return answer(response)
@@ -255,6 +266,27 @@ class Pace:
                     wait,
                 )
 
+    def _wait(self) -> float:
+        """How long the next call waits: none where it may be made now."""
+        now = time.monotonic()
+        if self._left is not None and now >= self._whole_at:
+            self._left = None
+        if self._resume_at > now:
+            return self._resume_at - now
+        if self._spare():
+            return 0.0
+        # Whole already, but the calls being answered would spend it: wait
+        # for one of them.
+        return max(self._whole_at - now, 0.05)
+
+    def _spare(self) -> bool:
+        """Whether one more call leaves more than `_LEFT_UNSPENT` of the
+        allowance, counting the calls not yet answered as spent."""
+        if not self._limit:
+            return True
+        left = self._limit if self._left is None else self._left
+        return left - self._in_flight - 1 > self._limit * _LEFT_UNSPENT
+
     def _note(self, response: httpx.Response) -> None:
         headers = response.headers
         remaining = _number(headers.get("x-ratelimit-remaining"))
@@ -262,13 +294,17 @@ class Pace:
         reset = _number(headers.get("x-ratelimit-reset"))
         if remaining is None or limit is None or reset is None:
             return
-        if remaining > limit * _LEFT_UNSPENT:
-            return
+        spare = self._spare()
         wait = min(
             max(0.0, reset - _server_time(response)) + self.margin_seconds,
             _LONGEST_PACED_WAIT,
         )
-        if self._hold(wait):
+        # Answers can come back in another order than their calls were
+        # counted in: the least left and the latest whole are the truest.
+        self._left = remaining if self._left is None else min(self._left, remaining)
+        self._limit = limit
+        self._whole_at = max(self._whole_at, time.monotonic() + wait)
+        if spare and not self._spare():
             logger.info(
                 "Zulip's rate limit leaves %s %d of %d calls, so its next "
                 "calls wait %.0f s",
@@ -278,14 +314,9 @@ class Pace:
                 wait,
             )
 
-    def _hold(self, seconds: float) -> bool:
-        """Hold the next call for `seconds` from now; False where it was
-        already held that long."""
-        until = time.monotonic() + seconds
-        if until <= self._resume_at:
-            return False
-        self._resume_at = until
-        return True
+    def _hold(self, seconds: float) -> None:
+        """Hold the next call for `seconds` from now, unless it already is."""
+        self._resume_at = max(self._resume_at, time.monotonic() + seconds)
 
 
 def _server_time(response: httpx.Response) -> float:
