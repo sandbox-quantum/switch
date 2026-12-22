@@ -17,7 +17,7 @@ from switch_core.outbound import OutboundURLRefused
 from switch_core.plugins.items import KnownPlugin
 from switch_core.plugins.manifest import ItemType
 from switch_core.plugins.passes import PassClaims, sign_pass
-from switch_core.plugins.relay import create_plugin_relay_router, relay_url
+from switch_core.plugins.relay import create_plugin_relay_router, let_through, relay_url
 
 SECRET = "s" * 43
 PLUGIN = KnownPlugin(
@@ -215,6 +215,25 @@ async def test_open_paths_and_self_checked_prefixes_take_no_pass_for_a_get(
     ]
 
 
+async def test_a_self_checked_prefix_without_trailing_slash_refuses_sibling_paths(
+    seen: list[httpx.Request],
+) -> None:
+    plugin = replace(PLUGIN, self_checked_paths=("/webhook",))
+    async with relay_client(
+        recording(seen, lambda: httpx.Response(200, text="ok")), plugin=plugin
+    ) as client:
+        exact = await client.get(f"{PREFIX}/webhook")
+        subpath = await client.get(f"{PREFIX}/webhook/item")
+        sibling = await client.get(f"{PREFIX}/webhook_admin")
+        plural = await client.get(f"{PREFIX}/webhooks/internal")
+    assert (exact.status_code, subpath.status_code) == (200, 200)
+    assert (sibling.status_code, plural.status_code) == (401, 401)
+    assert [str(r.url) for r in seen] == [
+        f"{STORE}/webhook",
+        f"{STORE}/webhook/item",
+    ]
+
+
 async def test_a_pass_in_the_path_lets_a_view_through_and_redirects_stay_on_the_relay(
     seen: list[httpx.Request],
 ) -> None:
@@ -246,14 +265,36 @@ async def test_a_signed_in_browser_is_refused(seen: list[httpx.Request]) -> None
 async def test_an_unknown_plugin_and_dot_segments_are_refused(
     seen: list[httpx.Request],
 ) -> None:
+    token = a_pass()
     async with relay_client(recording(seen, lambda: httpx.Response(200))) as client:
         unknown = await client.get("/plugins/v1/stores/p9/publish.py")
         dotted = await client.get(
-            f"{PREFIX}/v/%2E%2E/admin", headers={"Authorization": f"Bearer {a_pass()}"}
+            f"{PREFIX}/v/%2E%2E/admin", headers={"Authorization": f"Bearer {token}"}
         )
+        double_encoded = await client.get(f"{PREFIX}/v/%252e%252e/admin")
+        pass_traversal = await client.post(
+            f"{PREFIX}/{token}/%252e%252e/internal/endpoint"
+        )
+        encoded_slash = await client.get(f"{PREFIX}/v/foo%252f..%252fadmin")
+        encoded_backslash = await client.get(f"{PREFIX}/v/%255cadmin")
+        encoded_hash = await client.get(f"{PREFIX}/admin%23/{token}")
+        encoded_query = await client.get(f"{PREFIX}/admin%3f/{token}")
     assert unknown.status_code == 404
-    assert dotted.status_code == 400
+    for refused in (
+        dotted,
+        double_encoded,
+        pass_traversal,
+        encoded_slash,
+        encoded_backslash,
+        encoded_hash,
+        encoded_query,
+    ):
+        assert refused.status_code == 400
     assert seen == []
+    assert (
+        let_through(PLUGIN, "GET", "/v/%2e%2e/admin", None, int(time.time()))
+        is not None
+    )
 
 
 async def test_an_answer_over_the_limit_is_not_passed_on() -> None:
