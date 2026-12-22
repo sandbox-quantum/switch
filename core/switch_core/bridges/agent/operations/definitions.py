@@ -2591,8 +2591,10 @@ async def list_plugin_versions(plugin: str) -> dict[str, Any]:
     """List the versions uploaded for a plug-in Switch hosts: each upload of
     its package is a version, and one of them at most is live.
 
-    Only for an agent whose owner is a workspace admin; anyone else is
-    refused. A plug-in whose screens Switch does not host has no versions.
+    For a plug-in your owner made (they, or an agent of theirs, uploaded its
+    first version), or any plug-in when your owner is a workspace admin;
+    anyone else is refused. A plug-in whose screens Switch does not host has
+    no versions.
 
     Args:
         plugin: The plug-in's slug. It need not be installed: a first
@@ -2604,12 +2606,22 @@ async def list_plugin_versions(plugin: str) -> dict[str, Any]:
         first. ``published_by.kind`` is "user" or "agent". ``live`` is true
         for the one version served to everyone, ``live_version`` its number,
         or null when none is. ``preview_url`` is where that version alone is
-        served, live or not, to a workspace admin signed in there.
+        served, live or not, to a workspace admin signed in there; whoever
+        made the plug-in opens it from their Apps page in the dashboard.
     """
     protocol = get_protocol()
-    await protocol.plugin_publisher(get_agent_id(), "list a plug-in's versions")
+    _agent, owner, is_admin = await protocol.plugin_maker(
+        get_agent_id(), "list a plug-in's versions"
+    )
     packages = _packages()
     async with protocol.session_factory() as session:
+        first = await packages.first_version(session, plugin)
+        if not is_admin and not await packages.made_by(session, first, owner.id):
+            raise PermissionError(
+                f"Plug-in {plugin!r} is not one your owner made, and your "
+                "owner is not an admin of this workspace: only its maker or "
+                "a workspace admin sees its versions."
+            )
         live = await packages.live_version(session, plugin)
         versions = await packages.versions(session, plugin)
     return {
@@ -2649,11 +2661,14 @@ async def get_plugin_publish_pass(plugin: str) -> dict[str, Any]:
         python3 publish-plugin.py --url <url> --note "what changed" <folder>/
 
     It prints the new version's number and its preview address. The version
-    is a draft: nothing live changes until it is made live
-    (``request_plugin_version_live``).
+    is a draft, your owner's: it shows on their Apps page in the dashboard
+    and nothing live changes until it is made live
+    (``request_plugin_version_live``, for a workspace admin's agent; anyone
+    else's owner asks an admin, who sees the draft on their own Apps page).
 
-    Only for an agent whose owner is a workspace admin; anyone else is
-    refused.
+    Any agent somebody owns may publish a plug-in under a slug nobody has
+    used, and later versions of a plug-in its owner made. Giving a package
+    to someone else's plug-in is for a workspace admin's agent.
 
     Args:
         plugin: The slug the package's ``plugin.json`` carries. The plug-in
@@ -2666,14 +2681,27 @@ async def get_plugin_publish_pass(plugin: str) -> dict[str, Any]:
         new one rather than keeping it.
     """
     protocol = get_protocol()
-    agent, owner = await protocol.plugin_publisher(get_agent_id(), "publish a plug-in")
+    agent, owner, is_admin = await protocol.plugin_maker(
+        get_agent_id(), "publish a plug-in"
+    )
     if not SLUG_PATTERN.fullmatch(plugin) or plugin in RESERVED_SLUGS:
         raise ValueError(
             f"{plugin!r} is not a plug-in's slug: a lowercase letter, then up "
             "to 39 lowercase letters, digits or hyphens, and not one of "
             f"{', '.join(sorted(RESERVED_SLUGS))}."
         )
-    _packages().require_apps_address()
+    packages = _packages()
+    packages.require_apps_address()
+    if not is_admin:
+        async with protocol.session_factory() as session:
+            first = await packages.first_version(session, plugin)
+            taken = first is not None or await packages.is_installed(session, plugin)
+            if taken and not await packages.made_by(session, first, owner.id):
+                raise PermissionError(
+                    f"There is already a plug-in {plugin!r} in this workspace "
+                    "that your owner did not make, and only a workspace admin "
+                    "can give it a package. Pick another slug for yours."
+                )
     expires_at = int(datetime.now(UTC).timestamp()) + PUBLISH_PASS_SECONDS
     return {
         "pass": sign_publish_pass(

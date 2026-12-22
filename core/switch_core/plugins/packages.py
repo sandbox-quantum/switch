@@ -23,7 +23,12 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from switch_core.db.models import PluginLook, PluginVersion, require_tenant_id
+from switch_core.db.models import (
+    Agent,
+    PluginLook,
+    PluginVersion,
+    require_tenant_id,
+)
 from switch_core.db.stores.plugin_file_store import (
     NewFile,
     PluginFileStore,
@@ -382,6 +387,42 @@ class PluginPackages:
         None for a plug-in with no package."""
         return await self._versions.first_for_slug(session, slug)
 
+    async def made_by(
+        self, session: AsyncSession, first: PluginVersion | None, user_id: str
+    ) -> bool:
+        """Whether the person `user_id` made the plug-in whose oldest version
+        is `first`: they uploaded it, or an agent they own did."""
+        if first is None:
+            return False
+        if first.published_by_kind == "user":
+            return first.published_by_id == user_id
+        agent = await session.get(Agent, first.published_by_id)
+        return agent is not None and agent.owner_id == user_id
+
+    async def require_maker(
+        self, session: AsyncSession, version: PluginVersion, user_id: str
+    ) -> None:
+        """Refuse `version`, just kept and not yet committed, unless the
+        person `user_id`, who is no admin, may give its slug a package: a
+        slug nobody has used, or a plug-in they made."""
+        installed = await self._installed.get_by_slug(session, version.slug)
+        if version.version == 1 and installed is not None:
+            raise PluginError(
+                403,
+                "NOT_A_MANAGER",
+                f"There is already a plug-in {version.slug!r} in this "
+                "workspace, which only a workspace admin can give a package. "
+                "Pick another slug for yours.",
+            )
+        first = await self.first_version(session, version.slug)
+        if not await self.made_by(session, first, user_id):
+            raise PluginError(
+                403,
+                "NOT_A_MANAGER",
+                "Only a workspace admin or the person who made this plug-in "
+                "can do this.",
+            )
+
     async def cover(self, session: AsyncSession, slug: str) -> StoredFile | None:
         """The cover image of `slug`: the one the workspace gave it, else the
         live version's for an installed plug-in and the newest version's for
@@ -569,6 +610,9 @@ class PluginPackages:
         await self._looks.delete(session, slug)
         await self._files.delete_owner(session, ui_owner(slug))
         await self._files.delete_owner(session, look_owner(slug))
+
+    async def is_installed(self, session: AsyncSession, slug: str) -> bool:
+        return await self._installed.get_by_slug(session, slug) is not None
 
     async def live_version(self, session: AsyncSession, slug: str) -> int | None:
         plugin = await self._installed.get_by_slug(session, slug)

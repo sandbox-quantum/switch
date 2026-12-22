@@ -243,14 +243,16 @@ def _made_by(first: PluginVersion | None) -> PublisherView | None:
     )
 
 
-def _manages(user: User, is_admin: bool, first: PluginVersion | None) -> bool:
+async def _manages(
+    session: AsyncSession,
+    packages: PluginPackages,
+    user: User,
+    is_admin: bool,
+    first: PluginVersion | None,
+) -> bool:
     """Whether `user` is a manager of the plug-in whose oldest version is
-    `first`: an admin, or the person who uploaded it."""
-    return is_admin or (
-        first is not None
-        and first.published_by_kind == "user"
-        and first.published_by_id == user.id
-    )
+    `first`: an admin, or the person who made it."""
+    return is_admin or await packages.made_by(session, first, user.id)
 
 
 class PluginView(CamelModel):
@@ -487,7 +489,8 @@ async def _require_manager(
     user: User,
     is_admin: bool,
 ) -> None:
-    if not _manages(user, is_admin, await packages.first_version(session, slug)):
+    first = await packages.first_version(session, slug)
+    if not await _manages(session, packages, user, is_admin, first):
         raise PluginError(
             403,
             "NOT_A_MANAGER",
@@ -509,7 +512,7 @@ async def _view(
         plugins,
         first=first,
         look=await packages.look(session, plugin.slug),
-        can_manage=_manages(user, is_admin, first),
+        can_manage=await _manages(session, packages, user, is_admin, first),
     )
 
 
@@ -590,7 +593,7 @@ async def list_drafts(
     looks = await packages.looks(session)
     for draft in await packages.drafts(session):
         first = await packages.first_version(session, draft.slug)
-        if _manages(user, is_admin, first):
+        if await _manages(session, packages, user, is_admin, first):
             setup, settings = await packages.setup_of(session, draft.slug)
             drafts.append(
                 DraftView.of(
@@ -627,7 +630,6 @@ async def publish_package(
     user: CurrentUser,
     is_admin: IsAdmin,
     session: Session,
-    plugins: PluginsService,
     packages: Packages,
 ) -> VersionView:
     """Keep the package as the next version of the plug-in its manifest
@@ -643,16 +645,7 @@ async def publish_package(
     live = await packages.live_version(session, version.slug)
     if not is_admin:
         # Nothing is committed yet, so a refusal here keeps nothing.
-        installed = await plugins.find(session, version.slug)
-        if version.version == 1 and installed is not None:
-            raise PluginError(
-                403,
-                "NOT_A_MANAGER",
-                f"There is already a plug-in {version.slug!r} in this "
-                "workspace, which only a workspace admin can give a package. "
-                "Pick another slug for yours.",
-            )
-        await _require_manager(session, packages, version.slug, user, is_admin)
+        await packages.require_maker(session, version, user.id)
     await session.commit()
     await session.refresh(version)
     return VersionView.of(version, packages, live)

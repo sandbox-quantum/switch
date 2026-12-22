@@ -216,6 +216,7 @@ async def publishing(world: World) -> AsyncIterator[Publishing]:
     protocol._resolve_acting_identity = partial(
         AgentCore._resolve_acting_identity, protocol
     )
+    protocol.plugin_maker = partial(AgentCore.plugin_maker, protocol)
     protocol.plugin_publisher = partial(AgentCore.plugin_publisher, protocol)
     app = FastAPI()
     app.include_router(
@@ -371,13 +372,11 @@ async def test_an_upload_needs_a_pass_this_server_signed_and_not_expired(
     assert await publishing.versions() == []
 
 
-async def test_a_pass_stops_standing_when_its_owner_stops_administering(
+async def test_a_pass_stops_standing_when_the_agent_is_no_longer_its_owners(
     publishing: Publishing,
 ) -> None:
     world = publishing.world
     for token in (
-        # An agent of a member's: no pass is made for one, and none stands.
-        publishing.token(owner=world.alice.id, agent=world.buddy.id),
         # The admin's pass, naming an agent that is not theirs.
         publishing.token(agent=world.buddy.id),
         publishing.token(agent="00000000-0000-0000-0000-00000000dead"),
@@ -385,12 +384,65 @@ async def test_a_pass_stops_standing_when_its_owner_stops_administering(
         refused = await publishing.upload(package(), token)
         assert refused.status_code == 403
         assert "no longer stands" in _detail(refused)
-
-    token = publishing.token()
-    await _demote(world)
-    demoted = await publishing.upload(package(), token)
-    assert demoted.status_code == 403
     assert await publishing.versions() == []
+
+
+async def test_a_members_agent_starts_a_plugin_as_its_owners_draft(
+    publishing: Publishing,
+) -> None:
+    world = publishing.world
+    alice = world.as_user(world.alice)
+    issued = await publishing.as_agent(
+        world.buddy, get_plugin_publish_pass, plugin="studio"
+    )
+    assert (await publishing.upload(package(), issued["pass"])).status_code == 201
+
+    [version] = await publishing.versions()
+    assert (version.published_by_kind, version.published_by_id) == (
+        "agent",
+        world.buddy.id,
+    )
+    # The draft is alice's: on her Apps page, hers to look at and add to.
+    drafts = (await world.client.get("/plugins/drafts", headers=alice)).json()
+    assert [draft["slug"] for draft in drafts["drafts"]] == ["studio"]
+    listed = await world.client.get("/plugins/studio/versions", headers=alice)
+    assert listed.status_code == 200, listed.text
+    seen = await publishing.as_agent(world.buddy, list_plugin_versions, plugin="studio")
+    assert [each["version"] for each in seen["versions"]] == [1]
+    again = await publishing.as_agent(
+        world.buddy, get_plugin_publish_pass, plugin="studio"
+    )
+    assert (await publishing.upload(package(), again["pass"])).status_code == 201
+    # Nothing is installed: going live stays an admin's.
+    assert await publishing.studio() is None
+
+
+async def test_a_members_agent_adds_nothing_to_a_plugin_its_owner_did_not_make(
+    publishing: Publishing,
+) -> None:
+    world = publishing.world
+    assert (await publishing.upload(package(), publishing.token())).status_code == 201
+
+    for operation in (get_plugin_publish_pass, list_plugin_versions):
+        with pytest.raises(PermissionError, match="your owner"):
+            await publishing.as_agent(world.buddy, operation, plugin="studio")
+    # A pass made before the plug-in was someone else's adds nothing either.
+    refused = await publishing.upload(
+        package(), publishing.token(owner=world.alice.id, agent=world.buddy.id)
+    )
+    assert refused.status_code == 403
+    assert "Nothing was kept" in _detail(refused)
+    assert len(await publishing.versions()) == 1
+
+
+async def test_an_admin_demoted_keeps_the_plugin_their_agent_made(
+    publishing: Publishing,
+) -> None:
+    assert (await publishing.upload(package(), publishing.token())).status_code == 201
+    await _demote(publishing.world)
+
+    assert (await publishing.upload(package(), publishing.token())).status_code == 201
+    assert len(await publishing.versions()) == 2
 
 
 async def test_a_package_refused_is_answered_its_reason_as_a_sentence(
@@ -414,17 +466,16 @@ async def test_a_package_refused_is_answered_its_reason_as_a_sentence(
 # ── The tools ────────────────────────────────────────────────────────────────
 
 
-async def test_only_a_workspace_admins_agent_has_the_tools(
+async def test_only_a_workspace_admins_agent_asks_for_a_version_to_go_live(
     publishing: Publishing,
 ) -> None:
-    buddy = publishing.world.buddy
-    for operation, arguments in (
-        (list_plugin_versions, {"plugin": "studio"}),
-        (get_plugin_publish_pass, {"plugin": "studio"}),
-        (request_plugin_version_live, {"plugin": "studio", "version": 1}),
-    ):
-        with pytest.raises(PermissionError, match="Only a workspace admin's agent"):
-            await publishing.as_agent(buddy, operation, **arguments)
+    with pytest.raises(PermissionError, match="Only a workspace admin's agent"):
+        await publishing.as_agent(
+            publishing.world.buddy,
+            request_plugin_version_live,
+            plugin="studio",
+            version=1,
+        )
 
 
 async def test_a_publish_pass_is_for_one_slug_and_the_address_the_agent_reached(
