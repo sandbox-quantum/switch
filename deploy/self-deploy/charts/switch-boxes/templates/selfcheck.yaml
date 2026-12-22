@@ -8,9 +8,13 @@ package's own `selfcheck/selfcheck.py`, copied into files/ (a test keeps the two
 {{- $v := .Values }}
 {{- $c := $v.selfcheck }}
 {{- $ns := $v.namespaces }}
-{{- $coreUrl := $c.coreUrl | default (dig "coreUrl" "" $v.workers) | default $v.server_url }}
+{{- /* Core's address for the workers only: the intake is a worker route, refused on the public address. */ -}}
+{{- $coreUrl := $c.coreUrl | default (dig "coreUrl" "" $v.workers) }}
 {{- if not (hasPrefix "https://" ($coreUrl | default "")) }}
-{{- fail "selfcheck needs Core's https address for the workers (selfcheck.coreUrl, workers.coreUrl or server_url)" }}
+{{- fail "selfcheck needs Core's https address for the workers: selfcheck.coreUrl, or workers.coreUrl (never the public server_url)" }}
+{{- end }}
+{{- if and $v.server_url (eq (regexReplaceAll ":[0-9]+$" (urlParse $coreUrl).host "" | lower) (regexReplaceAll ":[0-9]+$" (urlParse $v.server_url).host "" | lower)) }}
+{{- fail "selfcheck's post address is server_url's host: the intake is refused there, and the token would cross the public load balancer. Set selfcheck.coreUrl to the workers' internal address" }}
 {{- end }}
 {{- if and $v.externalSecrets.enabled (not $v.externalSecrets.keys.selfcheckToken) }}
 {{- fail "selfcheck.enabled needs externalSecrets.keys.selfcheckToken (Terraform's shared/selfcheck-token)" }}
@@ -163,6 +167,38 @@ spec:
     - secretKey: token
       remoteRef:
         key: switch/{{ $v.deployment }}/{{ $v.externalSecrets.keys.selfcheckToken }}
+{{- end }}
+{{- if $v.networkPolicies.enabled }}
+---
+# The job's only traffic: DNS, and out on 443 (the Kubernetes API, Core's address for the workers, and the box server
+# address it probes). Nothing comes in. NetworkPolicy can't name a host, so 443 isn't narrowed to those addresses;
+# every other port and all ingress are refused.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: switch-selfcheck
+  namespace: {{ $ns.hosted }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: switch-selfcheck
+  policyTypes: ["Ingress", "Egress"]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - ports:
+        - {protocol: TCP, port: 443}
 {{- end }}
 ---
 apiVersion: batch/v1

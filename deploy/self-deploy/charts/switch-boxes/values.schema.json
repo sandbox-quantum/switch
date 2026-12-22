@@ -851,8 +851,8 @@
         "coreUrl": {
           "type": "string",
           "pattern": "^(https://[a-z0-9.-]+(:[0-9]+)?)?$",
-          "description": "Core's https address for the workers. Empty: workers.coreUrl, else server_url.",
-          "x-when-to-change": "Only if Core's address for the workers isn't workers.coreUrl or server_url.",
+          "description": "Core's https address for the workers. Empty: workers.coreUrl. Never server_url's host.",
+          "x-when-to-change": "Set it to the workers' internal address until workers.coreUrl exists.",
           "x-after-install": "safe",
           "default": ""
         },

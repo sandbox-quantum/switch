@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 import selfcheck
-from conftest import NOW, World
+from conftest import NOW, SECRET_VALUE, World
 from selfcheck import FAIL, PASS
 
 SPEC = json.loads(
@@ -213,7 +213,9 @@ def test_post_sends_the_payload_with_the_bearer(
         return 204
 
     monkeypatch.setattr(selfcheck, "post_report", post)
-    world.pods_ready = False  # the spares line FAILs: posted all the same, and the job succeeds
+    world.pods_ready = (
+        False  # the spares line FAILs: posted all the same, and the job succeeds
+    )
     code = selfcheck.main(
         [
             "incluster",
@@ -260,3 +262,50 @@ def test_no_list_file_stops_rather_than_posting_nothing(
     monkeypatch.setattr(selfcheck, "INCLUSTER_CHECKS", ())
     assert selfcheck.main(["incluster", "--config", str(tmp_path / "x.json")]) == 2
     assert "incluster-checks.json" in capsys.readouterr().err
+
+
+def test_nothing_from_a_lists_values_reaches_a_posted_reason(
+    world: World, tmp_path: Path
+) -> None:
+    """box-owners maps a namespace to its owner's opaque keyed id; the lists line only counts entries. No value, and
+    no namespace from any list, is ever in what's posted."""
+    world.spares_waiting = True
+    body = json.dumps(
+        selfcheck.payload(
+            selfcheck.check_incluster(in_cluster(tmp_path), world.run, lambda: NOW), NOW
+        )
+    )
+    assert SECRET_VALUE not in body and "agents-box-" not in body
+
+
+def test_a_post_that_cant_connect_exits_3_naming_the_error_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: World, capsys
+) -> None:  # type: ignore[no-untyped-def]
+    token = tmp_path / "token"
+    token.write_text("t")
+    monkeypatch.setenv("SWITCH_SELFCHECK_TOKEN_FILE", str(token))
+    monkeypatch.setenv("SWITCH_SELFCHECK_CORE_CA", str(tmp_path / "absent.crt"))
+    code = selfcheck.main(
+        [
+            "incluster",
+            "--config",
+            str(tmp_path / "x.json"),
+            "--post",
+            "https://127.0.0.1:1",
+        ],
+        run=world.run,
+    )
+    err = capsys.readouterr().err
+    assert (
+        code == 3
+        and "couldn't post: ConnectionRefusedError" in err
+        and "Traceback" not in err
+    )
+
+
+def test_trust_is_the_system_store_plus_cores_ca_when_mounted(tmp_path: Path) -> None:
+    absent = selfcheck.trust(tmp_path / "absent.crt")
+    assert (
+        absent.cert_store_stats()["x509_ca"] >= 0
+        and absent.verify_mode.name == "CERT_REQUIRED"
+    )

@@ -940,9 +940,7 @@ def test_the_enrolment_probe_classifies_what_answers_as_the_controller_does() ->
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
-    probe = selfcheck.ENROL_PROBE_PY.replace(
-        "ssl.create_default_context(cafile=ca)", "None"
-    )
+    probe = selfcheck.ENROL_PROBE_PY.replace("context=ctx", "context=None")
     try:
         for prefix, (_s, _b, want) in ANSWERS.items():
             out = subprocess.run(

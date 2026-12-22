@@ -1646,13 +1646,16 @@ switch_answer: Callable[[Any], bool] = _classify["switch_answer"]
 ENROL_PROBE_PY = (
     CLASSIFY_PY
     + r"""
-import json, ssl, sys, urllib.error, urllib.request
+import json, os, ssl, sys, urllib.error, urllib.request
 server, ca = sys.argv[1], sys.argv[2]
 req = urllib.request.Request(server.rstrip('/') + '/v1/management/controllers/enroll', method='POST',
     data=b'{"code": "selfcheck-probe"}', headers={'Content-Type': 'application/json', 'Accept': 'application/json',
     'Switch-Controller-Protocol': '2'})
 try:
-    resp = urllib.request.urlopen(req, timeout=10, context=ssl.create_default_context(cafile=ca))
+    ctx = ssl.create_default_context()
+    if os.path.isfile(ca):
+        ctx.load_verify_locations(ca)
+    resp = urllib.request.urlopen(req, timeout=10, context=ctx)
     status, body = resp.status, resp.read(65536)
 except urllib.error.HTTPError as e:
     status, body = e.code, e.read(65536)
@@ -2587,6 +2590,19 @@ def payload(report: Report, ran_at: float) -> dict[str, Any]:
     }
 
 
+class CouldntPost(Exception):
+    """The report didn't reach Core: DNS, a refused connection, TLS. Named by the error's type only."""
+
+
+def trust(ca_file: Path) -> ssl.SSLContext:
+    """The system's trusted roots (Core's certificates are ACM's, publicly trusted), plus Core's CA bundle when one
+    is mounted."""
+    context = ssl.create_default_context()
+    if ca_file.is_file():
+        context.load_verify_locations(cafile=str(ca_file))
+    return context
+
+
 def post_report(url: str, token_file: Path, ca_file: Path, body: dict[str, Any]) -> int:
     data = json.dumps(body).encode()
     if len(data) > 64 * 1024:
@@ -2600,12 +2616,14 @@ def post_report(url: str, token_file: Path, ca_file: Path, body: dict[str, Any])
             "Content-Type": "application/json",
         },
     )
-    context = ssl.create_default_context(cafile=str(ca_file))
+    context = trust(ca_file)
     try:
         with urllib.request.urlopen(req, timeout=20, context=context) as resp:
             return resp.status
     except urllib.error.HTTPError as e:
         return e.code
+    except (urllib.error.URLError, OSError) as e:
+        raise CouldntPost(type(getattr(e, "reason", e)).__name__) from e
 
 
 def incluster_main(args: argparse.Namespace, run: Runner | None) -> int:
@@ -2620,11 +2638,15 @@ def incluster_main(args: argparse.Namespace, run: Runner | None) -> int:
     if args.post:
         token = Path(os.environ.get("SWITCH_SELFCHECK_TOKEN_FILE", ""))
         ca = Path(os.environ.get("SWITCH_SELFCHECK_CORE_CA", ""))
-        if not (args.post.startswith("https://") and token.is_file() and ca.is_file()):
+        if not (args.post.startswith("https://") and token.is_file()):
             raise Stop(
-                "--post needs an https:// address, SWITCH_SELFCHECK_TOKEN_FILE and SWITCH_SELFCHECK_CORE_CA"
+                "--post needs an https:// address and SWITCH_SELFCHECK_TOKEN_FILE"
             )
-        status = post_report(args.post, token, ca, payload(report, time.time()))
+        try:
+            status = post_report(args.post, token, ca, payload(report, time.time()))
+        except CouldntPost as e:
+            sys.stderr.write(f"couldn't post: {e}\n")
+            return 3
         if not 200 <= status < 300:
             sys.stderr.write(f"posting the report: HTTP {status}\n")
             return 3

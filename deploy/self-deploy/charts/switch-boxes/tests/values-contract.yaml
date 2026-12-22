@@ -53,3 +53,6 @@ drain:
   enabled: true
 nodeGate:
   enabled: true
+selfcheck:
+  # The workers' internal address (the intake is refused on server_url's public host).
+  coreUrl: https://boxes-api.example.net

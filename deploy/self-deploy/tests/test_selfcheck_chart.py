@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -144,3 +145,124 @@ def test_the_job_posts_to_the_workers_address_hourly_one_at_a_time() -> None:
 def test_off_renders_nothing_of_it() -> None:
     docs = render("--set", "selfcheck.enabled=false")
     assert not any("selfcheck" in d["metadata"]["name"] for d in docs)
+
+
+def job_pod(docs: list[dict]) -> dict:
+    job = next(
+        d
+        for d in docs
+        if d["kind"] == "CronJob" and d["metadata"]["name"] == "switch-selfcheck"
+    )
+    return job["spec"]["jobTemplate"]["spec"]["template"]
+
+
+def mounted_files(docs: list[dict], pod: dict) -> set[str]:
+    """Every file path the job's container sees, from its mounts and their volumes' items."""
+    spec = pod["spec"]
+    volumes = {v["name"]: v for v in spec["volumes"]}
+    cm = {d["metadata"]["name"]: d for d in docs if d["kind"] == "ConfigMap"}
+    files = set()
+    for m in spec["containers"][0]["volumeMounts"]:
+        v = volumes[m["name"]]
+        root = m["mountPath"].rstrip("/")
+        if "configMap" in v:
+            files |= {f"{root}/{k}" for k in cm[v["configMap"]["name"]]["data"]}
+        for src in (v.get("projected") or {}).get("sources", []):
+            for kind in ("secret", "configMap"):
+                for item in (src.get(kind) or {}).get("items", []):
+                    files.add(f"{root}/{item['path']}")
+            if "serviceAccountToken" in src:
+                files.add(f"{root}/{src['serviceAccountToken']['path']}")
+    return files
+
+
+def test_every_path_the_job_is_told_about_is_mounted() -> None:
+    """Core's CA (TLS for the post and the probe), its token, the script, its list and config, and the API token."""
+    docs = render()
+    pod = job_pod(docs)
+    files = mounted_files(docs, pod)
+    container = pod["spec"]["containers"][0]
+    named = {e["value"] for e in container["env"] if e["value"].startswith("/")}
+    named |= {a for a in container["command"] if a.startswith("/")}
+    config = json.loads(
+        next(
+            d
+            for d in docs
+            if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "switch-selfcheck"
+        )["data"]["selfcheck.json"]
+    )
+    named.add(config["boxes"]["core_ca_file"])
+    named |= {
+        "/opt/selfcheck/incluster-checks.json",
+        "/var/run/secrets/kubernetes.io/serviceaccount/token",
+        "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+    }
+    assert named <= files, sorted(named - files)
+
+
+def test_the_job_may_reach_dns_and_443_only_and_nothing_reaches_it() -> None:
+    docs = render()
+    pod = job_pod(docs)
+    policies = [
+        d
+        for d in docs
+        if d["kind"] == "NetworkPolicy"
+        and d["metadata"]["namespace"] == "switch-hosted"
+        and all(
+            pod["metadata"]["labels"].get(k) == v
+            for k, v in d["spec"]["podSelector"].get("matchLabels", {}).items()
+        )
+    ]
+    assert [p["metadata"]["name"] for p in policies] == ["switch-selfcheck"]
+    spec = policies[0]["spec"]
+    assert set(spec["policyTypes"]) == {"Ingress", "Egress"} and not spec.get("ingress")
+    ports = {
+        (p["protocol"], p["port"]) for rule in spec["egress"] for p in rule["ports"]
+    }
+    assert ports == {("UDP", 53), ("TCP", 53), ("TCP", 443)}
+    dns = [r for r in spec["egress"] if any(p["port"] == 53 for p in r["ports"])]
+    assert dns and all(r.get("to") for r in dns)  # DNS only to kube-dns
+
+
+def render_fails(*extra: str) -> str:
+    helm = shutil.which("helm")
+    if helm is None:
+        pytest.skip("helm isn't installed")
+    ran = subprocess.run(
+        [
+            helm,
+            "template",
+            "t",
+            str(CHART),
+            "-f",
+            str(CHART / "tests" / "values-contract.yaml"),
+            *extra,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert ran.returncode != 0
+    return ran.stderr
+
+
+def test_with_no_workers_address_it_refuses_rather_than_post_to_server_url() -> None:
+    assert "never the public server_url" in render_fails("--set", "selfcheck.coreUrl=")
+
+
+def test_the_post_address_may_not_be_server_urls_host() -> None:
+    err = render_fails("--set", "selfcheck.coreUrl=https://switch-core.example.net:443")
+    assert "server_url's host" in err
+
+
+def test_the_workers_address_is_used_when_selfcheck_names_none() -> None:
+    schema = json.loads((CHART / "values.schema.json").read_text())
+    if "coreUrl" not in schema["properties"]["workers"]["properties"]:
+        pytest.skip("workers.coreUrl comes with the boxes chart's split of the box and workers addresses")
+    docs = render(
+        "--set",
+        "selfcheck.coreUrl=",
+        "--set-json",
+        'workers={"coreUrl": "https://boxes-api.example.net"}',
+    )
+    command = job_pod(docs)["spec"]["containers"][0]["command"]
+    assert command[command.index("--post") + 1] == "https://boxes-api.example.net"

@@ -139,7 +139,8 @@ remover:
 selfcheck:
   enabled: true
   schedule: "17 * * * *"
-  # Core's https address for the workers (its intake is a worker route). Empty: workers.coreUrl, else server_url.
+  # Core's https address for the workers (its intake is a worker route, refused on the public address). Empty:
+  # workers.coreUrl. Never server_url's host: the chart refuses it.
   coreUrl: ""
   # Spares wanted before the spare devices line passes.
   warm_pool_min: 1
