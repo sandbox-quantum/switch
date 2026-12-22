@@ -497,11 +497,12 @@ async def test_a_member_starts_a_plugin_and_an_admin_makes_it_live(
 
     renamed = await world.client.patch(
         "/plugins/studio",
-        json={"name": "Studio two", "description": None},
+        json={"name": "Studio two", "description": None, "color": "blue"},
         headers=alice,
     )
-    assert renamed.status_code == 200, renamed.text
-    assert renamed.json()["name"] == "Studio two"
+    assert renamed.status_code == 204, renamed.text
+    seen = (await world.client.get("/plugins/studio", headers=alice)).json()
+    assert (seen["name"], seen["about"]["color"]) == ("Studio two", "blue")
     assert (await _upload(world, package(), user=world.alice)).status_code == 201
     removed = await world.client.delete("/plugins/studio", headers=alice)
     assert removed.status_code == 204
@@ -533,7 +534,7 @@ async def test_a_package_brings_how_the_plugin_is_shown(world: World) -> None:
 
     ui = {"index.html": b"<p>one", "cover.png": b"\x89PNG picture"}
     assert (await _upload(world, package(manifest, ui=ui))).status_code == 201
-    shown = {"howItWorks": about["howItWorks"], "color": "pink", "hasCover": True}
+    shown = {"howItWorks": about["howItWorks"], "color": "pink", "cover": "v1"}
     drafts = await world.client.get(
         "/plugins/drafts", headers=world.as_user(world.admin)
     )
@@ -1093,3 +1094,122 @@ async def test_a_declared_plugin_kept_by_switch_holds_its_address_across_starts(
     # The address names the plug-in's id, so a second start finds the row as
     # declared and rewrites nothing.
     assert await started() == (plugin_id, address, written)
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"picture"
+
+
+async def test_how_a_plugin_is_shown_is_the_workspaces_and_outlives_a_version(
+    world: World,
+) -> None:
+    admin = world.as_user(world.admin)
+    await _upload(world, package())
+    assert (await _make_live(world, 1)).status_code == 200
+
+    changed = await world.client.patch(
+        "/plugins/studio",
+        json={"name": "Atelier", "description": "Ours.", "color": "blue"},
+        headers=admin,
+    )
+    assert changed.status_code == 204, changed.text
+    not_an_image = await world.client.put(
+        "/plugins/studio/cover",
+        files={"image": ("cover.png", b"PK\x03\x04 a zip", "image/png")},
+        headers=admin,
+    )
+    assert (not_an_image.status_code, _code(not_an_image)) == (415, "NOT_AN_IMAGE")
+    covered = await world.client.put(
+        "/plugins/studio/cover",
+        files={"image": ("cover.png", PNG, "image/png")},
+        headers=admin,
+    )
+    assert covered.status_code == 204, covered.text
+
+    await _upload(world, package(hosted_manifest(name="Studio two")))
+    assert (await _make_live(world, 2)).status_code == 200
+    studio = (await world.client.get("/plugins/studio", headers=admin)).json()
+    assert (studio["name"], studio["description"], studio["liveVersion"]) == (
+        "Atelier",
+        "Ours.",
+        2,
+    )
+    assert studio["about"]["color"] == "blue"
+    assert studio["about"]["cover"].startswith("own-")
+    cover = await world.client.get("/plugins/studio/cover", headers=admin)
+    assert (cover.status_code, cover.content) == (200, PNG)
+
+    removed = await world.client.delete("/plugins/studio/cover", headers=admin)
+    assert removed.status_code == 204
+    gone = await world.client.get("/plugins/studio/cover", headers=admin)
+    assert (gone.status_code, _code(gone)) == (404, "NO_COVER")
+
+    bob = world.as_user(world.bob)
+    refused = [
+        await world.client.put(
+            "/plugins/studio/cover",
+            files={"image": ("cover.png", PNG, "image/png")},
+            headers=bob,
+        ),
+        await world.client.delete("/plugins/studio/cover", headers=bob),
+        await world.client.put(
+            "/plugins/studio/setup", json={"values": {}}, headers=bob
+        ),
+    ]
+    assert [ask.status_code for ask in refused] == [403, 403, 403]
+
+
+async def test_a_plugin_says_what_it_needs_and_the_workspace_fills_it_in(
+    world: World,
+) -> None:
+    admin = world.as_user(world.admin)
+    setup = [
+        {
+            "key": "channel",
+            "type": "text",
+            "label": "Channel",
+            "description": "Where it posts.",
+            "required": True,
+        },
+        {
+            "key": "colour",
+            "type": "choice",
+            "label": "Colour",
+            "description": "The colour of its pages.",
+            "options": ["green", "blue"],
+        },
+    ]
+    await _upload(world, package({**hosted_manifest(), "setup": setup}))
+    assert (await _make_live(world, 1)).status_code == 200
+
+    studio = (await world.client.get("/plugins/studio", headers=admin)).json()
+    assert studio["needsSetup"] == 1
+    assert [(slot["key"], slot["value"]) for slot in studio["setup"]] == [
+        ("channel", ""),
+        ("colour", "green"),
+    ]
+
+    answers = [
+        await world.client.put(
+            "/plugins/studio/setup", json={"values": values}, headers=admin
+        )
+        for values in ({"nothing": "x"}, {"colour": "red"})
+    ]
+    assert [(ask.status_code, _code(ask)) for ask in answers] == [
+        (422, "NO_SUCH_SETUP"),
+        (422, "INVALID_SETUP"),
+    ]
+
+    filled = await world.client.put(
+        "/plugins/studio/setup",
+        json={"values": {"channel": "#studio", "colour": "blue"}},
+        headers=admin,
+    )
+    assert filled.status_code == 204, filled.text
+    await _upload(world, package({**hosted_manifest(), "setup": setup}))
+    assert (await _make_live(world, 2)).status_code == 200
+    studio = (await world.client.get("/plugins/studio", headers=admin)).json()
+    assert studio["needsSetup"] == 0
+    assert [(slot["key"], slot["value"]) for slot in studio["setup"]] == [
+        ("channel", "#studio"),
+        ("colour", "blue"),
+    ]

@@ -291,6 +291,13 @@
       ]
     },
     {
+      "route": "DELETE /gateway/plugins/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "DELETE /gateway/plugins/{slug}/versions/{version}",
       "auth": "session",
       "flags": [
@@ -2613,6 +2620,20 @@
     },
     {
       "route": "PUT /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "PUT /gateway/plugins/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "PUT /gateway/plugins/{slug}/setup",
       "auth": "session",
       "flags": [
         "plugins"

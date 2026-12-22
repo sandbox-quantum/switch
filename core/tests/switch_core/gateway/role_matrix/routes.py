@@ -1846,8 +1846,25 @@ ROUTES: dict[str, Case] = {
     "PATCH /gateway/plugins/{slug}": patch(
         f"{G}/plugins/no-such-plugin",
         admins(ok=404),
-        json={"name": "Renamed", "description": None},
+        json={"name": "Renamed", "description": None, "color": None},
         why="An admin or its maker renames one; there is no such plug-in here.",
+    ),
+    "PUT /gateway/plugins/{slug}/setup": put(
+        f"{G}/plugins/no-such-plugin/setup",
+        admins(ok=404),
+        json={"values": {}},
+        why="An admin or its maker fills in what one needs; there is no such plug-in here.",
+    ),
+    "PUT /gateway/plugins/{slug}/cover": put(
+        f"{G}/plugins/no-such-plugin/cover",
+        admins(ok=415),
+        json={"not": "multipart"},
+        why="An admin or its maker sets one's cover; refused then, the body being no multipart form.",
+    ),
+    "DELETE /gateway/plugins/{slug}/cover": delete(
+        f"{G}/plugins/no-such-plugin/cover",
+        admins(ok=404),
+        why="An admin or its maker removes one's cover; there is no such plug-in here.",
     ),
     "POST /gateway/plugins": post(
         f"{G}/plugins",

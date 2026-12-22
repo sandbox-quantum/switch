@@ -122,6 +122,11 @@ async def test_anyone_in_the_workspace_sees_the_plugins_and_what_their_actions_t
         "hosted": False,
         "liveVersion": None,
         "previewUrlTemplate": None,
+        "madeBy": None,
+        "canManage": False,
+        "about": {"howItWorks": [], "color": None, "cover": None},
+        "setup": [],
+        "needsSetup": 0,
     }
     assert plugin["agents"] == manifest["agents"]
     [action] = plugin["actions"]
@@ -230,7 +235,7 @@ async def test_only_an_admin_manages_plugins(world: World) -> None:
         await world.client.get("/plugins/playground/manifest", headers=bob),
         await world.client.patch(
             "/plugins/playground",
-            json={"name": "Renamed", "description": None},
+            json={"name": "Renamed", "description": None, "color": None},
             headers=bob,
         ),
     ]

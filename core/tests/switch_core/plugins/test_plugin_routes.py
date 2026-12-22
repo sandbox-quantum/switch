@@ -45,6 +45,7 @@ from switch_core.plugins.notices import (
     create_plugin_notice_router,
     notice_signature,
 )
+from switch_core.plugins.packages import PluginPackages
 from switch_core.plugins.passes import verify_pass
 from switch_core.plugins.service import Plugins
 from switch_core.plugins.urls import installed_app_urls
@@ -91,6 +92,12 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Iterator[Harne
     )
     harness.gateway_app.state.room_items = items
     harness.gateway_app.state.plugins = plugins
+    harness.gateway_app.state.plugin_packages = PluginPackages(
+        plugins=plugins,
+        keyring=harness.protocol.config.keyring,
+        apps_url=None,
+        max_bytes=1024 * 1024,
+    )
     harness.protocol.room_items = items
     harness.protocol.plugins = plugins
     harness.gateway_app.add_exception_handler(PluginError, plugin_error_response)
@@ -186,6 +193,11 @@ async def test_an_admin_installs_a_plugin_and_sees_its_secret_once(
         "hosted": False,
         "liveVersion": None,
         "previewUrlTemplate": None,
+        "madeBy": None,
+        "canManage": True,
+        "about": {"howItWorks": [], "color": None, "cover": None},
+        "setup": [],
+        "needsSetup": 0,
     }
     async with harness.session_factory() as session:
         stored = await session.scalar(
@@ -201,7 +213,8 @@ async def test_an_admin_installs_a_plugin_and_sees_its_secret_once(
 
     listed = await client.get("/gateway/plugins", cookies=cookies_for(member))
     assert listed.status_code == 200
-    assert listed.json() == {"plugins": [plugin]}
+    # A member sees the same plug-in, but may not manage it.
+    assert listed.json() == {"plugins": [{**plugin, "canManage": False}]}
     assert registered["secret"] not in listed.text
 
 

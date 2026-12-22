@@ -4125,7 +4125,7 @@
           }
         ],
         "responses": [
-          "200",
+          "204",
           "422"
         ]
       },
@@ -4166,6 +4166,20 @@
       }
     },
     "/plugins/{slug}/cover": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
       "GET": {
         "has_request_body": false,
         "parameters": [
@@ -4177,6 +4191,20 @@
         ],
         "responses": [
           "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
           "422"
         ]
       }
@@ -4209,6 +4237,22 @@
         ],
         "responses": [
           "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/setup": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
           "422"
         ]
       }
@@ -7099,5 +7143,5 @@
       }
     }
   },
-  "route_count": 483
+  "route_count": 486
 }
