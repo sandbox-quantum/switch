@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -23,11 +24,22 @@ def test_the_charts_copy_is_the_packages_own(name: str) -> None:
     )
 
 
-def render(*extra: str) -> list[dict]:
-    yaml = pytest.importorskip("yaml")
+def need_helm() -> str:
+    """helm, or a skip on a laptop without it. In CI a missing helm fails: a skip there would hide the chart."""
     helm = shutil.which("helm")
     if helm is None:
+        if os.environ.get("CI"):
+            pytest.fail("helm isn't installed, and CI must render the chart")
         pytest.skip("helm isn't installed")
+    return helm
+
+
+def render(*extra: str) -> list[dict]:
+    if os.environ.get("CI"):
+        import yaml
+    else:
+        yaml = pytest.importorskip("yaml")
+    helm = need_helm()
     out = subprocess.run(
         [
             helm,
@@ -225,9 +237,7 @@ def test_the_job_may_reach_dns_and_443_only_and_nothing_reaches_it() -> None:
 
 
 def render_fails(*extra: str) -> str:
-    helm = shutil.which("helm")
-    if helm is None:
-        pytest.skip("helm isn't installed")
+    helm = need_helm()
     ran = subprocess.run(
         [
             helm,
