@@ -1375,8 +1375,8 @@ def proxy_logins(s: Settings, run: Runner) -> set[str] | None:
 
 def check_warm_pool(s: Settings, run: Runner, report: Report) -> None:
     """Spare devices are counted by what can be handed out now: each spare's pod healthy and waiting to be claimed
-    (`spare_problem`), every disk claim in its namespace Bound, and its web proxy login there. A StatefulSet whose pod
-    is Pending unscheduled is not a spare device."""
+    (`spare_problem`), and every disk claim in its namespace Bound. A StatefulSet whose pod is Pending unscheduled is
+    not a spare device. A spare gets its web proxy login only once it's claimed (see the claimed devices line)."""
     c = s.config["boxes"]
     pool, claimed, removed = box_namespaces(s, run)
     spares = pool - claimed - removed
@@ -1395,15 +1395,12 @@ def check_warm_pool(s: Settings, run: Runner, report: Report) -> None:
         for pvc in claims
         if ((pvc.get("status") or {}).get("phase")) != "Bound"
     }
-    logins = proxy_logins(s, run)
     reasons: dict[str, str] = {}
     for p in pods:
         ns = p["metadata"]["namespace"]
         if ns not in spares:
             continue
         why = "a disk not yet bound" if ns in unbound else spare_problem(p)
-        if why is None and logins is not None and ns not in logins:
-            why = "no web proxy login yet"
         reasons[ns] = why or ""
     usable = {ns for ns, why in reasons.items() if not why}
     want = int(c["warm_pool_min"])
@@ -1418,21 +1415,21 @@ def check_warm_pool(s: Settings, run: Runner, report: Report) -> None:
             + ", ".join(f"{n}: {why}" for why, n in counts.items())
             + ")"
         )
-    if logins is None:
-        words += "; web proxy logins not checked"
     enough = len(usable) >= want
     report.add(
-        FAIL if not enough else WARN if logins is None else PASS,
+        PASS if enough else FAIL,
         "boxes: spare devices",
         words,
-        "A disk not bound means its StorageClass is missing or can't provision (see the StorageClass line). No web proxy login means the egress-lists worker hasn't filled it in (see its line). A container restarting or stuck: read its logs. Otherwise the box operator makes spares within a few minutes of install; if it stays at 0, check its logs."
-        if not enough
-        else "The web proxy logins couldn't be read, so a spare may still be missing one: run `selfcheck.sh all` from the laptop with the admin role."
-        if logins is None
-        else "",
+        ""
+        if enough
+        else "A disk not bound means its StorageClass is missing or can't provision (see the StorageClass line). A container restarting or stuck: read its logs. Otherwise the box operator makes spares within a few minutes of install; if it stays at 0, check its logs.",
     )
 
 
+#: A claimed device still in its starter: no enrolment code yet, or no web proxy login yet (egress-lists makes one
+#: for each claimed device on its next round, about every 30 s).
+WAITING_CODE = "waiting for its enrolment code"
+WAITING_LOGIN = "waiting for its web proxy login"
 #: A claimed device must be Running and Ready this long after it was claimed or (re)started.
 CLAIMED_READY_S = 120
 #: A container that restarted this recently counts as restarting.
@@ -1485,7 +1482,7 @@ def claimed_problem(pod: dict[str, Any], now: float) -> str | None:
         None,
     )
     if starter is not None and "running" in (starter.get("state") or {}):
-        return "waiting for its enrolment code"
+        return WAITING_CODE
     began = [
         t
         for t in (
@@ -1505,7 +1502,8 @@ def claimed_problem(pod: dict[str, Any], now: float) -> str | None:
 
 def check_claimed(s: Settings, run: Runner, report: Report, now: float) -> None:
     """Every claimed device whose pod is up is Running and Ready within two minutes, with no container restarting.
-    A device waiting in its starter after being claimed is a warning: when it was claimed isn't known here."""
+    A device waiting in its starter after being claimed (for its code, or its web proxy login) is a warning: when it
+    was claimed isn't known here. The logins are read as yes or no only (`proxy_logins`)."""
     c = s.config["boxes"]
     _pool, claimed, removed = box_namespaces(s, run)
     pods = (
@@ -1518,12 +1516,23 @@ def check_claimed(s: Settings, run: Runner, report: Report, now: float) -> None:
         or []
     )
     mine = [p for p in pods if p["metadata"]["namespace"] in claimed - removed]
-    why = [w for w in (claimed_problem(p, now) for p in mine) if w]
+    logins = proxy_logins(s, run)
+    why = []
+    for p in mine:
+        w = claimed_problem(p, now)
+        if (
+            w == WAITING_CODE
+            and logins is not None
+            and p["metadata"]["namespace"] not in logins
+        ):
+            w = WAITING_LOGIN
+        if w:
+            why.append(w)
     counts: dict[str, int] = {}
     for w in why:
         counts[w] = counts.get(w, 0) + 1
-    broken = {w: n for w, n in counts.items() if w != "waiting for its enrolment code"}
-    waiting = counts.get("waiting for its enrolment code", 0)
+    broken = {w: n for w, n in counts.items() if w not in (WAITING_CODE, WAITING_LOGIN)}
+    waiting = counts.get(WAITING_CODE, 0) + counts.get(WAITING_LOGIN, 0)
     words = f"{len(mine) - len(why)} of {len(mine)} running devices healthy"
     if counts:
         words += " (" + ", ".join(f"{n}: {w}" for w, n in counts.items()) + ")"
@@ -1533,7 +1542,7 @@ def check_claimed(s: Settings, run: Runner, report: Report, now: float) -> None:
         words,
         "A claimed device that won't start or keeps restarting: read its controller container's log (kubectl logs -c controller). If it says it can't enrol, see the enrolment line."
         if broken
-        else "A device was claimed but its enrolment code hasn't reached it: check Core's log, and run the check again in two minutes."
+        else "A claimed device is still waiting for its enrolment code or its web proxy login: run the check again in two minutes. If it's still waiting, check Core's log (the code) or the egress lists line and its log (the login)."
         if waiting
         else "",
     )
@@ -1543,7 +1552,31 @@ def check_claimed(s: Settings, run: Runner, report: Report, now: float) -> None:
 #: cluster (the box workers' pod, or the hourly job): `enrol <status> switch|other|unreachable`. The code sent is
 #: never a real one, and nothing is printed from the response but its shape.
 ENROL_PATH = "/v1/management/controllers/enroll"
-ENROL_PROBE_PY = r"""
+#: The box controller's own test of whether the enrolment route answered as Switch (agent-controller `api.ts`,
+#: `failure()`): an `error` envelope as `errorEnvelopeSchema` has it, or the agent bridge's `{"detail": {"code"}}`.
+#: Anything else, a FastAPI `{"detail": "Not Found"}` or a load balancer's page included, is "not the Switch API".
+#: One source: the probe carries this text, and the checks use the same function.
+CLASSIFY_PY = r"""
+def switch_answer(data):
+    if not isinstance(data, dict):
+        return False
+    err = data.get('error')
+    if isinstance(err, dict):
+        after = err.get('retry_after_s')
+        if (isinstance(err.get('code'), str) and err['code'] and isinstance(err.get('message'), str)
+                and isinstance(err.get('retryable'), bool)
+                and (after is None or (isinstance(after, (int, float)) and not isinstance(after, bool) and after >= 0))):
+            return True
+    detail = data.get('detail')
+    return isinstance(detail, dict) and isinstance(detail.get('code'), str) and bool(detail['code'])
+"""
+_classify: dict[str, Any] = {}
+exec(CLASSIFY_PY, _classify)
+switch_answer: Callable[[Any], bool] = _classify["switch_answer"]
+
+ENROL_PROBE_PY = (
+    CLASSIFY_PY
+    + r"""
 import json, ssl, sys, urllib.error, urllib.request
 server, ca = sys.argv[1], sys.argv[2]
 req = urllib.request.Request(server.rstrip('/') + '/v1/management/controllers/enroll', method='POST',
@@ -1560,9 +1593,9 @@ try:
     data = json.loads(body)
 except ValueError:
     data = None
-switch = isinstance(data, dict) and (isinstance(data.get('error'), dict) or 'detail' in data)
-print('enrol %d %s' % (status, 'switch' if switch else 'other'))
+print('enrol %d %s' % (status, 'switch' if switch_answer(data) else 'other'))
 """
+)
 
 
 def operator_server_url(s: Settings, run: Runner) -> str | None:
@@ -1639,10 +1672,8 @@ def check_enrol_route(s: Settings, run: Runner, report: Report) -> None:
         )
         return
     code, kind = int(found.group(1)), found.group(2)
-    if kind == "switch" and code != 404:
+    if kind == "switch":
         report.add(PASS, name, f"Switch answered ({code})")
-    elif kind == "switch":
-        report.add(PASS, name, "Switch answered (404 with a Switch error)")
     elif kind == "unreachable":
         report.add(
             FAIL,

@@ -568,7 +568,6 @@ def test_a_healthy_spare_waits_in_its_starter_and_counts(
         ({"spares_scheduled": False}, "not on a machine yet"),
         ({"starter_restarts": 3}, "starter: restarted 3 times"),
         ({"starter_waiting": "CrashLoopBackOff"}, "starter: CrashLoopBackOff"),
-        ({"proxy_login": False}, "no web proxy login yet"),
         ({"pvc_bound": False}, "a disk not yet bound"),
     ],
 )
@@ -740,13 +739,37 @@ def test_a_claimed_device_still_in_its_starter_warns(
     assert result.status == WARN and "waiting for its enrolment code" in result.words
 
 
-def test_spares_never_pass_on_a_skipped_proxy_login_check(
+def test_a_spare_needs_no_proxy_login_until_it_is_claimed(
     world: World, package: Path
 ) -> None:
+    """egress-lists makes a device's login only once it's claimed: a spare without one is healthy."""
     world.spares_waiting = True
-    world.proxy_login = None
+    world.proxy_login = False
     result = by_name(all_checks(world, package))["boxes: spare devices"]
-    assert result.status == WARN and "not checked" in result.words
+    assert result.status == PASS and "not ready" not in result.words
+
+
+@pytest.mark.parametrize(
+    ("login", "words"),
+    [
+        (True, "waiting for its enrolment code"),
+        (False, "waiting for its web proxy login"),
+        (None, "waiting for its enrolment code"),
+    ],
+)
+def test_a_claimed_device_in_its_starter_says_what_it_waits_for(
+    world: World, package: Path, login: bool | None, words: str
+) -> None:
+    world.proxy_login = login
+    world.mine_status = {
+        "phase": "Pending",
+        "conditions": [{"type": "Ready", "status": "False"}],
+        "initContainerStatuses": [
+            {"name": "starter", "restartCount": 0, "state": {"running": {}}}
+        ],
+    }
+    result = claimed(world, package)
+    assert result.status == WARN and words in result.words
 
 
 @pytest.mark.parametrize(
@@ -755,6 +778,8 @@ def test_spares_never_pass_on_a_skipped_proxy_login_check(
         ("422 switch", PASS),
         ("404 switch", PASS),
         ("404 other", FAIL),
+        ("503 other", FAIL),
+        ("200 other", FAIL),
         ("0 unreachable", FAIL),
         (None, WARN),
     ],
@@ -773,18 +798,34 @@ def test_the_box_server_address_must_answer_enrolment_as_switch(
     assert probe and "https://boxes-api.switch.example.com" in probe[0]
 
 
-def test_the_enrolment_probe_classifies_what_answers(tmp_path: Path) -> None:
-    """The probe itself, against a local server: an ALB-style bare 404 is `other`, a Switch envelope is `switch`."""
+#: What answers the probe: the body and status a fake server gives on each path, and what the probe must say.
+ANSWERS = {
+    "/bridge": (
+        422,
+        b'{"detail": {"code": "invalid_code", "message": "no"}}',
+        "enrol 422 switch",
+    ),
+    "/envelope": (
+        403,
+        b'{"error": {"code": "enrollment_refused", "message": "no", "retryable": false}}',
+        "enrol 403 switch",
+    ),
+    # QA E1: FastAPI's own 404 for a route it doesn't have. The controller calls this "not the Switch API".
+    "/fastapi404": (404, b'{"detail": "Not Found"}', "enrol 404 other"),
+    # QA E2: a load balancer or proxy error page.
+    "/html503": (503, b"<html>503 Service Unavailable</html>", "enrol 503 other"),
+    "/alb404": (404, b"<html>404</html>", "enrol 404 other"),
+    "/empty": (502, b"", "enrol 502 other"),
+}
+
+
+def test_the_enrolment_probe_classifies_what_answers_as_the_controller_does() -> None:
+    """The probe itself, against a local server."""
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:  # noqa: N802
-            switchy = self.path.startswith("/switch/")
-            body = (
-                b'{"detail": {"code": "invalid_code", "message": "no"}}'
-                if switchy
-                else b"<html>404</html>"
-            )
-            self.send_response(422 if switchy else 404)
+            status, body, _ = ANSWERS[self.path.split("/v1/")[0]]
+            self.send_response(status)
             self.end_headers()
             self.wfile.write(body)
 
@@ -798,10 +839,7 @@ def test_the_enrolment_probe_classifies_what_answers(tmp_path: Path) -> None:
         "ssl.create_default_context(cafile=ca)", "None"
     )
     try:
-        for prefix, want in (
-            ("/switch", "enrol 422 switch"),
-            ("/alb", "enrol 404 other"),
-        ):
+        for prefix, (_s, _b, want) in ANSWERS.items():
             out = subprocess.run(
                 [
                     sys.executable,
@@ -815,6 +853,49 @@ def test_the_enrolment_probe_classifies_what_answers(tmp_path: Path) -> None:
                 text=True,
                 check=True,
             ).stdout.strip()
-            assert out == want
+            assert out == want, prefix
     finally:
         server.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("body", "switch"),
+    [
+        ({"error": {"code": "x", "message": "m", "retryable": False}}, True),
+        (
+            {
+                "error": {
+                    "code": "x",
+                    "message": "m",
+                    "retryable": True,
+                    "retry_after_s": 5,
+                }
+            },
+            True,
+        ),
+        ({"error": {"code": "", "message": "m", "retryable": False}}, False),
+        ({"error": {"code": "x", "message": "m"}}, False),
+        (
+            {
+                "error": {
+                    "code": "x",
+                    "message": "m",
+                    "retryable": False,
+                    "retry_after_s": -1,
+                }
+            },
+            False,
+        ),
+        ({"detail": {"code": "invalid_code", "message": "m"}}, True),
+        ({"detail": {"code": ""}}, False),
+        ({"detail": "Not Found"}, False),
+        ({"detail": [{"loc": ["body"], "msg": "field required"}]}, False),
+        (None, False),
+        ([], False),
+    ],
+)
+def test_switch_answer_is_pinned_to_the_box_controllers_rule(
+    body: object, switch: bool
+) -> None:
+    """agent-controller `api.ts` `failure()`: an `errorEnvelopeSchema` envelope, or `{"detail": {"code": <non-empty>}}`."""
+    assert selfcheck.switch_answer(body) is switch

@@ -498,8 +498,11 @@ class World:
                 return selfcheck.Ran(1, "", "forbidden")
             return self.ok(
                 "".join(
-                    f"agents-box-k1-pool{i} {'yes' if self.proxy_login else 'no'}\n"
-                    for i in range(self.pool_boxes)
+                    f"{ns} {'yes' if self.proxy_login else 'no'}\n"
+                    for ns in [
+                        *(f"agents-box-k1-pool{i}" for i in range(self.pool_boxes)),
+                        "agents-box-k1-mine",
+                    ]
                 )
             )
         if what == "secret":
