@@ -408,11 +408,6 @@ async def test_a_package_refused_is_answered_its_reason_as_a_sentence(
         refused = await publishing.upload(data, publishing.token())
         assert refused.status_code in (413, 422), refused.text
         assert why in _detail(refused)
-    declared = await publishing.upload(
-        package(hosted_manifest(slug="playground")),
-        publishing.token(slug="playground"),
-    )
-    assert declared.status_code == 409
     assert await publishing.versions() == []
 
 
@@ -456,7 +451,7 @@ async def test_a_publish_pass_is_for_one_slug_and_the_address_the_agent_reached(
     assert (await publishing.upload(package(), issued["pass"])).status_code == 201
 
 
-@pytest.mark.parametrize("slug", ["Studio", "", "packages", "drafts", "playground"])
+@pytest.mark.parametrize("slug", ["Studio", "", "packages", "drafts"])
 async def test_no_pass_for_a_slug_no_package_may_carry(
     publishing: Publishing, slug: str
 ) -> None:
@@ -534,13 +529,6 @@ async def test_asking_for_a_version_that_is_not_there_or_already_live_is_refused
     with pytest.raises(ValueError, match="already the one live"):
         await publishing.as_agent(
             publishing.builder, request_plugin_version_live, plugin="studio", version=1
-        )
-    with pytest.raises(ValueError, match="configuration"):
-        await publishing.as_agent(
-            publishing.builder,
-            request_plugin_version_live,
-            plugin="playground",
-            version=1,
         )
 
 

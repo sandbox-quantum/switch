@@ -7250,7 +7250,8 @@ class Plugin(TenantScoped, Base):
     `slug` names it within the workspace; `id` is what its store names
     itself by when it tells Switch an item changed, and what Switch's passes
     name it by. `created_by` is the admin who installed or last changed it;
-    None for one the server's configuration installs (`SWITCH_PLUGINS`).
+    None on a row no person wrote, which an earlier release's server
+    configuration could install.
     """
 
     __tablename__ = "plugins"

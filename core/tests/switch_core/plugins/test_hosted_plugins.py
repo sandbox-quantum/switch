@@ -23,7 +23,6 @@ from switch_core.keys import Keyring
 from switch_core.plugins.actions import check_manifest
 from switch_core.plugins.apps_address import kept_url
 from switch_core.plugins.bundle import KEPT_STORE, manifest_of
-from switch_core.plugins.declared import DeclaredPlugin
 from switch_core.plugins.hosted import Viewer, create_hosted_router
 from switch_core.plugins.manifest import PluginError
 from switch_core.plugins.packages import PluginPackages, Publisher
@@ -174,47 +173,12 @@ def test_a_slug_the_gateways_own_routes_use_is_refused(slug: str) -> None:
         check_manifest(manifest_of({"slug": slug, "name": "Taken"}))
 
 
-def test_a_declared_plugin_cannot_be_hosted() -> None:
-    with pytest.raises(ValueError, match="hosted screens"):
-        DeclaredPlugin.model_validate(
-            {"slug": "studio", "name": "Studio", "screens": {"hosted": True}}
-        )
-
-
-def test_a_declared_plugin_kept_by_switch_needs_the_apps_address(
-    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("SWITCH_PLUGIN_SECRET_NOTES", "notes-secret-" + "x" * 24)
-    declared = DeclaredPlugin.model_validate(
-        {
-            "slug": "notes",
-            "name": "Notes",
-            "items": {"store": "switch", "types": ITEM_TYPES},
-            "secretEnv": "SWITCH_PLUGIN_SECRET_NOTES",
-        }
-    )
-
-    def service(apps_url: str | None) -> Plugins:
-        return Plugins(
-            session_factory=session_factory,
-            keyring=TEST_KEYRING,
-            declared=[declared],
-            urls=installed_app_urls(session_factory, enabled=True, apps_url=None),
-            apps_url=apps_url,
-        )
-
-    with pytest.raises(ValueError, match="PLUGIN_APPS_URL"):
-        service(None)
-    assert service(APPS_URL).is_declared("notes")
-
-
 async def test_with_no_apps_address_hosted_and_kept_are_refused_and_the_rest_works(
     world: World,
 ) -> None:
     plugins = Plugins(
         session_factory=world.factory,
         keyring=TEST_KEYRING,
-        declared=[],
         urls=installed_app_urls(world.factory, enabled=True, apps_url=None),
         apps_url=None,
     )
@@ -335,6 +299,8 @@ async def test_making_a_version_live_installs_the_plugin_from_its_manifest(
     assert body["secret"] is None
     plugin = body["plugin"]
     assert (plugin["hosted"], plugin["liveVersion"]) == (True, 1)
+    # Released clients refuse a plug-in without this field.
+    assert plugin["declared"] is False
     assert plugin["urls"] == [STUDIO_URL]
     assert plugin["previewUrlTemplate"] == f"{STUDIO_URL}@{{version}}/"
     assert plugin["store"]["kept"] is True
@@ -607,8 +573,6 @@ async def test_a_package_that_is_not_one_is_refused_saying_why(world: World) -> 
             "instructionsFile",
         ),
         (with_manifest(hosted_manifest(slug="Not A Slug")), 422, "INVALID_PLUGIN", ""),
-        # The server's configuration installs this one.
-        (with_manifest(hosted_manifest(slug="playground")), 409, "PLUGIN_DECLARED", ""),
         (
             package(ui={"index.html": b"0" * (PACKAGE_MAX_BYTES + 1)}),
             413,
@@ -1061,39 +1025,6 @@ async def test_the_plugin_row_holds_the_kept_stores_address_for_people(
         assert again is not None
         assert (again.id, again.base_url) == (plugin.id, plugin.base_url)
         assert again.encrypted_secret == plugin.encrypted_secret
-
-
-async def test_a_declared_plugin_kept_by_switch_holds_its_address_across_starts(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("SWITCH_PLUGIN_SECRET_NOTES", "notes-secret-" + "x" * 24)
-    declared = DeclaredPlugin.model_validate(
-        {
-            "slug": "notes",
-            "name": "Notes",
-            "items": {"store": "switch", "types": ITEM_TYPES},
-            "secretEnv": "SWITCH_PLUGIN_SECRET_NOTES",
-        }
-    )
-
-    async def started() -> tuple[str, str | None, Any]:
-        plugins = Plugins(
-            session_factory=world.factory,
-            keyring=TEST_KEYRING,
-            declared=[declared],
-            urls=installed_app_urls(world.factory, enabled=True, apps_url=None),
-            apps_url=APPS_URL,
-        )
-        await plugins.declare_in(TENANT)
-        async with world.factory() as session:
-            plugin = await plugins.get(session, "notes")
-            return plugin.id, plugin.base_url, plugin.updated_at
-
-    plugin_id, address, written = await started()
-    assert address == kept_url(APPS_URL, plugin_id)
-    # The address names the plug-in's id, so a second start finds the row as
-    # declared and rewrites nothing.
-    assert await started() == (plugin_id, address, written)
 
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"picture"

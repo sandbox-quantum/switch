@@ -45,10 +45,9 @@ const TAB_LABELS: Record<TabKey, string> = {
 /** The tabs `app` has for the signed-in person: About for everyone, the rest for whoever manages it. */
 function tabsOf(app: AppEntry): TabKey[] {
   const hosted = app.draft !== null || app.plugin?.hosted === true;
-  const declared = app.plugin?.declared === true;
   const tabs: TabKey[] = ["about"];
   if (app.canManage && hosted) tabs.push("versions");
-  if (app.canManage && !declared) tabs.push("settings");
+  if (app.canManage) tabs.push("settings");
   if (app.plugin !== null || app.canManage) tabs.push("advanced");
   return tabs;
 }
@@ -838,7 +837,6 @@ function AdvancedTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
   const [removing, setRemoving] = useState(false);
   const [secret, setSecret] = useState<InstalledPlugin | null>(null);
   const [manifestKey, setManifestKey] = useState(0);
-  const changeable = plugin !== null && !plugin.declared;
   const ownStore = plugin?.store != null && !plugin.store.kept;
 
   const written = (installed: InstalledPlugin) => {
@@ -862,11 +860,9 @@ function AdvancedTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
           <Fact label="Hosting">
             {!plugin
               ? "Hosted by Switch, once a version is live"
-              : plugin.declared
-                ? "Set in Switch's configuration"
-                : plugin.hosted
-                  ? "Hosted by Switch"
-                  : "Served by whoever built it"}
+              : plugin.hosted
+                ? "Hosted by Switch"
+                : "Served by whoever built it"}
           </Fact>
           {plugin && (
             <>
@@ -907,7 +903,7 @@ function AdvancedTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
           )}
         </Facts>
       </Fold>
-      {ownStore && changeable && admin && (
+      {ownStore && admin && (
         <Fold title="Secret">
           <Box component="p" sx={{ color: INK_3, m: 0 }}>
             The app's store uses this to talk to Switch. Making a new one stops the old one at once.
@@ -922,7 +918,7 @@ function AdvancedTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
       {plugin && app.canManage && (
         <Fold title="Manifest (JSON)">
           <ManifestText key={manifestKey} slug={app.slug} />
-          {changeable && admin && (
+          {admin && (
             <Box>
               <AppButton small onClick={() => setEditing(true)}>
                 Edit the manifest
@@ -931,12 +927,7 @@ function AdvancedTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
           )}
         </Fold>
       )}
-      {plugin?.declared && (
-        <Box component="p" sx={{ color: INK_3, mt: 2 }}>
-          Switch's configuration installs this app in every workspace, so it is changed there, not here.
-        </Box>
-      )}
-      {app.canManage && (plugin === null || changeable) && (
+      {app.canManage && (
         <Box
           sx={{
             maxWidth: 620,
