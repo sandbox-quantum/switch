@@ -58,6 +58,9 @@ export function getWindowsPathExts(
   });
 }
 
+/** What cmd.exe treats specially on a command line. */
+const CMD_EXE_META = /([()\][%!^"`<>&|;, *?\t=])/g;
+
 /**
  * cmd.exe ends a command at a line break, and no escaping, carets or quotes,
  * stops it: what follows runs as a command of its own.
@@ -67,14 +70,14 @@ const LINE_BREAK = /[\r\n]/;
 /**
  * cmd.exe expands `%VAR%` (including dynamic variables like `%=C:%`,
  * non-alphanumeric variable names like `%1%` or `%-var%`, and modifiers like
- * `%VAR:~start,length%` and `%VAR:old=new%`) before it processes carets or
- * quotes, so caret escaping cannot suppress percent expansion — including when
- * two `%` signs span separate arguments on the assembled command line. Batch
- * parameters (`%0`–`%9`, `%*`, `%~…`) are not expanded on a `cmd /c` command
- * line, so a lone `%` (`50%`, `https://host/pkg%20name.tgz`, `--format=%s`,
- * `%1`) is fine.
+ * `%VAR:~start,length%` and `%VAR:old=new%`) and batch parameters (`%0`–`%9`,
+ * `%*`, `%~…`) before it processes carets or quotes, so caret escaping cannot
+ * suppress percent expansion — including when two `%` signs span separate
+ * arguments on the assembled command line. A lone `%` not followed by a
+ * parameter specifier or a closing `%` (`50%`, `up 10%`, `--format=%s`) is
+ * fine.
  */
-const PERCENT_EXPANSION = /%[^%]*%/;
+const PERCENT_EXPANSION = /%(?:[^%]*%|[0-9*~])/;
 
 /** Thrown for a value that cannot be put on a cmd.exe command line safely. */
 export class CmdExeLineBreakError extends Error {
@@ -121,14 +124,17 @@ export function escapeCmdExeCommand(command: string): string {
 
 /**
  * One argument for a cmd.exe command line that runs a batch file: quoted for
- * cmd.exe and the C runtime parser of the program the batch file starts
- * (backslashes before a quote or the closing quote doubled, and embedded quotes
- * doubled as `""` so cmd.exe's quote state never opens outside the argument).
+ * the C runtime parser of the program the batch file starts (backslashes
+ * before a quote or the closing quote doubled, and embedded quotes doubled as
+ * `""` so cmd.exe's quote state stays balanced), then caret-escaped for
+ * cmd.exe — twice, since the batch file's `%*` or `"%1"` is parsed by cmd.exe
+ * a second time.
  */
 export function escapeCmdExeArgument(argument: string): string {
   if (LINE_BREAK.test(argument)) throw new CmdExeLineBreakError('arguments');
   if (PERCENT_EXPANSION.test(argument)) throw new CmdExePercentExpansionError('arguments');
-  return `"${argument.replace(/(\\*)"/g, '$1$1""').replace(/(\\*)$/, '$1$1')}"`;
+  const quoted = `"${argument.replace(/(\\*)"/g, '$1$1""').replace(/(\\*)$/, '$1$1')}"`;
+  return quoted.replace(CMD_EXE_META, '^$1').replace(CMD_EXE_META, '^$1');
 }
 
 function hasWindowsPathSeparator(command: string): boolean {

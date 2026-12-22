@@ -65,16 +65,21 @@ describe('escapeCmdExeCommand', () => {
       '%=C:%\\npm.cmd',
       'C:\\%1%\\npm.cmd',
       'C:\\%0%\\npm.cmd',
+      'C:\\%1\\npm.cmd',
+      '%~dp0npm.cmd',
     ])
       expect(() => escapeCmdExeCommand(command)).toThrow(CmdExePercentExpansionError);
   });
 });
 
 describe('escapeCmdExeArgument', () => {
-  it('quotes arguments without inserting literal carets inside double quotes', () => {
-    expect(escapeCmdExeArgument('a&b')).toBe('"a&b"');
-    expect(escapeCmdExeArgument('100%')).toBe('"100%"');
-    expect(escapeCmdExeArgument('a\tb=c')).toBe('"a\tb=c"');
+  it('quotes, then caret-escapes twice for the batch file’s own pass', () => {
+    expect(escapeCmdExeArgument('a&b')).toBe('^^^"a^^^&b^^^"');
+    expect(escapeCmdExeArgument('100%')).toBe('^^^"100^^^%^^^"');
+    expect(escapeCmdExeArgument('a\tb=c')).toBe('^^^"a^^^\tb^^^=c^^^"');
+    expect(escapeCmdExeArgument('& calc.exe & rem ')).toBe(
+      '^^^"^^^&^^^ calc.exe^^^ ^^^&^^^ rem^^^ ^^^"'
+    );
   });
 
   it('refuses an argument with a line break, which cmd.exe reads as a new command', () => {
@@ -82,7 +87,7 @@ describe('escapeCmdExeArgument', () => {
       expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExeLineBreakError);
   });
 
-  it('refuses an argument with percent variable expansion', () => {
+  it('refuses an argument with percent variable or parameter expansion', () => {
     for (const argument of [
       '%FOO%',
       '"%FOO%"',
@@ -106,28 +111,27 @@ describe('escapeCmdExeArgument', () => {
       '%-var%',
       '%.env%',
       '%(cmd)%',
+      '%0',
+      '%1',
+      '%*',
+      '%~1',
+      '%~dp0',
+      '%~f0',
+      '%~dp0calc.exe',
     ])
       expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExePercentExpansionError);
   });
 
   it('accepts a lone percent sign, which cmd.exe does not expand on a command line', () => {
-    for (const argument of [
-      '50%',
-      'up 10%',
-      'https://host/pkg%20name.tgz',
-      '--format=%s',
-      '%1',
-      '%*',
-      '%~dp0',
-    ])
+    for (const argument of ['50%', 'up 10%', '--format=%s'])
       expect(() => escapeCmdExeArgument(argument)).not.toThrow();
   });
 
   it('escapes an embedded quote and the backslashes before it for the C runtime and cmd.exe', () => {
-    expect(escapeCmdExeArgument('say "hi"')).toBe('"say ""hi"""');
-    expect(escapeCmdExeArgument('say \\"hi\\"')).toBe('"say \\\\""hi\\\\"""');
-    expect(escapeCmdExeArgument('test"&calc.exe')).toBe('"test""&calc.exe"');
-    expect(escapeCmdExeArgument('C:\\dir\\')).toBe('"C:\\dir\\\\"');
+    expect(escapeCmdExeArgument('say "hi"')).toBe('^^^"say^^^ ^^^"^^^"hi^^^"^^^"^^^"');
+    expect(escapeCmdExeArgument('say \\"hi\\"')).toBe('^^^"say^^^ \\\\^^^"^^^"hi\\\\^^^"^^^"^^^"');
+    expect(escapeCmdExeArgument('test"&calc.exe')).toBe('^^^"test^^^"^^^"^^^&calc.exe^^^"');
+    expect(escapeCmdExeArgument('C:\\dir\\')).toBe('^^^"C:\\dir\\\\^^^"');
   });
 });
 
@@ -241,7 +245,7 @@ describe('resolveExecFileSpawn', () => {
       '/d',
       '/s',
       '/c',
-      '""C:\\Program Files\\nodejs\\npm.CMD" "root" "-g""',
+      '""C:\\Program Files\\nodejs\\npm.CMD" ^^^"root^^^" ^^^"-g^^^""',
     ]);
     expect(spawn.windowsVerbatimArguments).toBe(true);
   });
@@ -261,7 +265,7 @@ describe('resolveExecFileSpawn', () => {
       '/d',
       '/s',
       '/c',
-      '""C:\\Program Files\\nodejs\\npm.cmd" "--version""',
+      '""C:\\Program Files\\nodejs\\npm.cmd" ^^^"--version^^^""',
     ]);
     expect(spawn.windowsVerbatimArguments).toBe(true);
   });
@@ -322,7 +326,7 @@ describe('resolveExecFileSpawn', () => {
     });
 
     expect(spawn.command).toBe('C:\\Windows\\System32\\cmd.exe');
-    expect(spawn.args[3]).toBe('""D:\\tools\\claude.cmd" "--version""');
+    expect(spawn.args[3]).toBe('""D:\\tools\\claude.cmd" ^^^"--version^^^""');
   });
 
   it('normalizes forward slashes in a batch path so cmd.exe cannot read them as switches', () => {
@@ -370,6 +374,11 @@ describe('resolveExecFileSpawn', () => {
       ['%=C:%'],
       ['%1%'],
       ['%=ExitCode%'],
+      ['%0'],
+      ['%1'],
+      ['%*'],
+      ['%~1'],
+      ['%~dp0'],
       ['%COMSPEC', '%'],
       ['%APPDATA', '%'],
       ['%', 'PATH%'],
@@ -402,15 +411,7 @@ describe('resolveExecFileSpawn', () => {
   });
 
   it('runs a batch file with a lone percent sign in an argument', () => {
-    for (const args of [
-      ['50%', '--format=json'],
-      ['up 10%', '--other'],
-      ['--format=%s'],
-      ['install', 'https://host/pkg%20name.tgz'],
-      ['%1'],
-      ['%*'],
-      ['%~dp0'],
-    ]) {
+    for (const args of [['50%', '--format=json'], ['up 10%', '--other'], ['--format=%s']]) {
       expect(() =>
         resolveExecFileSpawn({
           command: 'npm',
