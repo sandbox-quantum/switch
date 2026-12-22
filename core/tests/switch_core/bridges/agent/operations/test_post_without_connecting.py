@@ -1549,9 +1549,9 @@ async def test_cross_room_post_does_not_clear_target_room_typing(
 async def test_cross_room_reply_notice_per_member_floor_with_dormant_member(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Each member's notice query uses its own caught-up floor (via LATERAL)
-    so a dormant member at seq 0 neither breaks nor leaks stale notices to an
-    active member who has already caught up."""
+    """Each member's notice is filtered against its own caught-up floor, so a
+    dormant member at seq 0 still gets its notice while an active member who
+    has caught up past its own latest post does not."""
     async with session_factory() as session:
         owner = await _seed_user(session, TENANT_ZERO_ID, "owner")
         dormant, dormant_client = await _seed_agent(
