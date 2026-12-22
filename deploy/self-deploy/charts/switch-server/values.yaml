@@ -146,6 +146,12 @@ switch:
     enabled: true
     # [release.json: gateway] <registry>/gateway@sha256:<digest>
     image: ""
+    # The box cluster's routes, answered 404 by the dashboard's nginx, so the public load balancer's catch-all never
+    # reaches them (the render refuses this list without them).
+    refusedPaths:
+      - /gateway/hosted-controller
+      - /gateway/hosted-provisioner
+      - /gateway/hosted-network
 
   # [terraform: server_url] The server's name, as people and agents know it: its host name.
   clientIdentity:

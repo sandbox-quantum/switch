@@ -15,8 +15,8 @@ Each rule fails the render with a message saying what to change (`templates/_gua
   with the RDS bundle from a ConfigMap).
 - **switch-core serving as the database owner**, or with the restricted-role check off. Row-level security is what
   keeps workspaces apart.
-- **The box cluster's routes on the public load balancer.** `/gateway/hosted-controller`, `-provisioner`, `-network`
-  and `-machines` are only on the internal one; the internal one must stay `scheme: internal`, and the two can't
+- **The box cluster's routes on the public load balancer.** `/gateway/hosted-controller`, `-provisioner` and
+  `-network` are only on the internal one, and refused on the public one; the internal one must stay `scheme: internal`, and the two can't
   share an ALB group. With nginx, the internal one needs a body limit of at least 5 MiB.
 - **A server Secret under `shared/`** (which the box cluster can read), or a key outside `server/` and `shared/`.
 - **A host, URL or server name that don't agree**, plain HTTP, or the decision service.
@@ -47,8 +47,12 @@ keyed-id key is 32 to 4096 bytes and never changes after install (it names every
 
 Two Ingresses, each its own ALB through the AWS Load Balancer Controller (or nginx, with `className`):
 
-- `<release>-public`, internet-facing: everything people and agents use. Point the server's host name at it.
-- `<release>-internal`, inside the VPC only: the box cluster's four routes on switch-core, on host
+- `<release>-public`, internet-facing: everything people and agents use. Point the server's host name at it. The
+  box cluster's routes (`/gateway/hosted-controller`, `-provisioner`, `-network`) are refused on it twice: the ALB
+  answers them a fixed 404 ahead of every other rule, and the gateway's nginx, behind the `/` catch-all, answers them
+  404 too (`switch.gateway.refusedPaths`, which an nginx ingress relies on). `/gateway/hosted-machines` is people's
+  own (the dashboard and Console start their cloud device through it) and stays public.
+- `<release>-internal`, inside the VPC only: the box cluster's three routes on switch-core, on host
   `ingress.internal.host` (Terraform's `boxes_api_host`, `boxes-api.<domain>`), which the same certificate covers.
   Its address goes to Terraform's `internal_alb_dns_name` in a second apply, which points that name at it in a
   private zone; the boxes chart's `core.url` is `https://boxes-api.<domain>`. It takes the security group in

@@ -101,6 +101,14 @@ The self-deploy rules, checked before anything renders. Each failure says what t
 {{- if and (eq $pub.className "alb") (eq $int.className "alb") (not .Values.ingress.certificateArn) -}}
 {{- fail "ingress.certificateArn must be the ACM certificate (Terraform's certificate_arn)" -}}
 {{- end -}}
+{{- range $path := (include "switchServer.hostedPaths" . | fromJsonArray) -}}
+{{- if not (has $path ($s.gateway.refusedPaths | default list)) -}}
+{{- fail (printf "switch.gateway.refusedPaths must hold %s: the public load balancer's catch-all reaches the gateway, which would pass it to switch-core" $path) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (has (index ($pub.annotations | default dict) "alb.ingress.kubernetes.io/actions.hosted-refused" | default "") (list "")) -}}
+{{- fail "ingress.public.annotations: actions.hosted-refused is the chart's own (the box cluster's routes answered 404); leave it out" -}}
+{{- end -}}
 {{- $scheme := index ($int.annotations | default dict) "alb.ingress.kubernetes.io/scheme" -}}
 {{- if and $scheme (ne $scheme "internal") -}}
 {{- fail "ingress.internal.annotations: alb.ingress.kubernetes.io/scheme must stay internal" -}}

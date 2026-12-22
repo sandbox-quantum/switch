@@ -1220,6 +1220,10 @@ switchCore:
 # switchCore's to different releases and those pages load blank.
 gateway:
   enabled: true
+  # Path prefixes the dashboard's nginx answers 404 instead of passing to switch-core, for routes that must not be
+  # reachable through the public dashboard (a self-deployed install's box cluster routes, which reach switch-core
+  # on an internal load balancer). Each starts with /gateway/. Empty: every /gateway path is passed, as before.
+  refusedPaths: []
   image: gateway:latest
   # Empty: IfNotPresent when the image is pinned by digest (as in a published
   # chart), Always otherwise. Set it to override.

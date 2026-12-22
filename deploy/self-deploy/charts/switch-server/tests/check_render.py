@@ -50,7 +50,6 @@ HOSTED = [
     "/gateway/hosted-controller",
     "/gateway/hosted-provisioner",
     "/gateway/hosted-network",
-    "/gateway/hosted-machines",
 ]
 CONTROLLER_FIELDS = {
     "allowed_tenant_ids",
@@ -128,6 +127,16 @@ def internal(**extra: object) -> dict:
 
 # Refused by values.schema.json, or by the guards with this message.
 REFUSED = [
+    (
+        "switch.gateway.refusedPaths",
+        ["/gateway/hosted-controller"],
+        "switch.gateway.refusedPaths must hold",
+    ),
+    (
+        "ingress.public",
+        {"annotations": {"alb.ingress.kubernetes.io/actions.hosted-refused": "{}"}},
+        "actions.hosted-refused is the chart's own",
+    ),
     ("release", "", "release must be the release's version"),
     (
         "switch.switchCore.image",
@@ -296,8 +305,32 @@ def check_example(problems: list[str]) -> None:
     # Two load balancers: the box cluster's routes on the internal one only, each to switch-core.
     public = named(out, "Ingress", "sd-public")
     inner = named(out, "Ingress", "sd-internal")
-    if any(p.startswith("/gateway") for p in paths(public)) or "/" not in paths(public):
+    # The box cluster's routes come first on the public ALB, each its fixed 404; then nothing else under /gateway.
+    refused = re.findall(
+        r'path: "([^"]+)"\n\s+pathType: Prefix\n\s+backend:\n\s+service:\n\s+name: hosted-refused\n'
+        r"\s+port:\n\s+name: use-annotation",
+        public,
+    )
+    if paths(public)[: len(HOSTED)] != HOSTED or refused != HOSTED:
+        problems.append(
+            f"the public load balancer doesn't refuse the box cluster's routes first: {paths(public)[:4]}"
+        )
+    if '"statusCode":"404"' not in public or "actions.hosted-refused" not in public:
+        problems.append("the public load balancer lacks its fixed-404 action")
+    rest = paths(public)[len(HOSTED) :]
+    if any(p.startswith("/gateway") for p in rest) or "/" not in rest:
         problems.append(f"the public load balancer serves {paths(public)}")
+    # And the dashboard's nginx refuses them too, behind the catch-all; people's own /gateway/hosted-machines stays.
+    nginx = named(out, "ConfigMap", "sd-gateway-nginx")
+    if (
+        re.findall(r"location \^~ (\S+) \{\n\s+access_log off;\n\s+return 404;", nginx)
+        != HOSTED
+    ):
+        problems.append("the gateway's nginx doesn't refuse the box cluster's routes")
+    if "/gateway/hosted-machines" in public + inner + nginx:
+        problems.append(
+            "/gateway/hosted-machines (people's own) is refused or moved off the public load balancer"
+        )
     if "alb.ingress.kubernetes.io/scheme: internet-facing" not in public:
         problems.append("the public load balancer isn't internet-facing")
     if (
@@ -413,6 +446,15 @@ def check_settings(problems: list[str]) -> None:
         or 'name: HOSTED_WAIT_LIMIT_MINUTES\n              value: "15"' not in out
     ):
         problems.append("hostedMore.waitLimitMinutes doesn't reach switch-core")
+    code, out = render(changed("ingress.public", {"className": "nginx"}))
+    if code != 0 or "hosted-refused" in named(out, "Ingress", "sd-public"):
+        problems.append("an nginx public ingress renders the ALB's action")
+    if code == 0 and "location ^~ /gateway/hosted-controller" not in named(
+        out, "ConfigMap", "sd-gateway-nginx"
+    ):
+        problems.append(
+            "with an nginx public ingress, the gateway doesn't refuse the box cluster's routes"
+        )
     code, out = render(
         changed("ingress.internal", {"className": "nginx", "host": BOXES_API})
     )

@@ -622,6 +622,15 @@
               "description": "[release.json: gateway]",
               "x-when-to-change": "On every upgrade, from release.json.",
               "x-after-install": "restart"
+            },
+            "refusedPaths": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^/gateway/"
+              },
+              "x-when-to-change": "Never take the box cluster's routes out; add a path only to keep it off the public dashboard.",
+              "x-after-install": "restart"
             }
           },
           "x-when-to-change": "On upgrade.",

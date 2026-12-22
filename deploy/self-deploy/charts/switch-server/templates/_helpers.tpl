@@ -15,9 +15,10 @@ switch.dev/deployment: {{ .Values.deployment | quote }}
 {{- trimPrefix "https://" (toString .Values.switch.switchCore.gatewayPublicUrl) | splitList ":" | first -}}
 {{- end }}
 
-{{- /* The box cluster's routes on switch-core: only on the internal load balancer. */ -}}
+{{- /* The box cluster's routes on switch-core: on the internal load balancer only, and refused on the public one.
+(/gateway/hosted-machines is people's own, from the dashboard and Console, and stays public.) */ -}}
 {{- define "switchServer.hostedPaths" -}}
-{{- list "/gateway/hosted-controller" "/gateway/hosted-provisioner" "/gateway/hosted-network" "/gateway/hosted-machines" | toJson -}}
+{{- list "/gateway/hosted-controller" "/gateway/hosted-provisioner" "/gateway/hosted-network" | toJson -}}
 {{- end }}
 
 {{- /* An ExternalSecret's remote key under switch/<deployment>/. */ -}}
