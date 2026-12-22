@@ -47,6 +47,12 @@ class FakeVendor:
         self.lifetime = timedelta(hours=1)
         self.refreshed_lifetime = timedelta(hours=8)
         self.revocable = True
+        # What each minted token says it was made without
+        # (`IssuedToken.withheld`).
+        self.withheld: list[dict[str, Any]] = []
+        # The reach each minted token says it was made with, where that is not
+        # what was asked for (GitHub's, made without Issues).
+        self.minted: dict[str, Any] | None = None
         # Hands out the owner's own access token, as a pass-through vendor's
         # adapter does, rather than minting one.
         self.pass_through = False
@@ -97,6 +103,8 @@ class FakeVendor:
                 expires_at=access.expires_at,
                 resources={},
                 revocable=self.revocable,
+                reach=request.reach,
+                withheld=[],
             )
         token = f"ghs_{uuid.uuid4().hex}"
         self.issued.append((access.token, token))
@@ -105,6 +113,8 @@ class FakeVendor:
             expires_at=datetime.now(UTC) + self.lifetime,
             resources=dict(request.resources),
             revocable=self.revocable,
+            reach=request.reach if self.minted is None else dict(self.minted),
+            withheld=list(self.withheld),
         )
 
     async def revoke_issued(self, token: str) -> None:

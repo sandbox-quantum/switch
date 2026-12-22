@@ -390,7 +390,7 @@ describe("ConnectorAppsPage", () => {
     const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
     window.history.replaceState(null, "", "/settings/org/connector-apps?set_up=github");
     render(<ConnectorAppsPage />);
-    expect(await screen.findByText("Contents, Pull requests: read and write")).toBeTruthy();
+    expect(await screen.findByText("Contents, Pull requests, Issues: read and write")).toBeTruthy();
     expect(
       (screen.getByRole("checkbox", { name: "Only my account can install it" }) as HTMLInputElement).checked,
     ).toBe(false);

@@ -101,8 +101,8 @@ export function GitHubTokenStep({
         )}
         <p className="text-xs text-foreground-muted">
           Agents you turn GitHub on for act as you, in every repository the token reaches, not only
-          ones you choose here. Pushes and pull requests show your name, not the Switch GitHub
-          App&apos;s.
+          ones you choose here. Pushes, pull requests, issues and comments show your name, not the
+          Switch GitHub App&apos;s.
         </p>
         <p className="text-xs text-foreground-muted">{safetyLine(connection, method)}</p>
         {busy && (

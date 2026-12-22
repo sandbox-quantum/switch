@@ -31,6 +31,28 @@ export type ServiceGrant = {
    * say leaves it out.
    */
   reach?: GrantReach | null;
+  /**
+   * What the grant's last token was made without, and who can change that.
+   * An older server leaves it out.
+   */
+  withheld_permissions?: WithheldPermission[];
+};
+
+/**
+ * A permission a grant's level asks for that its last token got less of
+ * (`given`) or none of (null): GitHub's Issues, where the Switch GitHub App
+ * does not ask for it (`missing_from` "app": `account` owns the App, `url` is
+ * its settings page) or the installation on `account` has not accepted it
+ * ("installation": `url` is the installation's page). All three are null
+ * where Switch could not tell which.
+ */
+export type WithheldPermission = {
+  permission: string;
+  level: 'read' | 'write';
+  given: 'read' | 'write' | null;
+  missing_from?: 'app' | 'installation' | null;
+  account?: string | null;
+  url?: string | null;
 };
 
 /** A GitHub grant's repositories as Switch last checked them. */

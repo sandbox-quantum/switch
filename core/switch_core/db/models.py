@@ -6966,6 +6966,13 @@ class ServiceGrant(TenantScoped, Base):
     reach_checked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # The level's optional permissions its last token was made with less of,
+    # each {permission, level, given, missing_from, account, url}: for GitHub,
+    # those the App does not ask for ("app") or its installation has not
+    # accepted ("installation"). Changing it moves no revision.
+    withheld_permissions: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"), default=list
+    )
     account_id: Mapped[str] = mapped_column(Text, nullable=False)
     revision: Mapped[int] = mapped_column(
         Integer,

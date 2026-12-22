@@ -705,6 +705,54 @@ describe("a connector's page", () => {
     expect(within(bob).getByText("Suspended")).toBeTruthy();
   });
 
+  it("says on its card what a grant goes without, and links where that is added", async () => {
+    signedIn();
+    const withheld = grant({
+      service: "github",
+      resources: { installation_id: 7, repository_ids: [70], repository_names: ["example-org/project"] },
+      reach: {
+        state: "ok",
+        checked_at: null,
+        repositories: [{ id: 70, name: "example-org/project", state: "ok", reason: null, fix_url: null }],
+      },
+      withheld_permissions: [
+        {
+          permission: "issues",
+          level: "write",
+          given: null,
+          missing_from: "app",
+          account: "example-org",
+          url: "https://github.com/organizations/example-org/settings/apps/example-switch",
+        },
+      ],
+    });
+    server(
+      serviceConnection({ slug: "github", name: "GitHub", pass_through: false, status: "active", consent: "write" }),
+      [agent({ agent_id: "a1", name: "builder", granted: true, grant: withheld })],
+      null,
+      {
+        "GET /provider-connections/github": {
+          status: "connected",
+          method: "oauth",
+          login: "ada-gh",
+          install_url: "https://github.com/apps/example/installations/new",
+          sso_hidden_organizations: [],
+          installations: [{ id: 7, account: "example-org", repositories: [{ id: 70, name: "example-org/project" }] }],
+        },
+      },
+    );
+    renderPage("github");
+
+    const card = await screen.findByTestId("connector-agent-a1");
+    const line = within(card).getByTestId("connector-agent-withheld-a1");
+    expect(line.textContent).toContain("No Issues for now");
+    expect(line.getAttribute("title")).toContain("the Switch GitHub App doesn't ask for it yet");
+    expect(within(line).getByRole("link", { name: "App settings" }).getAttribute("href")).toBe(
+      "https://github.com/organizations/example-org/settings/apps/example-switch",
+    );
+    expect(within(card).queryByTestId("connector-agent-warning-a1")).toBeNull();
+  });
+
   it("marks a grant short of repositories, and fixes it from its card", async () => {
     signedIn();
     const reach = {

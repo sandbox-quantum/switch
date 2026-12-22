@@ -582,6 +582,10 @@ class ServiceToken:
     # The repositories the grant chose that this token does not reach, each
     # {name, reason}: GitHub's, where the App no longer reaches them.
     missing_repositories: list[dict[str, Any]]
+    # The level's optional permissions this token was made with less of
+    # (`IssuedToken.withheld`): GitHub's, where the App's installation has
+    # not accepted them.
+    withheld_permissions: list[dict[str, Any]]
 
 
 # A pasted key reaches whatever its vendor let it.
@@ -1727,6 +1731,7 @@ class ServiceBroker:
             issued.resources,
             decision.grant_revision,
             missing,
+            issued.withheld,
         )
 
     async def _placed_decision(
@@ -1804,6 +1809,9 @@ class ServiceBroker:
             session,
             self._issuance(decision, principal, issued, until, revoke_requested=False),
         )
+        await self._store.set_withheld_permissions(
+            session, decision.grant_id, issued.withheld
+        )
         await session.commit()
 
     def _issuance(
@@ -1823,7 +1831,7 @@ class ServiceBroker:
             service=decision.service,
             principal=principal.kind,
             controller_id=principal.controller_id,
-            permissions=decision.reach,
+            permissions=issued.reach,
             resources=issued.resources,
             expires_at=until,
             token_sha256=hashlib.sha256(issued.token.encode()).hexdigest(),

@@ -1741,6 +1741,7 @@ class TestGitHubManifest:
         assert manifest["default_permissions"] == {
             "contents": "write",
             "pull_requests": "write",
+            "issues": "write",
         }
         assert "hook_attributes" not in manifest
         assert manifest["description"].startswith("Lets AI agents in Switch")
