@@ -42,6 +42,7 @@ from switch_core.feature_flags import (
 from switch_core.gateway.origin_check import check_extra_origin
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
+from switch_core.plugins.apps_address import check_apps_url
 from switch_core.plugins.declared import DeclaredPlugin, check_declared_plugins
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
 from switch_core.skill_storage import (
@@ -123,7 +124,9 @@ _RedirectMode = Literal["loopback", "core"]
 # The version shape the controller's package script accepts: a release's
 # x.y.z, or a dev build's x.y.z-<prerelease> (0.31.1-dev.412.gabc1234).
 _CONTROLLER_RELEASE_VERSION_RE = re.compile(
-    r"\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?"
+    r"\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?",
+    # ASCII digits only, as the controller's own pattern reads them.
+    re.ASCII,
 )
 _SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 
@@ -135,6 +138,61 @@ class ControllerRelease:
     version: str
     url: str
     sha256: str
+
+
+ReleaseLine = Literal["stable", "prerelease"]
+
+
+def _identifier_order(a: str, b: str) -> int:
+    """Semver precedence of two prerelease identifiers: numeric ones by value
+    and below alphanumeric ones, alphanumeric ones in ASCII order."""
+    numeric_a, numeric_b = a.isdigit(), b.isdigit()
+    if numeric_a and numeric_b:
+        return (int(a) > int(b)) - (int(a) < int(b))
+    if numeric_a != numeric_b:
+        return -1 if numeric_a else 1
+    return (a > b) - (a < b)
+
+
+def compare_release_versions(a: str, b: str) -> int | None:
+    """How controller version `a` ranks against `b` by semver precedence:
+    negative when older, zero when the same release, positive when newer.
+    None when either is not `x.y.z` or `x.y.z-<prerelease>`. Mirrors the
+    controller's `compareVersions` (`update.ts`); both read the shared vectors
+    in `properties/contracts/controller-release-vectors.json`."""
+    if not (
+        _CONTROLLER_RELEASE_VERSION_RE.fullmatch(a)
+        and _CONTROLLER_RELEASE_VERSION_RE.fullmatch(b)
+    ):
+        return None
+    core_a, _, pre_a = a.partition("-")
+    core_b, _, pre_b = b.partition("-")
+    numbers_a = [int(part) for part in core_a.split(".")]
+    numbers_b = [int(part) for part in core_b.split(".")]
+    if numbers_a != numbers_b:
+        return -1 if numbers_a < numbers_b else 1
+    if not pre_a or not pre_b:
+        # A release ranks above its own prereleases.
+        return (not pre_a) - (not pre_b)
+    ids_a, ids_b = pre_a.split("."), pre_b.split(".")
+    for x, y in zip(ids_a, ids_b, strict=False):
+        order = _identifier_order(x, y)
+        if order:
+            return order
+    return (len(ids_a) > len(ids_b)) - (len(ids_a) < len(ids_b))
+
+
+def release_line(version: str | None) -> ReleaseLine | None:
+    """Which line a controller version is on: a release's `x.y.z` is stable,
+    a dev build's `x.y.z-<prerelease>` is not. None for no version, or one in
+    neither shape.
+
+    The lines don't mix: dev builds made after 0.33.4 are `0.33.4-dev.N`, which
+    semver ranks below 0.33.4 although they are newer code, so a controller is
+    only ever named a release on its own line."""
+    if version is None or not _CONTROLLER_RELEASE_VERSION_RE.fullmatch(version):
+        return None
+    return "prerelease" if "-" in version else "stable"
 
 
 # Authorization parameters a login option may not set: the gateway's OIDC
@@ -1098,6 +1156,26 @@ class SwitchConfig(BaseSettings):
     # relay (`plugins/relay.py`), and the largest answer it passes back: a
     # design's upload, say. Checked before anything reads the body.
     plugin_relay_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
+
+    # The public address, on a host that is not the dashboard's, at which
+    # Switch serves to browsers the screens of plug-ins it hosts
+    # (`plugins/hosted.py`) and the items of plug-ins whose store it keeps
+    # (`plugins/kept_store.py`): scheme, host and optional port only, https
+    # except on a loopback host, e.g. https://apps.example.com. A host of its
+    # own, because what is served there is code a workspace uploaded, and a
+    # page's reach in a browser is its host. Unset, installing a plug-in with
+    # hosted screens or a kept store is refused. Ignored with the `plugins`
+    # feature flag off.
+    plugin_apps_url: str | None = None
+
+    @field_validator("plugin_apps_url", mode="before")
+    @classmethod
+    def _check_plugin_apps_url(cls, value: object) -> object:
+        if value is None or value == "":
+            return None
+        if not isinstance(value, str):
+            raise ValueError("PLUGIN_APPS_URL is an address")
+        return check_apps_url(value)
 
     # Hosts callers reach Switch at over TLS that is ended in front of it by
     # something that sends no forwarded headers Switch trusts (a load

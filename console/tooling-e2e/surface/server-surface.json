@@ -26,6 +26,7 @@
     "get_agent_detail",
     "get_item_pass",
     "get_my_context",
+    "get_plugin_publish_pass",
     "get_role_detail",
     "get_room_detail",
     "get_room_group_detail",
@@ -44,6 +45,7 @@
     "list_managed_agents",
     "list_my_secrets",
     "list_participants",
+    "list_plugin_versions",
     "list_plugins",
     "list_reference_types",
     "list_references",
@@ -68,6 +70,7 @@
     "request_agent_rule",
     "request_own_service",
     "request_own_settings",
+    "request_plugin_version_live",
     "request_room_settings",
     "request_secret",
     "run_plugin_action",
@@ -280,6 +283,13 @@
     },
     {
       "route": "DELETE /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "DELETE /gateway/plugins/{slug}/versions/{version}",
       "auth": "session",
       "flags": [
         "plugins"
@@ -813,6 +823,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/management/controller-release",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/management/controllers",
       "auth": "session",
       "flags": []
@@ -965,6 +980,13 @@
       ]
     },
     {
+      "route": "GET /gateway/plugins/drafts",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "GET /gateway/plugins/{slug}",
       "auth": "session",
       "flags": [
@@ -973,6 +995,13 @@
     },
     {
       "route": "GET /gateway/plugins/{slug}/manifest",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "GET /gateway/plugins/{slug}/versions",
       "auth": "session",
       "flags": [
         "plugins"
@@ -2072,6 +2101,13 @@
       ]
     },
     {
+      "route": "POST /gateway/plugins/packages",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "POST /gateway/plugins/{slug}/actions/{name}",
       "auth": "session",
       "flags": [
@@ -2080,6 +2116,13 @@
     },
     {
       "route": "POST /gateway/plugins/{slug}/secret",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "POST /gateway/plugins/{slug}/versions/{version}/live",
       "auth": "session",
       "flags": [
         "plugins"

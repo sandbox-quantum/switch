@@ -112,12 +112,14 @@ async def world(chats: _Harness) -> AsyncIterator[_World]:
         session_factory=chats.factory,
         router=router_on(chats.factory),
         keyring=TEST_KEYRING,
+        apps_url=None,
     )
     plugins = Plugins(
         session_factory=chats.factory,
         keyring=TEST_KEYRING,
         declared=[],
-        urls=installed_app_urls(chats.factory, enabled=True),
+        urls=installed_app_urls(chats.factory, enabled=True, apps_url=None),
+        apps_url=None,
     )
     async with chats.factory() as session:
         session.add(
@@ -193,6 +195,7 @@ async def test_the_people_in_a_room_place_list_and_remove_its_items(
             "slug": "store",
             "name": "Store",
             "baseUrl": "http://127.0.0.1:8100",
+            "kept": False,
         },
         "type": "design",
         "ref": "design-1",

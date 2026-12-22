@@ -82,6 +82,9 @@ ingress:
     # secret each shares with Switch, and agents reaching plug-ins' stores
     # through Switch's relay, with a pass.
     - /plugins
+    # The screens of plug-ins Switch hosts. switch-core answers them only on
+    # the apps address (plugins.appsUrl) and 404 on any other host.
+    - /apps
     - /health
   # Path prefixes served by the Teams bridge listener rather than the FastAPI
   # app, because that listener is a separate HTTP server on its own port. Used
@@ -163,6 +166,14 @@ plugins:
   # switchCore.outbound.allowedPrivateHosts, and its own NetworkPolicy must
   # admit switch-core.
   relayMaxBytes: 52428800
+  # The apps address (PLUGIN_APPS_URL): the public https origin, on a host
+  # that is NOT the dashboard's, at which switch-core serves to browsers the
+  # screens of plug-ins it hosts and the items of plug-ins whose store it
+  # keeps, e.g. https://apps.example.com (no path). A plug-in with hosted
+  # screens or a kept store is refused while this is empty. The chart renders
+  # no Ingress for that host: route every path on it (/apps, /plugins and
+  # /gateway) to switch-core's API port.
+  appsUrl: ""
 
 # ── Secrets ───────────────────────────────────────────────────────────────────
 # Two ways to supply secrets:
@@ -753,10 +764,15 @@ switchCore:
   # which updates with Console. A controller that runs
   # another version downloads the package from `url`, refuses it unless its
   # SHA-256 is `sha256`, and installs it and restarts once no agent session
-  # is running on it. Set all three or none; with none, controllers are told
-  # nothing and keep the version they have. A chart from a Switch release
-  # ships with that release's controller package filled in here. To roll
-  # controllers back, point these at the previous release's package.
+  # is running on it. Switch Console also installs this release on the SSH
+  # hosts it sets up, as a controller that updates itself. Set all three or
+  # none; with none, controllers are told nothing and keep the version they
+  # have, and Console sets SSH hosts up with its own controller. A chart from
+  # a Switch release ships with that release's controller package filled in
+  # here. Pointing these at an earlier package doesn't roll controllers back
+  # (they refuse an older version than the one they run), and Console would
+  # install that older release on new SSH hosts: roll a machine back by
+  # installing the older release on it (see the README).
   controllerRelease:
     # x.y.z, or a dev build's x.y.z-<prerelease>.
     version: ""

@@ -400,7 +400,7 @@ describe('attaching a shared skill to several agents', () => {
     );
 
     expect(container.textContent).toContain('includes scripts');
-    expect(container.textContent).toContain('Updates reach these agents automatically.');
+    expect(container.textContent).toContain('Agents you pick get each update automatically.');
 
     const input = container.querySelector<HTMLInputElement>('[role="combobox"]');
     expect(input).not.toBeNull();
@@ -705,6 +705,9 @@ describe('attaching your own skill from the skill page', () => {
     await mount(page('sk-own'));
 
     expect(container.textContent).toContain('None of your agents have this skill yet.');
+    expect(container.textContent).toContain(
+      'This is the only text an agent reads to decide whether to use this skill, so say when it should be used.'
+    );
     expect(container.textContent).not.toContain("Open an agent's Skills section");
     await act(async () => button(/Attach to agent/)?.click());
     expect(showModal.mock.lastCall?.[0]).toBe('attachSkillModal');
@@ -739,7 +742,7 @@ describe('attaching your own skill from the skill page', () => {
     );
 
     expect(container.textContent).toContain(
-      'Yours. Changes you save reach these agents automatically.'
+      'Agents you pick get this skill, and every change you save after that.'
     );
     // No old-controller notice until the old-controller agent is picked.
     expect(container.querySelector('[role="status"]')).toBeNull();
@@ -768,6 +771,23 @@ describe('attaching your own skill from the skill page', () => {
       description: 'Ops helper gets it once Switch Console on Studio Mac is updated.',
     });
     expect(onSuccess).toHaveBeenCalledWith('attached');
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await mount(
+      <Dialog open>
+        <AttachSkillModal
+          serverId="srv"
+          workspaceId="ws"
+          skill={{ ...own, hasScripts: true }}
+          onSuccess={onSuccess}
+          onClose={onClose}
+        />
+      </Dialog>
+    );
+    expect(container.textContent).toContain(
+      'Includes scripts. Agents you pick get this skill, and every change you save after that.'
+    );
   });
 });
 
@@ -843,12 +863,12 @@ describe('sticky save bar on own skill', () => {
 
     // Case 2: saving with trailing spaces in title/description trims them and clears the dirty bar.
     await setInputValue(field('Title'), 'Release notes   ');
-    await setInputValue(field('When should an agent use this skill?'), 'Write release notes.   ');
+    await setInputValue(field('Description'), 'Write release notes.   ');
     expect(button('Save changes')).toBeDefined();
     await act(async () => button('Save changes')?.click());
     await act(async () => {});
     expect(field('Title').value).toBe('Release notes');
-    expect(field('When should an agent use this skill?').value).toBe('Write release notes.');
+    expect(field('Description').value).toBe('Write release notes.');
     expect(button('Save changes')).toBeUndefined();
     expect(container.textContent).toContain('All changes saved');
 
@@ -876,7 +896,7 @@ describe('sticky save bar on own skill', () => {
 
     expect(field('Title').disabled).toBe(true);
     expect(field('Short name').disabled).toBe(true);
-    expect(field('When should an agent use this skill?').disabled).toBe(true);
+    expect(field('Description').disabled).toBe(true);
 
     await act(async () => {
       resolveSave();
@@ -885,7 +905,7 @@ describe('sticky save bar on own skill', () => {
 
     expect(field('Title').disabled).toBe(false);
     expect(field('Short name').disabled).toBe(false);
-    expect(field('When should an agent use this skill?').disabled).toBe(false);
+    expect(field('Description').disabled).toBe(false);
   });
 
   it('shows not-found at once after a single getSkill call with the real TitlebarSlot mounted', async () => {

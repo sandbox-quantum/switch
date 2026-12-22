@@ -530,6 +530,27 @@ export const zulipSetupChecks: FastScenario = {
       'messaging apps after connections that failed'
     ).toEqual(appsBefore);
 
+    // ── Admins only ─────────────────────────────────────────────────────────
+    // Run before connecting the live bridge so background polling and bot
+    // reconciliation across replicas cannot land in `zulip.asked`.
+    const member = await fixtures.account('member');
+    zulip.asked.length = 0;
+    const [memberServer] = await refusal(() => member.client.checkZulipServer(zulip.origin));
+    expect(memberServer, 'a plain member checking an organization').toBe(403);
+    const [memberBot] = await refusal(() =>
+      member.client.checkZulipBot({ serverUrl: zulip.origin, botEmail: GENERIC_BOT, apiKey: key })
+    );
+    expect(memberBot, 'a plain member checking a bot').toBe(403);
+    const [memberAccount] = await refusal(() =>
+      member.client.checkZulipAccount({ serverUrl: zulip.origin, email: PERSON, apiKey: key })
+    );
+    expect(memberAccount, 'a plain member checking an account').toBe(403);
+    const [memberConnect] = await refusal(() =>
+      member.client.connectMessagingApp('zulip', 'E2E Zulip', making('Member Bot'))
+    );
+    expect(memberConnect, 'a plain member connecting Zulip').toBe(403);
+    expect(zulip.asked, 'Zulip asked for a plain member').toEqual([]);
+
     zulip.asked.length = 0;
     const connected = await switchClient.connectMessagingApp(
       'zulip',
@@ -575,24 +596,5 @@ export const zulipSetupChecks: FastScenario = {
       }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-
-    // ── Admins only ─────────────────────────────────────────────────────────
-    const member = await fixtures.account('member');
-    zulip.asked.length = 0;
-    const [memberServer] = await refusal(() => member.client.checkZulipServer(zulip.origin));
-    expect(memberServer, 'a plain member checking an organization').toBe(403);
-    const [memberBot] = await refusal(() =>
-      member.client.checkZulipBot({ serverUrl: zulip.origin, botEmail: GENERIC_BOT, apiKey: key })
-    );
-    expect(memberBot, 'a plain member checking a bot').toBe(403);
-    const [memberAccount] = await refusal(() =>
-      member.client.checkZulipAccount({ serverUrl: zulip.origin, email: PERSON, apiKey: key })
-    );
-    expect(memberAccount, 'a plain member checking an account').toBe(403);
-    const [memberConnect] = await refusal(() =>
-      member.client.connectMessagingApp('zulip', 'E2E Zulip', making('Member Bot'))
-    );
-    expect(memberConnect, 'a plain member connecting Zulip').toBe(403);
-    expect(zulip.asked, 'Zulip asked for a plain member').toEqual([]);
   },
 };

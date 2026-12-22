@@ -1229,6 +1229,10 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 {{- end }}
 - name: PLUGIN_RELAY_MAX_BYTES
   value: {{ include "switch.skillLimitInt" (dict "name" "plugins.relayMaxBytes" "value" .Values.plugins.relayMaxBytes "min" 1024) | quote }}
+{{- with .Values.plugins.appsUrl }}
+- name: PLUGIN_APPS_URL
+  value: {{ . | quote }}
+{{- end }}
 {{- if .declarePlugins }}
 {{- with include "switch.allPluginDeclarations" . }}
 - name: SWITCH_PLUGINS

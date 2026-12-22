@@ -169,6 +169,7 @@ _AFTER_SEVENTEENTH = (
     "3b7e1c9a5d24",  # cloud_machines box rollback and no-room retries
     "44f12dc6c6a7",  # collaboration_bridges.adapter_state
     "52f9cd717c8f",  # the index for the turns running in a room
+    "c9e2f5a7d314",  # plug-ins hosted by Switch: files, versions, kept stores
 )
 _TARGET_ROOM_ID = "c8f1a2b4d903"
 _TARGET_ROOM_ID_PARENT = "3b7e1c9a5d24"

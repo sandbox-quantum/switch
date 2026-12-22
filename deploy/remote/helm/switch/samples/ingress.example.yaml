@@ -81,6 +81,12 @@ spec:
           - path: /plugins
             pathType: Prefix
             backend: { service: { name: RELEASE-switch-core, port: { number: 8000 } } }
+          # The screens of plug-ins Switch hosts, answered only on the apps
+          # address (plugins.appsUrl): a host of its own, whose every path
+          # goes to switch-core.
+          - path: /apps
+            pathType: Prefix
+            backend: { service: { name: RELEASE-switch-core, port: { number: 8000 } } }
           - path: /health
             pathType: Prefix
             backend: { service: { name: RELEASE-switch-core, port: { number: 8000 } } }

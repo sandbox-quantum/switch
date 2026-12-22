@@ -111,6 +111,7 @@ async def test_anyone_in_the_workspace_sees_the_plugins_and_what_their_actions_t
             "baseUrl": manifest["items"]["baseUrl"],
             "itemTypes": manifest["items"]["types"],
             "relayUrl": None,
+            "kept": False,
             "openPaths": ["/publish.py"],
             "selfCheckedPaths": ["/v/"],
         },
@@ -118,6 +119,9 @@ async def test_anyone_in_the_workspace_sees_the_plugins_and_what_their_actions_t
         "roomKinds": ["design"],
         "settings": {"designerAgent": "designer"},
         "declared": True,
+        "hosted": False,
+        "liveVersion": None,
+        "previewUrlTemplate": None,
     }
     assert plugin["agents"] == manifest["agents"]
     [action] = plugin["actions"]
@@ -196,6 +200,7 @@ async def test_a_plugin_given_items_gets_a_secret_and_keeps_it_until_they_go(
         "baseUrl": "https://lab.example.com/store",
         "itemTypes": ITEM_TYPES,
         "relayUrl": None,
+        "kept": False,
         "openPaths": [],
         "selfCheckedPaths": [],
     }
@@ -375,7 +380,7 @@ async def test_a_plugin_installed_through_one_process_counts_in_another_within_t
 ) -> None:
     clock = _Clock()
     elsewhere = InstalledAppUrls(
-        world.factory, enabled=True, ttl_seconds=30.0, clock=clock
+        world.factory, enabled=True, apps_url=None, ttl_seconds=30.0, clock=clock
     )
     assert await elsewhere.urls() == ("http://localhost:5174/",)
 

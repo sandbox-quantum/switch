@@ -187,6 +187,26 @@ async def create_enrollment_code(
     }
 
 
+@router.get("/controller-release")
+async def controller_release(
+    user: CurrentUser, management: Management
+) -> dict[str, Any]:
+    """The release Switch Console installs on an SSH host it sets up the
+    standard way, for whoever may ask for an enrollment code. Null with no
+    release configured: Console then installs as it always has."""
+    del user  # Signed in, as for an enrollment code; the release names no one.
+    release = management.settings.controller_release
+    if release is None:
+        return {"controller_release": None}
+    return {
+        "controller_release": {
+            "version": release.version,
+            "url": release.url,
+            "sha256": release.sha256,
+        }
+    }
+
+
 @router.post("/controllers", status_code=201)
 async def enroll_console(
     body: ConsoleControllerRequest,

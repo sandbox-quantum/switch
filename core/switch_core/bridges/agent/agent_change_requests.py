@@ -14,7 +14,10 @@ connection to a service (`set_agent_service`); and a rule letting more
 people or agents talk to an agent (`request_agent_rule`), which an agent may
 also ask for itself, as it may ask for settings of its own in one room
 (`request_room_settings`) or everywhere (`request_own_settings`: its model,
-advanced settings and instructions, never what it may do). It is posted in the room the
+advanced settings and instructions, never what it may do); and making a
+version of a plug-in Switch hosts live (`request_plugin_version_live`),
+which installs or changes a plug-in for the whole workspace and is held
+under the plug-in's name (`plugin_target`), not an agent's. It is posted in the room the
 asking agent is connected to and kept in Postgres (`AgentRequests`) until the
 owner confirms it there with `!agent-change <name> confirm`, or the notice's
 Approve button where the platform draws one, within ten minutes. One nobody
@@ -80,6 +83,8 @@ from switch_core.db.models import Agent, User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import KeptCopyNotAttachable, SkillStore
 from switch_core.db.tenant_lookup import tenants_with_agent_changes_lapsed
+from switch_core.platform_access import administers_on_record
+from switch_core.plugins.manifest import PluginError
 from switch_core.room_read_only import read_only_state, require_postable
 from switch_core.skill_access import can_read_skill
 from switch_core.skills_service import (
@@ -99,6 +104,7 @@ from switch_core.ui_spec import UI_CONTENT_KEY
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
     from switch_core.ownership import Fence, OwnedKind, Ownership
+    from switch_core.plugins.packages import Brings, GoingLive, PluginPackages
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +118,12 @@ CONFIRM_COMMAND = "agent-change"
 PERMISSION_MODE = "permissionMode"
 BYPASS_PERMISSION_MODE = "bypassPermissions"
 AUTO_PERMISSION_MODE = "auto"
+
+# What a request to make a plug-in's version live is held, and answered,
+# under: `plugin:<slug>`. No agent's name has a colon, so it never takes the
+# place of a change waiting for an agent, the asking one included.
+PLUGIN_TARGET_PREFIX = "plugin:"
+PLUGIN_VERSION_LIVE = "plugin_version_live"
 
 # How much of an agent's text the owner is shown in a request.
 _SHOWN_CHARS = 200
@@ -168,6 +180,12 @@ def again_card(nonce: str) -> dict[str, Any]:
     """The Ask again button on the notice once it expired. A press runs
     `!agent-change <agent> again <nonce>` as the presser."""
     return _card(nonce, (("again", "Ask again", "primary"),))
+
+
+def plugin_target(slug: str) -> str:
+    """What the request about plug-in `slug` is held under, and what its
+    owner names to answer it: `!agent-change plugin:<slug> confirm`."""
+    return f"{PLUGIN_TARGET_PREFIX}{slug}"
 
 
 def _code(value: object) -> str:
@@ -339,6 +357,9 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
             owner_id=request.owner_id,
             rule=AddressingRule.model_validate(action["rule"]),
         )
+        return
+    if kind == PLUGIN_VERSION_LIVE:
+        await _apply_plugin_version_live(protocol, request, action, tenant_id=tenant_id)
         return
     if kind == "room_settings":
         agent_id = str(action["agent_id"])
@@ -848,6 +869,12 @@ def made_result(request: ChangeRequest, approver: str) -> str:
         made = "has the new rule"
     elif kind == "room_settings":
         made = "runs with these settings in this room"
+    elif kind == PLUGIN_VERSION_LIVE:
+        action = request.action or {}
+        return (
+            f"✅ **Approved by {approver}** · version {action['version']} of "
+            f"plug-in {_code(action['slug'])} is live"
+        )
     else:
         made = "was changed"
     return f"✅ **Approved by {approver}** · {request.agent_name} {made}"
@@ -1452,6 +1479,217 @@ async def hold_room_settings(
     )
 
 
+def _packages(protocol: AgentCore) -> PluginPackages:
+    """The packages of plug-ins Switch hosts.
+
+    Raises ValueError, said to the owner, when plug-ins are not set up."""
+    if protocol.plugin_packages is None or protocol.plugins is None:
+        raise ValueError("Nothing was changed: plug-ins are not set up on this server.")
+    return protocol.plugin_packages
+
+
+def _names(names: Sequence[str]) -> str:
+    return ", ".join(_shown(name) for name in names)
+
+
+def _added_and_removed(what: str, new: Sequence[str], was: Sequence[str]) -> list[str]:
+    added = [name for name in new if name not in was]
+    removed = [name for name in was if name not in new]
+    lines = []
+    if added:
+        lines.append(f"adds {what} {_names(added)}")
+    if removed:
+        lines.append(f"removes {what} {_names(removed)}")
+    return lines
+
+
+def _store_line(brings: Brings) -> str:
+    if brings.kept:
+        return "Switch keeps its items"
+    if brings.store_url is not None:
+        return f"its items are kept in its own store at {_shown(brings.store_url)}"
+    return "it keeps no items"
+
+
+def _screens_line(brings: Brings) -> str:
+    return (
+        "Switch hosts its screens"
+        if brings.hosted
+        else "its screens are not hosted by Switch"
+    )
+
+
+def plugin_change_lines(brings: Brings, installed: Brings | None) -> tuple[str, ...]:
+    """What a version's manifest changes against the installed plug-in, a
+    line per change, as the owner is shown it; against no plug-in
+    (`installed` None), what it brings."""
+    if installed is None:
+        lines = [
+            f"{what} {_names(names)}"
+            for what, names in (
+                ("item types", brings.item_types),
+                ("room kinds", brings.room_kinds),
+                ("actions", brings.actions),
+            )
+            if names
+        ]
+        return (*lines, _screens_line(brings), _store_line(brings))
+    lines = [
+        *_added_and_removed("item types", brings.item_types, installed.item_types),
+        *_added_and_removed("room kinds", brings.room_kinds, installed.room_kinds),
+        *_added_and_removed("actions", brings.actions, installed.actions),
+    ]
+    if brings.hosted != installed.hosted:
+        lines.append(_screens_line(brings))
+    if (brings.kept, brings.store_url) != (installed.kept, installed.store_url):
+        lines.append(f"{_store_line(brings)} (was: {_store_line(installed)})")
+    if not lines:
+        lines.append(
+            "its item types, room kinds, actions and store stay as they are; "
+            "names, instructions or settings in its manifest may differ"
+        )
+    return tuple(lines)
+
+
+def _plugin_live_lines(going: GoingLive) -> tuple[str, ...]:
+    version = going.version
+    lines = [
+        f"version {version.version}, published by {_shown(version.published_by_name)}"
+        + (f": {_shown(version.note)}" if version.note else ", with no note"),
+        "installs the plug-in for the whole workspace: it is not installed yet"
+        if going.installed is None
+        else f"takes over from version {going.live_version}, the one live"
+        if going.live_version is not None
+        else "the plug-in is installed with no version live",
+        *plugin_change_lines(going.brings, going.installed),
+    ]
+    had_store = going.installed is not None and (
+        going.installed.kept or going.installed.store_url is not None
+    )
+    if going.brings.store_url is not None and not had_store:
+        lines.append(
+            "its store gets a secret, which is not shown in this room: an "
+            "admin gets a new one from the plug-in's page in the dashboard"
+        )
+    return tuple(lines)
+
+
+async def _plugin_live_refusal(
+    session: AsyncSession,
+    packages: PluginPackages,
+    action: Mapping[str, Any],
+) -> str | None:
+    """Why the held request to make a plug-in's version live would no longer
+    do what its owner was shown, or None: the version is gone, or the plug-in
+    was installed, removed or given another live version since."""
+    slug, version = str(action["slug"]), int(action["version"])
+    try:
+        going = await packages.going_live(session, slug, version)
+    except PluginError as error:
+        return error.message.rstrip(".")
+    if (going.installed is not None, going.live_version) != (
+        bool(action["installed_was"]),
+        action["live_was"],
+    ):
+        return (
+            f"plug-in {_code(slug)} has changed since this was asked for, so "
+            "it would not do what you were shown"
+        )
+    return None
+
+
+async def _apply_plugin_version_live(
+    protocol: AgentCore,
+    request: ChangeRequest,
+    action: Mapping[str, Any],
+    *,
+    tenant_id: str,
+) -> None:
+    """Make the held version live once its owner confirmed, if the owner
+    still administers the workspace and the plug-in is as they were shown
+    it. A secret an install makes is not posted anywhere."""
+    packages = _packages(protocol)
+    slug, version = str(action["slug"]), int(action["version"])
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        owner = await session.get(User, request.owner_id)
+        if owner is None or not await administers_on_record(
+            session,
+            protocol.session_factory,
+            protocol.user_store,
+            owner,
+            target_type="plugin",
+            target_id=slug,
+            details={"event": PLUGIN_VERSION_LIVE, "version": version},
+        ):
+            raise ValueError(
+                f"Nothing was changed: {request.owner_name} no longer "
+                "administers this workspace, and only a workspace admin makes "
+                "a plug-in's version live."
+            )
+        stale = await _plugin_live_refusal(session, packages, action)
+        if stale is not None:
+            raise ValueError(f"Nothing was changed: {stale}. Ask the agent again.")
+        try:
+            await packages.make_live(session, slug, version, changed_by=owner.id)
+        except PluginError as error:
+            raise ValueError(f"Nothing was changed: {error.message}") from error
+        await session.commit()
+    assert protocol.plugins is not None
+    protocol.plugins.written()
+
+
+async def hold_plugin_version_live(
+    protocol: AgentCore,
+    *,
+    room_id: str,
+    caller_id: str,
+    owner: User,
+    going: GoingLive,
+) -> dict[str, Any]:
+    """Hold, for its owner to confirm in `room_id`, making the version
+    `going` describes live, and return what the asking agent is told. It is
+    held under the plug-in (`plugin_target`), so it waits beside any change
+    to the asking agent itself."""
+    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    version = going.version
+    result = await _hold(
+        protocol,
+        room_id=room_id,
+        transport_room_id=transport_room_id,
+        confirming=(PLUGIN_VERSION_LIVE,),
+        request=ChangeRequest(
+            requested_by_id=caller.id,
+            requested_by=caller.name,
+            requested_by_label=agent_label_with_identifier(
+                caller.display_name, caller.name
+            ),
+            owner_id=owner.id,
+            owner_name=owner.name,
+            agent_name=plugin_target(version.slug),
+            agent_id=caller.id,
+            asks_to=(
+                f"install plug-in {_code(version.slug)} for this workspace"
+                if going.installed is None
+                else f"make version {version.version} of plug-in "
+                f"{_code(version.slug)} live"
+            ),
+            fields=(PLUGIN_VERSION_LIVE,),
+            summary=_plugin_live_lines(going),
+            before={},
+            apply=None,
+            action={
+                "kind": PLUGIN_VERSION_LIVE,
+                "tenant_id": require_tenant_id(),
+                "slug": version.slug,
+                "version": version.version,
+                "installed_was": going.installed is not None,
+                "live_was": going.live_version,
+            },
+        ),
+    )
+    return {**result, "plugin": version.slug, "version": version.version}
+
+
 def _admin(protocol: AgentCore, tenant_id: str) -> SystemActor | None:
     """The tenant's admin actor, which posts Switch's notices."""
     return next(
@@ -1607,6 +1845,16 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
             if request.agent_id is not None
             else None
         )
+    if kind == PLUGIN_VERSION_LIVE:
+        if target is None or target.owner_id != request.owner_id:
+            return (
+                f"{_code(request.requested_by)}, which asked for it, is no "
+                f"longer {request.owner_name}'s agent"
+            )
+        if protocol.plugin_packages is None:
+            return "plug-ins are not set up on this server"
+        async with protocol.session_factory() as session:
+            return await _plugin_live_refusal(session, protocol.plugin_packages, action)
     if target is None or target.owner_id != request.owner_id:
         return f"{_code(request.agent_name)} is no longer {request.owner_name}'s agent"
     if kind == "room_settings":

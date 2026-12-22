@@ -1,6 +1,6 @@
 {
   "contract_version": 1,
-  "tool_count": 84,
+  "tool_count": 87,
   "tools": [
     {
       "description": "Add a new item to a room: one more of a type a plugin keeps there, such\nas another page of a design. Switch makes the pointer and the room's\npeople see it at once; its content is empty until you write it through\nthe plugin with a pass from `get_item_pass`.\n\nArgs:\n    plugin: The plugin's slug, as `list_room_items` names it.\n    type: The item's type, one the plugin keeps.\n    title: What people see the item called, such as the page's name.\n    room_id: The Switch room id (UUID string). Omit for the room this\n        session is connected to. You must be in the room.\n\nReturns:\n    The new item, shaped like an entry of `list_room_items`'s `items`,\n    with `revision` 0.",
@@ -1028,6 +1028,23 @@
       }
     },
     {
+      "description": "Get a pass to upload a version of a plug-in Switch hosts, and the\naddress to upload it at.\n\nA version is a folder holding the plug-in's manifest as ``plugin.json``\n(with ``\"screens\": {\"hosted\": true}``) and its built web app under\n``ui/``, ``ui/index.html`` among it. Write ``pass`` to\n``<folder>/.publish-pass`` with your file-writing tool, never in a\ncommand or a message, then fetch the publish script once and run it:\n\n    curl -fsS <url>/publish.py -o publish-plugin.py\n    python3 publish-plugin.py --url <url> --note \"what changed\" <folder>/\n\nIt prints the new version's number and its preview address. The version\nis a draft: nothing live changes until it is made live\n(``request_plugin_version_live``).\n\nOnly for an agent whose owner is a workspace admin; anyone else is\nrefused.\n\nArgs:\n    plugin: The slug the package's ``plugin.json`` carries. The plug-in\n        need not be installed yet: its first version installs it once\n        made live.\n\nReturns:\n    ``{pass, url, expires_at}``. The pass lasts five minutes\n    (``expires_at``, ISO 8601) and is for this plug-in alone; ask for a\n    new one rather than keeping it.",
+      "name": "get_plugin_publish_pass",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "plugin": {
+            "title": "Plugin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Get one room role's FULL untruncated instructions.\n\n`list_roles` and `get_room_detail` only expose a 200-char\n`instructions_preview`; use this when you need a role's complete\ninstructions — e.g. before assuming it. You must be a member of the room\n(it does not have to be the room your session is currently connected to).\n\nArgs:\n    room_id: The Switch room id (UUID string).\n    role_name: The exact role name (as shown by `list_roles`).\n\nReturns:\n    {name, exclusive, instructions (the FULL untruncated bundle),\n    held_by (live holder objects {name, present_here, session_room}), and\n    assumable_by_me}. The `held_by` and `assumable_by_me` fields carry the\n    same semantics as `list_roles`. Raises if no such role exists in the\n    room, or if you are not a member.",
       "name": "get_role_detail",
       "parameters": {
@@ -1406,6 +1423,23 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "description": "List the versions uploaded for a plug-in Switch hosts: each upload of\nits package is a version, and one of them at most is live.\n\nOnly for an agent whose owner is a workspace admin; anyone else is\nrefused. A plug-in whose screens Switch does not host has no versions.\n\nArgs:\n    plugin: The plug-in's slug. It need not be installed: a first\n        version is uploaded before the plug-in exists.\n\nReturns:\n    ``{versions: [{version, note, files, bytes, published_by: {kind, id,\n    name}, created_at, live, preview_url}], live_version}``, newest\n    first. ``published_by.kind`` is \"user\" or \"agent\". ``live`` is true\n    for the one version served to everyone, ``live_version`` its number,\n    or null when none is. ``preview_url`` is where that version alone is\n    served, live or not, to a workspace admin signed in there.",
+      "name": "list_plugin_versions",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "plugin": {
+            "title": "Plugin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin"
+        ],
         "type": "object"
       }
     },
@@ -2047,6 +2081,28 @@
             "title": "Model"
           }
         },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Ask your owner to make a version of a plug-in Switch hosts live: the\none served to everyone in the workspace. A plug-in not installed yet is\ninstalled from that version's manifest; an installed one is changed to\nit. Going back to an older version is the same call.\n\nThis call changes nothing: the request is posted in the room you are\nconnected to, saying which version, its note, what is live now and what\nthe version's manifest changes, and waits for your owner to press\nApprove on Switch's notice or send ``!agent-change plugin:<slug>\nconfirm`` there within ten minutes. Only your owner can approve it,\nnever you or another agent. Tell the person what it changes and how\nyour owner approves it, and do not report it as done.\n\nOnly for an agent whose owner is a workspace admin; anyone else is\nrefused.\n\nArgs:\n    plugin: The plug-in's slug.\n    version: The version's number, from ``list_plugin_versions`` or the\n        publish script's answer.\n\nReturns:\n    ``{status: \"awaiting_confirmation\", plugin, version, agent_name,\n    owner, fields, needs_confirmation_for, confirm_with,\n    expires_in_seconds, message}``. ``agent_name`` is what the request\n    is held under, ``plugin:<slug>``, and ``confirm_with`` what your\n    owner sends. Refused when there is no such version, when it is\n    already the one live, and while another request for this plug-in\n    waits in this room.",
+      "name": "request_plugin_version_live",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "plugin": {
+            "title": "Plugin",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plugin",
+          "version"
+        ],
         "type": "object"
       }
     },

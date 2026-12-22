@@ -119,7 +119,11 @@ class AgentStore:
     async def get_by_names(
         self, session: AsyncSession, names: list[str]
     ) -> list[Agent]:
-        result = await session.execute(select(Agent).where(Agent.name.in_(names)))
+        result = await session.execute(
+            select(Agent).where(
+                Agent.tenant_id == require_tenant_id(), Agent.name.in_(names)
+            )
+        )
         return list(result.scalars().all())
 
     async def get_in_tenant(self, session: AsyncSession, tenant_id: str) -> list[Agent]:
@@ -130,7 +134,9 @@ class AgentStore:
         return list(result.scalars().all())
 
     async def get_all(self, session: AsyncSession) -> list[Agent]:
-        result = await session.execute(select(Agent))
+        result = await session.execute(
+            select(Agent).where(Agent.tenant_id == require_tenant_id())
+        )
         return list(result.scalars().all())
 
     async def page(
@@ -138,7 +144,7 @@ class AgentStore:
     ) -> list[Agent]:
         """`get_all` by name, past `after` (an agent's name and id): `limit`
         agents and one more, so the caller knows whether a page follows."""
-        stmt = select(Agent)
+        stmt = select(Agent).where(Agent.tenant_id == require_tenant_id())
         if after is not None:
             stmt = stmt.where(
                 tuple_(Agent.name, Agent.id)
