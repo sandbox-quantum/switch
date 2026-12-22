@@ -150,12 +150,9 @@ def test_qa_break_the_web_proxy_scaled_to_zero(world: World, package: Path) -> N
 
 
 def test_qa_break_a_safety_policy_removed(world: World, package: Path) -> None:
-    (package / "selfcheck.json").write_text(
-        json.dumps({"boxes": {"admission_policies": ["box-image-only", "cordon-only"]}})
-    )
-    world.bindings.remove("cordon-only")
+    world.bindings.remove("switch-operator-cordon-only")
     result = by_name(all_checks(world, package))["boxes: safety rules"]
-    assert result.status == FAIL and "cordon-only" in result.words
+    assert result.status == FAIL and "switch-operator-cordon-only" in result.words
 
 
 def test_qa_break_the_warm_pool_at_zero(world: World, package: Path) -> None:

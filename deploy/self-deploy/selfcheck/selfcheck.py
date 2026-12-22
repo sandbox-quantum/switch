@@ -273,7 +273,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "box_namespace_label": "app.kubernetes.io/managed-by=switch-hosted",
         # The container people's agents run in, with the agents' own proxy login: what the probes must test.
         "box_container": "agents",
-        "admission_policies": [],
+        # The switch-boxes chart's safety policies that are always on (the node gate's and the drain's are only
+        # there when those are enabled).
+        "admission_policies": [
+            "switch-gvisor-class-scope",
+            "switch-box-namespace-identity",
+            "switch-pool-lists-add-only",
+            "switch-cleanup-box-namespaces-only",
+            "switch-operator-cordon-only",
+            "switch-operator-evict-boxes-only",
+            "switch-scaler-nudge-only",
+            "switch-operator-box-image-only",
+        ],
         "autoscaler": ["kube-system", "cluster-autoscaler"],
         "warm_pool_min": 1,
     },
@@ -922,11 +933,11 @@ def check_server(s: Settings, run: Runner, report: Report) -> None:
         ),
     )
     if not jobs:
+        # A first install migrates in Core's own start (and Core isn't ready until it has); an upgrade runs the job.
         report.add(
-            FAIL,
+            INFO,
             "server: database migrations",
-            "no migration job found",
-            "The server chart's install runs it: reinstall (AGENT.md step 11).",
+            "no migration job: a first install migrates as Core starts, which the readiness line above covers",
         )
     else:
         newest = max(jobs, key=lambda j: j["metadata"].get("creationTimestamp", ""))

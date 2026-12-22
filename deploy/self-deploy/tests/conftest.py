@@ -62,10 +62,14 @@ class World:
     deployments: dict[tuple[str, str], dict] = field(default_factory=dict)
     netpol_agent: bool = True
     policies: list[str] = field(
-        default_factory=lambda: ["box-image-only", "cordon-only"]
+        default_factory=lambda: list(
+            selfcheck.DEFAULT_CONFIG["boxes"]["admission_policies"]
+        )
     )
     bindings: list[str] = field(
-        default_factory=lambda: ["box-image-only", "cordon-only"]
+        default_factory=lambda: list(
+            selfcheck.DEFAULT_CONFIG["boxes"]["admission_policies"]
+        )
     )
     ingresses: list[dict] = field(default_factory=list)
     pool_boxes: int = 2

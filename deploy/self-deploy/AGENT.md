@@ -17,7 +17,7 @@ opens access (marked **Approval**), and run teardown themselves. Nothing is crea
 
 ## What must be on this machine
 
-`aws` (CLI v2.13 or newer), `terraform` 1.11+, `helm` 3.14+, `kubectl` 1.30+, `cosign` 2.2+ and `python3` 3.9+. Step 4
+`aws` (CLI v2.13 or newer), `terraform` 1.11+, `helm` 3.14+, `kubectl` 1.30+, `cosign` 2.2+, `crane` and `python3` 3.9+. Step 4
 checks them all and says what's missing. This package, unpacked, is the working folder: run everything from it.
 
 ## The rules (read before anything else)
@@ -41,8 +41,8 @@ says STOP, you stop, tell the person what it said, and wait.
   told them what it deletes, in plain words;
 - `helm ... --force`, `helm uninstall`, `kubectl delete`, `kubectl edit`, `kubectl patch`, or `kubectl apply` of
   anything this file doesn't give;
-- edit any file in this package except `terraform/switch.tfvars`, `values-customer.yaml` and
-  `values-from-terraform.yaml`;
+- edit any file in this package except `terraform/switch.tfvars`, `values-customer.yaml` and what you write in
+  `work/`;
 - ask for, print, write down or paste a secret: a password, a key, a token, a client secret. The person puts the
   ones they hold into AWS themselves (step 8). If one appears in any output, stop and tell them to rotate it;
 - create an IAM user or an access key, or ask the person for long-lived keys;
@@ -248,30 +248,66 @@ helm upgrade --install cluster-autoscaler cluster-autoscaler --repo <addons.clus
 
 **Check:** each command ends `STATUS: deployed`. If one times out, run it again once; if it fails again, stop and ask.
 
-## Step 11. Install Switch (the server chart)
+## Step 10b. Copy the release's images into this account
 
-First write `values-from-terraform.yaml` from `terraform -chdir=terraform output -json`. Each output's description
-says which value it fills; copy the values, never anything from Secrets Manager:
-
-| Output | Value |
-|---|---|
-| `region` | `global.region` |
-| `server_url` | `ingress.host` (the host part) |
-| `boxes_api_host` | `ingress.internalHost` |
-| `certificate_arn` | `ingress.certificateArn` |
-| `secret_names` | `secrets.*` (the names, not values) |
-| `db_endpoint`, `db_owner_username` | `database.host`, `database.user` |
-| `db_master_secret_arn` | `secrets.dbPasswordArn` |
+Every image runs from this account's own registry (ECR), copied **by digest** from the release, so what runs is
+exactly what was signed. Terraform made one repository per image under `switch-<name>/`. Using the digests in
+`release.json` (and its `extra_images`):
 
 ```sh
-helm upgrade --install switch-server ./charts/switch-server -n switch --create-namespace \
-  -f values-customer.yaml -f values-from-terraform.yaml \
+mkdir -p work
+REGISTRY=<account>.dkr.ecr.<region>.amazonaws.com
+aws ecr get-login-password --region <region> | crane auth login "$REGISTRY" -u AWS --password-stdin
+# For each image (core, gateway, controller, box, squid, pause): copy it, then confirm the digest didn't change.
+crane copy <release.json core> "$REGISTRY/switch-<name>/core:<release>"
+crane digest "$REGISTRY/switch-<name>/core:<release>"     # must print release.json's sha256 for core
+```
+
+Write `work/images.json`: each image's copy, by digest (`{"controller": "<registry>/switch-<name>/controller@sha256:…",
+…}`), and only after `crane digest` matched. If any digest differs, stop: don't install. The registry the release
+is copied from, and how this account signs in to it, come with the package.
+
+## Step 11. Install Switch (the server chart)
+
+The server chart's values come from Terraform's outputs (non-secret only) and the release, made by a script:
+nothing is typed by hand, and nothing secret goes in. First, the database's CA bundle (public), which Switch checks
+the database's certificate against:
+
+```sh
+curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o work/rds-ca.pem
+kubectl --kubeconfig ./kubeconfig --context switch-server create namespace switch
+kubectl --kubeconfig ./kubeconfig --context switch-server -n switch create configmap switch-db-ca --from-file=ca.pem=work/rds-ca.pem
+```
+
+Then:
+
+```sh
+terraform -chdir=terraform output -json > work/tf.json
+python3 -I charts/switch-server/values_from_terraform.py \
+  --terraform work/tf.json --release release.json \
+  --admin-email "<question 10>" --image-registry "<account>.dkr.ecr.<region>.amazonaws.com" \
+  > work/server.values.json
+helm dependency build charts/switch-server
+helm upgrade --install switch-server charts/switch-server -n switch -f work/server.values.json \
   --kubeconfig ./kubeconfig --kube-context switch-server --wait --timeout 15m
 ```
 
-It checks every image against our signature before it runs. When it's installed, it prints its two load
-balancers' names (also: `kubectl --kubeconfig ./kubeconfig --context switch-server -n switch get ingress`): the
-public one, and the internal one whose name starts `internal-`.
+**If the script stops,** it names the output that's missing or sensitive: stop and tell the person. **If the chart
+refuses to render,** its message says which value breaks which rule: stop and tell the person. Never edit the values
+by hand to get past either.
+
+**Check:**
+- `kubectl --kubeconfig ./kubeconfig --context switch-server -n switch get externalsecret,secretstore` shows four
+  ExternalSecrets `SecretSynced` and the SecretStore `Valid`. A pod stuck in `CreateContainerConfigError` for more
+  than about 2 minutes means one hasn't synced: show the person `kubectl ... describe externalsecret`.
+- The two load balancers' names:
+  ```sh
+  kubectl --kubeconfig ./kubeconfig --context switch-server -n switch get ingress switch-server-public \
+    -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
+  kubectl --kubeconfig ./kubeconfig --context switch-server -n switch get ingress switch-server-internal \
+    -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
+  ```
+  They can take two or three minutes to appear.
 
 ## Step 11b. Point the web addresses at the load balancers (a second, small apply)
 
@@ -292,24 +328,25 @@ private zone either way.
 
 ## Step 12. Install the cloud devices part (the boxes chart)
 
-The boxes cluster reaches Switch only through the **internal** load balancer, at `boxes_api_host`; the hosted paths
-are never public. Add the boxes outputs to `values-from-terraform.yaml`:
-
-| Output | Value |
-|---|---|
-| `boxes_api_host` | `core.url` (`https://<boxes_api_host>`) |
-| `squid_cluster_ip` | `squid.clusterIP` |
-| `box_node_selector` | `boxes.nodeSelector` |
-| `box_node_toleration` | `boxes.tolerations` (one entry) |
-| `box_node_gate_taint` | `nodeGate.taint` |
+The boxes cluster reaches Switch only through the **internal** load balancer, at Terraform's `boxes_api_host`; the
+hosted paths are never public. Its values come from a script too, from Terraform's outputs, the release, the image
+copies of step 10b, and the public root certificates that sign Switch's certificate (Amazon's, for ACM):
 
 ```sh
-helm upgrade --install switch-boxes ./charts/switch-boxes -n switch-hosted --create-namespace \
-  -f values-customer.yaml -f values-from-terraform.yaml \
-  --kubeconfig ./kubeconfig --kube-context switch-boxes --wait --timeout 15m
+curl -fsSL https://www.amazontrust.com/repository/AmazonRootCA1.pem -o work/core-ca.pem
+python3 -I charts/switch-boxes/tools/values_from_terraform.py \
+  work/tf.json release.json work/images.json work/core-ca.pem > work/boxes.values.json
+helm upgrade --install switch-boxes charts/switch-boxes -n switch-hosted --create-namespace \
+  -f work/boxes.values.json --kubeconfig ./kubeconfig --kube-context switch-boxes --wait --timeout 15m
 ```
 
-A few spare devices start within minutes, so the first person doesn't wait.
+**If the script says "refused",** its message names what doesn't match (an image copy whose digest isn't the
+release's, a missing output, the device machines' label or taint): stop and tell the person. Never edit the values by
+hand to get past it.
+
+**Check:** `kubectl --kubeconfig ./kubeconfig --context switch-boxes -n switch-hosted get deployments` shows the box
+operator, workers, reaper and remover ready, and a few spare devices start within minutes, so the first person
+doesn't wait.
 
 ## Step 13. The self-check
 
@@ -364,10 +401,10 @@ wide rights: day-two work (updates, health checks) needs much less, and their se
 ## Step 15. Day two
 
 **Update (pinned):** when the person asks for a new version, unpack the new package next to this one, copy in
-`terraform/switch.tfvars`, `terraform/backend.hcl`, `values-customer.yaml`, `values-from-terraform.yaml` and
+`terraform/switch.tfvars`, `terraform/backend.hcl`, `values-customer.yaml` and
 `./kubeconfig`, and read its release notes to them. If the release says it can't be reached from this version, stop
 and say so. **Approval:** "Update to <version>?" Then: step 6's plan (on an update, usually no AWS change; show any),
-then step 11, then step 12 (always the server first), then step 13.
+then step 10b (the new release's images), step 11, step 12 (always the server first), then step 13.
 
 **Roll back:** **Approval:** say which version it goes back to, and whether the update changed the database (the
 release notes say; follow their rollback note). Then, the boxes first:
