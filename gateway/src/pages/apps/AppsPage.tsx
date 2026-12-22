@@ -83,7 +83,7 @@ function AppCard({ app }: { app: AppEntry }) {
         "@media (prefers-reduced-motion: reduce)": { transition: "none" },
       }}
     >
-      <AppArt app={app} glyph={64} sx={{ aspectRatio: "16 / 10", borderRadius: 0 }}>
+      <AppArt app={app} glyph={64} picture sx={{ aspectRatio: "16 / 10", borderRadius: 0 }}>
         <CardState app={app} />
       </AppArt>
       <Box sx={{ padding: "16px 18px 18px", display: "flex", flexDirection: "column", gap: "4px", flex: 1 }}>

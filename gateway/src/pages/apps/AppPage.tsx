@@ -115,7 +115,7 @@ function AppView({ app, tab, onChanged }: { app: AppEntry; tab: string | null; o
   return (
     <Box sx={PAGE_SX}>
       <Box sx={{ display: "flex", gap: 3, alignItems: "center", mb: "26px", flexWrap: "wrap" }}>
-        <AppArt app={app} glyph={44} sx={{ width: 148, height: 106, flex: "none" }} />
+        <AppArt app={app} glyph={44} picture={false} sx={{ width: 148, height: 106, flex: "none" }} />
         <Box sx={{ flex: 1, minWidth: 260 }}>
           <PageTitle size={36}>{app.name}</PageTitle>
           <Box
@@ -475,8 +475,8 @@ export function CoverField({
             )}
           </Box>
           <Box sx={FIELD_HINT_SX}>
-            Shown on the app's card on the Apps page. PNG, JPEG or WebP, at most 2 MB; 16:10 looks best. Without one,
-            the card shows the tile colour and icon.
+            Shown on the app's card on the Apps page. PNG, JPEG or WebP, at most 2 MB; a screenshot works well: it is framed
+            on the tile colour and cut off at the right and bottom. Without one, the card shows the tile colour and icon.
           </Box>
         </Box>
       </Box>
@@ -561,6 +561,7 @@ function SettingsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
             <AppArt
               app={{ slug: app.slug, about: { ...app.about, color } }}
               glyph={44}
+              picture
               sx={{ aspectRatio: "16 / 10", borderRadius: "12px" }}
             />
           }
@@ -574,7 +575,7 @@ function SettingsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
             Tile colour
           </Box>
           <Swatches value={color} onChange={setColor} />
-          <Box sx={FIELD_HINT_SX}>Used behind the icon when the app has no cover image.</Box>
+          <Box sx={FIELD_HINT_SX}>Behind the cover image, and behind the icon where the app has none.</Box>
         </Box>
         {error && (
           <Alert severity="error" sx={{ overflowWrap: "anywhere" }}>
