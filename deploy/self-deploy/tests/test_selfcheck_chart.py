@@ -317,3 +317,15 @@ def test_the_only_policy_in_the_hosted_namespace_selects_the_job_alone() -> None
     assert [d["spec"]["podSelector"] for d in hosted] == [
         {"matchLabels": {"app": "switch-selfcheck"}}
     ]
+
+
+def test_the_operator_names_the_box_image_by_its_release() -> None:
+    """The operator's `releases` maps the box image to the release's name, which Core shows as the box version."""
+    docs = render()
+    operator = next(
+        d
+        for d in docs
+        if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "switch-box-operator"
+    )
+    config = json.loads(operator["data"]["config.json"])
+    assert config["releases"] == {config["image"]: "2027.01.0"}
