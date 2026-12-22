@@ -55,6 +55,10 @@ export interface MatrixPage {
   /** A page it moves on to by itself once its data loads, when there is one
    * to show: Chats opens the first agent. */
   opens?: string;
+  /** A flag without which the page does not exist: where it is off, whoever
+   * `open` admits is shown that there is no page here, as at an address that
+   * was never one. */
+  existsWith?: string;
 }
 
 /** A settings area's own URL, which opens a page of the area. */
@@ -73,6 +77,10 @@ export interface MatrixRedirect {
 
 function page(path: string, open: readonly Persona[], flag?: string): MatrixPage {
   return flag === undefined ? { path, open } : { path, open, flag };
+}
+
+function pageExistingWith(path: string, open: readonly Persona[], existsWith: string): MatrixPage {
+  return { path, open, existsWith };
 }
 
 function pageOpening(path: string, open: readonly Persona[], opens: string): MatrixPage {
@@ -124,6 +132,10 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/org/connector-apps", OPERATOR),
   page("/settings/org/guardrails", ORGANIZATION_ADMIN),
   page("/settings/org/devices", ORGANIZATION_ADMIN),
+  // Only on a server installed with the self-deploy package; elsewhere no page.
+  pageExistingWith("/settings/org/cluster", ORGANIZATION_ADMIN_OR_OPERATOR, "private_cluster"),
+  // How to install Switch in your own cloud: no data behind it, so on every server.
+  page("/settings/org/self-deploy", ORGANIZATION_ADMIN),
   page("/settings/org/audit-log", ORGANIZATION_ADMIN),
   page("/settings/org/billing", ORGANIZATION_ADMIN),
 ];
@@ -214,7 +226,7 @@ const WORKSPACE_MENU_ADMIN = [
  * label, and the flag: where it is off, the menu leaves the row out. */
 export const MENU_FLAGS: Record<MatrixSettingsArea, Readonly<Record<string, string>>> = {
   workspace: { "Plug-ins": "plugins" },
-  organization: {},
+  organization: { Cluster: "private_cluster" },
 };
 
 /** Each settings area's menu, in order, with every flag on: the pages it
@@ -236,19 +248,22 @@ export const SETTINGS_MENUS: Record<MatrixSettingsArea, Record<Persona, readonly
         "Connectors",
         "Guardrails",
         "Devices",
+        "Cluster",
+        "Your own AWS",
         "Audit log",
         "Plans & billing",
       ],
       workspaceAdmin: null,
       member: null,
-      operator: ["General", "Workspaces", "Users", "Connector apps"],
+      operator: ["General", "Workspaces", "Users", "Connector apps", "Cluster"],
     },
   };
 
-/** What a role is shown at a page or area: the page, the no-access page, or
- * the page saying a flag it needs is off, which only someone it would admit
- * is told. */
-export type MatrixState = "page" | "refused" | "not-enabled";
+/** What a role is shown at a page or area: the page, the no-access page,
+ * the page saying a flag it needs is off, or that there is no page here at
+ * all (a page that exists only with a flag), which only someone it would
+ * admit is told. */
+export type MatrixState = "page" | "refused" | "not-enabled" | "not-found";
 
 export function stateAt(
   row: MatrixPage | MatrixArea,
@@ -256,6 +271,7 @@ export function stateAt(
   flags: ReadonlySet<string>,
 ): MatrixState {
   if (!row.open.includes(persona)) return "refused";
+  if ("existsWith" in row && row.existsWith !== undefined && !flags.has(row.existsWith)) return "not-found";
   return "flag" in row && row.flag !== undefined && !flags.has(row.flag) ? "not-enabled" : "page";
 }
 

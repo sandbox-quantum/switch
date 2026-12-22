@@ -27,6 +27,7 @@ const ASSUMED = ["agent_management", "hosted_agents"];
 const NAMED = [
   ...new Set([
     ...PAGES.flatMap((row) => (row.flag === undefined ? [] : [row.flag])),
+    ...PAGES.flatMap((row) => (row.existsWith === undefined ? [] : [row.existsWith])),
     ...Object.values(MENU_FLAGS).flatMap((menu) => Object.values(menu)),
   ]),
 ];
@@ -93,7 +94,9 @@ describe("the role matrix", () => {
             ? "page"
             : access?.reason === "not_enabled"
               ? "not-enabled"
-              : "refused";
+              : access?.reason === "not_found"
+                ? "not-found"
+                : "refused";
           return expected === actual ? [] : [`${row.path}: matrix ${expected}, route table ${actual}`];
         });
         expect(wrong).toEqual([]);

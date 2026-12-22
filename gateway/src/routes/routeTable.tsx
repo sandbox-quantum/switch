@@ -14,6 +14,7 @@ import {
   organizationAdmins,
   organizationAdminsOnly,
   plugins,
+  privateCluster,
   skills,
   workspaceAdmins,
 } from "../data/capabilities";
@@ -37,6 +38,8 @@ import {
   OrganizationUsersPage,
   OrganizationWorkspacesPage,
 } from "../pages/organization/OrganizationPage";
+import ClusterPage from "../pages/organization/cluster/ClusterPage";
+import SelfDeployPage from "../pages/organization/cluster/SelfDeployPage";
 import OverviewPage from "../pages/overview/OverviewPage";
 import DocumentDetailPage from "../pages/resources/DocumentDetailPage";
 import SkillDetailPage from "../pages/resources/SkillDetailPage";
@@ -327,6 +330,25 @@ export const ROUTES: readonly AppRoute[] = [
     "Devices",
     allOf(organizationAdminsOnly, agentManagement),
     <OrganizationDevicesPage />,
+  ),
+  // Only on a server installed in the customer's own cloud with the
+  // self-deploy package; elsewhere there is no page here at all. The
+  // organization's admins and the operator; read-only.
+  settingsPage(
+    "/settings/org/cluster",
+    "organization",
+    "Cluster",
+    allOf(privateCluster, organizationAdmins),
+    <ClusterPage />,
+  ),
+  // How to install, update or remove Switch in your own cloud: no data
+  // behind it, so on every server, for the organization's admins.
+  settingsPage(
+    "/settings/org/self-deploy",
+    "organization",
+    "Your own AWS",
+    organizationAdminsOnly,
+    <SelfDeployPage />,
   ),
   settingsPage(
     "/settings/org/audit-log",

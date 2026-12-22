@@ -113,6 +113,8 @@ PAGE_PATHS: tuple[str, ...] = (
     "/settings/org/connector-apps",
     "/settings/org/guardrails",
     "/settings/org/devices",
+    "/settings/org/cluster",
+    "/settings/org/self-deploy",
     "/settings/org/audit-log",
     "/settings/org/billing",
     # A link to a Switch Console page, which `/deeplink/open/…` sends a
