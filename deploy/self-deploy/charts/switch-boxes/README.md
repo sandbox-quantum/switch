@@ -109,7 +109,10 @@ Shipped as ValidatingAdmissionPolicies (Deny), each checked against the contract
 **Before customers** (security's list): a VAP holding the provisioner's creates (StatefulSets, Secrets, accounts,
 RoleBindings, namespaces) to box namespaces; a VAP on the node gate's Jobs (PSA labels, gVisor); default-deny
 NetworkPolicies for `switch-hosted`, `egress-lists`, `switch-node-gate` and `switch-drain-room`; the node gate tested
-and on; each service mounting only its own token (as now; keep it).
+and on; each service mounting only its own token (as now; keep it). Box placement: one box node group per AZ (min 0), cluster-autoscaler with
+`--balance-similar-node-groups` and node-template tags, and Terraform's `box_zones` naming only those AZs (the values
+script prefers it): a box is pinned to one zone (its disks are zonal), and one node group spread over AZs leaves boxes
+in the zone without a node unschedulable, with the autoscaler unable to help.
 
 **Not in this cut, needed before any box list passes its seal** (the check lists each with its sample count):
 
