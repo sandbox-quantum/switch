@@ -300,6 +300,8 @@ async def test_c1_1_only_an_org_admin_of_that_org_or_the_operator_reads_it(
     path = f"/org/{organization_id}/cluster"
     async with _client(dash.app, "ada", tenant_id) as client:
         assert (await client.get(path)).status_code == 200
+    # wanda administers the workspace (`tenant_members.role`) but isn't the
+    # organization's admin nor the deployment operator (`users.role`).
     for refused in ("wanda", "mo"):
         async with _client(dash.app, refused, tenant_id) as client:
             assert (await client.get(path)).status_code == 403, refused
@@ -393,6 +395,37 @@ async def test_k_1_the_intake_takes_its_own_token_only(dash) -> None:
     assert answer.json() == {"results": len(SELFCHECK_CHECKS)}
     dash.app.state.hosted_controller_settings.selfcheck_token = None
     assert (await _post(dash, _report())).status_code == 401
+
+
+async def test_k_1_a_non_ascii_authorization_is_refused_not_a_500(dash) -> None:
+    for header in ("Bearer caf\u00e9", "\u00ff" * 40, "Bearer " + SELFCHECK + "\u00e9"):
+        async with _client(dash.app, None, None) as client:
+            answer = await client.post(
+                "/hosted-selfcheck/report",
+                headers={"Authorization": header.encode("latin-1")},
+                json=_report(),
+            )
+        assert answer.status_code == 401, header
+    assert await _stored(dash.factory) == []
+
+
+async def test_k_1_a_chunked_body_over_64_kib_is_refused_unread(dash) -> None:
+    """No Content-Length: the body is read with a cap and refused past it."""
+    sent = []
+
+    async def body():
+        for _ in range(200):
+            sent.append(1)
+            yield b" " * 1024
+
+    async with _client(dash.app, None, None) as client:
+        answer = await client.post(
+            "/hosted-selfcheck/report",
+            headers={**_bearer(SELFCHECK), "content-type": "application/json"},
+            content=body(),
+        )
+    assert answer.status_code == 413
+    assert await _stored(dash.factory) == []
 
 
 async def test_k_1_only_the_latest_report_is_kept(dash) -> None:

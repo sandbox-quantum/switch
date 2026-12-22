@@ -173,8 +173,10 @@ async def selfcheck_session(
     `selfcheck_token` configured, every call is refused."""
     supplied = request.headers.get("authorization", "")
     token = settings.selfcheck_token
+    # Compared as bytes: `compare_digest` refuses a `str` with any character
+    # outside ASCII with a TypeError, which would answer 500, not 401.
     if token is None or not secrets.compare_digest(
-        supplied, "Bearer " + token.get_secret_value()
+        supplied.encode(), ("Bearer " + token.get_secret_value()).encode()
     ):
         _refuse(request, supplied, route="hosted_selfcheck")
     with no_tenant():
@@ -190,11 +192,15 @@ async def _report_body(request: Request) -> SelfcheckReport:
         and int(declared) > SELFCHECK_MAX_BYTES
     ):
         raise HTTPException(413, "The report is over 64 KiB.")
-    raw = await request.body()
-    if len(raw) > SELFCHECK_MAX_BYTES:
-        raise HTTPException(413, "The report is over 64 KiB.")
+    # Read with a cap, so a body with no Content-Length (chunked) is never
+    # held whole past the limit.
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > SELFCHECK_MAX_BYTES:
+            raise HTTPException(413, "The report is over 64 KiB.")
     try:
-        report = SelfcheckReport.model_validate_json(raw)
+        report = SelfcheckReport.model_validate_json(bytes(raw))
     except ValidationError as error:
         raise RequestValidationError(error.errors(include_url=False)) from None
     checks = [result.check for result in report.results]
@@ -642,6 +648,9 @@ async def read_cluster(
     access = await organization_access(
         session, user_store, organization_store, user, operator_restores=False
     )
+    # `users.role == "admin"` is the deployment operator, a global bit
+    # (`authz.py`); a workspace admin is `tenant_members.role` and has no
+    # standing here.
     allowed = access is not None or user.role == "admin"
     organization_id = (
         access.organization_id
