@@ -269,8 +269,9 @@ async def test_what_an_agent_is_told_and_can_read_of_a_rooms_skills(
     shared = await _skill(session_factory, w["ada"], "release", shared=True)
     private = await _skill(session_factory, w["ada"], "secret-plan")
     graces_own = await _skill(session_factory, w["grace"], "release")
+    handbook = await _skill(session_factory, w["ada"], "handbook", shared=True)
     async with session_factory() as session:
-        for skill in (shared, private):
+        for skill in (shared, private, handbook):
             await _STORE.attach_to_room(session, w["room"].id, skill.id, w["ada"].id)
         await _STORE.attach_to_agent(session, w["grace_bot"].id, graces_own.id)
         await session.commit()
@@ -285,14 +286,16 @@ async def test_what_an_agent_is_told_and_can_read_of_a_rooms_skills(
             await room_skill_index(session, w["ada_bot"].id, w["room"].id, flags={})
             is None
         )
-    # Both went on in one transaction, so in skill id order: compare as sets.
+    # All went on in one transaction, so in skill id order: compare sorted.
     assert sorted(ada_index, key=lambda e: e["name"]) == [
+        {"name": "handbook", "description": "About handbook."},
         {"name": "release", "description": "About release."},
         {"name": "secret-plan", "description": "About secret-plan."},
     ]
     # Grace's agent isn't told Ada's private skill, and uses its own release.
-    assert grace_index == [
-        {"name": "release", "description": "About release.", "yours_instead": True}
+    assert sorted(grace_index, key=lambda e: e["name"]) == [
+        {"name": "handbook", "description": "About handbook."},
+        {"name": "release", "description": "About release.", "yours_instead": True},
     ]
 
     with _as(w["ada_bot"], w["room"].id):
@@ -303,10 +306,13 @@ async def test_what_an_agent_is_told_and_can_read_of_a_rooms_skills(
         pytest.raises(ValueError, match="not attached"),
     ):
         await read_skill("secret-plan")
-    # Out of the room it is nobody else's to read either. (Ada's own agent
-    # may read it there too, as any skill in her own Library on her turn.)
+    # A room skill is read only in the room: Grace's agent reads Ada's shared
+    # skill while connected there, and not once it is out of the room.
+    # (Ada's own agent may read her skills anywhere, as her own Library.)
+    with _as(w["grace_bot"], w["room"].id):
+        assert "# handbook" in (await read_skill("handbook"))["content"]
     with _as(w["grace_bot"]), pytest.raises(ValueError, match="not attached"):
-        await read_skill("secret-plan")
+        await read_skill("handbook")
 
 
 def test_a_private_skill_is_never_named_and_names_cant_mention_anyone() -> None:
