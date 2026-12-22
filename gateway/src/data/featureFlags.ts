@@ -23,6 +23,11 @@ export const SKILLS = "skills";
 export const AGENT_SECRETS = "agent_secrets";
 /** Plug-ins a workspace installs on top of Switch (Settings → Plug-ins). */
 export const PLUGINS = "plugins";
+/** The server was installed in the customer's own cloud with the self-deploy
+ *  package, which always turns this on: Organization settings › Cluster exists
+ *  only there. Nothing else sets it, so Switch Cloud and other servers never
+ *  show the page. */
+export const PRIVATE_CLUSTER = "private_cluster";
 
 const KNOWN = [
   AGENT_MANAGEMENT,
@@ -33,6 +38,7 @@ const KNOWN = [
   SKILLS,
   AGENT_SECRETS,
   PLUGINS,
+  PRIVATE_CLUSTER,
 ] as const;
 
 export type FeatureFlagKey = (typeof KNOWN)[number];

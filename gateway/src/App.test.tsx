@@ -766,6 +766,7 @@ describe("the layout", () => {
         "Users",
         "Connectors",
         "Guardrails",
+        "Your own AWS",
         "Audit log",
         "Plans & billing",
       ]);

@@ -5,6 +5,7 @@ import {
   type FeatureFlags,
   HOSTED_AGENTS,
   PLUGINS,
+  PRIVATE_CLUSTER,
   SKILLS,
 } from "./featureFlags";
 
@@ -68,7 +69,10 @@ export function capabilitiesOf(
 export type Access =
   | { allowed: true }
   | { allowed: false; reason: "not_permitted"; message: string }
-  | { allowed: false; reason: "not_enabled"; flag: FeatureFlagKey; message: string };
+  | { allowed: false; reason: "not_enabled"; flag: FeatureFlagKey; message: string }
+  /** A page this server does not have at all: shown as no page, not as one
+   * that is off, so nothing hints at it. */
+  | { allowed: false; reason: "not_found"; message: string };
 
 /** Who may open a page, answered from capabilities alone. */
 export type Rule = (caps: Capabilities) => Access;
@@ -123,6 +127,17 @@ export const agentManagement = feature(AGENT_MANAGEMENT, "Agent management isn't
 export const gatewayOnboarding = feature(HOSTED_AGENTS, "Getting started on the web isn't");
 export const skills = feature(SKILLS, "Skills aren't");
 export const plugins = feature(PLUGINS, "Plug-ins aren't");
+
+/** A page that exists only where `flag` is on, and elsewhere is no page at
+ * all, as an address that was never a page. */
+function existsWith(flag: FeatureFlagKey): Rule {
+  return (caps) =>
+    caps.features[flag] ? ALLOWED : { allowed: false, reason: "not_found", message: "There's no page here." };
+}
+
+/** Organization settings › Cluster: only on a server installed with the
+ * self-deploy package (`private_cluster`). */
+export const privateCluster = existsWith(PRIVATE_CLUSTER);
 
 /** Allowed when any rule allows; otherwise the first rule's refusal. */
 export function anyOf(first: Rule, ...rest: Rule[]): Rule {

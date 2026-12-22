@@ -66,6 +66,7 @@ describe("featureFlagsFrom", () => {
       skills: false,
       agent_secrets: false,
       plugins: false,
+      private_cluster: false,
     });
   });
 });
@@ -225,4 +226,15 @@ describe("buddySetupOffered", () => {
       }
     },
   );
+});
+
+describe("privateCluster", () => {
+  it("C3-1 is no page at all without the flag, and allowed with it", async () => {
+    const { privateCluster } = await import("./capabilities");
+    const { featureFlagsFrom } = await import("./featureFlags");
+    const caps = (on: boolean) =>
+      ({ features: featureFlagsFrom(on ? [{ key: "private_cluster", enabled: true }] : []) }) as never;
+    expect(privateCluster(caps(false))).toMatchObject({ allowed: false, reason: "not_found" });
+    expect(privateCluster(caps(true))).toEqual({ allowed: true });
+  });
 });
