@@ -1,0 +1,36 @@
+{{- /*
+HAND-WRITTEN (the contract doesn't record these reads yet): the workers' cluster watch reports the ready and wanted
+copies of kube-system's four shared services (cluster_watch.KUBE_SYSTEM_SERVICES) for Core's A6 alert, reading each
+Deployment by name. Without this grant each read is refused, and Core sees all four as short.
+*/ -}}
+{{- if and .Values.rbac.create .Values.workers.enabled .Values.workers.cluster_report }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: switch-boxes-cluster-watch
+  namespace: kube-system
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["coredns", "ebs-csi-controller", "cluster-autoscaler", "metrics-server"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: switch-boxes-cluster-watch
+  namespace: kube-system
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: switch-boxes-cluster-watch
+subjects:
+  - kind: ServiceAccount
+    name: switch-hosted-controller
+    namespace: {{ .Values.namespaces.hosted }}
+{{- end }}
