@@ -233,6 +233,9 @@ export async function prepareSharedConfig(
   let pluginDirs: string[] | undefined;
   let skillsDir: string | undefined;
   let nativeSkillsDir = false;
+  // The agent's skills this session has as files (`installedSkills`): not
+  // one that couldn't be read here, nor one a repository's own outranks.
+  let installedSkills: string[] = [];
   if (config.execution) {
     const execution = config.execution;
     let agentSkills = execution.skills ?? [];
@@ -286,6 +289,13 @@ export async function prepareSharedConfig(
             skillFolders(provider, input.cwd, input.env)
           );
     const skills = precedence.skills;
+    installedSkills = (
+      provider === 'opencode'
+        ? sessionSkills(agentSkills, grantedSkills(services.grants), () => {})
+        : skills
+    )
+      .filter((skill) => !skill.fromConnection)
+      .map((skill) => skill.name);
     // Every provider's files go under `provider-home`. Only the session root
     // is trusted: a link planted there is replaced before anything is written.
     const providerHome = await realDirectoryUnder(root, ['provider-home']);
@@ -418,7 +428,7 @@ export async function prepareSharedConfig(
     ...(nativeSkillsDir ? { nativeSkillsDir } : {}),
     ...(codexKeyringLogin ? { codexKeyringLogin } : {}),
   };
-  return { agentApiUrl, token, input: started, notices };
+  return { agentApiUrl, token, input: started, notices, installedSkills };
 }
 
 /**

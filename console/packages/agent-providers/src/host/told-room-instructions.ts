@@ -54,9 +54,9 @@ const INSTALLED = ' (installed)';
 export function roomSkillsText(
   skills: readonly RoomSkillEntry[],
   installed: ReadonlySet<string> = new Set()
-): string {
-  return skills
-    .filter((skill) => !skill.yours_instead)
+): RoomSkillsText {
+  const listed = skills.filter((skill) => !skill.yours_instead);
+  const text = listed
     .map((skill) => {
       const description = skill.description.replace(/\s+/g, ' ').trim();
       const line = description ? `- ${skill.name}: ${description}` : `- ${skill.name}`;
@@ -64,7 +64,19 @@ export function roomSkillsText(
     })
     .sort()
     .join('\n');
+  return {
+    text,
+    listed: listed.length,
+    installed: listed.filter((skill) => installed.has(skill.name)).length,
+  };
 }
+
+/**
+ * The room's skills as told (`text`, what the told record keeps), with how
+ * many are listed and how many of those are installed, counted from the
+ * skills rather than read back from the lines a description could imitate.
+ */
+export type RoomSkillsText = { text: string; listed: number; installed: number };
 
 /**
  * What a conversation is told about a room's skills before a message from
@@ -73,19 +85,18 @@ export function roomSkillsText(
  */
 export function roomSkillsNote(
   roomId: string,
-  text: string,
+  skills: RoomSkillsText,
   told: string | undefined
 ): string | null {
+  const { text, listed, installed } = skills;
   if (told === text) return null;
   if (text === '') {
     if (told === undefined) return null;
     return `[Switch] Room ${roomId} no longer has skills for you. The ones you were told of for it earlier no longer apply.`;
   }
-  const lines = text.split('\n');
-  const installed = lines.filter((line) => line.endsWith(INSTALLED)).length;
   // On disk, a skill is used as the session's own; only the rest are read.
   const how =
-    installed === lines.length
+    installed === listed
       ? 'They are installed with your own skills: use one when it fits what you are asked there.'
       : installed > 0
         ? 'Those marked (installed) are among your own skills already; read any other with read_skill (by its name) before replying when it fits, and follow it.'

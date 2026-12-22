@@ -22,6 +22,7 @@ import {
   servicesUnavailableNotice,
   sharedConfigSchema,
 } from './shared-config';
+import { pieceOf, SKILL_PIECES_DIR, writePiece } from './skill-pieces';
 
 // Whether each CLI's help names the option it would be given (`cliHasFlag`).
 let cliHasTheFlag = true;
@@ -792,6 +793,48 @@ describe('the skills of the agent’s service grants', () => {
       expect(claude.input.systemContext).not.toContain(home);
       expect(claude.input.systemContext).not.toContain('skill github');
       await expect(lstat(leftover)).rejects.toThrow();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('name as installed only the skills the session has as files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    try {
+      const repo = join(root, 'repo');
+      await mkdir(join(repo, '.git'), { recursive: true });
+      await mkdir(join(repo, '.claude', 'skills', 'deploy'), { recursive: true });
+      await writeFile(join(repo, '.claude', 'skills', 'deploy', 'SKILL.md'), '# Ours');
+      const dow = pieceOf({ name: 'dow', content: '# Dow' });
+      const deploy = pieceOf({ name: 'deploy', content: '# Attached deploy' });
+      const thanks = pieceOf({ name: 'thanks', content: '# Thanks' });
+      // dow and deploy are on disk; thanks' fetch failed, so it never was.
+      await writePiece(join(root, SKILL_PIECES_DIR), dow);
+      await writePiece(join(root, SKILL_PIECES_DIR), deploy);
+      for (const provider of ['claude', 'opencode'] as const) {
+        const config = await configFor(root, provider);
+        config.start.input.cwd = repo;
+        delete config.execution!.skills;
+        config.execution!.skillRefs = [dow, deploy, thanks].map(({ name, digest }) => ({
+          name,
+          digest,
+        }));
+        const prepared = await prepareSharedConfig(
+          root,
+          config,
+          runtime,
+          { grants: [GITHUB_GRANT], unavailable: null },
+          null,
+          {},
+          NO_REDACTIONS,
+          {}
+        );
+        // The repository's deploy outranks the attached one; OpenCode's
+        // adapter applies that rule as it writes them, so it isn't known here.
+        expect(prepared.installedSkills).toEqual(
+          provider === 'claude' ? ['dow'] : ['dow', 'deploy']
+        );
+      }
     } finally {
       await rm(root, { recursive: true, force: true });
     }

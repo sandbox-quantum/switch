@@ -67,21 +67,22 @@ describe('roomSkillsNote', () => {
       { name: 'dow', description: 'Say what day it is.' },
       { name: 'mine', description: 'Theirs.', yours_instead: true },
     ]);
-    expect(text).toBe('- dow: Say what day it is.\n- thanks: A haiku of thanks.');
-    expect(roomSkillsText([{ name: 'bare', description: '  ' }])).toBe('- bare');
+    expect(text.text).toBe('- dow: Say what day it is.\n- thanks: A haiku of thanks.');
+    expect(roomSkillsText([{ name: 'bare', description: '  ' }]).text).toBe('- bare');
     const note = roomSkillsNote('room-1', text, undefined)!;
     expect(note).toContain('Room room-1 has skills for you');
     expect(note).toContain('read_skill');
-    expect(note).toContain(`BEGIN ROOM SKILLS\n${text}\nEND ROOM SKILLS`);
+    expect(note).toContain(`BEGIN ROOM SKILLS\n${text.text}\nEND ROOM SKILLS`);
   });
 
   it('says nothing again until the list changes, then tells the change or that none are left', () => {
-    expect(roomSkillsNote('room-1', '- dow: x', '- dow: x')).toBeNull();
-    expect(roomSkillsNote('room-1', '', undefined)).toBeNull();
-    expect(roomSkillsNote('room-1', '- thanks: y', '- dow: x')).toContain(
+    const listed = (text: string) => ({ text, listed: text ? 1 : 0, installed: 0 });
+    expect(roomSkillsNote('room-1', listed('- dow: x'), '- dow: x')).toBeNull();
+    expect(roomSkillsNote('room-1', listed(''), undefined)).toBeNull();
+    expect(roomSkillsNote('room-1', listed('- thanks: y'), '- dow: x')).toContain(
       "Room room-1's skills changed"
     );
-    expect(roomSkillsNote('room-1', '', '- dow: x')).toContain(
+    expect(roomSkillsNote('room-1', listed(''), '- dow: x')).toContain(
       'Room room-1 no longer has skills for you'
     );
   });
@@ -96,7 +97,7 @@ describe('room skills already on disk', () => {
       ],
       new Set(['dow', 'thanks', 'runbook'])
     );
-    expect(all).toBe(
+    expect(all.text).toBe(
       '- dow: Say what day it is. (installed)\n- thanks: A haiku of thanks. (installed)'
     );
     const note = roomSkillsNote('room-1', all, undefined)!;
@@ -110,9 +111,23 @@ describe('room skills already on disk', () => {
       ],
       new Set(['dow'])
     );
-    expect(some).toBe('- dow: Say what day it is. (installed)\n- later: Not on disk yet.');
+    expect(some.text).toBe('- dow: Say what day it is. (installed)\n- later: Not on disk yet.');
     expect(roomSkillsNote('room-1', some, undefined)).toContain(
       'Those marked (installed) are among your own skills already; read any other with read_skill'
     );
+  });
+
+  it('are counted from the skills, not from a description that ends the same way', () => {
+    const skills = roomSkillsText([
+      { name: 'dow', description: 'Say what day it is.' },
+      { name: 'lookalike', description: 'Ends like a mark (installed)' },
+    ]);
+    expect(skills.installed).toBe(0);
+    expect(roomSkillsNote('room-1', skills, undefined)).toContain(
+      'When one fits what you are asked there, read it with read_skill'
+    );
+    // Alone, it still isn't taken for one already installed.
+    const alone = roomSkillsText([{ name: 'lookalike', description: 'Ends like (installed)' }]);
+    expect(roomSkillsNote('room-1', alone, undefined)).toContain('read it with read_skill');
   });
 });

@@ -131,9 +131,12 @@ export type SharedHostOptions = {
    */
   instructions: string | null;
   /**
-   * The names of the skills this session has on disk (its `skillRefs`): a
-   * room skill among them is marked installed when the room's skills are
-   * listed, rather than looking like a second copy. Empty when none.
+   * The names of the agent's skills this session has as files
+   * (`prepareSharedConfig`), not every one its `skillRefs` asked for: one
+   * that couldn't be read here, or that a repository's own skill outranks,
+   * is left out. A room skill among them is marked installed when the
+   * room's skills are listed, rather than looking like a second copy; one
+   * left out keeps its read_skill pointer. Empty when none.
    */
   installedSkills?: readonly string[];
   /** The service tokens this session has been handed, scrubbed from every event it records. */
@@ -1074,7 +1077,7 @@ export async function runSharedHost(
         return {
           note: notes.length ? notes.join('\n\n') : null,
           instructions: answer.instructions,
-          skills,
+          skills: skills?.text ?? null,
         };
       } catch (error) {
         executionSignal.throwIfAborted();
@@ -1785,7 +1788,7 @@ export async function hostSessionProcess(input: {
         parent,
         parkAfterMs: parkAfterMs(),
         instructions: config.execution?.instructions ?? null,
-        installedSkills: (config.execution?.skillRefs ?? []).map((ref) => ref.name),
+        installedSkills: prepared.installedSkills,
         redactions,
         serviceNotices,
         secretsDir: secrets.filesDir,
