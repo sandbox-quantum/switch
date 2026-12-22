@@ -7,7 +7,7 @@ Expand only: a release from before this revision never reads the column,
 which has a default.
 
 Revision ID: d7a4c1e86b52
-Revises: b3d6f1a8c420
+Revises: f6a1b4c7d508
 Create Date: 2026-12-22 14:30:00.000000
 
 """
@@ -19,7 +19,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "d7a4c1e86b52"
-down_revision: str | None = "b3d6f1a8c420"
+down_revision: str | None = "f6a1b4c7d508"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True
