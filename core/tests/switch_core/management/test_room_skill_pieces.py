@@ -234,9 +234,22 @@ async def test_a_device_that_starts_taking_room_skills_is_told_to_pull_again(
             headers=device.headers,
         )
         assert status.status_code == 200, status.text
-        assert status.json()["assignment_revision"] > held
+        bumped = status.json()["assignment_revision"]
+        assert bumped > held
         again = await client.get(path, headers=device.headers)
         assert "rooms" in again.json()["agents"][0]["definition"]["skill_index"]
+
+        # The same features again (each report, a reconnect) move nothing,
+        # so reporting can't set off pull after pull.
+        for seq in (3, 4):
+            report["seq"] = seq
+            status = await client.put(
+                f"/v1/management/controllers/{device.controller_id}/status",
+                json=report,
+                headers=device.headers,
+            )
+            assert status.status_code == 200, status.text
+            assert status.json()["assignment_revision"] == bumped
 
 
 def test_room_skills_share_the_index_ceiling_with_the_agents_own() -> None:
