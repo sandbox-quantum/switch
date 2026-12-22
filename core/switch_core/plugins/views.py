@@ -11,8 +11,9 @@ from switch_core.db.models import Plugin, RoomItem
 class ItemPluginView(CamelModel):
     slug: str
     name: str
-    # The store's own address; null for a plug-in whose items Switch keeps
-    # (`kept`), which are reached at the address a pass is answered with.
+    # Where people's browsers reach the store: its own address, or, for a
+    # plug-in whose items Switch keeps (`kept`), the kept store on the apps
+    # address.
     base_url: str | None
     kept: bool
 
@@ -36,7 +37,7 @@ class RoomItemView(CamelModel):
             plugin=ItemPluginView(
                 slug=plugin.slug,
                 name=plugin.name,
-                base_url=None if plugin.kept else plugin.base_url,
+                base_url=plugin.base_url,
                 kept=plugin.kept,
             ),
             type=item.type,

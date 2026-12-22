@@ -103,7 +103,7 @@ async def _lab_installed(chats: _Harness) -> Plugins:
         session_factory=chats.factory,
         keyring=TEST_KEYRING,
         declared=[],
-        urls=installed_app_urls(chats.factory, enabled=True),
+        urls=installed_app_urls(chats.factory, enabled=True, apps_url=None),
         apps_url=None,
     )
     async with chats.factory() as session:

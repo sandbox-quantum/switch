@@ -153,6 +153,10 @@ async def test_a_kept_store_and_a_package_upload_take_the_relays_cap() -> None:
     async def kept(request: Request) -> dict[str, int]:
         return {"size": len(await request.body())}
 
+    @app.post("/plugins/v1/packages")
+    async def published(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
     @gateway.post("/plugins/packages")
     @gateway.post("/plugins/other")
     async def package(request: Request) -> dict[str, int]:
@@ -170,6 +174,7 @@ async def test_a_kept_store_and_a_package_upload_take_the_relays_cap() -> None:
     ) as client:
         for path in (
             "/plugins/v1/kept/p1/items/d/versions",
+            "/plugins/v1/packages",
             "/gateway/plugins/packages",
         ):
             within = await client.post(path, content=b"x" * 12 * 1024)

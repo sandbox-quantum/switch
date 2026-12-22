@@ -15,9 +15,10 @@ it (a webhook checking its signature) reads it exactly as before.
 
 The two upload routes get the upload cap, and the plug-in relay
 (`plugins/relay.py`), the stores Switch keeps for plug-ins
-(`plugins/kept_store.py`) and the upload of a plug-in's package
-(`gateway/plugins.py`) their own; every other route, JSON, webhooks and
-controller routes alike, gets the request cap.
+(`plugins/kept_store.py`) and the upload of a plug-in's package, by a person
+(`gateway/plugins.py`) or by an agent (`plugins/publishing.py`), their own;
+every other route, JSON, webhooks and controller routes alike, gets the
+request cap.
 """
 
 from __future__ import annotations
@@ -41,6 +42,9 @@ PLUGIN_RELAY_PREFIX = "/plugins/v1/stores/"
 # and a hosted plug-in's package (`gateway/plugins.py`): both as large as what
 # the relay passes on. The package comes as multipart, hence the allowance.
 _PLUGIN_KEPT_PREFIX = "/plugins/v1/kept/"
+# A hosted plug-in's package sent by an agent, as the request's whole body
+# (`plugins/publishing.py`).
+PLUGIN_PUBLISH_ROUTE = "/plugins/v1/packages"
 _PLUGIN_PACKAGE_ROUTE = "/gateway/plugins/packages"
 _MULTIPART_FRAMING_BYTES = 64 * 1024
 
@@ -126,6 +130,10 @@ class BodyLimit:
             limit = self._upload_max_bytes
         elif self._plugin_relay_max_bytes is not None and path.startswith(
             (PLUGIN_RELAY_PREFIX, _PLUGIN_KEPT_PREFIX)
+        ):
+            limit = self._plugin_relay_max_bytes
+        elif self._plugin_relay_max_bytes is not None and (
+            method == "POST" and path == PLUGIN_PUBLISH_ROUTE
         ):
             limit = self._plugin_relay_max_bytes
         elif self._plugin_relay_max_bytes is not None and (

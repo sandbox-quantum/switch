@@ -137,8 +137,8 @@ class ItemTypeView(CamelModel):
 class StoreView(CamelModel):
     """The plug-in's store: where it is and the types of item it keeps."""
 
-    # Null for a store Switch keeps itself (`kept`), which has no address
-    # of its own.
+    # Where people's browsers reach it: its own address, or, for a store
+    # Switch keeps itself (`kept`), the kept store on the apps address.
     base_url: str | None
     kept: bool
     item_types: list[ItemTypeView]
@@ -188,7 +188,7 @@ class PluginView(CamelModel):
             description=plugin.description,
             store=(
                 StoreView(
-                    base_url=None if plugin.kept else plugin.base_url,
+                    base_url=plugin.base_url,
                     kept=plugin.kept,
                     item_types=[ItemTypeView(**entry) for entry in plugin.item_types],
                     relay_url=plugin.relay_url,
@@ -271,7 +271,7 @@ class VersionView(CamelModel):
             ),
             created_at=version.created_at.isoformat(),
             live=live == version.version,
-            preview_url=packages.preview_url(version),
+            preview_url=packages.ticketed_preview_url(version),
         )
 
 

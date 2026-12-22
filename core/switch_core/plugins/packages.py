@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -32,7 +33,7 @@ from switch_core.db.stores.plugin_file_store import (
 from switch_core.db.stores.plugin_store import PluginStore
 from switch_core.plugins.actions import check_manifest
 from switch_core.plugins.apps_address import apps_url_unset
-from switch_core.plugins.bundle import manifest_of
+from switch_core.plugins.bundle import CheckedPlugin, manifest_of
 from switch_core.plugins.files import (
     PackedFile,
     content_type_of,
@@ -41,11 +42,19 @@ from switch_core.plugins.files import (
     without_top_folder,
 )
 from switch_core.plugins.manifest import PluginError
+from switch_core.plugins.preview_tickets import (
+    PREVIEW_TICKET_SECONDS,
+    TICKET_PARAM,
+    PreviewClaims,
+    sign_preview_ticket,
+)
 from switch_core.plugins.service import Installed, declared_plugin
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from switch_core.db.models import Plugin
+    from switch_core.keys import Keyring
     from switch_core.plugins.service import Plugins
 
 MANIFEST_FILE = "plugin.json"
@@ -71,6 +80,45 @@ class Draft:
     name: str
     versions: int
     latest: PluginVersion
+
+
+@dataclass(frozen=True)
+class Brings:
+    """What a plug-in brings to a workspace, as a version's manifest says it
+    or as the installed plug-in has it: enough to say what making a version
+    live changes."""
+
+    item_types: tuple[str, ...]
+    room_kinds: tuple[str, ...]
+    actions: tuple[str, ...]
+    hosted: bool
+    # Switch keeps its items.
+    kept: bool
+    # Where its own store is; None for one Switch keeps, or no items.
+    store_url: str | None
+
+    @classmethod
+    def of(cls, source: CheckedPlugin | Plugin) -> Brings:
+        return cls(
+            item_types=tuple(t["name"] for t in source.item_types),
+            room_kinds=tuple(source.room_kinds),
+            actions=tuple(a["name"] for a in source.actions),
+            hosted=source.hosted,
+            kept=source.kept,
+            store_url=None if source.kept else source.base_url,
+        )
+
+
+@dataclass(frozen=True)
+class GoingLive:
+    """What making a version live would do: the version, what it brings, and
+    the plug-in as it is now (`installed` None where it would be installed,
+    `live_version` None where none of its versions is live)."""
+
+    version: PluginVersion
+    brings: Brings
+    installed: Brings | None
+    live_version: int | None
 
 
 def no_such_version(slug: str, version: int) -> PluginError:
@@ -109,13 +157,27 @@ def _manifest_in(files: list[PackedFile]) -> dict[str, Any]:
 
 
 class PluginPackages:
-    def __init__(self, *, plugins: Plugins, apps_url: str | None, max_bytes: int):
+    def __init__(
+        self,
+        *,
+        plugins: Plugins,
+        keyring: Keyring,
+        apps_url: str | None,
+        max_bytes: int,
+    ):
         self._plugins = plugins
+        self._keyring = keyring
         self._apps_url = apps_url
         self._max_bytes = max_bytes
         self._installed = PluginStore()
         self._versions = PluginVersionStore()
         self._files = PluginFileStore()
+
+    def require_apps_address(self) -> None:
+        """Raises unless this server has the address hosted screens are
+        served at, without which no package is taken."""
+        if self._apps_url is None:
+            raise apps_url_unset("A package of a plug-in Switch hosts")
 
     @property
     def max_bytes(self) -> int:
@@ -131,13 +193,29 @@ class PluginPackages:
             version.tenant_id, version.slug, version.version
         )
 
+    def ticketed_preview_url(self, version: PluginVersion) -> str | None:
+        """`preview_url` with a ticket that opens it for an hour, for a
+        workspace admin, who may not be signed in on the apps address."""
+        url = self.preview_url(version)
+        if url is None:
+            return None
+        ticket = sign_preview_ticket(
+            self._keyring,
+            PreviewClaims(
+                tenant=version.tenant_id,
+                slug=version.slug,
+                version=version.version,
+                exp=int(time.time()) + PREVIEW_TICKET_SECONDS,
+            ),
+        )
+        return f"{url}?{TICKET_PARAM}={ticket}"
+
     async def publish(
         self, session: AsyncSession, data: bytes, *, note: str, publisher: Publisher
     ) -> PluginVersion:
         """Keep the package `data` as the next version of the plug-in its
         manifest names, in the session's workspace. Nothing live changes."""
-        if self._apps_url is None:
-            raise apps_url_unset("A package of a plug-in Switch hosts")
+        self.require_apps_address()
         note = note.strip()
         if len(note) > NOTE_MAX_CHARS:
             raise refused(f"A version's note is at most {NOTE_MAX_CHARS} characters.")
@@ -205,6 +283,22 @@ class PluginPackages:
     async def live_version(self, session: AsyncSession, slug: str) -> int | None:
         plugin = await self._installed.get_by_slug(session, slug)
         return plugin.live_version if plugin is not None else None
+
+    async def going_live(
+        self, session: AsyncSession, slug: str, version: int
+    ) -> GoingLive:
+        """What `make_live` would do with `version` of `slug`, changing
+        nothing."""
+        found = await self._versions.get(session, slug, version)
+        if found is None:
+            raise no_such_version(slug, version)
+        plugin = await self._installed.get_by_slug(session, slug)
+        return GoingLive(
+            version=found,
+            brings=Brings.of(check_manifest(manifest_of(found.manifest))),
+            installed=Brings.of(plugin) if plugin is not None else None,
+            live_version=plugin.live_version if plugin is not None else None,
+        )
 
     async def drafts(self, session: AsyncSession) -> list[Draft]:
         """The slugs with versions uploaded and no plug-in installed."""

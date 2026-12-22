@@ -74,6 +74,9 @@ PLUGIN_TOOLS = {
     "get_item_pass",
     "list_plugins",
     "run_plugin_action",
+    "list_plugin_versions",
+    "get_plugin_publish_pass",
+    "request_plugin_version_live",
 }
 
 

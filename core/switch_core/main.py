@@ -271,11 +271,12 @@ from switch_core.organization_directory import LocalDirectory, OrganizationDirec
 from switch_core.organization_mirror import MirrorDependencies
 from switch_core.outbound import guarded_async_client
 from switch_core.ownership import Ownership
-from switch_core.plugins.hosted import create_hosted_router
+from switch_core.plugins.hosted import create_hosted_router, workspace_admins
 from switch_core.plugins.items import RoomItems
 from switch_core.plugins.kept_store import create_kept_store_router
 from switch_core.plugins.notices import create_plugin_notice_router
 from switch_core.plugins.packages import PluginPackages
+from switch_core.plugins.publishing import create_package_publish_router
 from switch_core.plugins.relay import TIMEOUT_SECONDS as RELAY_TIMEOUT_SECONDS
 from switch_core.plugins.relay import create_plugin_relay_router
 from switch_core.plugins.service import Plugins
@@ -1692,12 +1693,15 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         apps_url=config.plugin_apps_url,
     )
     gateway_app.state.plugins = plugins
-    gateway_app.state.plugin_packages = PluginPackages(
+    plugin_packages = PluginPackages(
         plugins=plugins,
+        keyring=config.keyring,
         apps_url=config.plugin_apps_url,
         max_bytes=config.plugin_relay_max_bytes,
     )
+    gateway_app.state.plugin_packages = plugin_packages
     protocol.plugins = plugins
+    protocol.plugin_packages = plugin_packages
     # A workspace made from now on has the declared plug-ins from the start;
     # the ones there are get them below, at boot.
     client_lifecycle.add_tenant_provisioner(plugins.declare_in)
@@ -1728,7 +1732,23 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             tags=["plugins"],
         )
         agent_bridge_app.include_router(
-            create_hosted_router(session_factory, apps_url=config.plugin_apps_url),
+            create_hosted_router(
+                session_factory,
+                apps_url=config.plugin_apps_url,
+                keyring=config.keyring,
+                viewer_of=workspace_admins(session_factory, user_store, config),
+            ),
+            tags=["plugins"],
+        )
+        # An agent's upload of a hosted plug-in's package, with a publish
+        # pass in place of a session.
+        agent_bridge_app.include_router(
+            create_package_publish_router(
+                plugin_packages,
+                session_factory,
+                keyring=config.keyring,
+                user_store=user_store,
+            ),
             tags=["plugins"],
         )
 
@@ -1874,6 +1894,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     gateway_app.state.authkit = authkit
     identity_sessions = IdentitySessions(session_factory, authkit, config.keyring)
     gateway_app.state.identity_sessions = identity_sessions
+    # A hosted plug-in's preview reads the session cookie on the root app.
+    agent_bridge_app.state.identity_sessions = identity_sessions
     gateway_app.state.decision_client = decision_client
     # A custom connector added, changed or removed, seen by every process.
     if custom_connectors is not None:

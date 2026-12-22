@@ -114,7 +114,9 @@ summary, revision, updatedAt}`. `baseUrl` is null for a store Switch keeps
 
 Agents: `list_room_items(room_id?)`, `get_item_pass(item_id, access)` and
 `add_room_item`; `list_plugins` and `run_plugin_action(plugin, action,
-params)`; `connect_to_room` and `get_room_detail` carry `items`,
+params)`; for a plug-in Switch hosts, `list_plugin_versions`,
+`get_plugin_publish_pass` and `request_plugin_version_live` ("Agents
+publishing" below); `connect_to_room` and `get_room_detail` carry `items`,
 `item_types`, `room_kind`, `plugin` and `plugin_actions`.
 
 ## The pass
@@ -292,6 +294,40 @@ on; going back to an older version is the same call. The live version cannot
 be deleted. A declared plug-in cannot be hosted, a package being uploaded per
 workspace; it may have Switch keep its items.
 
+### Agents publishing
+
+A workspace admin's agent publishes too; any other agent's call is refused
+with a sentence to pass on.
+
+- `list_plugin_versions(plugin)`: `{versions: [{version, note, files, bytes,
+  published_by, created_at, live, preview_url}], live_version}`.
+- `get_plugin_publish_pass(plugin)`: `{pass, url, expires_at}`, a five-minute
+  pass for that slug, which need not be installed, and `<the address the
+  call reached Switch at>/plugins/v1/packages`. The pass is
+  `pp1.<payload>.<signature>`, payload `{tenant, slug, owner, agent,
+  agent_name, exp}`, signed with a key derived from the server's own
+  (`plugins/publishing.py`).
+- `request_plugin_version_live(plugin, version)`: applies nothing. The
+  request is held for the agent's owner in the room the agent is connected
+  to, as its other requests are (`agent_change_requests.py`), under
+  `plugin:<slug>`, so it waits beside a change to the agent itself. The
+  notice says the version and its note, what is live now or that this
+  installs the plug-in, and what the manifest changes: item types, room
+  kinds and actions added or removed, whether Switch hosts its screens, and
+  its store. The owner answers `!agent-change plugin:<slug> confirm`, or
+  presses Approve; Switch then checks they still administer the workspace
+  and that the plug-in is as they were shown it, and makes the version live.
+  A secret the install makes is not posted in the room.
+
+| Route | |
+| --- | --- |
+| `GET /plugins/v1/packages/publish.py` | the publish script, open |
+| `POST /plugins/v1/packages[?note=]` | `Authorization: Bearer <publish pass>`, the package's zip as the body; 201 `{slug, version, files, bytes, preview_url}` |
+
+The upload is a draft published by the agent, and is refused unless the
+package's slug is the pass's. A refusal is `{"detail": "<why>"}`, which is
+what the publish script prints.
+
 ### Hosted screens
 
 ```
@@ -307,8 +343,14 @@ under `assets/` immutable, and the ETag is the file's SHA-256.
 **Served only where the request's host is the apps address's**; on any other
 host these paths are 404. This is the boundary: a hosted app's code never
 runs on the dashboard's host. The app calls `/gateway` on its own host, which
-the same process answers; since its address is the plug-in's URL, the Origin
-check and the sign-in landing take it as any plug-in's screens.
+the same process answers; `<apps address>/apps/` is among the URLs the Origin
+check and the sign-in landing take whatever is installed, so a first
+version's preview signs in and calls the gateway like any plug-in's screens.
+
+A version by its number is a preview, served only to a person signed in on
+the apps address who administers the workspace: 401 with nobody signed in,
+404 for anyone else, both a line of plain text saying so, and never kept by
+a shared cache. The live version is served to anyone.
 
 ### The kept store
 
@@ -350,9 +392,11 @@ Every answer carries nosniff and no-referrer, and a sandbox by host:
   address: not limited to one workspace, and shared by every hosted app of
   the server. Per-app addresses and a per-app key are the next step before
   apps from anywhere else are hosted.
-- A version that is not live is served at its `@<n>` address to whoever has
-  the link, with that same session. Whoever can upload a version can
-  therefore have code run as anyone who opens its preview.
+- A version that is not live is served at its `@<n>` address to the
+  workspace's admins alone, with that same session. Whoever can upload a
+  version can therefore have code run as an admin who opens its preview.
+- A preview needs a session on the apps address, and a draft of a plug-in
+  not installed yet has no live page there to sign in on.
 - Files live in Postgres, and each is read whole to be served; object storage
   is a later change behind the same stores.
 - Passes are still HMAC with the plug-in's secret.

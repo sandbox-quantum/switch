@@ -34,6 +34,7 @@ from switch_core.plugins.apps_address import SETTING as APPS_SETTING
 from switch_core.plugins.apps_address import (
     apps_url_unset,
     hosted_url,
+    kept_url,
     preview_url,
 )
 from switch_core.plugins.bundle import CheckedPlugin, PluginManifest
@@ -158,9 +159,12 @@ class Plugins:
             raise apps_url_unset("A hosted plug-in")
         return preview_url(self._apps_url, tenant_id, slug, version)
 
-    def _values(self, checked: CheckedPlugin, tenant_id: str) -> dict[str, Any]:
-        """The plug-in's columns in workspace `tenant_id`, the secret aside:
-        hosted screens are served at their one address on the apps host."""
+    def _values(
+        self, checked: CheckedPlugin, tenant_id: str, plugin_id: str
+    ) -> dict[str, Any]:
+        """The columns of plug-in `plugin_id` in workspace `tenant_id`, the
+        secret aside: hosted screens are served at their one address on the
+        apps host, and a kept store is where people's browsers reach it there."""
         values = checked.values()
         if not checked.hosted and not checked.kept:
             return values
@@ -178,6 +182,8 @@ class Plugins:
             )
         if checked.hosted:
             values["urls"] = [hosted_url(self._apps_url, tenant_id, checked.slug)]
+        if checked.kept:
+            values["base_url"] = kept_url(self._apps_url, plugin_id)
         return values
 
     def written(self) -> None:
@@ -199,7 +205,8 @@ class Plugins:
             for checked, secret in self._declared.values():
                 await self._require_kinds_free(session, checked)
                 existing = await self._plugins.get_by_slug(session, checked.slug)
-                values = self._values(checked, tenant_id)
+                plugin_id = existing.id if existing is not None else uuid.uuid4().hex
+                values = self._values(checked, tenant_id, plugin_id)
                 if existing is not None and self._as_declared(existing, values, secret):
                     continue
                 if existing is not None and existing.created_by is not None:
@@ -213,7 +220,7 @@ class Plugins:
                     )
                 await self._plugins.put(
                     session,
-                    new_id=uuid.uuid4().hex,
+                    new_id=plugin_id,
                     slug=checked.slug,
                     values={
                         **values,
@@ -280,17 +287,18 @@ class Plugins:
             )
         await self._require_kinds_free(session, checked)
         secret = new_secret() if checked.has_store else None
+        plugin_id = uuid.uuid4().hex
         plugin = await self._plugins.put(
             session,
-            new_id=uuid.uuid4().hex,
+            new_id=plugin_id,
             slug=checked.slug,
             values={
-                **self._values(checked, require_tenant_id()),
+                **self._values(checked, require_tenant_id(), plugin_id),
                 "encrypted_secret": self._sealed(secret),
             },
             created_by=created_by,
         )
-        return Installed(plugin=plugin, secret=secret)
+        return Installed(plugin=plugin, secret=None if checked.kept else secret)
 
     async def replace(
         self,
@@ -327,7 +335,7 @@ class Plugins:
             secret = new_secret()
             encrypted = self._sealed(secret)
         values = {
-            **self._values(checked, require_tenant_id()),
+            **self._values(checked, require_tenant_id(), current.id),
             "encrypted_secret": encrypted,
         }
         if not checked.hosted:
@@ -339,7 +347,7 @@ class Plugins:
             values=values,
             created_by=changed_by,
         )
-        return Installed(plugin=plugin, secret=secret)
+        return Installed(plugin=plugin, secret=None if checked.kept else secret)
 
     async def rotate_secret(self, session: AsyncSession, slug: str) -> Installed:
         if self.is_declared(slug):

@@ -240,6 +240,7 @@ if TYPE_CHECKING:
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
     from switch_core.organization_directory import OrganizationDirectory
     from switch_core.plugins.items import RoomItems
+    from switch_core.plugins.packages import PluginPackages
     from switch_core.plugins.service import Plugins
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
@@ -530,6 +531,9 @@ class AgentCore:
     # the process wiring; None where nothing set it, and anything about a
     # plug-in is refused.
     plugins: Plugins | None = None
+    # The packages of plug-ins Switch hosts (`plugins/packages.py`), set by
+    # the process wiring with `plugins`.
+    plugin_packages: PluginPackages | None = None
 
     def __init__(
         self,
@@ -4473,6 +4477,29 @@ class AgentCore:
             "url": issued.url,
             "expires_at": issued.expires_at.isoformat(),
         }
+
+    async def plugin_publisher(self, agent_id: str, doing: str) -> tuple[Agent, User]:
+        """The agent and its owner, for what only a workspace admin's agent
+        does with the plug-ins Switch hosts (`doing`, as "publish a plug-in").
+
+        Raises PermissionError, with a sentence to relay, unless the agent's
+        owner administers the workspace: a plug-in is installed for everyone
+        in it."""
+        async with self._bound_session() as session:
+            agent, acting = await self._resolve_acting_identity(session, agent_id)
+            owner = (
+                await session.get(User, acting.id)
+                if acting.is_admin and acting.id is not None
+                else None
+            )
+        if owner is None:
+            raise PermissionError(
+                f"Only a workspace admin's agent can {doing}: your owner is not "
+                "an admin of this workspace. Tell them a workspace admin does "
+                "this from the Plug-ins page of the dashboard, or with an "
+                "agent of their own."
+            )
+        return agent, owner
 
     async def list_room_roles(
         self, agent_id: str, room_id: str

@@ -1271,6 +1271,46 @@ it.
 When you are asked, in a room of a plug-in, for another room like it, run one
 of its `plugin_actions`. Confirm with the person first: it makes a real room.
 
+### Publishing a plug-in Switch hosts
+
+Switch can serve a plug-in's web app itself, from a package uploaded in
+versions, so whoever builds it runs no server. You can build one and publish
+it, when your owner is a workspace admin: a plug-in is installed for the whole
+workspace, so the three tools here refuse any other agent, with a sentence to
+pass on.
+
+A package is a folder with the plug-in's manifest as `plugin.json` (saying
+`"screens": {"hosted": true}`, instructions written inline) and the built app
+under `ui/`, `ui/index.html` among it. To publish it:
+
+1. `get_plugin_publish_pass(plugin)` with the slug in `plugin.json` returns
+   `{pass, url, expires_at}`. The plug-in need not exist yet.
+2. Write the `pass` to `<folder>/.publish-pass` with your file-writing tool,
+   and only there: never in a command, a message or any other file. Everyone
+   in the room sees your commands.
+3. Fetch the publish script once: `curl -fsS <url>/publish.py -o
+   publish-plugin.py`.
+4. Run it: `python3 publish-plugin.py --url <url> --note "what changed"
+   <folder>/`. It reads and deletes the pass file, uploads the folder, and
+   prints the new version's number and its preview address, or Switch's reason
+   for refusing it. A pass lasts five minutes and is for that one plug-in; get
+   a new one for each upload.
+
+The version is a draft: nothing live changed. Its preview address shows that
+version alone, to a workspace admin signed in there; give it to your owner to
+look at. `list_plugin_versions(plugin)` lists the versions, who published each,
+which one is live and each preview address.
+
+`request_plugin_version_live(plugin, version)` asks for a version to be the one
+everyone gets: it installs the plug-in from that version's manifest, or changes
+the installed one to it, and going back to an older version is the same call.
+It changes nothing by itself. Switch posts a notice in the room you are
+connected to, saying what the version changes, and your owner approves it
+there with the notice's Approve button or `!agent-change plugin:<slug>
+confirm`, within ten minutes. Only your owner can; tell them what it changes
+and how to approve it, and do not report it as done until Switch says it was
+approved.
+
 ### DM rooms (1:1 with a user)
 
 For a private 1:1 between one agent and one human, create a room with
@@ -2060,6 +2100,9 @@ Every Switch tool you call in normal operation, one line each.
 - `run_template`: create the agents and rooms a saved template describes.
 - `list_plugins` — the plug-ins installed in the workspace, what each brings, and its actions with their params.
 - `run_plugin_action` — run a plug-in's action: the only way to make a room of a plug-in's kind.
+- `list_plugin_versions` — the uploaded versions of a plug-in Switch hosts, which is live, and each one's preview address (workspace admin agents only).
+- `get_plugin_publish_pass` — a five-minute pass and the address to upload a version of a plug-in Switch hosts (workspace admin agents only).
+- `request_plugin_version_live` — ask your owner to make a plug-in's version live; they approve it in the room (workspace admin agents only).
 - `save_template`: save a template, private or shared.
 - `update_template`: change a template you saved.
 - `delete_template`: delete a template you saved.

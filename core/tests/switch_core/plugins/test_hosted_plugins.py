@@ -19,7 +19,7 @@ from switch_core.gateway.origin_check import REFUSAL, OriginCheckMiddleware
 from switch_core.plugins.actions import check_manifest
 from switch_core.plugins.bundle import KEPT_STORE, manifest_of
 from switch_core.plugins.declared import DeclaredPlugin
-from switch_core.plugins.hosted import create_hosted_router
+from switch_core.plugins.hosted import Viewer, create_hosted_router
 from switch_core.plugins.manifest import PluginError
 from switch_core.plugins.packages import PluginPackages, Publisher
 from switch_core.plugins.service import Plugins
@@ -69,6 +69,12 @@ async def _make_live(world: World, version: int) -> httpx.Response:
 async def _apps(world: World, path: str, **headers: str) -> httpx.Response:
     """A browser's request on the apps address."""
     return await world.client.get(path, headers={**APPS_HOST, **headers})
+
+
+async def _preview(world: World, path: str, user: Any = None) -> httpx.Response:
+    """A request on the apps address by someone signed in there: the admin,
+    unless `user` says who."""
+    return await _apps(world, path, **world.as_user(user or world.admin))
 
 
 async def _counts(factory: async_sessionmaker[AsyncSession]) -> tuple[int, int, int]:
@@ -148,7 +154,7 @@ def test_a_declared_plugin_kept_by_switch_needs_the_apps_address(
             session_factory=session_factory,
             keyring=TEST_KEYRING,
             declared=[declared],
-            urls=installed_app_urls(session_factory, enabled=True),
+            urls=installed_app_urls(session_factory, enabled=True, apps_url=None),
             apps_url=apps_url,
         )
 
@@ -164,7 +170,7 @@ async def test_with_no_apps_address_hosted_and_kept_are_refused_and_the_rest_wor
         session_factory=world.factory,
         keyring=TEST_KEYRING,
         declared=[],
-        urls=installed_app_urls(world.factory, enabled=True),
+        urls=installed_app_urls(world.factory, enabled=True, apps_url=None),
         apps_url=None,
     )
     packages = PluginPackages(plugins=plugins, apps_url=None, max_bytes=1024)
@@ -302,7 +308,10 @@ async def test_making_a_version_live_installs_the_plugin_from_its_manifest(
     }
     assert KEPT_STORE not in json.dumps(plugin)
     # And the URLs every sign-in and Origin check reads hold its address.
-    assert STUDIO_URL in await installed_app_urls(world.factory, enabled=True).urls()
+    assert (
+        STUDIO_URL
+        in await installed_app_urls(world.factory, enabled=True, apps_url=None).urls()
+    )
 
 
 async def test_a_later_version_changes_the_plugin_and_an_older_one_goes_back(
@@ -356,7 +365,7 @@ async def test_a_draft_is_deleted_and_the_live_version_is_not(world: World) -> N
     )
     assert (again.status_code, _code(again)) == (404, "NO_SUCH_VERSION")
     assert await _counts(world.factory) == (1, 2, 2)
-    assert (await _apps(world, f"{STUDIO_PATH}/@2/")).status_code == 404
+    assert (await _preview(world, f"{STUDIO_PATH}/@2/")).status_code == 404
     missing = await _make_live(world, 2)
     assert (missing.status_code, _code(missing)) == (404, "NO_SUCH_VERSION")
 
@@ -373,7 +382,7 @@ async def test_removing_the_plugin_removes_its_versions_and_files(world: World) 
     assert removed.status_code == 204
     assert await _counts(world.factory) == (0, 0, 0)
     assert (await _apps(world, f"{STUDIO_PATH}/")).status_code == 404
-    assert (await _apps(world, f"{STUDIO_PATH}/@1/")).status_code == 404
+    assert (await _preview(world, f"{STUDIO_PATH}/@1/")).status_code == 404
 
 
 async def test_only_an_admin_uploads_lists_makes_live_or_deletes(world: World) -> None:
@@ -548,22 +557,49 @@ async def test_the_live_version_is_served_on_the_apps_address(world: World) -> N
     assert (bare.status_code, bare.headers["location"]) == (308, f"{STUDIO_PATH}/")
 
 
-async def test_any_version_is_served_at_its_own_address_live_or_not(
+async def test_any_version_is_served_at_its_own_address_to_an_admin_live_or_not(
     world: World,
 ) -> None:
     await _upload(world, package())
     # A draft, with no plug-in installed: looked at before it is made live.
-    preview = await _apps(world, f"{STUDIO_PATH}/@1/")
+    preview = await _preview(world, f"{STUDIO_PATH}/@1/")
     assert (preview.status_code, preview.content) == (200, INDEX)
-    assert (await _apps(world, f"{STUDIO_PATH}/@1/assets/app-1a2b.js")).content == (
-        SCRIPT
+    assert preview.headers["cache-control"] == "private, no-cache"
+    script = await _preview(world, f"{STUDIO_PATH}/@1/assets/app-1a2b.js")
+    assert (script.content, script.headers["cache-control"]) == (
+        SCRIPT,
+        "private, no-cache",
     )
     bare = await _apps(world, f"{STUDIO_PATH}/@1")
     assert (bare.status_code, bare.headers["location"]) == (308, f"{STUDIO_PATH}/@1/")
     # Nothing is live, so the plug-in's own address serves nothing.
     assert (await _apps(world, f"{STUDIO_PATH}/")).status_code == 404
-    assert (await _apps(world, f"{STUDIO_PATH}/@2/")).status_code == 404
-    assert (await _apps(world, f"{STUDIO_PATH}/@0/")).status_code == 404
+    assert (await _preview(world, f"{STUDIO_PATH}/@2/")).status_code == 404
+    assert (await _preview(world, f"{STUDIO_PATH}/@0/")).status_code == 404
+
+
+async def test_a_preview_is_for_a_signed_in_admin_and_what_is_live_for_anyone(
+    world: World,
+) -> None:
+    await _upload(world, package())
+    await _upload(world, package(ui={"index.html": b"<p>two"}))
+    await _make_live(world, 1)
+
+    for path in (f"{STUDIO_PATH}/@2/", f"{STUDIO_PATH}/@1/", f"{STUDIO_PATH}/@9/"):
+        signed_out = await _apps(world, path)
+        assert signed_out.status_code == 401, path
+        assert "sign in to Switch" in signed_out.text
+        assert signed_out.headers["content-type"].startswith("text/plain")
+        member = await _preview(world, path, world.alice)
+        assert member.status_code == 404, path
+        assert "admin of its workspace" in member.text
+        for refused in (signed_out, member):
+            assert b"<p>two" not in refused.content
+            assert INDEX not in refused.content
+    assert (await _preview(world, f"{STUDIO_PATH}/@2/")).content == b"<p>two"
+    # What is live needs nobody signed in.
+    live = await _apps(world, f"{STUDIO_PATH}/")
+    assert (live.status_code, live.content) == (200, INDEX)
 
 
 @pytest.mark.parametrize(
@@ -601,7 +637,13 @@ async def test_a_server_with_no_apps_address_serves_no_hosted_screens(
     await _upload(world, package())
     await _make_live(world, 1)
     app = FastAPI()
-    app.include_router(create_hosted_router(world.factory, apps_url=None))
+
+    async def admin(_request: Any, _tenant_id: str) -> Viewer:
+        return Viewer.ADMIN
+
+    app.include_router(
+        create_hosted_router(world.factory, apps_url=None, viewer_of=admin)
+    )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=APPS_URL
     ) as client:
@@ -626,8 +668,20 @@ async def test_a_hosted_apps_origin_may_sign_in_and_make_changes(world: World) -
     """The app calls `/gateway` on its own host. Its address is the plug-in's
     one URL, so `GET /auth/config` lists it (it answers `InstalledAppUrls.urls`)
     and the Origin check takes its origin for sign-in and for changes."""
-    urls = installed_app_urls(world.factory, enabled=True)
-    assert APPS_URL not in await urls.origins()
+    urls = installed_app_urls(world.factory, enabled=True, apps_url=APPS_URL)
+    # Before anything is installed too: a first version's preview calls the
+    # gateway from the apps address. A server with no apps address has none.
+    assert APPS_URL in await urls.origins()
+    assert STUDIO_URL not in await urls.urls()
+    assert (
+        APPS_URL
+        not in await installed_app_urls(
+            world.factory, enabled=True, apps_url=None
+        ).origins()
+    )
+    assert not await installed_app_urls(
+        world.factory, enabled=False, apps_url=APPS_URL
+    ).urls()
     await _upload(world, package())
     await _make_live(world, 1)
     urls.forget()
