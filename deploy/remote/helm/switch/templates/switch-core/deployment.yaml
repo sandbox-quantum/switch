@@ -69,7 +69,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       initContainers:
-        {{- include "switch.waitFor" (dict "name" "postgres" "host" (include "switch.postgresHost" .) "port" (include "switch.postgresPort" .)) | nindent 8 }}
+        {{- include "switch.waitFor" (dict "name" "postgres" "host" (include "switch.postgresHost" .) "port" (include "switch.postgresPort" .) "root" .) | nindent 8 }}
         # Migrates and re-issues grants as the schema owner, so the serving
         # container below never holds the owner's password. Covers a fresh
         # install, where the pre-upgrade Job does not run; on an upgrade it

@@ -56,7 +56,7 @@ spec:
       securityContext:
         {{- toYaml .Values.postgresql.podSecurityContext | nindent 8 }}
       initContainers:
-        {{- include "switch.waitFor" (dict "name" "postgres" "host" (include "switch.postgresHost" .) "port" (include "switch.postgresPort" .)) | nindent 8 }}
+        {{- include "switch.waitFor" (dict "name" "postgres" "host" (include "switch.postgresHost" .) "port" (include "switch.postgresPort" .) "root" .) | nindent 8 }}
       containers:
         - name: create-runtime-role
           image: {{ .Values.postgresql.image }}

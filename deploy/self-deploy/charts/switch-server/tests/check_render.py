@@ -128,6 +128,7 @@ def internal(**extra: object) -> dict:
 
 # Refused by values.schema.json, or by the guards with this message.
 REFUSED = [
+    ("switch.global", {"waitImage": ""}, "switch.global.waitImage must be switch-core"),
     (
         "switch.gateway.refusedPaths",
         ["/gateway/hosted-controller"],
@@ -474,6 +475,10 @@ def check_example(problems: list[str]) -> None:
     ]
     if inline:
         problems.append(f"a credential is rendered inline: {inline}")
+    if "busybox" in out:
+        problems.append(
+            "an init container runs busybox, which the release doesn't ship"
+        )
     for name in (
         "DB_SSL_MODE",
         "HOSTED_CONTROLLER_CONFIG_PATH",

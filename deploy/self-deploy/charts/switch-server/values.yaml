@@ -101,6 +101,10 @@ ingress:
     annotations: {}
 
 switch:
+  global:
+    # The wait-for init containers run in switch-core's own image: no busybox to mirror, sign or pull.
+    waitImage: switch-core
+
   ingress:
     # The `switch` chart renders no Ingress: this chart's two take its place (templates/ingress.yaml).
     mode: existing

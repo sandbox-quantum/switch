@@ -16,6 +16,9 @@ The self-deploy rules, checked before anything renders. Each failure says what t
 {{- if not (has "private_cluster" ((($s.switchCore.featureFlags | default dict).enabled) | default list)) -}}
 {{- fail "switch.switchCore.featureFlags.enabled must keep private_cluster: it marks a self-deployed install, which the cluster dashboard and the self-check report need" -}}
 {{- end -}}
+{{- if ne (toString ($s.global | default dict).waitImage) "switch-core" -}}
+{{- fail "switch.global.waitImage must be switch-core: the release ships no other image for the wait-for init containers" -}}
+{{- end -}}
 {{- if $s.decision.enabled -}}
 {{- fail "switch.decision.enabled: the decision service isn't part of a self-deployed install" -}}
 {{- end -}}

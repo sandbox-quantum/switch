@@ -780,6 +780,18 @@
           },
           "x-when-to-change": "Only when the database moves.",
           "x-after-install": "restart"
+        },
+        "global": {
+          "type": "object",
+          "properties": {
+            "waitImage": {
+              "const": "switch-core",
+              "x-when-to-change": "Never.",
+              "x-after-install": "never"
+            }
+          },
+          "x-when-to-change": "Never.",
+          "x-after-install": "never"
         }
       },
       "description": "The `switch` chart's settings.",

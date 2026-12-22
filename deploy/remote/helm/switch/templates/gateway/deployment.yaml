@@ -27,7 +27,7 @@ spec:
       securityContext:
         {{- toYaml .Values.gateway.podSecurityContext | nindent 8 }}
       initContainers:
-        {{- include "switch.waitForHttp" (dict "name" "switch-core" "url" (printf "http://%s:%v/health" (include "switch.switchCoreHost" .) (.Values.switchCore.service.port | toString))) | nindent 8 }}
+        {{- include "switch.waitForHttp" (dict "name" "switch-core" "url" (printf "http://%s:%v/health" (include "switch.switchCoreHost" .) (.Values.switchCore.service.port | toString)) "root" .) | nindent 8 }}
       containers:
         - name: gateway
           image: {{ include "switch.image" (dict "global" .Values.global "image" .Values.gateway.image) }}

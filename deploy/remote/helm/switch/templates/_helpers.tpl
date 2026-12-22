@@ -1533,23 +1533,36 @@ securityContext:
 
 {{/*
 Wait-for init container template.
-Usage: {{ include "switch.waitFor" (dict "name" "postgres" "host" (include "switch.postgresHost" .) "port" "5432") }}
+Usage: {{ include "switch.waitFor" (dict "name" "postgres" "host" (include "switch.postgresHost" .) "port" "5432" "root" .) }}
+With global.waitImage "switch-core", it waits in switch-core's own image (Python) rather than busybox.
 */}}
 {{- define "switch.waitFor" -}}
 - name: wait-for-{{ .name }}
+{{- if and .root (eq (toString .root.Values.global.waitImage) "switch-core") }}
+  image: {{ include "switch.image" (dict "global" .root.Values.global "image" .root.Values.switchCore.image) }}
+  {{- $script := printf "import socket, time\nwhile True:\n    try:\n        socket.create_connection((%s, %v), 2).close(); break\n    except OSError:\n        print(%s, flush=True); time.sleep(2)\n" (toJson .host) .port (toJson (printf "waiting for %s..." .name)) }}
+  command: ["python", "-c", {{ toJson $script }}]
+{{- else }}
   image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
   command: ["sh", "-c", "until nc -z {{ .host }} {{ .port }}; do echo 'waiting for {{ .name }}...'; sleep 2; done"]
+{{- end }}
   {{- include "switch.waitSecurityContext" . | nindent 2 }}
 {{- end }}
 
 {{/*
 Wait-for-http init container template.
-Usage: {{ include "switch.waitForHttp" (dict "name" "gateway" "url" "http://host:8000/health") }}
+Usage: {{ include "switch.waitForHttp" (dict "name" "gateway" "url" "http://host:8000/health" "root" .) }}
 */}}
 {{- define "switch.waitForHttp" -}}
 - name: wait-for-{{ .name }}
+{{- if and .root (eq (toString .root.Values.global.waitImage) "switch-core") }}
+  image: {{ include "switch.image" (dict "global" .root.Values.global "image" .root.Values.switchCore.image) }}
+  {{- $script := printf "import time, urllib.request\nwhile True:\n    try:\n        urllib.request.urlopen(%s, timeout=2).close(); break\n    except OSError:\n        print(%s, flush=True); time.sleep(2)\n" (toJson .url) (toJson (printf "waiting for %s..." .name)) }}
+  command: ["python", "-c", {{ toJson $script }}]
+{{- else }}
   image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
   command: ["sh", "-c", "until wget -q --spider {{ .url }}; do echo 'waiting for {{ .name }}...'; sleep 2; done"]
+{{- end }}
   {{- include "switch.waitSecurityContext" . | nindent 2 }}
 {{- end }}
 

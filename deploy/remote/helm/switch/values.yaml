@@ -18,6 +18,9 @@ global:
   # one replica it drains itself after SIGTERM, leaving readiness and serving
   # on for a few seconds once it has handed its work over.
   preStopSleepSeconds: 5
+  # The image the wait-for init containers run in: "" for the pinned busybox, or "switch-core" for switch-core's own
+  # image (Python), so a mirrored or air-gapped install needs no extra image.
+  waitImage: ""
 
 # ── Ingress ─────────────────────────────────────────────────────────────────
 # Generic Ingress for the web surface. Bring your own ingress controller
