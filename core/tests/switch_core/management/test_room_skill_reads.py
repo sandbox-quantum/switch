@@ -75,8 +75,13 @@ async def _skill(session: AsyncSession, owner: User, slug: str) -> str:
 
 
 async def test_only_the_room_skills_sent_are_read(
-    session_factory: async_sessionmaker[AsyncSession], decoded: list[str]
+    session_factory: async_sessionmaker[AsyncSession],
+    decoded: list[str],
+    limits_put_back: None,
 ) -> None:
+    set_skill_limits(
+        dataclasses.replace(DEFAULT_SKILL_LIMITS, max_room_skills_per_agent=32)
+    )
     harness = build_harness(session_factory, skills=True)
     ada = await add_member(harness.session_factory, "ada")
     async with harness.session_factory() as session:
@@ -116,7 +121,7 @@ async def test_only_the_room_skills_sent_are_read(
             ].rooms
         sent = {skill_id for ids in sent_rooms.values() for skill_id in ids}
         # The newest rooms fill the limit; most of what is offered isn't sent.
-        assert len(sent) == DEFAULT_SKILL_LIMITS.max_room_skills_per_agent
+        assert len(sent) == 32
         assert len(sent) < _ROOMS * _PER_ROOM / 4
 
         decoded.clear()
@@ -143,8 +148,8 @@ async def test_only_the_room_skills_sent_are_read(
 
 
 @pytest.fixture
-def two_or_three() -> Iterator[None]:
-    """A room-skill limit small enough to reach with a few skills."""
+def limits_put_back() -> Iterator[None]:
+    """A room-skill limit small enough to reach, put back after."""
     before = get_skill_limits()
     yield
     set_skill_limits(before)
@@ -200,7 +205,7 @@ async def _agent_in_rooms(
 async def test_a_sent_skill_that_wont_load_gives_its_place_to_the_next(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
-    two_or_three: None,
+    limits_put_back: None,
 ) -> None:
     """Decided first as if a1 loads, a1 and a2 fill the limit of 2; a1 then
     won't load, so the decision is made again without it, and b1 is sent in
@@ -229,7 +234,7 @@ async def test_a_sent_skill_that_wont_load_gives_its_place_to_the_next(
 async def test_a_broken_skill_in_a_room_past_the_limit_isnt_known_to_be(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
-    two_or_three: None,
+    limits_put_back: None,
 ) -> None:
     """The accepted corner: files are read only for what is sent, so a broken
     skill in a room past the limit isn't found out. That room stays past it,

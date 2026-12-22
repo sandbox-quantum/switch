@@ -253,18 +253,18 @@ async def test_a_device_that_starts_taking_room_skills_is_told_to_pull_again(
 
 
 def test_room_skills_share_the_index_ceiling_with_the_agents_own() -> None:
-    """Room skills and the agent's own share one index of at most
-    SKILL_INDEX_MAX_SKILLS_PER_AGENT: past what its own leave, the rest are
-    over the count, as the Skills status shows."""
+    """At the default limits an agent with its 16 own skills gets 200
+    distinct room skills; room skills and its own still share one index of
+    at most what a device takes (4096), and past what its own leave, the
+    rest are over the count, as the Skills status shows."""
     from datetime import UTC, datetime
 
     from switch_core.room_skills import RoomAttachments, RoomSkill, resolve_room_skills
     from switch_core.skill_limits import (
         DEFAULT_SKILL_LIMITS,
-        SKILL_INDEX_MAX_SKILLS_PER_AGENT,
+        SKILL_INDEX_MAX_SKILLS,
     )
 
-    own = [f"own-{i}" for i in range(SKILL_INDEX_MAX_SKILLS_PER_AGENT - 2)]
     now = datetime.now(UTC)
 
     def room(room_id: str, *names: str) -> RoomAttachments:
@@ -285,6 +285,22 @@ def test_room_skills_share_the_index_ceiling_with_the_agents_own() -> None:
             ],
         )
 
+    own16 = [f"own-{i}" for i in range(16)]
+    rooms = [
+        room(f"room-{r:02d}", *(f"r{r:02d}-s{s}" for s in range(10))) for r in range(20)
+    ]
+    got = resolve_room_skills(
+        owner_id="ada",
+        sharing_on=True,
+        own_skill_names=own16,
+        own_skill_ids=[],
+        rooms=rooms,
+        limits=DEFAULT_SKILL_LIMITS,
+    )
+    assert sum(len(ids) for ids in got.rooms.values()) == 200
+    assert set(got.status.values()) == {"sent"}
+
+    own = [f"own-{i}" for i in range(SKILL_INDEX_MAX_SKILLS - 2)]
     got = resolve_room_skills(
         owner_id="ada",
         sharing_on=True,

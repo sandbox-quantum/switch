@@ -98,8 +98,13 @@ def test_the_transport_limit_is_the_one_agent_providers_has() -> None:
             SkillLimits(max_total_bytes=SKILL_PIECE_MAX_BYTES - 16 * 1024 + 1),
             "SKILL_MAX_TOTAL_BYTES",
         ),
-        (SkillLimits(max_skills_per_agent=64), None),
-        (SkillLimits(max_skills_per_agent=65), "SKILL_MAX_PER_AGENT"),
+        # Own and room skills share the device's skill index, 4096 at most.
+        (SkillLimits(max_skills_per_agent=65), None),
+        (SkillLimits(max_skills_per_agent=16, max_room_skills_per_agent=4080), None),
+        (
+            SkillLimits(max_skills_per_agent=16, max_room_skills_per_agent=4081),
+            "SKILL_MAX_PER_AGENT.*SKILL_MAX_ROOM_SKILLS_PER_AGENT.*4096",
+        ),
         (SkillLimits(max_extra_files=64), None),
         (SkillLimits(max_extra_files=65), "SKILL_MAX_EXTRA_FILES"),
     ],

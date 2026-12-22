@@ -26,7 +26,9 @@ Then the counts, which are never refused: the agent's active rooms are taken
 most recently used first (`used_at`, then room id), and a room's skills are
 given whole while the agent has skills from fewer than
 `max_skill_rooms_per_agent` rooms and at most `max_room_skills_per_agent`
-distinct room skills; the rest are `over_count`. An archived room gives
+distinct room skills, and never more than the agent's skill index takes
+beside its own skills (`SKILL_INDEX_MAX_SKILLS` in all); the rest are
+`over_count`. An archived room gives
 nothing and doesn't count (it isn't passed in).
 
 Whatever is left is `sent`, unless the agent's device can't take room skills
@@ -42,7 +44,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from switch_core.skill_access import can_read_skill
-from switch_core.skill_limits import SKILL_INDEX_MAX_SKILLS_PER_AGENT, SkillLimits
+from switch_core.skill_limits import SKILL_INDEX_MAX_SKILLS, SkillLimits
 
 RoomSkillStatus = Literal[
     "sent",
@@ -140,11 +142,11 @@ def resolve_room_skills(
     sent_status = _DELIVERY_STATUS[delivery]
     distinct: set[str] = set()
     # Room skills share the agent's skill index with its own, which carries
-    # at most SKILL_INDEX_MAX_SKILLS_PER_AGENT: past what its own leave, the
+    # at most SKILL_INDEX_MAX_SKILLS: past what its own leave, the
     # rest are over the count, as past the room-skill limit.
     room_skill_cap = min(
         limits.max_room_skills_per_agent,
-        max(0, SKILL_INDEX_MAX_SKILLS_PER_AGENT - len(set(own_skill_names))),
+        max(0, SKILL_INDEX_MAX_SKILLS - len(set(own_skill_names))),
     )
     ranked = sorted(rooms, key=lambda r: r.room_id)
     ranked.sort(key=lambda r: r.used_at, reverse=True)
