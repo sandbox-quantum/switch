@@ -26,6 +26,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core import piece_digests
 from switch_core.db.models import (
     Agent,
     AgentDefinition,
@@ -42,6 +43,7 @@ from switch_core.db.models import (
     agent_user_skills as agent_skills,
 )
 from switch_core.db.stores.skill_blob_store import SkillBlobStore
+from switch_core.piece_digests import PieceDigestKey
 from switch_core.room_skills import RoomAttachments, RoomSkill
 from switch_core.skill_access import can_read_skill
 from switch_core.skill_storage import get_skill_blob_store
@@ -2130,6 +2132,57 @@ class SkillStore:
         return {
             key: bundle_wire(bundles[key]) if key in bundles else None
             for key, _, _ in wanted
+        }
+
+    async def piece_digest_keys(
+        self,
+        session: AsyncSession,
+        wanted: Sequence[tuple[_K, str | None, str]],
+    ) -> dict[_K, PieceDigestKey]:
+        """Each ``(key, receiving owner, skill id)`` with what the skill's
+        digest for an agent of that owner depends on (`piece_digests`), from
+        its row and its files' manifest: no file is read. A skill that no
+        longer exists is left out."""
+        if not wanted:
+            return {}
+        tenant_id = require_tenant_id()
+        ids = list({skill_id for _, _, skill_id in wanted})
+        skills = {
+            skill.id: skill
+            for skill in (
+                await session.execute(
+                    select(Skill).where(Skill.tenant_id == tenant_id, Skill.id.in_(ids))
+                )
+            )
+            .scalars()
+            .all()
+        }
+        files: dict[str, list[tuple[str, str]]] = {}
+        for skill_id, path, sha in (
+            await session.execute(
+                select(
+                    SkillFile.skill_id, SkillFile.path, SkillFile.content_sha256
+                ).where(SkillFile.tenant_id == tenant_id, SkillFile.skill_id.in_(ids))
+            )
+        ).all():
+            files.setdefault(skill_id, []).append((path, sha))
+        content = {
+            skill.id: piece_digests.content_key(
+                skill.slug, skill.title, skill.description, files.get(skill.id, [])
+            )
+            for skill in skills.values()
+        }
+        return {
+            key: piece_digests.key(
+                skill_id,
+                content[skill_id],
+                "others"
+                if skills[skill_id].is_kept_copy
+                or skills[skill_id].owner_id != owner_id
+                else "author",
+            )
+            for key, owner_id, skill_id in wanted
+            if skill_id in skills
         }
 
     async def list_skill_agents(

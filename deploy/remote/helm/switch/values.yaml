@@ -806,6 +806,9 @@ switchCore:
   #                                     most 4096, what a device takes)
   #   SKILL_MAX_SKILL_ROOMS_PER_AGENT  (default 1000, rooms one agent gets
   #                                     skills from, most recently used first)
+  #   SKILL_PIECE_DIGEST_CACHE_ENTRIES (default 20000, room-skill digests
+  #                                     each pod keeps so a download reads one
+  #                                     skill; about 200 bytes each; 0 keeps none)
   skills:
     uploadMaxBytes: 26214400
     maxSkillBytes: ""
@@ -816,6 +819,7 @@ switchCore:
     maxSkillsPerRoom: ""
     maxRoomSkillsPerAgent: ""
     maxSkillRoomsPerAgent: ""
+    pieceDigestCacheEntries: ""
     # Optional S3 object storage for skill files (`skill_blobs`).
     # Off (`mode: database`) by default: skill files stay inline in Postgres and
     # no S3 client or credentials are wired.

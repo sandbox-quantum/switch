@@ -180,7 +180,7 @@ from switch_core.skill_validation import (
     log_unrenderable_skill_once,
     render_skill_markdown_cached,
 )
-from switch_core.skills_service import room_skill_pieces_for
+from switch_core.skills_service import room_skill_piece, room_skill_pieces_for
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.catalogue import PROVIDER
 from switch_core.telemetry.milestones import reach
@@ -1100,6 +1100,11 @@ class ManagementService:
         row = next((row for row, agent in rows if agent.id == agent_id), None)
         if row is None:
             return None
+        # A room skill this process noted the digest of reads just that skill.
+        if self._takes_room_skills(controller):
+            found = await room_skill_piece(session, agent_id, digest)
+            if found is not None:
+                return found
         attached = await self._attached_wire_skills(session, controller, [agent_id])
         delivered = resolve_own_skills(
             list(row.definition.get("skills") or []), attached.get(agent_id, [])
@@ -1133,12 +1138,14 @@ class ManagementService:
         """Each agent's room skills as pieces by room id, for a controller
         that puts them on disk (`skills.rooms`) with the `skills` flag on;
         empty otherwise, so an older device keeps getting them only by name."""
-        if not (
-            supports_room_skills(controller)
-            and skills_enabled(getattr(self.settings, "feature_flags", None) or {})
-        ):
+        if not self._takes_room_skills(controller):
             return {}
         return await room_skill_pieces_for(session, agent_ids)
+
+    def _takes_room_skills(self, controller: AgentController) -> bool:
+        return supports_room_skills(controller) and skills_enabled(
+            getattr(self.settings, "feature_flags", None) or {}
+        )
 
     async def assignment_revision(
         self, session: AsyncSession, principal: ControllerPrincipal

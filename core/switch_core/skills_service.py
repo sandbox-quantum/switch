@@ -20,7 +20,7 @@ from typing import Any, Literal
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core import skill_delivery
+from switch_core import piece_digests, skill_delivery
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -1192,16 +1192,21 @@ async def unshare_skill_for_user(
 
 
 async def room_skill_pieces_for(
-    session: AsyncSession, agent_ids: Collection[str]
+    session: AsyncSession,
+    agent_ids: Collection[str],
+    *,
+    store: SkillStore = _SKILL_STORE,
 ) -> dict[str, dict[str, list[SkillPiece]]]:
     """The room skills each of `agent_ids` gets on its device, as pieces by
     room id, for its skill index's `rooms` map: only an agent whose device
     takes them (`current`), and only what the resolver sends it, which is
     what `room_skill_index` lists (an own skill of the name wins, past the
-    counts is left out)."""
-    inputs = await load_room_skill_inputs(session, agent_ids)
+    counts is left out). Each piece's digest is noted in `piece_digests`, so
+    a download of one reads only that skill (`room_skill_piece`)."""
+    inputs = await load_room_skill_inputs(session, agent_ids, store=store)
     resolved = inputs.resolve()
     by_agent: dict[str, dict[str, list[SkillPiece]]] = {}
+    built: dict[tuple[str, str], SkillPiece] = {}
     for agent_id, agent in inputs.agents.items():
         resolution = resolved.get(agent_id)
         if resolution is None or agent.delivery != "current":
@@ -1214,14 +1219,78 @@ async def room_skill_pieces_for(
         }
         rooms: dict[str, list[SkillPiece]] = {}
         for room_id, skill_ids in resolution.rooms.items():
-            delivered = [
-                dict(wire)
-                for skill_id in skill_ids
-                if (wire := wires.get((room_id, skill_id))) is not None
-            ]
-            pieces = skill_pieces(delivered)
+            pieces: list[SkillPiece] = []
+            for skill_id in skill_ids:
+                wire = wires.get((room_id, skill_id))
+                if wire is None:
+                    continue
+                for piece in skill_pieces([dict(wire)]):
+                    pieces.append(piece)
+                    built[(agent_id, skill_id)] = piece
             if pieces:
                 rooms[room_id] = pieces
         if rooms:
             by_agent[agent_id] = rooms
+    if built:
+        keys = await store.piece_digest_keys(
+            session,
+            [
+                ((agent_id, skill_id), inputs.agents[agent_id].owner_id, skill_id)
+                for agent_id, skill_id in built
+            ],
+        )
+        cache = piece_digests.cache()
+        for at, digest_key in keys.items():
+            cache.put(digest_key, built[at].digest)
     return by_agent
+
+
+async def room_skill_piece(
+    session: AsyncSession,
+    agent_id: str,
+    digest: str,
+    *,
+    store: SkillStore = _SKILL_STORE,
+) -> SkillPiece | None:
+    """The room skill `agent_id` is sent whose piece is `digest`, reading
+    only that skill's files, or None when this process can't tell which it
+    is without reading them all (`room_skill_pieces_for` does that).
+
+    Which skills the agent is sent is worked out from metadata, as for the
+    assignment; `piece_digests` is asked only about those, so it can't hand
+    over a skill the agent isn't sent. A skill sent only because another
+    won't load isn't among them, and is found the long way. The piece built
+    is checked against `digest`, so a stale entry is a miss."""
+    inputs = await load_room_skill_inputs(
+        session, [agent_id], store=store, with_content=False
+    )
+    agent = inputs.agents.get(agent_id)
+    resolution = inputs.resolve().get(agent_id)
+    if agent is None or resolution is None or agent.delivery != "current":
+        return None
+    sent = list(
+        dict.fromkeys(
+            skill_id
+            for skill_ids in resolution.rooms.values()
+            for skill_id in skill_ids
+        )
+    )
+    keys = await store.piece_digest_keys(
+        session, [(skill_id, agent.owner_id, skill_id) for skill_id in sent]
+    )
+    cache = piece_digests.cache()
+    skill_id = next(
+        (at for at, digest_key in keys.items() if cache.get(digest_key) == digest),
+        None,
+    )
+    if skill_id is None:
+        return None
+    wire = (
+        await store.room_wires(session, [(skill_id, agent.owner_id, skill_id)])
+    ).get(skill_id)
+    if wire is None:
+        return None
+    return next(
+        (piece for piece in skill_pieces([dict(wire)]) if piece.digest == digest),
+        None,
+    )

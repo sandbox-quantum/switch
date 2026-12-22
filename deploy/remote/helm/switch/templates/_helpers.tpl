@@ -993,6 +993,10 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: SKILL_MAX_SKILL_ROOMS_PER_AGENT
   value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillRoomsPerAgent" "value" .maxSkillRoomsPerAgent "min" 1) | quote }}
 {{- end }}
+{{- if ne (toString .pieceDigestCacheEntries) "" }}
+- name: SKILL_PIECE_DIGEST_CACHE_ENTRIES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.pieceDigestCacheEntries" "value" .pieceDigestCacheEntries "min" 0) | quote }}
+{{- end }}
 {{- end }}
 {{- with .Values.switchCore.disabledServices }}
 - name: DISABLED_SERVICES
