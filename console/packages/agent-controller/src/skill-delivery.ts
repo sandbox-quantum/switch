@@ -141,7 +141,8 @@ export class SkillDelivery {
   private readonly checked = new Set<string>();
   /**
    * Agents due a retry that the last reconcile didn't start (stopped,
-   * resting, failed, taken over): nothing to wake for until one does.
+   * resting, failed, taken over): nothing to wake for until a start, by a
+   * reconcile or not, delivers to it again (`deliver`).
    */
   private readonly parked = new Set<string>();
 
@@ -309,6 +310,9 @@ export class SkillDelivery {
     store: PieceStore | null
   ): Promise<Delivered> {
     const { pool, own, rooms, known } = poolOf(definition);
+    // Started, by reconcile's plan or not (its owner's restart, a wake): what
+    // this delivery leaves due is woken for again.
+    this.parked.delete(agentId);
     let present: Set<string>;
     let had: SkillIndex | null = null;
     try {

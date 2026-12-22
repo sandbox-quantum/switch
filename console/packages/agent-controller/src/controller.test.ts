@@ -1263,6 +1263,47 @@ describe('the release Switch names', () => {
     expect(await running).toBe('stopped');
   });
 
+  it('wakes for a parked agent’s skill retry again once a start outside the plan tried it', async () => {
+    const { at, piece, asked, poll } = await waitingOnASkill();
+    // Taken over elsewhere: its retry comes due, but no reconcile starts it, so it is parked.
+    const observed = runtime.observation('agent-1');
+    observed.alive = false;
+    observed.takenOver = { at: 'x', reason: 'Console on laptop', connectionId: 'c' };
+    at.clock += 31_000;
+    await poll(10);
+    expect(asked).toHaveLength(1);
+    // Its owner restarts it: a start that isn't a reconcile's plan, and the skill is tried.
+    core.addOperation({
+      id: 'op-restart',
+      kind: 'agent.restart',
+      agent_id: 'agent-1',
+      params: {},
+      created_at: '2026-01-01T00:00:00Z',
+    });
+    core.push('operation.pending', {
+      operation_id: 'op-restart',
+      kind: 'agent.restart',
+      agent_id: 'agent-1',
+    });
+    await waitFor(() => core.results.has('op-restart') && asked.length === 2, 'the restart');
+    // Until nothing it reports changes, so no reconcile comes from a status change.
+    await poll(10);
+    expect(asked).toHaveLength(2);
+    core.skillPieces.set(piece.digest, {
+      body: JSON.stringify({
+        name: piece.name,
+        digest: piece.digest,
+        files: [...piece.files].map(([path, data]) => ({ path, bytes: data.toString('base64') })),
+      }),
+    });
+    // Its next try follows its backoff (60 s), not the ten-minute resync.
+    at.clock += 61_000;
+    await poll(10);
+    expect(asked).toHaveLength(3);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
   it('doesn’t wake to pull for a skill retry while the last pull failed', async () => {
     const { at, pulls, poll } = await waitingOnASkill();
     at.failPulls = true;
