@@ -119,6 +119,8 @@ export type SharedHostOptions = {
   grant?: { roomId: string; messageId: string };
   /** The session continues a native conversation started outside Switch. */
   importHistory: boolean;
+  /** Compact as soon as a turn ends with this many tokens in context; null leaves it to the provider. */
+  compactAtTokens: number | null;
   /** The IPC channel to the process that started this host, or null if none did. */
   parent: ParentChannel | null;
   /** How long the host waits with nothing to do before parking; null never parks. */
@@ -553,6 +555,7 @@ export async function runSharedHost(
         session: options.session,
         input: options.input,
         importHistory: options.importHistory,
+        compactAtTokens: options.compactAtTokens,
         resumeOperationId: options.resumeOperationId,
         authenticate: options.authenticate,
         redactions: options.redactions,
@@ -1778,6 +1781,7 @@ export async function hostSessionProcess(input: {
         roomConnection: config.roomConnection,
         grant: config.grant,
         importHistory: config.importHistory ?? false,
+        compactAtTokens: config.compactAtTokens ?? null,
         parent,
         parkAfterMs: parkAfterMs(),
         instructions: config.execution?.instructions ?? null,

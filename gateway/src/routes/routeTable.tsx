@@ -1,4 +1,15 @@
-import { Bot, DoorOpen, FileText, House, Library, type LucideIcon, MessageCircle, Plug, Settings } from "lucide-react";
+import {
+  Bot,
+  DoorOpen,
+  FileText,
+  House,
+  LayoutGrid,
+  Library,
+  type LucideIcon,
+  MessageCircle,
+  Plug,
+  Settings,
+} from "lucide-react";
 import { type ReactNode, Suspense, lazy } from "react";
 import { matchPath } from "react-router";
 import {
@@ -22,6 +33,9 @@ import AccountPage from "../pages/account/AccountPage";
 import AgentDetailPage from "../pages/agents/AgentDetailPage";
 import AgentListPage from "../pages/agents/AgentListPage";
 import AIProvidersPage from "../pages/ai-providers/AIProvidersPage";
+import AppPage from "../pages/apps/AppPage";
+import AppsPage from "../pages/apps/AppsPage";
+import NewAppPage from "../pages/apps/NewAppPage";
 import ConnectorAppsPage from "../pages/connector-apps/ConnectorAppsPage";
 import EcosystemGraphPage from "../pages/ecosystem/EcosystemGraphPage";
 import MessagingAppsPage from "../pages/messaging-apps/MessagingAppsPage";
@@ -55,7 +69,6 @@ import PrivateChannelRoomsPage from "../pages/workspace/PrivateChannelRoomsPage"
 import WorkspaceConnectorsPage from "../pages/workspace/WorkspaceConnectorsPage";
 import WorkspaceGeneralPage from "../pages/workspace/WorkspaceGeneralPage";
 import WorkspaceUsersPage from "../pages/workspace/WorkspaceUsersPage";
-import PluginsPage from "../pages/workspace/PluginsPage";
 import MessageRoutingPage from "../pages/workspace/MessageRoutingPage";
 import { BuddyFrameBackdrop } from "../pages/onboarding/BuddyFrame";
 
@@ -267,7 +280,10 @@ export const ROUTES: readonly AppRoute[] = [
   settingsPage("/settings/room-groups", "workspace", "Room groups", everyone, <GroupsPage />),
   settingsPage("/settings/guardrails", "workspace", "Guardrails", everyone, <WorkspaceGuardrailsPage />),
   settingsPage("/settings/message-routing", "workspace", "Message routing", workspaceAdmins, <MessageRoutingPage />),
-  settingsPage("/settings/plugins", "workspace", "Plug-ins", plugins, <PluginsPage />),
+  page("/apps", plugins, <AppsPage />),
+  page("/apps/new", plugins, <NewAppPage />),
+  page("/apps/:slug", plugins, <AppPage />),
+  redirect("/settings/plugins", "/apps"),
   // Usage & budget (pages/usage) is off until it is offered.
   redirect("/usage", "/settings"),
   personalSettingsPage("/settings/account", "Your account", everyone, <AccountPage />),
@@ -447,6 +463,7 @@ export const RAIL: readonly RailItem[] = [
   railItem("Templates", "/templates", FileText),
   railItem("Connectors", "/connectors", Plug),
   railItem("Resources", "/resources", Library),
+  railItem("Apps", "/apps", LayoutGrid),
   railItem("Settings", "/settings", Settings, {
     activeFor: ["/settings", "/usage"],
     bottom: true,

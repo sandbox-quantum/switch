@@ -293,6 +293,13 @@
       ]
     },
     {
+      "route": "DELETE /gateway/plugins/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "DELETE /gateway/plugins/{slug}/versions/{version}",
       "auth": "session",
       "flags": [
@@ -1012,6 +1019,13 @@
       ]
     },
     {
+      "route": "GET /gateway/plugins/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "GET /gateway/plugins/{slug}/manifest",
       "auth": "session",
       "flags": [
@@ -1464,6 +1478,13 @@
       "route": "PATCH /gateway/packages/{package_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PATCH /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "PATCH /gateway/references/reference-types/{type}",
@@ -2636,6 +2657,20 @@
     },
     {
       "route": "PUT /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "PUT /gateway/plugins/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "PUT /gateway/plugins/{slug}/setup",
       "auth": "session",
       "flags": [
         "plugins"

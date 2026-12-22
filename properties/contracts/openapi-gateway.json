@@ -4131,6 +4131,20 @@
           "422"
         ]
       },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
       "PUT": {
         "has_request_body": true,
         "parameters": [
@@ -4167,6 +4181,50 @@
         ]
       }
     },
+    "/plugins/{slug}/cover": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
     "/plugins/{slug}/manifest": {
       "GET": {
         "has_request_body": false,
@@ -4195,6 +4253,22 @@
         ],
         "responses": [
           "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/setup": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
           "422"
         ]
       }

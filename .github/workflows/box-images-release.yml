@@ -124,7 +124,15 @@ jobs:
         run: |
           target="$REGISTRY/$NAMESPACE/${{ matrix.image }}:$VERSION-$ARCH"
           docker image tag "local/${{ matrix.image }}:$VERSION" "$target"
-          docker push "$target"
+          # GHCR now and then answers 404 to the check docker makes right after a
+          # layer upload it has just accepted, and docker push stops with a bare
+          # "unknown blob". Pushing again is safe: layers already there are skipped.
+          for attempt in 1 2 3 4; do
+            docker push "$target" && break
+            [ "$attempt" = 4 ] && { echo "docker push failed $attempt times" >&2; exit 1; }
+            echo "docker push failed (attempt $attempt); trying again in $((attempt * 15)) s" >&2
+            sleep $((attempt * 15))
+          done
 
   publish:
     name: index and sign ${{ matrix.image }}

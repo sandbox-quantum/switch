@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import ssl
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -272,6 +273,38 @@ class TestTheGuardedClient:
     async def test_it_verifies_tls_unless_told_not_to(self) -> None:
         async with guarded_async_client(_NOTHING_ALLOWED) as client:
             assert client.verify is True
+
+    async def test_clients_share_one_tls_context_per_setting(self) -> None:
+        """Building a context reads the CA bundle, so a client per agent must
+        not build one each."""
+        async with (
+            guarded_async_client(_NOTHING_ALLOWED) as first,
+            guarded_async_client(OutboundPolicy.parse("10.0.0.0/8")) as second,
+            guarded_async_client(_NOTHING_ALLOWED, verify=False) as unverified,
+        ):
+            contexts = [
+                client._transport._pool._ssl_context  # type: ignore[attr-defined]
+                for client in (first, second, unverified)
+            ]
+        assert contexts[0] is contexts[1]
+        assert contexts[0].verify_mode is ssl.CERT_REQUIRED
+        assert contexts[0].check_hostname is True
+        assert contexts[2] is not contexts[0]
+        assert contexts[2].verify_mode is ssl.CERT_NONE
+
+    async def test_making_many_clients_builds_no_tls_context(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async with guarded_async_client(_NOTHING_ALLOWED):
+            pass
+
+        def refuse(*args: Any, **kwargs: Any) -> ssl.SSLContext:
+            raise AssertionError("a TLS context was built for a client")
+
+        monkeypatch.setattr(ssl, "create_default_context", refuse)
+        for _ in range(50):
+            client = guarded_async_client(_NOTHING_ALLOWED)
+            await client.aclose()
 
     @pytest.mark.parametrize(
         "option",

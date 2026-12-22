@@ -180,15 +180,21 @@ _NINETEENTH_MERGE = "b3d6f1a8c420"
 _AFTER_NINETEENTH = (
     "f6a1b4c7d508",  # session_activity_items context and compactions
 )
+_AFTER_TWENTY_FIRST = (
+    "d7a4c1e86b52",  # how an app is shown: its steps, colour and cover
+    "e1b5d2f97a63",  # an app's look kept by the workspace, and its setup
+)
 # Ours on a branch of its own from `52f9cd717c8f` (room_user_skills), the
 # merge joining it with main's hosted plug-ins revision, the twentieth merge
-# joining that with the nineteenth, and the twenty-first, joining that with
-# the last above: the head.
+# joining that with the nineteenth, the twenty-first, joining that with
+# main's revision after the nineteenth, and the twenty-second, joining that
+# with main's two after it: the head.
 _ROOM_USER_SKILLS = "c4a7e2d9b815"
 _ROOM_SKILLS_MERGE = "cf05faad0ccd"
 _TWENTIETH_MERGE = "abad68c23610"
 _TWENTY_FIRST_MERGE = "923ef0b01066"
-_HEAD = _TWENTY_FIRST_MERGE
+_TWENTY_SECOND_MERGE = "be7ac84f0b14"
+_HEAD = _TWENTY_SECOND_MERGE
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -433,9 +439,17 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # The twenty-first merge last; the twentieth once, after the nineteenth;
-    # our room_user_skills merge once, after both its parents; room_user_skills
-    # once, after its parent.
+    # The twenty-second merge last, with main's two after the nineteenth's
+    # line once each, in order, after their parent; then the twenty-first
+    # last; the twentieth once, after the nineteenth; our room_user_skills
+    # merge once, after both its parents; room_user_skills once, after its
+    # parent.
+    assert ran[-1] == _TWENTY_SECOND_MERGE
+    ran = ran[:-1]
+    at = [ran.index(r) for r in (*_AFTER_NINETEENTH, *_AFTER_TWENTY_FIRST)]
+    assert at == sorted(at)
+    assert all(ran.count(r) == 1 for r in _AFTER_TWENTY_FIRST)
+    ran = [r for r in ran if r not in _AFTER_TWENTY_FIRST]
     assert ran[-1] == _TWENTY_FIRST_MERGE
     ran = ran[:-1]
     assert ran.count(_TWENTIETH_MERGE) == 1
@@ -564,6 +578,12 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    twenty_second = script.get_revision(_TWENTY_SECOND_MERGE)
+    assert twenty_second is not None
+    assert set(twenty_second._all_down_revisions) == {
+        _AFTER_TWENTY_FIRST[-1],
+        _TWENTY_FIRST_MERGE,
+    }
     twenty_first = script.get_revision(_TWENTY_FIRST_MERGE)
     assert twenty_first is not None
     assert set(twenty_first._all_down_revisions) == {
@@ -1420,6 +1440,8 @@ async def test_a_database_at_target_room_id_upgrades_to_head_and_runs_mains_two_
             _TWENTIETH_MERGE,
             *_AFTER_NINETEENTH,
             _TWENTY_FIRST_MERGE,
+            *_AFTER_TWENTY_FIRST,
+            _TWENTY_SECOND_MERGE,
         }
         assert await _version(engine) == [_HEAD]
         assert (
