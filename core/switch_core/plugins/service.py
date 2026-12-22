@@ -265,6 +265,9 @@ class Plugins:
     async def list_plugins(self, session: AsyncSession) -> list[Plugin]:
         return await self._plugins.list_all(session)
 
+    async def find(self, session: AsyncSession, slug: str) -> Plugin | None:
+        return await self._plugins.get_by_slug(session, slug)
+
     async def get(self, session: AsyncSession, slug: str) -> Plugin:
         plugin = await self._plugins.get_by_slug(session, slug)
         if plugin is None:
@@ -481,4 +484,6 @@ def manifest_json(plugin: Plugin) -> dict[str, Any]:
     if plugin.agents:
         out["agents"] = list(plugin.agents)
     out["settings"] = dict(plugin.settings)
+    if plugin.about:
+        out["about"] = dict(plugin.about)
     return out

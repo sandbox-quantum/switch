@@ -216,12 +216,12 @@ async def test_only_an_admin_installs_rotates_or_removes_a_plugin(
     )
     assert (refused.status_code, _code(refused)) == (403, "NOT_AN_ADMIN")
     first = await _install(client, admin)
-    for method, path in (
-        ("POST", "/gateway/plugins/store/secret"),
-        ("DELETE", "/gateway/plugins/store"),
+    for method, path, code in (
+        ("POST", "/gateway/plugins/store/secret", "NOT_AN_ADMIN"),
+        ("DELETE", "/gateway/plugins/store", "NOT_A_MANAGER"),
     ):
         response = await client.request(method, path, cookies=cookies_for(member))
-        assert (response.status_code, _code(response)) == (403, "NOT_AN_ADMIN")
+        assert (response.status_code, _code(response)) == (403, code)
 
     rotated = await client.post(
         "/gateway/plugins/store/secret", cookies=cookies_for(admin)

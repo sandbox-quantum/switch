@@ -63,6 +63,24 @@ export class PluginsClient {
     );
   }
 
+  /**
+   * Renames a plug-in or changes its description, for an admin or whoever
+   * made it; a null description takes it away.
+   */
+  async changeDetails(
+    slug: string,
+    details: { name: string; description: string | null }
+  ): Promise<Plugin> {
+    return pluginSchema.parse(
+      await (await this.deps.call(pluginPath(slug), { method: 'PATCH', body: details })).json()
+    );
+  }
+
+  /** The plug-in's cover image; a 404 where it has none. */
+  async cover(slug: string): Promise<Blob> {
+    return (await this.deps.call(`${pluginPath(slug)}/cover`, {})).blob();
+  }
+
   /** A new secret for the plug-in's store, shown this once; the old one stops working. */
   async rotateSecret(slug: string): Promise<InstalledPlugin> {
     return installedPluginSchema.parse(
@@ -70,7 +88,11 @@ export class PluginsClient {
     );
   }
 
-  /** Removes a plug-in the workspace installed, with every item it keeps in a room; one the server's configuration declares stays. */
+  /**
+   * Removes a plug-in the workspace installed, with every item it keeps in a
+   * room, or the versions of one not installed yet; one the server's
+   * configuration declares stays.
+   */
   async remove(slug: string): Promise<void> {
     await this.deps.call(pluginPath(slug), { method: 'DELETE' });
   }
@@ -115,7 +137,7 @@ export class PluginsClient {
     await this.deps.call(versionPath(slug, version), { method: 'DELETE' });
   }
 
-  /** The slugs with versions uploaded and no plug-in installed yet. */
+  /** The slugs with versions uploaded and no plug-in installed yet, those the signed-in person manages. */
   async drafts(): Promise<PluginDraft[]> {
     return z
       .object({ drafts: z.array(pluginDraftSchema) })

@@ -277,6 +277,22 @@ class PluginVersionStore:
             )
         )
 
+    async def first_for_slug(
+        self, session: AsyncSession, slug: str
+    ) -> PluginVersion | None:
+        """The oldest version there is for `slug`: whoever uploaded it made
+        the plug-in."""
+        found: PluginVersion | None = await session.scalar(
+            select(PluginVersion)
+            .where(
+                PluginVersion.tenant_id == require_tenant_id(),
+                PluginVersion.slug == slug,
+            )
+            .order_by(PluginVersion.version)
+            .limit(1)
+        )
+        return found
+
     async def drafts(self, session: AsyncSession) -> list[PluginVersion]:
         """The newest version of each slug that has versions and no plug-in
         installed, by slug."""

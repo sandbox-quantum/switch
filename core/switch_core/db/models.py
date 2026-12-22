@@ -7227,6 +7227,10 @@ class Plugin(TenantScoped, Base):
     agents it needs, `{key, description, instructions}`, and `settings`, its
     own configuration.
 
+    `about`: how it is shown where apps are listed, `{howItWorks, color,
+    cover}`, each optional; `cover` is the path of an image among the files
+    of its hosted screens.
+
     `kept`: Switch keeps its items itself (`plugins/kept_store.py`) rather
     than an outside service; `base_url` then holds `KEPT_STORE`, which is no
     address, so that a plug-in with a store is still the one with a
@@ -7281,6 +7285,9 @@ class Plugin(TenantScoped, Base):
     )
     agents: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    about: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
     hosted: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")

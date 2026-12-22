@@ -190,6 +190,8 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/plugins"),
     ("gateway", "GET", "/plugins/{slug}"),
     ("gateway", "PUT", "/plugins/{slug}"),
+    ("gateway", "PATCH", "/plugins/{slug}"),
+    ("gateway", "GET", "/plugins/{slug}/cover"),
     ("gateway", "DELETE", "/plugins/{slug}"),
     ("gateway", "GET", "/plugins/{slug}/manifest"),
     ("gateway", "POST", "/plugins/{slug}/secret"),

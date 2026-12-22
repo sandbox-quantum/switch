@@ -1,14 +1,25 @@
 """`/plugins`: the plug-ins installed in a workspace, and running their actions.
 
+Who may do what: anyone in the workspace sees the installed plug-ins and may
+upload a package, which makes them the maker of the plug-in it starts. A
+plug-in's managers are the workspace's admins and its maker: they see its
+versions, upload more, rename it and remove it. Only an admin makes a
+version live, installs a plug-in from a manifest, replaces one or gives it a
+new secret, since each changes at once what everyone in the workspace gets.
+
 - `GET /plugins` and `GET /plugins/{slug}` for anyone in the workspace: each
   plug-in with its parts, its actions and the params they take, never their
   templates nor its secret.
-- `POST /plugins`, `PUT /plugins/{slug}` and `DELETE /plugins/{slug}` for a
-  workspace admin, with a plug-in's manifest (`plugins/bundle.py`). An
-  install, or a change that gives a plug-in items it did not have, answers
-  the secret its store shares with Switch, shown that once. Removing a
-  plug-in removes every item it keeps from every room.
-- `GET /plugins/{slug}/manifest` for an admin: the manifest as installed.
+- `POST /plugins` and `PUT /plugins/{slug}` for an admin, with a plug-in's
+  manifest (`plugins/bundle.py`). An install, or a change that gives a
+  plug-in items it did not have, answers the secret its store shares with
+  Switch, shown that once.
+- `PATCH /plugins/{slug}` for a manager: its `name` and `description`.
+- `DELETE /plugins/{slug}` for a manager: removes the plug-in and every item
+  it keeps from every room, or, for one not installed yet, its versions.
+- `GET /plugins/{slug}/manifest` for a manager: the manifest as installed.
+- `GET /plugins/{slug}/cover`: its cover image, for anyone once it is
+  installed and for a manager before; 404 where it has none.
 - `POST /plugins/{slug}/secret` for an admin: a new secret for its store,
   shown once; the old one stops working at once.
 - `POST /plugins/{slug}/actions/{name}` for anyone in the workspace: runs the
@@ -16,18 +27,22 @@
   runs one, and answers the rooms it made as the chat list shows them.
 
 A plug-in whose screens Switch hosts is uploaded as a package, in versions
-(`plugins/packages.py`), all for a workspace admin:
+(`plugins/packages.py`):
 
 - `POST /plugins/packages`, multipart with the zip as `package` and an
   optional `note`: keeps it as the next version of the plug-in its manifest
-  names, changing nothing live. 201 with the version.
-- `GET /plugins/drafts`: the slugs with versions and no plug-in installed.
-- `GET /plugins/{slug}/versions`: its versions, newest first, and which is
-  live; also for a slug with no plug-in installed yet.
-- `POST /plugins/{slug}/versions/{n}/live`: installs the plug-in from that
-  version's manifest, or changes it to it, and serves that version. Answers
-  as an install does, the secret shown where this made one.
-- `DELETE /plugins/{slug}/versions/{n}`: a version that is not live.
+  names, changing nothing live. For anyone where the manifest names a
+  plug-in nobody has started, and for a manager otherwise. 201 with the
+  version.
+- `GET /plugins/drafts`: the slugs with versions and no plug-in installed,
+  those the caller manages.
+- `GET /plugins/{slug}/versions` for a manager: its versions, newest first,
+  and which is live; also for a slug with no plug-in installed yet.
+- `POST /plugins/{slug}/versions/{n}/live` for an admin: installs the plug-in
+  from that version's manifest, or changes it to it, and serves that
+  version. Answers as an install does, the secret shown where this made one.
+- `DELETE /plugins/{slug}/versions/{n}` for a manager: a version that is not
+  live.
 
 A plug-in the server's configuration installs (`SWITCH_PLUGINS`) is listed
 with `declared` true and can be neither installed again, changed, removed
@@ -155,6 +170,55 @@ class AgentView(CamelModel):
     instructions: str
 
 
+class AboutView(CamelModel):
+    """How a plug-in is shown where apps are listed."""
+
+    how_it_works: list[str]
+    color: str | None
+    # It has a cover image, read at `GET /plugins/{slug}/cover`.
+    has_cover: bool
+
+    @classmethod
+    def of(cls, about: Any) -> AboutView:
+        about = about if isinstance(about, dict) else {}
+        steps = about.get("howItWorks")
+        color = about.get("color")
+        return cls(
+            how_it_works=[str(step) for step in steps]
+            if isinstance(steps, list)
+            else [],
+            color=color if isinstance(color, str) else None,
+            has_cover=isinstance(about.get("cover"), str),
+        )
+
+
+class PublisherView(CamelModel):
+    # "user" or "agent".
+    kind: str
+    id: str
+    name: str
+
+
+def _made_by(first: PluginVersion | None) -> PublisherView | None:
+    if first is None:
+        return None
+    return PublisherView(
+        kind=first.published_by_kind,
+        id=first.published_by_id,
+        name=first.published_by_name,
+    )
+
+
+def _manages(user: User, is_admin: bool, first: PluginVersion | None) -> bool:
+    """Whether `user` is a manager of the plug-in whose oldest version is
+    `first`: an admin, or the person who uploaded it."""
+    return is_admin or (
+        first is not None
+        and first.published_by_kind == "user"
+        and first.published_by_id == user.id
+    )
+
+
 class PluginView(CamelModel):
     plugin_id: str
     slug: str
@@ -177,10 +241,22 @@ class PluginView(CamelModel):
     hosted: bool
     live_version: int | None
     preview_url_template: str | None
+    about: AboutView
+    # Who uploaded its first version; null for one installed from a manifest.
+    made_by: PublisherView | None
+    # The caller may rename it, remove it and work on its versions.
+    can_manage: bool
     created_at: str
 
     @classmethod
-    def of(cls, plugin: Plugin, plugins: Plugins) -> PluginView:
+    def of(
+        cls,
+        plugin: Plugin,
+        plugins: Plugins,
+        *,
+        first: PluginVersion | None,
+        can_manage: bool,
+    ) -> PluginView:
         return cls(
             plugin_id=plugin.id,
             slug=plugin.slug,
@@ -218,6 +294,9 @@ class PluginView(CamelModel):
             hosted=plugin.hosted,
             live_version=plugin.live_version,
             preview_url_template=plugins.preview_url_template(plugin),
+            about=AboutView.of(plugin.about),
+            made_by=_made_by(first),
+            can_manage=can_manage and not plugins.is_declared(plugin.slug),
             created_at=plugin.created_at.isoformat(),
         )
 
@@ -231,13 +310,6 @@ class InstalledPlugin(CamelModel):
     # The secret its store shares with Switch where this write made one,
     # shown this once; Switch keeps it encrypted and never shows it again.
     secret: str | None
-
-
-class PublisherView(CamelModel):
-    # "user" or "agent".
-    kind: str
-    id: str
-    name: str
 
 
 class VersionView(CamelModel):
@@ -285,14 +357,23 @@ class DraftView(CamelModel):
     slug: str
     # The name its newest version's manifest gives it.
     name: str
+    description: str | None
+    about: AboutView
+    made_by: PublisherView | None
     versions: int
     latest: VersionView
 
     @classmethod
-    def of(cls, draft: Draft, packages: PluginPackages) -> DraftView:
+    def of(
+        cls, draft: Draft, packages: PluginPackages, first: PluginVersion | None
+    ) -> DraftView:
+        description = draft.latest.manifest.get("description")
         return cls(
             slug=draft.slug,
             name=draft.name,
+            description=description if isinstance(description, str) else None,
+            about=AboutView.of(draft.latest.manifest.get("about")),
+            made_by=_made_by(first),
             versions=draft.versions,
             latest=VersionView.of(draft.latest, packages, None),
         )
@@ -300,6 +381,14 @@ class DraftView(CamelModel):
 
 class DraftList(CamelModel):
     drafts: list[DraftView]
+
+
+class PluginDetails(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    # Null takes the description away.
+    description: str | None
 
 
 class RunActionRequest(CamelModel):
@@ -319,6 +408,35 @@ def _require_admin(is_admin: bool) -> None:
         raise PluginError(
             403, "NOT_AN_ADMIN", "Only a workspace admin can manage its plug-ins."
         )
+
+
+async def _require_manager(
+    session: AsyncSession,
+    packages: PluginPackages,
+    slug: str,
+    user: User,
+    is_admin: bool,
+) -> None:
+    if not _manages(user, is_admin, await packages.first_version(session, slug)):
+        raise PluginError(
+            403,
+            "NOT_A_MANAGER",
+            "Only a workspace admin or the person who made this plug-in can do this.",
+        )
+
+
+async def _view(
+    session: AsyncSession,
+    plugin: Plugin,
+    plugins: Plugins,
+    packages: PluginPackages,
+    user: User,
+    is_admin: bool,
+) -> PluginView:
+    first = await packages.first_version(session, plugin.slug)
+    return PluginView.of(
+        plugin, plugins, first=first, can_manage=_manages(user, is_admin, first)
+    )
 
 
 async def _package_form(request: Request, max_bytes: int) -> tuple[bytes, str]:
@@ -354,22 +472,37 @@ async def _package_form(request: Request, max_bytes: int) -> tuple[bytes, str]:
 
 
 async def _installed(
-    session: AsyncSession, installed: Installed, plugins: Plugins
+    session: AsyncSession,
+    installed: Installed,
+    plugins: Plugins,
+    packages: PluginPackages,
+    user: User,
+    is_admin: bool,
 ) -> InstalledPlugin:
     await session.commit()
     plugins.written()
     await session.refresh(installed.plugin)
     return InstalledPlugin(
-        plugin=PluginView.of(installed.plugin, plugins), secret=installed.secret
+        plugin=await _view(
+            session, installed.plugin, plugins, packages, user, is_admin
+        ),
+        secret=installed.secret,
     )
 
 
 @router.get("", response_model=PluginList)
 async def list_plugins(
-    user: CurrentUser, session: Session, plugins: PluginsService
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    plugins: PluginsService,
+    packages: Packages,
 ) -> PluginList:
     return PluginList(
-        plugins=[PluginView.of(p, plugins) for p in await plugins.list_plugins(session)]
+        plugins=[
+            await _view(session, p, plugins, packages, user, is_admin)
+            for p in await plugins.list_plugins(session)
+        ]
     )
 
 
@@ -377,11 +510,14 @@ async def list_plugins(
 async def list_drafts(
     user: CurrentUser, is_admin: IsAdmin, session: Session, packages: Packages
 ) -> DraftList:
-    """The slugs with versions uploaded and no plug-in installed yet."""
-    _require_admin(is_admin)
-    return DraftList(
-        drafts=[DraftView.of(d, packages) for d in await packages.drafts(session)]
-    )
+    """The slugs with versions uploaded and no plug-in installed yet, those
+    the caller manages: all of them for an admin, their own for anyone else."""
+    drafts: list[DraftView] = []
+    for draft in await packages.drafts(session):
+        first = await packages.first_version(session, draft.slug)
+        if _manages(user, is_admin, first):
+            drafts.append(DraftView.of(draft, packages, first))
+    return DraftList(drafts=drafts)
 
 
 @router.post(
@@ -411,12 +547,12 @@ async def publish_package(
     user: CurrentUser,
     is_admin: IsAdmin,
     session: Session,
+    plugins: PluginsService,
     packages: Packages,
 ) -> VersionView:
     """Keep the package as the next version of the plug-in its manifest
     names. Nothing live changes until a version is made live. The body is
     multipart: the zip as `package`, and optionally a `note`."""
-    _require_admin(is_admin)
     data, note = await _package_form(request, packages.max_bytes)
     version = await packages.publish(
         session,
@@ -425,6 +561,18 @@ async def publish_package(
         publisher=Publisher(kind="user", id=user.id, name=user.name),
     )
     live = await packages.live_version(session, version.slug)
+    if not is_admin:
+        # Nothing is committed yet, so a refusal here keeps nothing.
+        installed = await plugins.find(session, version.slug)
+        if version.version == 1 and installed is not None:
+            raise PluginError(
+                403,
+                "NOT_A_MANAGER",
+                f"There is already a plug-in {version.slug!r} in this "
+                "workspace, which only a workspace admin can give a package. "
+                "Pick another slug for yours.",
+            )
+        await _require_manager(session, packages, version.slug, user, is_admin)
     await session.commit()
     await session.refresh(version)
     return VersionView.of(version, packages, live)
@@ -432,9 +580,42 @@ async def publish_package(
 
 @router.get("/{slug}", response_model=PluginView)
 async def get_plugin(
-    slug: str, user: CurrentUser, session: Session, plugins: PluginsService
+    slug: str,
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    plugins: PluginsService,
+    packages: Packages,
 ) -> PluginView:
-    return PluginView.of(await plugins.get(session, slug), plugins)
+    return await _view(
+        session, await plugins.get(session, slug), plugins, packages, user, is_admin
+    )
+
+
+@router.get("/{slug}/cover", response_model=None)
+async def get_plugin_cover(
+    slug: str,
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    plugins: PluginsService,
+    packages: Packages,
+) -> Response:
+    """The plug-in's cover image. One not installed yet shows it to its
+    managers only."""
+    if await plugins.find(session, slug) is None:
+        await _require_manager(session, packages, slug, user, is_admin)
+    cover = await packages.cover(session, slug)
+    if cover is None:
+        raise PluginError(404, "NO_COVER", f"Plug-in {slug!r} has no cover image.")
+    return Response(
+        content=cover.data,
+        media_type=cover.content_type,
+        headers={
+            "Cache-Control": "private, max-age=300",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/{slug}/manifest")
@@ -444,10 +625,10 @@ async def get_plugin_manifest(
     is_admin: IsAdmin,
     session: Session,
     plugins: PluginsService,
+    packages: Packages,
 ) -> dict[str, Any]:
-    """The plug-in as installed, in the shape `POST` and `PUT` take, for an
-    admin to change and send back."""
-    _require_admin(is_admin)
+    """The plug-in as installed, in the shape `POST` and `PUT` take."""
+    await _require_manager(session, packages, slug, user, is_admin)
     return manifest_json(await plugins.get(session, slug))
 
 
@@ -458,10 +639,11 @@ async def install_plugin(
     is_admin: IsAdmin,
     session: Session,
     plugins: PluginsService,
+    packages: Packages,
 ) -> InstalledPlugin:
     _require_admin(is_admin)
     installed = await plugins.install(session, body, created_by=user.id)
-    return await _installed(session, installed, plugins)
+    return await _installed(session, installed, plugins, packages, user, is_admin)
 
 
 @router.put("/{slug}", response_model=InstalledPlugin)
@@ -472,10 +654,38 @@ async def replace_plugin(
     is_admin: IsAdmin,
     session: Session,
     plugins: PluginsService,
+    packages: Packages,
 ) -> InstalledPlugin:
     _require_admin(is_admin)
     installed = await plugins.replace(session, slug, body, changed_by=user.id)
-    return await _installed(session, installed, plugins)
+    return await _installed(session, installed, plugins, packages, user, is_admin)
+
+
+@router.patch("/{slug}", response_model=PluginView)
+async def change_plugin_details(
+    slug: str,
+    body: PluginDetails,
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    plugins: PluginsService,
+    packages: Packages,
+) -> PluginView:
+    """Rename the plug-in or change its description; everything else about
+    it stays. For a plug-in Switch hosts, the next version made live brings
+    its own name and description."""
+    await _require_manager(session, packages, slug, user, is_admin)
+    manifest = manifest_json(await plugins.get(session, slug))
+    manifest["name"] = body.name
+    if body.description is None or not body.description.strip():
+        manifest.pop("description", None)
+    else:
+        manifest["description"] = body.description
+    installed = await plugins.replace(
+        session, slug, PluginManifest.model_validate(manifest), changed_by=user.id
+    )
+    answer = await _installed(session, installed, plugins, packages, user, is_admin)
+    return answer.plugin
 
 
 @router.post("/{slug}/secret", response_model=InstalledPlugin)
@@ -485,12 +695,13 @@ async def rotate_plugin_secret(
     is_admin: IsAdmin,
     session: Session,
     plugins: PluginsService,
+    packages: Packages,
 ) -> InstalledPlugin:
     """A new secret for the plug-in's store, shown this once. The old one
     stops working at once: passes it signed fail, and so do its notices."""
     _require_admin(is_admin)
     installed = await plugins.rotate_secret(session, slug)
-    return await _installed(session, installed, plugins)
+    return await _installed(session, installed, plugins, packages, user, is_admin)
 
 
 @router.delete("/{slug}", status_code=204)
@@ -500,9 +711,15 @@ async def remove_plugin(
     is_admin: IsAdmin,
     session: Session,
     plugins: PluginsService,
+    packages: Packages,
 ) -> Response:
-    _require_admin(is_admin)
-    await plugins.remove(session, slug)
+    """Remove the plug-in; one not installed yet loses its versions."""
+    installed = await plugins.find(session, slug)
+    await _require_manager(session, packages, slug, user, is_admin)
+    if installed is None:
+        await packages.discard(session, slug)
+    else:
+        await plugins.remove(session, slug)
     await session.commit()
     plugins.written()
     return Response(status_code=204)
@@ -516,7 +733,7 @@ async def list_versions(
     session: Session,
     packages: Packages,
 ) -> VersionList:
-    _require_admin(is_admin)
+    await _require_manager(session, packages, slug, user, is_admin)
     live = await packages.live_version(session, slug)
     return VersionList(
         versions=[
@@ -541,7 +758,7 @@ async def make_version_live(
     the installed one to it. Going back to an older version is this too."""
     _require_admin(is_admin)
     installed = await packages.make_live(session, slug, version, changed_by=user.id)
-    return await _installed(session, installed, plugins)
+    return await _installed(session, installed, plugins, packages, user, is_admin)
 
 
 @router.delete("/{slug}/versions/{version}", status_code=204)
@@ -553,7 +770,7 @@ async def delete_version(
     session: Session,
     packages: Packages,
 ) -> Response:
-    _require_admin(is_admin)
+    await _require_manager(session, packages, slug, user, is_admin)
     await packages.delete_version(session, slug, version)
     await session.commit()
     return Response(status_code=204)

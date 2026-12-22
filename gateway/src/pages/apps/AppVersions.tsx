@@ -24,7 +24,7 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import { pluginsClient } from "../../data/clients";
 import { TABULAR_SX, absoluteTitle, formatRelative, pluralize } from "../../theme/format";
 import { formatBytes } from "../resources/templateFormat";
-import { useLoad } from "./useLoad";
+import { useLoad } from "../workspace/useLoad";
 
 function describe(cause: unknown): string {
   return cause instanceof Error && cause.message ? cause.message : "Something went wrong.";
@@ -52,7 +52,7 @@ export function goLiveQuestion(
   if (liveVersion === null)
     return {
       title: `Make version ${version} of ${name} live?`,
-      description: `This installs ${name} in the workspace, as version ${version}'s manifest describes it. Everyone in the workspace sees it from then on.`,
+      description: `This puts ${name} on everyone's Apps page, as version ${version}'s manifest describes it.`,
       confirmLabel: "Make live",
     };
   const back = version < liveVersion;
@@ -60,7 +60,7 @@ export function goLiveQuestion(
     title: back ? `Go back to version ${version} of ${name}?` : `Make version ${version} of ${name} live?`,
     description:
       `This changes what everyone in the workspace sees, at once: they get version ${version}${back ? " again" : ""} in place of version ${liveVersion}, ` +
-      `and the plug-in changes to what version ${version}'s manifest says. Version ${liveVersion} is kept, and you can go back to it.`,
+      `and the app changes to what version ${version}'s manifest says. Version ${liveVersion} is kept, and you can go back to it.`,
     confirmLabel: back ? "Go back to this" : "Make live",
   };
 }
@@ -82,7 +82,7 @@ export function PackageFields({
   return (
     <Stack spacing={2}>
       <Typography variant="body2" sx={{ color: "text.secondary" }}>
-        A package is a zip with the plug-in's manifest, <code>plugin.json</code>, at the top, saying{" "}
+        A package is a zip with the app's manifest, <code>plugin.json</code>, at the top, saying{" "}
         <code>{'"screens": {"hosted": true}'}</code>, and the built web app under <code>ui/</code>, with{" "}
         <code>ui/index.html</code>.
       </Typography>
@@ -120,7 +120,7 @@ export function PackageFields({
   );
 }
 
-/** A package uploaded as the next version of a plug-in. */
+/** A package uploaded as the next version of an app. */
 export function UploadVersionDialog({
   name,
   onClose,
@@ -153,7 +153,7 @@ export function UploadVersionDialog({
       <DialogContent>
         <DialogContentText sx={{ mb: 2 }}>
           It is kept as a draft: nothing changes for people until you make it live. The package's manifest names
-          the plug-in it is a version of.
+          the app it is a version of.
         </DialogContentText>
         <PackageFields file={file} note={note} disabled={busy} onFile={setFile} onNote={setNote} />
         {error && (
@@ -184,9 +184,10 @@ export function UploadedDialog({
 }: {
   version: PluginVersion;
   name: string;
-  /** The version people get now; null where the plug-in is not installed yet. */
+  /** The version people get now; null where the app is not live yet. */
   liveVersion: number | null;
-  onMakeLive: () => void;
+  /** Null for someone who is not a workspace admin, who asks one instead. */
+  onMakeLive: (() => void) | null;
   onClose: () => void;
 }) {
   return (
@@ -198,14 +199,14 @@ export function UploadedDialog({
         <DialogContentText>
           It is a draft:{" "}
           {liveVersion === null
-            ? "the plug-in is not installed yet, and nobody sees it."
+            ? "the app is not live yet, and only you and the workspace's admins see it."
             : `people still get version ${liveVersion}.`}{" "}
-          {version.previewUrl
-            ? "Try it at its own address first, then make it live."
-            : "Make it live when it is ready."}{" "}
-          {liveVersion === null
-            ? "Making it live installs the plug-in for everyone in the workspace."
-            : "Making it live changes what everyone in the workspace sees."}
+          {version.previewUrl ? "Try it at its own address first. " : ""}
+          {onMakeLive === null
+            ? "A workspace admin makes it live for everyone."
+            : liveVersion === null
+              ? "Making it live puts the app on everyone's Apps page."
+              : "Making it live changes what everyone in the workspace sees."}
         </DialogContentText>
       </DialogContent>
       <DialogActions>
@@ -215,9 +216,11 @@ export function UploadedDialog({
             Preview
           </Button>
         )}
-        <Button variant="contained" onClick={onMakeLive}>
-          Make live
-        </Button>
+        {onMakeLive !== null && (
+          <Button variant="contained" onClick={onMakeLive}>
+            Make live
+          </Button>
+        )}
       </DialogActions>
     </Dialog>
   );
@@ -234,20 +237,23 @@ const STATE_CHIPS: Record<VersionState, ReactNode> = {
 };
 
 /**
- * The versions of a plug-in Switch hosts, newest first, for an admin: each
- * one previewed at its own address, made live, gone back to, or deleted.
- * The same list serves a slug with versions and no plug-in installed yet.
+ * The versions of an app Switch hosts, newest first, for an admin or whoever
+ * made it: each one previewed at its own address, deleted, and, by an admin,
+ * made live or gone back to. The same list serves an app that is not live yet.
  */
 export function VersionsPanel({
   slug,
   name,
   reloadKey,
+  canMakeLive,
   onUpload,
   onMakeLive,
   onDeleted,
 }: {
   slug: string;
   name: string;
+  /** A workspace admin; anyone else asks one to make a version live. */
+  canMakeLive: boolean;
   /** Changes whenever a version was uploaded, made live or deleted anywhere on the page. */
   reloadKey: number;
   onUpload: () => void;
@@ -269,7 +275,7 @@ export function VersionsPanel({
           <Typography variant="subtitle2">Versions</Typography>
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Each upload is kept and never changes, and can be tried at its own address before it is live. Making a
-            version live changes what everyone in the workspace sees.
+            version live changes what everyone in the workspace sees{canMakeLive ? "." : ", so a workspace admin does it."}
           </Typography>
         </Box>
         <Button size="small" variant="outlined" onClick={onUpload} sx={{ flexShrink: 0 }}>
@@ -327,9 +333,11 @@ export function VersionsPanel({
                       )}
                       {state !== "live" && (
                         <>
-                          <Button size="small" onClick={() => onMakeLive(version, liveVersion)}>
-                            {state === "draft" ? "Make live" : "Go back to this"}
-                          </Button>
+                          {canMakeLive && (
+                            <Button size="small" onClick={() => onMakeLive(version, liveVersion)}>
+                              {state === "draft" ? "Make live" : "Go back to this"}
+                            </Button>
+                          )}
                           <Button size="small" color="error" onClick={() => setDeleting(version)}>
                             Delete
                           </Button>

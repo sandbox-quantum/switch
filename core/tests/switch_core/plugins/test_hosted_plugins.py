@@ -443,25 +443,113 @@ async def test_removing_the_plugin_removes_its_versions_and_files(world: World) 
     assert (await _preview(world, f"{STUDIO_PATH}/@1/")).status_code == 404
 
 
-async def test_only_an_admin_uploads_lists_makes_live_or_deletes(world: World) -> None:
+async def test_someone_elses_plugin_is_not_a_members_to_work_on(world: World) -> None:
     await _upload(world, package())
+    alice = world.as_user(world.alice)
     asks = [
         await _upload(world, package(), user=world.alice),
-        await world.client.get("/plugins/drafts", headers=world.as_user(world.alice)),
-        await world.client.get(
-            "/plugins/studio/versions", headers=world.as_user(world.alice)
-        ),
-        await world.client.post(
-            "/plugins/studio/versions/1/live", headers=world.as_user(world.alice)
-        ),
-        await world.client.delete(
-            "/plugins/studio/versions/1", headers=world.as_user(world.alice)
-        ),
+        await world.client.get("/plugins/studio/versions", headers=alice),
+        await world.client.post("/plugins/studio/versions/1/live", headers=alice),
+        await world.client.delete("/plugins/studio/versions/1", headers=alice),
+        await world.client.delete("/plugins/studio", headers=alice),
+        await world.client.get("/plugins/studio/cover", headers=alice),
     ]
     assert [(ask.status_code, _code(ask)) for ask in asks] == [
-        (403, "NOT_AN_ADMIN")
-    ] * 5
+        (403, "NOT_A_MANAGER"),
+        (403, "NOT_A_MANAGER"),
+        (403, "NOT_AN_ADMIN"),
+        (403, "NOT_A_MANAGER"),
+        (403, "NOT_A_MANAGER"),
+        (403, "NOT_A_MANAGER"),
+    ]
+    drafts = await world.client.get("/plugins/drafts", headers=alice)
+    assert drafts.json() == {"drafts": []}
     assert await _counts(world.factory) == (1, 2, 2)
+
+
+async def test_a_member_starts_a_plugin_and_an_admin_makes_it_live(
+    world: World,
+) -> None:
+    alice = world.as_user(world.alice)
+    uploaded = await _upload(world, package(), user=world.alice)
+    assert uploaded.status_code == 201, uploaded.text
+
+    mine = (await world.client.get("/plugins/drafts", headers=alice)).json()["drafts"]
+    assert [(d["slug"], d["madeBy"]["id"]) for d in mine] == [
+        ("studio", world.alice.id)
+    ]
+    bobs = await world.client.get("/plugins/drafts", headers=world.as_user(world.bob))
+    assert bobs.json() == {"drafts": []}
+    versions = await world.client.get("/plugins/studio/versions", headers=alice)
+    assert [v["version"] for v in versions.json()["versions"]] == [1]
+
+    refused = await world.client.post("/plugins/studio/versions/1/live", headers=alice)
+    assert (refused.status_code, _code(refused)) == (403, "NOT_AN_ADMIN")
+    assert (await _make_live(world, 1)).status_code == 200
+
+    listed = (await world.client.get("/plugins", headers=alice)).json()["plugins"]
+    studio = next(p for p in listed if p["slug"] == "studio")
+    assert (studio["canManage"], studio["madeBy"]["id"]) == (True, world.alice.id)
+    seen_by_bob = (
+        await world.client.get("/plugins/studio", headers=world.as_user(world.bob))
+    ).json()
+    assert seen_by_bob["canManage"] is False
+
+    renamed = await world.client.patch(
+        "/plugins/studio",
+        json={"name": "Studio two", "description": None},
+        headers=alice,
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["name"] == "Studio two"
+    assert (await _upload(world, package(), user=world.alice)).status_code == 201
+    removed = await world.client.delete("/plugins/studio", headers=alice)
+    assert removed.status_code == 204
+    assert await _counts(world.factory) == (0, 0, 0)
+
+
+async def test_a_draft_is_removed_with_its_versions(world: World) -> None:
+    alice = world.as_user(world.alice)
+    await _upload(world, package(), user=world.alice)
+    await _upload(world, package(ui={"index.html": b"<p>two"}), user=world.alice)
+
+    removed = await world.client.delete("/plugins/studio", headers=alice)
+    assert removed.status_code == 204
+    assert await _counts(world.factory) == (0, 0, 0)
+    gone = await world.client.delete("/plugins/studio", headers=alice)
+    assert gone.status_code == 403
+
+
+async def test_a_package_brings_how_the_plugin_is_shown(world: World) -> None:
+    about = {
+        "howItWorks": ["Describe it", "An agent builds it"],
+        "color": "pink",
+        "cover": "cover.png",
+    }
+    manifest = {**hosted_manifest(), "about": about}
+    missing = await _upload(world, package(manifest))
+    assert (missing.status_code, _code(missing)) == (422, "INVALID_PACKAGE")
+    assert "cover.png" in missing.text
+
+    ui = {"index.html": b"<p>one", "cover.png": b"\x89PNG picture"}
+    assert (await _upload(world, package(manifest, ui=ui))).status_code == 201
+    shown = {"howItWorks": about["howItWorks"], "color": "pink", "hasCover": True}
+    drafts = await world.client.get(
+        "/plugins/drafts", headers=world.as_user(world.admin)
+    )
+    assert drafts.json()["drafts"][0]["about"] == shown
+
+    assert (await _make_live(world, 1)).status_code == 200
+    alice = world.as_user(world.alice)
+    studio = (await world.client.get("/plugins/studio", headers=alice)).json()
+    assert studio["about"] == shown
+    cover = await world.client.get("/plugins/studio/cover", headers=alice)
+    assert (cover.status_code, cover.headers["content-type"]) == (200, "image/png")
+    assert cover.content == b"\x89PNG picture"
+    manifest_now = await world.client.get(
+        "/plugins/studio/manifest", headers=world.as_user(world.admin)
+    )
+    assert manifest_now.json()["about"] == about
 
 
 async def test_a_package_that_is_not_one_is_refused_saying_why(world: World) -> None:

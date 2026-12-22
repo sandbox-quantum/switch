@@ -28,6 +28,7 @@ from switch_core.db.stores.plugin_file_store import (
     NewFile,
     PluginFileStore,
     PluginVersionStore,
+    StoredFile,
     ui_owner,
 )
 from switch_core.db.stores.plugin_store import PluginStore
@@ -48,7 +49,7 @@ from switch_core.plugins.preview_tickets import (
     PreviewClaims,
     sign_preview_ticket,
 )
-from switch_core.plugins.service import Installed, declared_plugin
+from switch_core.plugins.service import Installed, declared_plugin, no_such_plugin
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -247,6 +248,12 @@ class PluginPackages:
             )
         if all(file.path != UI_INDEX for file in files):
             raise refused(f"The package has no {UI_INDEX}.")
+        cover = checked.about.get("cover")
+        if cover is not None and all(file.path != UI_FOLDER + cover for file in files):
+            raise refused(
+                f"The package's {MANIFEST_FILE} names the cover image {cover!r}, "
+                f"and the package has no {UI_FOLDER}{cover}."
+            )
         ui = [
             NewFile(
                 path=file.path[len(UI_FOLDER) :],
@@ -279,6 +286,46 @@ class PluginPackages:
         """The versions uploaded for `slug`, newest first; none is no error,
         as a plug-in that hosts its own screens has none."""
         return await self._versions.list_for_slug(session, slug)
+
+    async def first_version(
+        self, session: AsyncSession, slug: str
+    ) -> PluginVersion | None:
+        """The oldest version of `slug`, whose publisher made the plug-in;
+        None for a plug-in with no package."""
+        return await self._versions.first_for_slug(session, slug)
+
+    async def cover(self, session: AsyncSession, slug: str) -> StoredFile | None:
+        """The cover image of `slug`: the live version's for an installed
+        plug-in, the newest version's for one not live yet. None where it has
+        none."""
+        plugin = await self._installed.get_by_slug(session, slug)
+        if plugin is not None:
+            path = plugin.about.get("cover")
+            number = plugin.live_version
+        else:
+            versions = await self._versions.list_for_slug(session, slug)
+            if not versions:
+                raise no_such_plugin(slug)
+            about = versions[0].manifest.get("about")
+            path = about.get("cover") if isinstance(about, dict) else None
+            number = versions[0].version
+        if not isinstance(path, str) or number is None:
+            return None
+        return await self._files.get(session, ui_owner(slug), number, path)
+
+    async def discard(self, session: AsyncSession, slug: str) -> None:
+        """Delete every version of `slug`, which has no plug-in installed."""
+        await self._installed.lock(session)
+        if await self._installed.get_by_slug(session, slug) is not None:
+            raise PluginError(
+                409,
+                "PLUGIN_INSTALLED",
+                f"Plug-in {slug!r} is installed: remove the plug-in instead.",
+            )
+        if await self._versions.count_for_slug(session, slug) == 0:
+            raise no_such_plugin(slug)
+        await self._versions.delete_slug(session, slug)
+        await self._files.delete_owner(session, ui_owner(slug))
 
     async def live_version(self, session: AsyncSession, slug: str) -> int | None:
         plugin = await self._installed.get_by_slug(session, slug)

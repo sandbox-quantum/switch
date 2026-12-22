@@ -4115,6 +4115,20 @@
           "422"
         ]
       },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
       "PUT": {
         "has_request_body": true,
         "parameters": [
@@ -4147,6 +4161,22 @@
         ],
         "responses": [
           "201",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/cover": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
           "422"
         ]
       }
@@ -7069,5 +7099,5 @@
       }
     }
   },
-  "route_count": 481
+  "route_count": 483
 }

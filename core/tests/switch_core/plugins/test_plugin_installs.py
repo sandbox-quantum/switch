@@ -221,24 +221,27 @@ async def test_a_plugin_given_items_gets_a_secret_and_keeps_it_until_they_go(
 
 
 async def test_only_an_admin_manages_plugins(world: World) -> None:
-    for response in (
-        await world.client.post(
-            "/plugins", json=_lab(), headers=world.as_user(world.bob)
+    bob = world.as_user(world.bob)
+    asks = [
+        await world.client.post("/plugins", json=_lab(), headers=bob),
+        await world.client.put("/plugins/playground", json=_lab(), headers=bob),
+        await world.client.post("/plugins/playground/secret", headers=bob),
+        await world.client.delete("/plugins/playground", headers=bob),
+        await world.client.get("/plugins/playground/manifest", headers=bob),
+        await world.client.patch(
+            "/plugins/playground",
+            json={"name": "Renamed", "description": None},
+            headers=bob,
         ),
-        await world.client.put(
-            "/plugins/playground", json=_lab(), headers=world.as_user(world.bob)
-        ),
-        await world.client.delete(
-            "/plugins/playground", headers=world.as_user(world.bob)
-        ),
-        await world.client.get(
-            "/plugins/playground/manifest", headers=world.as_user(world.bob)
-        ),
-        await world.client.post(
-            "/plugins/playground/secret", headers=world.as_user(world.bob)
-        ),
-    ):
-        assert (response.status_code, _code(response)) == (403, "NOT_AN_ADMIN")
+    ]
+    assert [(ask.status_code, _code(ask)) for ask in asks] == [
+        (403, "NOT_AN_ADMIN"),
+        (403, "NOT_AN_ADMIN"),
+        (403, "NOT_AN_ADMIN"),
+        (403, "NOT_A_MANAGER"),
+        (403, "NOT_A_MANAGER"),
+        (403, "NOT_A_MANAGER"),
+    ]
 
 
 async def test_the_plugin_the_configuration_installs_cannot_be_touched_here(

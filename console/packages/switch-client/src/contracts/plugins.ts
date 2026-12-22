@@ -60,6 +60,27 @@ export const pluginAgentSchema = z.object({
 });
 export type PluginAgent = z.infer<typeof pluginAgentSchema>;
 
+/** Who uploaded a version: a person, or an agent publishing from its machine. */
+export const pluginPublisherSchema = z.object({
+  kind: z.enum(['user', 'agent']),
+  id: z.string(),
+  name: z.string(),
+});
+export type PluginPublisher = z.infer<typeof pluginPublisherSchema>;
+
+/**
+ * How a plug-in is shown where apps are listed: the steps of how it works,
+ * the colour of its tile, and whether it has a cover image to read.
+ */
+export const pluginAboutSchema = z.object({
+  howItWorks: z.array(z.string()),
+  color: z.string().nullable(),
+  hasCover: z.boolean(),
+});
+export type PluginAbout = z.infer<typeof pluginAboutSchema>;
+
+const NO_ABOUT: PluginAbout = { howItWorks: [], color: null, hasCover: false };
+
 export const pluginSchema = z.object({
   pluginId: z.string(),
   slug: z.string(),
@@ -87,17 +108,19 @@ export const pluginSchema = z.object({
    * its number; null where the server has no address for plug-ins.
    */
   previewUrlTemplate: z.string().nullable().default(null),
+  /** Empty from a server that predates it. */
+  about: pluginAboutSchema.default(NO_ABOUT),
+  /** Who uploaded its first version; null for one installed from a manifest. */
+  madeBy: pluginPublisherSchema.nullable().default(null),
+  /**
+   * The signed-in person may rename it, remove it and work on its versions:
+   * a workspace admin, or whoever made it. False from a server that predates
+   * it, where only admins manage plug-ins and the server refuses the rest.
+   */
+  canManage: z.boolean().default(false),
   createdAt: z.string(),
 });
 export type Plugin = z.infer<typeof pluginSchema>;
-
-/** Who uploaded a version: a person, or an agent publishing from its machine. */
-export const pluginPublisherSchema = z.object({
-  kind: z.enum(['user', 'agent']),
-  id: z.string(),
-  name: z.string(),
-});
-export type PluginPublisher = z.infer<typeof pluginPublisherSchema>;
 
 /**
  * One uploaded package of a plug-in Switch hosts. A version is kept as
@@ -130,6 +153,9 @@ export type PluginVersionList = z.infer<typeof pluginVersionListSchema>;
 export const pluginDraftSchema = z.object({
   slug: z.string(),
   name: z.string(),
+  description: z.string().nullable().default(null),
+  about: pluginAboutSchema.default(NO_ABOUT),
+  madeBy: pluginPublisherSchema.nullable().default(null),
   versions: z.number().int(),
   latest: pluginVersionSchema,
 });
@@ -169,4 +195,6 @@ export type PluginManifest = {
   rooms?: { kinds: string[]; actions: unknown[] };
   agents?: { key: string; description: string; instructions: string }[];
   settings?: Record<string, unknown>;
+  /** `cover` is the path of an image under the package's `ui/` folder. */
+  about?: { howItWorks?: string[]; color?: string; cover?: string };
 };
