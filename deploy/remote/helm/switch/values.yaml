@@ -364,6 +364,20 @@ switchCore:
   # The most live boxes one person may have, one per workspace (1-100). Empty
   # uses switch-core's default (8).
   hostedBoxesPerPerson: ""
+  # switch-core's other hosted settings, each a whole number; empty or absent
+  # uses switch-core's default (in brackets). Unknown keys refuse to render.
+  #   waitLimitMinutes (10)                how long a first start may wait, 1-60
+  #   onboardingGraceHours (24)            0-168
+  #   boxUpdateStopsPerSweep (20)          boxes an update puts to sleep a sweep
+  #   boxUpdateDeadlineStopsPerSweep (50)  the same, past an update's deadline
+  #   boxUpdateCriticalStopsPerSweep ()    the same, for a critical update
+  # and, for a self-deployed Switch's cluster page (never the full account id):
+  #   awsAccountAlias ()                   the AWS account's alias
+  #   awsAccountLast4 ()                   the AWS account id's last 4 digits
+  #   awsRegion ()                         the deployment's AWS region
+  #   alertTargetSet ()                    true when an alert e-mail is set (never the address)
+  #   boxUpdateMode ()                     pinned or automatic
+  hostedMore: {}
   # How much one person and one workspace may create. Each is a whole number
   # of at least 1; empty uses switch-core's default, given beside it. A
   # request past one is refused, and nothing that exists is removed.
@@ -1212,6 +1226,10 @@ switchCore:
 # switchCore's to different releases and those pages load blank.
 gateway:
   enabled: true
+  # Path prefixes the dashboard's nginx answers 404 instead of passing to switch-core, for routes that must not be
+  # reachable through the public dashboard (a self-deployed install's box cluster routes, which reach switch-core
+  # on an internal load balancer). Each starts with /gateway/. Empty: every /gateway path is passed, as before.
+  refusedPaths: []
   image: gateway:latest
   # Empty: IfNotPresent when the image is pinned by digest (as in a published
   # chart), Always otherwise. Set it to override.

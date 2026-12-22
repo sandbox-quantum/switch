@@ -1,0 +1,114 @@
+{{- /*
+Two load balancers. The public one carries everything people and agents use, and answers the box cluster's routes
+404 itself (ALB) or through the gateway's nginx (`switch.gateway.refusedPaths`); the internal one, reachable only inside
+the VPC, carries the box cluster's three routes on switch-core, which never appear on the public one. With the AWS
+Load Balancer Controller (className alb), each is its own ALB: an ALB has no request size limit, so the box
+cluster's 4 MiB claims and reports pass. With nginx, the internal one gets a 5 MiB body limit.
+*/}}
+{{- $host := include "switchServer.host" . }}
+{{- $core := include "switchServer.coreService" . }}
+{{- $gateway := include "switchServer.gatewayService" . }}
+{{- $hosted := include "switchServer.hostedPaths" . | fromJsonArray }}
+{{- $pub := .Values.ingress.public }}
+{{- $int := .Values.ingress.internal }}
+{{- $cert := dict }}
+{{- with .Values.ingress.certificateArn }}{{ $cert = dict "alb.ingress.kubernetes.io/certificate-arn" . }}{{ end }}
+{{- $streaming := dict "nginx.ingress.kubernetes.io/proxy-read-timeout" "3600" "nginx.ingress.kubernetes.io/proxy-send-timeout" "3600" "nginx.ingress.kubernetes.io/proxy-buffering" "off" "nginx.ingress.kubernetes.io/proxy-request-buffering" "off" "nginx.ingress.kubernetes.io/proxy-body-size" "51m" }}
+{{- $albCommon := dict "alb.ingress.kubernetes.io/target-type" "ip" "alb.ingress.kubernetes.io/healthcheck-path" "/health" "alb.ingress.kubernetes.io/listen-ports" "[{\"HTTPS\":443}]" "alb.ingress.kubernetes.io/ssl-policy" "ELBSecurityPolicy-TLS13-1-2-2021-06" "alb.ingress.kubernetes.io/load-balancer-attributes" "idle_timeout.timeout_seconds=3600" }}
+{{- $pubAnn := dict }}
+{{- if eq $pub.className "alb" }}
+{{- $pubAnn = merge (dict "alb.ingress.kubernetes.io/scheme" "internet-facing" "alb.ingress.kubernetes.io/group.name" (printf "%s-public" .Release.Name)) $cert $albCommon }}
+{{- else }}
+{{- $pubAnn = $streaming }}
+{{- end }}
+{{- if eq $pub.className "alb" }}
+{{- /* The box cluster's routes answered 404 by the ALB itself, ahead of the catch-all (rules go in path order). */}}
+{{- $pubAnn = merge (dict "alb.ingress.kubernetes.io/actions.hosted-refused" "{\"type\":\"fixed-response\",\"fixedResponseConfig\":{\"contentType\":\"text/plain\",\"statusCode\":\"404\",\"messageBody\":\"Not found\"}}") $pubAnn }}
+{{- end }}
+{{- $pubAnn = merge (deepCopy ($pub.annotations | default dict)) $pubAnn }}
+{{- $intAnn := dict }}
+{{- if eq $int.className "alb" }}
+{{- $intAnn = merge (dict "alb.ingress.kubernetes.io/scheme" "internal" "alb.ingress.kubernetes.io/group.name" (printf "%s-internal" .Release.Name)) $cert $albCommon }}
+{{- with $int.securityGroupId }}
+{{- /* Only the box cluster's system nodes reach it; the controller still opens the targets to this group. */}}
+{{- $intAnn = merge (dict "alb.ingress.kubernetes.io/security-groups" . "alb.ingress.kubernetes.io/manage-backend-security-group-rules" "true") $intAnn }}
+{{- end }}
+{{- else }}
+{{- $intAnn = dict "nginx.ingress.kubernetes.io/proxy-body-size" "5m" "nginx.ingress.kubernetes.io/proxy-read-timeout" "300" }}
+{{- end }}
+{{- $intAnn = merge (deepCopy ($int.annotations | default dict)) $intAnn }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-public
+  labels:
+    {{- include "switchServer.labels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $pubAnn | nindent 4 }}
+spec:
+  ingressClassName: {{ $pub.className }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      {{- with $pub.tlsSecretName }}
+      secretName: {{ . }}
+      {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          {{- if eq $pub.className "alb" }}
+          {{- range $path := $hosted }}
+          - path: {{ $path | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: hosted-refused
+                port:
+                  name: use-annotation
+          {{- end }}
+          {{- end }}
+          {{- range $path := .Values.switch.ingress.agentApiPaths }}
+          - path: {{ $path | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $core }}
+                port:
+                  number: {{ $.Values.switch.switchCore.service.port }}
+          {{- end }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $gateway }}
+                port:
+                  number: {{ .Values.switch.gateway.service.port }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-internal
+  labels:
+    {{- include "switchServer.labels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $intAnn | nindent 4 }}
+spec:
+  ingressClassName: {{ $int.className }}
+  tls:
+    - hosts: [{{ $int.host | quote }}]
+      {{- with $int.tlsSecretName }}
+      secretName: {{ . }}
+      {{- end }}
+  rules:
+    - host: {{ $int.host | quote }}
+      http:
+        paths:
+          {{- range $path := $hosted }}
+          - path: {{ $path | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $core }}
+                port:
+                  number: {{ $.Values.switch.switchCore.service.port }}
+          {{- end }}

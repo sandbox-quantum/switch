@@ -1,0 +1,6 @@
+dependencies:
+- name: switch
+  repository: file://../../../remote/helm/switch
+  version: 0.0.0-dev
+digest: sha256:ddf37589fcc0e4aef29fe72b4ff3a1c85b2357a29ca9c7125884d04cf1dc7f73
+generated: "2026-12-21T13:09:58.865359042Z"
