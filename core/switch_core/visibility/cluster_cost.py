@@ -211,7 +211,14 @@ class CostCache:
             return CostReading("unavailable", None, None, None, "not_connected")
 
     async def _refresh(self, tag_value: str | None, now: datetime) -> CostReading:
-        reading = await asyncio.to_thread(self._read, tag_value, now)
+        """Held by `_refreshing` until done. Never raises: anything `_read`
+        didn't expect is kept as `unavailable`, so the task can't fail with
+        nobody waiting on it."""
+        try:
+            reading = await asyncio.to_thread(self._read, tag_value, now)
+        except Exception as error:
+            logger.warning("Cluster cost: unavailable (%s).", type(error).__name__)
+            reading = CostReading("unavailable", None, None, now, "not_connected")
         with self._lock:
             self._kept = (tag_value, reading)
         return reading

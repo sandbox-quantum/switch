@@ -1000,6 +1000,21 @@ async def test_c10_1_a_slow_cost_read_never_holds_up_the_page(dash) -> None:
     assert slow.calls.count("usage") == 1
 
 
+async def test_c10_1_an_unexpected_error_in_the_read_is_kept_as_unavailable() -> None:
+    """The client itself raising something unforeseen: unavailable, kept, and
+    the background read never fails unretrieved."""
+
+    def broken() -> Any:
+        raise RuntimeError("unforeseen")
+
+    cache = CostCache(client=broken)
+    reading = await cache.reading("acme")
+    assert (reading.state, reading.note) == ("unavailable", "not_connected")
+    assert cache._refreshing is not None
+    assert cache._refreshing[1].done()
+    assert cache._refreshing[1].exception() is None
+
+
 def test_c10_1_cost_explorer_calls_time_out_in_5s_with_2_attempts() -> None:
     config = _ce_client().meta.config
     assert (config.connect_timeout, config.read_timeout) == (5, 5)
