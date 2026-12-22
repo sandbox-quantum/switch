@@ -16,6 +16,7 @@ from switch_core.bridges.collaboration.session.form import (
     Unanswerable,
     posted_form,
     resolve_picked_positions,
+    resolve_plain_reply,
     resolve_pressed_option,
     resolve_text_answer,
 )
@@ -26,7 +27,7 @@ from switch_core.sessions.contract import (
 )
 
 from .session_fixtures import QUESTIONS_PATH, _approval_form, _questions_form
-from .test_session_questions_cards import _form
+from .test_session_questions_cards import _form, _one_question
 from .test_session_text_grammar import _ALPHABET
 
 CARD = "C1:111.0"
@@ -314,6 +315,16 @@ def test_a_press_against_any_record_refuses_rather_than_raises() -> None:
             assert isinstance(
                 resolved, ApprovalResult | QuestionsResult | Unanswerable
             ), f"{option_id!r} against {form}"
+
+
+def test_a_plain_reply_with_non_decimal_digits_does_not_raise() -> None:
+    request = _one_question()
+    form = posted_form(request)
+
+    for body in ("፩", "፩፪", "𐩀"):
+        assert resolve_plain_reply(request, form, body) is None
+    resolved = resolve_plain_reply(request, form, "1")
+    assert isinstance(resolved, QuestionsResult)
 
 
 # ── Several options ticked and sent at once ──────────────────────────────────
