@@ -28,7 +28,9 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "ShaderCompiler.h"
+#include "ShowFlags.h"
 #include "TextureResource.h"
+#include "UObject/UnrealType.h"
 #include "UnrealClient.h"
 
 #define LOCTEXT_NAMESPACE "SwitchUnrealBridge"
@@ -157,14 +159,40 @@ bool SetNamedProperty(
             const FString FullPath = WithObjectName(Text);
             if (UObject* Loaded = LoadObject<UObject>(nullptr, *FullPath))
             {
+                Owner->PreEditChange(Property);
                 Owner->Modify();
                 ObjectProperty->SetObjectPropertyValue_InContainer(Owner, Loaded);
+                FPropertyChangedEvent ChangedEvent(Property);
+                Owner->PostEditChangeProperty(ChangedEvent);
+                if (UActorComponent* Comp = Cast<UActorComponent>(Owner))
+                {
+                    Comp->MarkRenderStateDirty();
+                }
                 return true;
             }
         }
         (void)ObjectProperty;
     }
 
+    if (const FNumericProperty* NumericProperty = CastField<FNumericProperty>(Property))
+    {
+        if (NumericProperty->IsInteger() && Value->Type == EJson::Number)
+        {
+            const double RawNumber = Value->AsNumber();
+            const double Rounded = FMath::RoundToDouble(RawNumber);
+            if (!FMath::IsFinite(RawNumber) || FMath::Abs(RawNumber - Rounded) > 1e-9)
+            {
+                OutError = FString::Printf(
+                    TEXT("Property '%s' on %s requires an integer value."),
+                    *PropertyName,
+                    *Owner->GetClass()->GetName());
+                return false;
+            }
+            Text = FString::Printf(TEXT("%lld"), static_cast<long long>(Rounded));
+        }
+    }
+
+    Owner->PreEditChange(Property);
     Owner->Modify();
     const TCHAR* Remaining = Property->ImportText_InContainer(*Text, Owner, Owner, PPF_None);
     if (!Remaining || *Remaining != TEXT('\0'))
@@ -175,6 +203,12 @@ bool SetNamedProperty(
             *PropertyName,
             *Owner->GetClass()->GetName());
         return false;
+    }
+    FPropertyChangedEvent ChangedEvent(Property);
+    Owner->PostEditChangeProperty(ChangedEvent);
+    if (UActorComponent* Comp = Cast<UActorComponent>(Owner))
+    {
+        Comp->MarkRenderStateDirty();
     }
     return true;
 }
@@ -259,9 +293,10 @@ TArray<FSwitchLogCapture::FEntry> FSwitchLogCapture::Tail(
         Filtered.Add(Entry);
     }
 
-    if (Filtered.Num() > MaxLines)
+    const int32 ClampedMaxLines = FMath::Max(MaxLines, 1);
+    if (Filtered.Num() > ClampedMaxLines)
     {
-        Filtered.RemoveAt(0, Filtered.Num() - MaxLines);
+        Filtered.RemoveAt(0, Filtered.Num() - ClampedMaxLines);
     }
     return Filtered;
 }
@@ -322,6 +357,9 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::Dispatch(const TSharedRef<FJsonOb
     FString ArtifactDir;
     CallParams->TryGetStringField(TEXT("artifactDir"), ArtifactDir);
 
+    FString WorkingDir;
+    CallParams->TryGetStringField(TEXT("workingDir"), WorkingDir);
+
     if (ToolName == TEXT("unreal_get_state"))
     {
         return HandleGetState();
@@ -378,7 +416,7 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::Dispatch(const TSharedRef<FJsonOb
         ToolName == TEXT("unreal_manage_data_assets") ||
         ToolName == TEXT("unreal_run_build_or_compile"))
     {
-        return HandleViaPythonHelper(ToolName, Args, UndoLabel);
+        return HandleViaPythonHelper(ToolName, Args, UndoLabel, WorkingDir);
     }
 
     return MakeError(TEXT("INVALID_PARAMS"), FString::Printf(TEXT("Unknown Unreal tool: %s"), *ToolName));
@@ -755,6 +793,7 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleReadLogs(const TSharedRef<F
 {
     int32 MaxLines = 100;
     Args->TryGetNumberField(TEXT("maxLines"), MaxLines);
+    MaxLines = FMath::Clamp(MaxLines, 1, 500);
     FString Category;
     Args->TryGetStringField(TEXT("category"), Category);
     FString MinSeverity = TEXT("all");
@@ -785,6 +824,12 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleCaptureViewport(
     {
         return MakeError(TEXT("NO_ACTIVE_INSTANCE"), TEXT("No active editor world."));
     }
+    if (GEditor && GEditor->PlayWorld != nullptr)
+    {
+        return MakeError(
+            TEXT("EDITOR_BUSY"),
+            TEXT("Cannot capture the editor viewport while Play-in-Editor (PIE) is active. Stop PIE first."));
+    }
 
     int32 Width = 1280;
     int32 Height = 720;
@@ -809,14 +854,32 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleCaptureViewport(
     {
         ViewMode = VMI_CollisionVisibility;
     }
+    else if (ViewModeStr.Equals(TEXT("lightmap_density"), ESearchCase::IgnoreCase))
+    {
+        ViewMode = VMI_LightmapDensity;
+    }
     else
     {
         bHasViewMode = false;
     }
 
     FViewport* Viewport = GEditor ? GEditor->GetActiveViewport() : nullptr;
-    FEditorViewportClient* ViewportClient =
-        Viewport ? static_cast<FEditorViewportClient*>(Viewport->GetClient()) : nullptr;
+    FEditorViewportClient* ViewportClient = nullptr;
+    if (GEditor && Viewport)
+    {
+        for (FLevelEditorViewportClient* LevelClient : GEditor->GetLevelViewportClients())
+        {
+            if (LevelClient && LevelClient->Viewport == Viewport)
+            {
+                ViewportClient = LevelClient;
+                break;
+            }
+        }
+    }
+    if (!ViewportClient && GCurrentLevelEditingViewportClient)
+    {
+        ViewportClient = GCurrentLevelEditingViewportClient;
+    }
 
     TSet<FString> TargetSet;
     const TArray<TSharedPtr<FJsonValue>>* TargetsArr = nullptr;
@@ -922,9 +985,11 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleCaptureViewport(
     CaptureActor->SetActorLocationAndRotation(CameraLocation, CameraRotation);
 
     USceneCaptureComponent2D* CaptureComponent = CaptureActor->GetCaptureComponent2D();
+    CaptureComponent->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
+    ApplyViewMode(ViewMode, true, CaptureComponent->ShowFlags);
     UTextureRenderTarget2D* RenderTarget = NewObject<UTextureRenderTarget2D>(CaptureActor);
     RenderTarget->InitCustomFormat(
-        static_cast<uint32>(Width), static_cast<uint32>(Height), PF_B8G8R8A8, true);
+        static_cast<uint32>(Width), static_cast<uint32>(Height), PF_B8G8R8A8, false);
     CaptureComponent->TextureTarget = RenderTarget;
     CaptureComponent->CaptureScene();
 
@@ -940,6 +1005,10 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleCaptureViewport(
     if (!bReadOk)
     {
         return MakeError(TEXT("EXECUTION_ERROR"), TEXT("Failed to read pixels from the scene capture."));
+    }
+    for (FColor& Pixel : Pixels)
+    {
+        Pixel.A = 255;
     }
 
     TArray64<uint8> PngBytes;
@@ -1141,7 +1210,7 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleManageActors(
             Updated.Add(MakeShared<FJsonValueString>(Actor->GetActorLabel()));
         }
     }
-    else if (Action == TEXT("delete"))
+    else if (Action.Equals(TEXT("delete"), ESearchCase::CaseSensitive))
     {
         for (AActor* Actor : Matched)
         {
@@ -1325,8 +1394,9 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleExecPython(const FString& C
 
     if (!bSuccess)
     {
-        Transaction.Cancel();
-        TSharedRef<FJsonObject> Err = MakeError(TEXT("EXECUTION_ERROR"), Cmd.CommandResult);
+        const FString Message = Cmd.CommandResult +
+            TEXT(" (Any partial edits were recorded in one Undo step; press Ctrl+Z to revert.)");
+        TSharedRef<FJsonObject> Err = MakeError(TEXT("EXECUTION_ERROR"), Message);
         Err->SetStringField(TEXT("logs"), JoinedLogs.TrimEnd());
         return Err;
     }
@@ -1361,7 +1431,8 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleExecPython(const FString& C
 TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleViaPythonHelper(
     const FString& ToolName,
     const TSharedRef<FJsonObject>& Args,
-    const FString& UndoLabel)
+    const FString& UndoLabel,
+    const FString& WorkingDir)
 {
     FString ArgsJson;
     TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&ArgsJson);
@@ -1369,27 +1440,68 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleViaPythonHelper(
 
     const FString EscapedArgs = FString::Printf(TEXT("\"%s\""), *ArgsJson.ReplaceCharWithEscapedChar());
     const FString EscapedTool = FString::Printf(TEXT("\"%s\""), *ToolName);
+    const FString EscapedWorkingDir = FString::Printf(TEXT("\"%s\""), *WorkingDir.ReplaceCharWithEscapedChar());
 
     const FString Script = FString::Printf(
         TEXT("import json, os, unreal\n"
              "args = json.loads(%s)\n"
              "tool = %s\n"
+             "working_dir = %s\n"
              "if tool == 'unreal_import_asset':\n"
              "    src = args['sourcePath']\n"
+             "    if working_dir and not os.path.isabs(src):\n"
+             "        src = os.path.normpath(os.path.join(working_dir, src))\n"
              "    dest = args['destinationPath']\n"
-             "    if src.endswith('.json') and os.path.isfile(src):\n"
-             "        manifest = json.loads(open(src, 'r', encoding='utf-8').read())\n"
+             "    asset_name = args.get('assetName')\n"
+             "    collision_preset = args.get('collisionPreset', 'default')\n"
+             "    generate_lods = bool(args.get('generateLods', True))\n"
+             "    if src.lower().endswith('.json'):\n"
+             "        if not os.path.isfile(src):\n"
+             "            raise FileNotFoundError(f'Asset manifest not found: {src}')\n"
+             "        with open(src, 'r', encoding='utf-8') as f:\n"
+             "            manifest = json.loads(f.read())\n"
              "        src = os.path.join(os.path.dirname(src), manifest['export_file'])\n"
-             "        if manifest.get('target_unreal_path'):\n"
-             "            dest = os.path.dirname(manifest['target_unreal_path'])\n"
+             "        target_unreal = manifest.get('target_unreal_path')\n"
+             "        if target_unreal:\n"
+             "            if not asset_name:\n"
+             "                asset_name = os.path.basename(target_unreal.rstrip('/'))\n"
+             "            dest = os.path.dirname(target_unreal.rstrip('/'))\n"
+             "        if 'collisionPreset' not in args and manifest.get('collision'):\n"
+             "            collision_preset = manifest['collision']\n"
+             "        if 'generateLods' not in args and 'generate_lods' in manifest:\n"
+             "            generate_lods = bool(manifest['generate_lods'])\n"
+             "    if not os.path.isfile(src):\n"
+             "        raise FileNotFoundError(f'Source asset file not found: {src}')\n"
              "    task = unreal.AssetImportTask()\n"
              "    task.filename = src\n"
              "    task.destination_path = dest\n"
-             "    task.replace_existing = args.get('replaceExisting', True)\n"
+             "    if asset_name:\n"
+             "        task.destination_name = str(asset_name)\n"
+             "    task.replace_existing = bool(args.get('replaceExisting', False))\n"
              "    task.automated = True\n"
              "    task.save = True\n"
+             "    if src.lower().endswith('.fbx'):\n"
+             "        opts = unreal.FbxImportUI()\n"
+             "        sm_data = opts.static_mesh_import_data\n"
+             "        if sm_data is not None:\n"
+             "            if hasattr(sm_data, 'import_mesh_lo_ds'):\n"
+             "                sm_data.import_mesh_lo_ds = generate_lods\n"
+             "            if hasattr(sm_data, 'auto_generate_collision'):\n"
+             "                sm_data.auto_generate_collision = collision_preset != 'complex_as_simple'\n"
+             "        task.options = opts\n"
              "    unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])\n"
-             "    result = {'imported': list(task.imported_object_paths), 'destinationPath': dest}\n"
+             "    imported = list(task.imported_object_paths)\n"
+             "    if not imported:\n"
+             "        raise RuntimeError(f'Import failed or produced no assets for {src} -> {dest}')\n"
+             "    if collision_preset != 'default':\n"
+             "        for path in imported:\n"
+             "            loaded = unreal.EditorAssetLibrary.load_asset(path)\n"
+             "            if isinstance(loaded, unreal.StaticMesh):\n"
+             "                body_setup = loaded.get_editor_property('body_setup')\n"
+             "                if body_setup is not None and collision_preset == 'complex_as_simple':\n"
+             "                    body_setup.set_editor_property('collision_trace_flag', unreal.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)\n"
+             "                    loaded.modify()\n"
+             "    result = {'imported': imported, 'destinationPath': dest, 'assetName': asset_name, 'generateLods': generate_lods, 'collisionPreset': collision_preset}\n"
              "elif tool == 'unreal_manage_materials':\n"
              "    action = args.get('action')\n"
              "    mat_path = args['materialPath']\n"
@@ -1399,14 +1511,17 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleViaPythonHelper(
              "    if action == 'set_parameters':\n"
              "        mel = unreal.MaterialEditingLibrary\n"
              "        for k, v in (args.get('scalarParams') or {}).items():\n"
-             "            mel.set_material_instance_scalar_parameter_value(mat, k, float(v))\n"
+             "            if not mel.set_material_instance_scalar_parameter_value(mat, k, float(v)):\n"
+             "                raise RuntimeError(f'Failed to set scalar parameter {k!r} on {mat_path}')\n"
              "        for k, v in (args.get('vectorParams') or {}).items():\n"
-             "            mel.set_material_instance_vector_parameter_value(mat, k, unreal.LinearColor(v[0], v[1], v[2], v[3]))\n"
+             "            if not mel.set_material_instance_vector_parameter_value(mat, k, unreal.LinearColor(v[0], v[1], v[2], v[3])):\n"
+             "                raise RuntimeError(f'Failed to set vector parameter {k!r} on {mat_path}')\n"
              "        for k, v in (args.get('textureParams') or {}).items():\n"
              "            tex = unreal.EditorAssetLibrary.load_asset(v)\n"
              "            if tex is None:\n"
              "                raise RuntimeError(f'Texture asset not found: {v}')\n"
-             "            mel.set_material_instance_texture_parameter_value(mat, k, tex)\n"
+             "            if not mel.set_material_instance_texture_parameter_value(mat, k, tex):\n"
+             "                raise RuntimeError(f'Failed to set texture parameter {k!r} on {mat_path}')\n"
              "        mel.update_material_instance(mat)\n"
              "        result = {'materialPath': mat_path, 'updated': True}\n"
              "    elif action == 'assign_to_actor':\n"
@@ -1429,16 +1544,17 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleViaPythonHelper(
              "    if asset is None:\n"
              "        raise RuntimeError(f'Asset not found: {asset_path}')\n"
              "    if action == 'set_properties':\n"
+             "        asset.modify()\n"
              "        for k, v in (args.get('values') or {}).items():\n"
              "            asset.set_editor_property(k, v)\n"
-             "        unreal.EditorAssetLibrary.save_loaded_asset(asset)\n"
              "        result = {'assetPath': asset_path, 'updatedKeys': list((args.get('values') or {}).keys())}\n"
              "    else:\n"
              "        raise NotImplementedError(f'unreal_manage_data_assets action not implemented: {action}')\n"
              "elif tool == 'unreal_run_build_or_compile':\n"
              "    target = args.get('target')\n"
              "    if target == 'save_all':\n"
-             "        unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True)\n"
+             "        if not unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True):\n"
+             "            raise RuntimeError('Failed to save one or more dirty packages (check read-only/source-control status).')\n"
              "        result = {'saved': True}\n"
              "    elif target == 'blueprint':\n"
              "        bp_path = args.get('assetPath')\n"
@@ -1454,7 +1570,8 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleViaPythonHelper(
              "else:\n"
              "    raise NotImplementedError(f'Tool not implemented: {tool}')\n"),
         *EscapedArgs,
-        *EscapedTool);
+        *EscapedTool,
+        *EscapedWorkingDir);
 
     return HandleExecPython(Script, UndoLabel);
 }

@@ -29,9 +29,11 @@ import {
   type SafetyClass,
   UNREAL_BRIDGE_PLUGIN_VERSION,
   UNREAL_TOOL_SPECS,
+  validateToolArgs,
 } from './protocol';
 
 const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
+export const DEFAULT_PIN_AGENT_ID = '__default__';
 
 interface PendingRequest {
   instanceId: string;
@@ -54,6 +56,8 @@ export interface LocalAppBrokerOptions {
   artifactsDir: string;
   /** Policy store controlling which safety classes run in auto-mode vs ask-mode. */
   policyStore?: LocalAppsPolicyStore;
+  /** Optional hook notified when a bridge WebSocket emits an error before closing. */
+  onSocketError?: (error: Error) => void;
 }
 
 export interface ToolCallContext {
@@ -65,6 +69,7 @@ export interface ToolCallContext {
   approved?: boolean;
   /** Optional interactive approval hook for dynamic safety escalations (e.g. delete action). */
   onApprovalRequired?: (req: {
+    agentId?: string;
     toolName: string;
     safetyClass: SafetyClass;
     args: Record<string, unknown>;
@@ -152,6 +157,7 @@ function formatBridgeResultForMcp(toolName: string, result: BridgeToolResult): T
 export class LocalAppBroker extends EventEmitter {
   private readonly runtimeDir: string;
   private readonly artifactsDir: string;
+  private readonly onSocketError?: (error: Error) => void;
   readonly policyStore: LocalAppsPolicyStore;
 
   private wss: WebSocketServer | null = null;
@@ -168,6 +174,7 @@ export class LocalAppBroker extends EventEmitter {
     super();
     this.runtimeDir = options.runtimeDir;
     this.artifactsDir = options.artifactsDir;
+    this.onSocketError = options.onSocketError;
     this.policyStore = options.policyStore ?? new LocalAppsPolicyStore();
     this.discoveryFilePath = join(this.runtimeDir, 'local-broker.json');
   }
@@ -291,6 +298,29 @@ export class LocalAppBroker extends EventEmitter {
     }
   }
 
+  listPinnedInstances(): { agentId: string; app: LocalAppKind; instanceId: string }[] {
+    const out: { agentId: string; app: LocalAppKind; instanceId: string }[] = [];
+    for (const [key, instanceId] of this.pinnedInstances.entries()) {
+      const idx = key.lastIndexOf(':');
+      if (idx <= 0) continue;
+      const agentId = key.slice(0, idx);
+      const app = key.slice(idx + 1) as LocalAppKind;
+      if (app === 'blender' || app === 'unreal') {
+        out.push({ agentId, app, instanceId });
+      }
+    }
+    return out;
+  }
+
+  loadPinnedInstances(
+    pins: readonly { agentId: string; app: LocalAppKind; instanceId: string }[]
+  ): void {
+    this.pinnedInstances.clear();
+    for (const pin of pins) {
+      this.pinnedInstances.set(`${pin.agentId}:${pin.app}`, pin.instanceId);
+    }
+  }
+
   resolveInstance(
     app: LocalAppKind,
     opts?: { agentId?: string; workingDir?: string }
@@ -312,6 +342,12 @@ export class LocalAppBroker extends EventEmitter {
         const pinned = candidates.find((c) => c.instance.instanceId === pinnedId);
         if (pinned) return { ok: true, connection: pinned };
       }
+    }
+
+    const defaultPinnedId = this.pinnedInstances.get(`${DEFAULT_PIN_AGENT_ID}:${app}`);
+    if (defaultPinnedId) {
+      const defaultPinned = candidates.find((c) => c.instance.instanceId === defaultPinnedId);
+      if (defaultPinned) return { ok: true, connection: defaultPinned };
     }
 
     if (opts?.workingDir) {
@@ -351,6 +387,15 @@ export class LocalAppBroker extends EventEmitter {
       };
     }
 
+    const validationError = validateToolArgs(spec.inputSchema as Record<string, unknown>, args);
+    if (validationError) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+        errorMessage: validationError,
+      };
+    }
+
     const resolved = this.resolveInstance(spec.app, {
       agentId: context.agentId,
       workingDir: context.workingDir,
@@ -370,6 +415,7 @@ export class LocalAppBroker extends EventEmitter {
     if (policy[safetyClass] === 'ask' && !context.approved) {
       if (context.onApprovalRequired) {
         const granted = await context.onApprovalRequired({
+          agentId: context.agentId,
           toolName,
           safetyClass,
           args,
@@ -552,6 +598,11 @@ export class LocalAppBroker extends EventEmitter {
   }
 
   private handleSocket(socket: WebSocket): void {
+    socket.on('error', (error) => {
+      this.onSocketError?.(error);
+      socket.terminate();
+    });
+
     socket.on('message', (raw) => {
       let msg: Record<string, unknown>;
       try {

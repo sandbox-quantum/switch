@@ -1215,6 +1215,20 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         createdSwitchAgentId: agent.agentId,
       });
       created.push({ slotIndex: match.i, name: agent.name, switchAgentId: agent.agentId });
+      if (serverFlags.local_apps && match.slot.entry.localApps.length > 0) {
+        await rpc.localApps
+          .configureAgentLocalApps({
+            agentId: agent.agentId,
+            entries: match.slot.entry.localApps.map((e) => ({ app: e.app })),
+          })
+          .catch((error: unknown) => {
+            toast({
+              title: `Could not configure local apps for ${agent.name}`,
+              description: failureText(error, 'Configure local apps in Settings → Local apps.'),
+              variant: 'destructive',
+            });
+          });
+      }
     }
     const deaf = result.createdAgents.filter((a) => !a.listening).map((a) => a.name);
     if (deaf.length > 0 && result.room)
@@ -1360,13 +1374,28 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     }
     for (const agent of result.createdAgents) {
       const match = pending.find(({ setup }) => setup.name === agent.name);
-      if (match)
+      if (match) {
         setSlot(match.i, {
           status: 'created',
           step: null,
           createdName: agent.name,
           createdSwitchAgentId: agent.agentId,
         });
+        if (serverFlags.local_apps && match.slot.entry.localApps.length > 0) {
+          await rpc.localApps
+            .configureAgentLocalApps({
+              agentId: agent.agentId,
+              entries: match.slot.entry.localApps.map((e) => ({ app: e.app })),
+            })
+            .catch((error: unknown) => {
+              toast({
+                title: `Could not configure local apps for ${agent.name}`,
+                description: failureText(error, 'Configure local apps in Settings → Local apps.'),
+                variant: 'destructive',
+              });
+            });
+        }
+      }
     }
     await agentsStore.load().catch(() => {});
     await queryClient
@@ -1465,7 +1494,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         if (serverFlags.local_apps && switchAgentId && slot.entry.localApps.length > 0) {
           await rpc.localApps.configureAgentLocalApps({
             agentId: switchAgentId,
-            entries: slot.entry.localApps,
+            entries: slot.entry.localApps.map((e) => ({ app: e.app })),
           });
         }
         // A new agent answers its owner and the owner's agents by default. The

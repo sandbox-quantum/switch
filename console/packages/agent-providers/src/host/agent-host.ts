@@ -375,8 +375,8 @@ export async function stopSupersededSessions(
  * `config` with what its agent's definition decides — the model, the approval
  * mode, the instructions and skill the provider is given, and what the
  * agent's advanced configuration becomes: the agent definition Claude Code
- * runs as and the Codex profile — and the credentials, provider binary and
- * environment (where a provider login given since lives) of whoever runs the
+ * runs as and the Codex profile — and the credentials, provider binary,
+ * MCP server endpoints, and environment (where a provider login given since lives) of whoever runs the
  * watcher, taken from the watcher's `template` as it stands now. Everything else stays the session's own: its identity,
  * directory and native conversation, so a session started after its agent was
  * edited resumes its conversation under the edit instead of under what the
@@ -431,6 +431,13 @@ export function withDefinitionOf(
   next.start.input.env = structuredClone(template.start.input.env);
   if (next.start.input.env.SWITCHDASH_SESSION_ID !== undefined && sessionId !== undefined)
     next.start.input.env.SWITCHDASH_SESSION_ID = sessionId;
+  next.start.input.mcpServers = structuredClone(template.start.input.mcpServers);
+  if (template.start.input.connectorMcpServers === undefined)
+    delete next.start.input.connectorMcpServers;
+  else
+    next.start.input.connectorMcpServers = structuredClone(
+      template.start.input.connectorMcpServers
+    );
   if (!next.execution?.agentDefinition) {
     const { agentName, agentDefinition } = template.start.input;
     if (agentName) next.start.input.agentName = agentName;

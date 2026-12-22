@@ -122,6 +122,120 @@ export function effectiveSafetyClass(
   return tool.resolveSafetyClass ? tool.resolveSafetyClass(args) : tool.safetyClass;
 }
 
+function matchesJsonType(value: unknown, expected: string): boolean {
+  switch (expected) {
+    case 'null':
+      return value === null;
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'string':
+      return typeof value === 'string';
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    case 'integer':
+      return typeof value === 'number' && Number.isInteger(value);
+    case 'array':
+      return Array.isArray(value);
+    case 'object':
+      return typeof value === 'object' && value !== null && !Array.isArray(value);
+    default:
+      return true;
+  }
+}
+
+function validateJsonValue(
+  schema: Record<string, unknown>,
+  value: unknown,
+  path: string
+): string | null {
+  if (schema.type !== undefined) {
+    const allowed = Array.isArray(schema.type)
+      ? schema.type.filter((t): t is string => typeof t === 'string')
+      : typeof schema.type === 'string'
+        ? [schema.type]
+        : [];
+    if (allowed.length > 0 && !allowed.some((t) => matchesJsonType(value, t))) {
+      return `Invalid type for "${path}": expected ${allowed.join(' | ')}.`;
+    }
+  }
+
+  if (Array.isArray(schema.enum)) {
+    if (!schema.enum.includes(value)) {
+      return `Invalid value for "${path}": expected one of ${schema.enum.map((v) => JSON.stringify(v)).join(', ')}.`;
+    }
+  }
+
+  if (typeof value === 'number') {
+    if (typeof schema.minimum === 'number' && value < schema.minimum) {
+      return `Invalid value for "${path}": ${value} is less than minimum ${schema.minimum}.`;
+    }
+    if (typeof schema.maximum === 'number' && value > schema.maximum) {
+      return `Invalid value for "${path}": ${value} is greater than maximum ${schema.maximum}.`;
+    }
+  }
+
+  if (Array.isArray(value)) {
+    if (typeof schema.minItems === 'number' && value.length < schema.minItems) {
+      return `Invalid value for "${path}": expected at least ${schema.minItems} items.`;
+    }
+    if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) {
+      return `Invalid value for "${path}": expected at most ${schema.maxItems} items.`;
+    }
+    if (schema.items && typeof schema.items === 'object' && !Array.isArray(schema.items)) {
+      const itemSchema = schema.items as Record<string, unknown>;
+      for (let i = 0; i < value.length; i += 1) {
+        const err = validateJsonValue(itemSchema, value[i], `${path}[${i}]`);
+        if (err) return err;
+      }
+    }
+  }
+
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    const required = Array.isArray(schema.required) ? schema.required : [];
+    for (const key of required) {
+      if (typeof key === 'string' && obj[key] === undefined) {
+        return `Missing required argument "${path ? `${path}.` : ''}${key}".`;
+      }
+    }
+
+    const properties =
+      schema.properties &&
+      typeof schema.properties === 'object' &&
+      !Array.isArray(schema.properties)
+        ? (schema.properties as Record<string, Record<string, unknown>>)
+        : {};
+    const additional = schema.additionalProperties;
+
+    for (const [key, propValue] of Object.entries(obj)) {
+      if (propValue === undefined) continue;
+      const propPath = path ? `${path}.${key}` : key;
+      if (Object.hasOwn(properties, key)) {
+        const err = validateJsonValue(properties[key]!, propValue, propPath);
+        if (err) return err;
+      } else if (additional === false) {
+        return `Unknown argument "${propPath}".`;
+      } else if (additional && typeof additional === 'object' && !Array.isArray(additional)) {
+        const err = validateJsonValue(additional as Record<string, unknown>, propValue, propPath);
+        if (err) return err;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Validate tool call arguments against a tool spec's JSON Schema before routing
+ * or safety classification. Returns an error message when invalid, or null.
+ */
+export function validateToolArgs(
+  schema: Record<string, unknown>,
+  args: Record<string, unknown>
+): string | null {
+  return validateJsonValue(schema, args, '');
+}
+
 /**
  * Blender v1 tool surface (13 tools across inspect, visual, core workflows, and Python escape hatch).
  */
@@ -240,7 +354,10 @@ export const BLENDER_TOOL_SPECS: readonly LocalToolSpec[] = [
     app: 'blender',
     name: 'blender_manage_objects',
     safetyClass: 'scene_edit',
-    resolveSafetyClass: (args) => (args.action === 'delete' ? 'destructive' : 'scene_edit'),
+    resolveSafetyClass: (args) =>
+      typeof args.action === 'string' && args.action.toLowerCase() === 'delete'
+        ? 'destructive'
+        : 'scene_edit',
     description:
       'Create primitives, duplicate, rename, reparent, transform, apply transforms, move to collections, or delete Blender objects inside an Undo transaction.',
     inputSchema: {
@@ -302,6 +419,10 @@ export const BLENDER_TOOL_SPECS: readonly LocalToolSpec[] = [
     app: 'blender',
     name: 'blender_manage_materials',
     safetyClass: 'scene_edit',
+    resolveSafetyClass: (args) =>
+      typeof args.action === 'string' && args.action.toLowerCase() === 'set_textures'
+        ? 'file_io'
+        : 'scene_edit',
     description:
       'Create or update PBR Principled BSDF materials, assign materials to object slots, or bind texture image paths.',
     inputSchema: {
@@ -530,6 +651,7 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
     app: 'unreal',
     name: 'unreal_import_asset',
     safetyClass: 'file_io',
+    resolveSafetyClass: (args) => (args.replaceExisting === true ? 'destructive' : 'file_io'),
     defaultTimeoutMs: 120_000,
     description:
       'Import or reimport an FBX, glTF/GLB, texture, or audio file (or read an asset.json handoff manifest) into a target /Game/... content path.',
@@ -546,7 +668,7 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
           description: 'Target Unreal package folder (e.g. /Game/Props).',
         },
         assetName: { type: 'string' },
-        replaceExisting: { type: 'boolean', default: true },
+        replaceExisting: { type: 'boolean', default: false },
         generateLods: { type: 'boolean', default: true },
         collisionPreset: {
           type: 'string',
@@ -561,7 +683,10 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
     app: 'unreal',
     name: 'unreal_manage_actors',
     safetyClass: 'scene_edit',
-    resolveSafetyClass: (args) => (args.action === 'delete' ? 'destructive' : 'scene_edit'),
+    resolveSafetyClass: (args) =>
+      typeof args.action === 'string' && args.action.toLowerCase() === 'delete'
+        ? 'destructive'
+        : 'scene_edit',
     description:
       'Spawn, transform, rename, tag, set properties, or delete actors in the active level inside an FScopedTransaction.',
     inputSchema: {
@@ -868,6 +993,11 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
     app: 'unreal',
     name: 'unreal_install_fab_listing',
     safetyClass: 'file_io',
+    resolveSafetyClass: (args) =>
+      typeof args.distributionMethod === 'string' &&
+      args.distributionMethod.toLowerCase() === 'code_plugin'
+        ? 'exec_code'
+        : 'file_io',
     defaultTimeoutMs: 120_000,
     description:
       'Install a Fab listing into this project: one the user owns (from unreal_search_fab_my_library) or a free one (free=true in search results). Pass listingId, title and one installOptions entry fields (assetFormat, plus engineVersion/distributionMethod when the option has them) exactly as returned. Fire-and-forget: status "handed-to-editor" means the download started, never that it is installed; progress shows in the editor. A code_plugin install needs an editor restart.',

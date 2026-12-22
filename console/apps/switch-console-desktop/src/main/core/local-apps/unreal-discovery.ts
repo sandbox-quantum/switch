@@ -177,4 +177,14 @@ export async function installUnrealPlugin(options: {
 export async function uninstallUnrealPlugin(uprojectPath: string): Promise<void> {
   const targetDir = join(dirname(uprojectPath), 'Plugins', UNREAL_PLUGIN_NAME);
   await rm(targetDir, { recursive: true, force: true });
+
+  if (!existsSync(uprojectPath)) return;
+  const raw = await readFile(uprojectPath, 'utf8');
+  const parsed = JSON.parse(raw) as UProjectJson;
+  if (!Array.isArray(parsed.Plugins)) return;
+  const filtered = parsed.Plugins.filter((p) => p.Name !== UNREAL_PLUGIN_NAME);
+  if (filtered.length !== parsed.Plugins.length) {
+    parsed.Plugins = filtered;
+    await writeFile(uprojectPath, `${JSON.stringify(parsed, null, '\t')}\n`, 'utf8');
+  }
 }

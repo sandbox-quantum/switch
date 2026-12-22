@@ -93,6 +93,7 @@ describe('localAppsController feature flag gating', () => {
       () => localAppsController.uninstallBlenderBridge(join(tempDir, 'addons')),
       () => localAppsController.discoverUnrealEngines(),
       () => localAppsController.inspectUnrealProject(join(tempDir, 'MyGame.uproject')),
+      () => localAppsController.pickUnrealProject(),
       () =>
         localAppsController.installUnrealBridge({
           uprojectPath: join(tempDir, 'MyGame.uproject'),
@@ -117,6 +118,7 @@ describe('localAppsController feature flag gating', () => {
       },
     });
     expect(localAppsController.listInstances()).toEqual({ success: true, data: [] });
+    expect(localAppsController.listPins()).toEqual({ success: true, data: [] });
     expect(localAppsController.getPolicy().success).toBe(true);
   });
 

@@ -41,7 +41,7 @@ export type TemplateConnection = {
 /** A local creative/dev app (e.g. Blender, Unreal) a template binds an agent to. */
 export type TemplateLocalApp = {
   app: 'blender' | 'unreal';
-  /** Safety classes the template suggests running in auto-mode (confirmed by the user). */
+  /** Always empty: templates cannot grant local app approval modes; users configure them in Settings → Local apps. */
   autoApprove: ('read' | 'visual' | 'scene_edit' | 'file_io' | 'destructive' | 'exec_code')[];
 };
 
@@ -377,15 +377,6 @@ function parseConnections(raw: unknown, warnings: string[], label: string): Temp
 }
 
 const LOCAL_APP_VALUES: ReadonlySet<string> = new Set(['blender', 'unreal']);
-const LOCAL_APP_SAFETY_CLASSES: ReadonlySet<string> = new Set([
-  'read',
-  'visual',
-  'scene_edit',
-  'file_io',
-  'destructive',
-  'exec_code',
-]);
-const ELEVATED_SAFETY_CLASSES: ReadonlySet<string> = new Set(['destructive', 'exec_code']);
 
 function parseLocalApps(raw: unknown, warnings: string[], label: string): TemplateLocalApp[] {
   if (raw === undefined || raw === null) return [];
@@ -408,29 +399,16 @@ function parseLocalApps(raw: unknown, warnings: string[], label: string): Templa
     const appRaw = optionalString(record?.app)?.toLowerCase() ?? null;
     if (!record || !appRaw || !LOCAL_APP_VALUES.has(appRaw)) {
       warnings.push(
-        `${label}: each local_apps entry must be a supported app name (blender, unreal) or {app, auto_approve}.`
+        `${label}: each local_apps entry must be a supported app name (blender, unreal) or {app}.`
       );
       continue;
     }
-    const autoApprove: TemplateLocalApp['autoApprove'] = [];
-    if (Array.isArray(record.auto_approve)) {
-      for (const cls of record.auto_approve) {
-        if (typeof cls !== 'string' || !LOCAL_APP_SAFETY_CLASSES.has(cls)) {
-          warnings.push(
-            `${label}: ${appRaw} has unknown auto_approve safety class '${String(cls)}'.`
-          );
-          continue;
-        }
-        if (ELEVATED_SAFETY_CLASSES.has(cls)) {
-          warnings.push(
-            `${label}: ${appRaw} requests auto_approve for '${cls}'; users must explicitly enable elevated categories in Settings.`
-          );
-          continue;
-        }
-        autoApprove.push(cls as TemplateLocalApp['autoApprove'][number]);
-      }
+    if (record.auto_approve !== undefined && record.auto_approve !== null) {
+      warnings.push(
+        `${label}: ${appRaw} specifies auto_approve, which templates cannot set; configure local app approval policy in Settings → Local apps.`
+      );
     }
-    out.push({ app: appRaw as TemplateLocalApp['app'], autoApprove });
+    out.push({ app: appRaw as TemplateLocalApp['app'], autoApprove: [] });
   }
   return out;
 }

@@ -44,7 +44,6 @@ agents:
     addressing: owner-agents
     local_apps:
       - app: blender
-        auto_approve: [read, visual, scene_edit]
     description: Models, shades, validates, and exports game-ready 3D assets from local Blender.
     instructions: |
       You are the 3D Asset Artist in a local indie game studio, connected to the
@@ -70,7 +69,6 @@ agents:
     addressing: owner-agents
     local_apps:
       - app: unreal
-        auto_approve: [read, visual, scene_edit]
     description: Imports assets into Unreal Engine, sets up materials/LODs/levels, and captures in-engine previews.
     instructions: |
       You are the Unreal Engine Technical Artist in a local indie game studio,
@@ -97,7 +95,6 @@ agents:
     addressing: owner-agents
     local_apps:
       - app: unreal
-        auto_approve: [read, visual]
     description: Builds gameplay C++, Blueprints, DataTables/DataAssets, and verifies behavior in PIE.
     instructions: |
       You are the Gameplay Engineer in a local indie game studio, working on the

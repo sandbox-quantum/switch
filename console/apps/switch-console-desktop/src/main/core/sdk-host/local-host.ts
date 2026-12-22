@@ -332,14 +332,18 @@ export async function startLocalWatcher(
   });
 }
 
-export async function stopLocalWatcher(identity: string): Promise<void> {
+export async function stopLocalWatcher(identity: string, bundleSessionId?: string): Promise<void> {
   const root = localWatcherRoot(identity);
   await writeWatchFlags(root, { enabled: false, spawn: false });
   // Turning the watcher off answers the question the marker was holding open.
   // Leaving it would make the next enable a no-op that reports nothing.
   await clearTakenOver(root);
   await halt(watchers, root);
-  await localAppsService.releaseSessionMcpServers(identity);
+  const watcherBundleKey = `watcher-${identity}`;
+  await localAppsService.releaseSessionMcpServers(bundleSessionId ?? watcherBundleKey);
+  if (bundleSessionId && bundleSessionId !== watcherBundleKey) {
+    await localAppsService.releaseSessionMcpServers(watcherBundleKey);
+  }
 }
 
 /** Stops every local watcher and session so none of them outlives Console. */

@@ -31,9 +31,71 @@ import {
 
 const POLICY_FILENAME = 'local-apps-policy.json';
 const AGENT_APPS_FILENAME = 'local-apps-agents.json';
+const PINS_FILENAME = 'local-apps-pins.json';
 const MANAGED_MCP_DISCOVERY_DIRNAME = 'agent-controller';
 const MANAGED_MCP_DISCOVERY_FILENAME = 'local-apps-mcp.json';
 const DEFAULT_MANAGED_AGENT_ID = '__default__';
+const DEFAULT_APPROVAL_DETAIL_MAX_CHARS = 2_000;
+
+export interface LocalAppPin {
+  agentId: string;
+  app: LocalAppKind;
+  instanceId: string;
+}
+
+export interface ApprovalDialogContent {
+  message: string;
+  detail: string;
+  fullDetail: string;
+  truncated: boolean;
+  omittedChars: number;
+}
+
+export function formatApprovalDialogContent(
+  req: {
+    agentId?: string;
+    toolName: string;
+    safetyClass: SafetyClass;
+    args: Record<string, unknown>;
+    instance: { app: LocalAppKind; projectName: string | null; projectPath: string | null };
+  },
+  options?: { maxDetailChars?: number }
+): ApprovalDialogContent {
+  const maxDetailChars = options?.maxDetailChars ?? DEFAULT_APPROVAL_DETAIL_MAX_CHARS;
+  const target = req.instance.projectName ?? req.instance.projectPath ?? req.instance.app;
+  const agentLabel = req.agentId ? `@${req.agentId}` : 'an agent';
+  const message = `Allow ${agentLabel} to run ${req.toolName} in ${req.instance.app} (${target})?`;
+
+  const lines = [`Agent: ${req.agentId ?? 'unknown'}`, `Safety class: ${req.safetyClass}`];
+  const { code, ...restArgs } = req.args;
+  if (typeof code === 'string') {
+    if (Object.keys(restArgs).length > 0) {
+      lines.push('', `Arguments:\n${JSON.stringify(restArgs, null, 2)}`);
+    }
+    lines.push('', `Code:\n${code}`);
+  } else {
+    lines.push('', JSON.stringify(req.args, null, 2));
+  }
+
+  const fullDetail = lines.join('\n');
+  if (fullDetail.length <= maxDetailChars) {
+    return {
+      message,
+      detail: fullDetail,
+      fullDetail,
+      truncated: false,
+      omittedChars: 0,
+    };
+  }
+  const omittedChars = fullDetail.length - maxDetailChars;
+  return {
+    message,
+    detail: `${fullDetail.slice(0, maxDetailChars)}\n… (${omittedChars} more characters hidden)`,
+    fullDetail,
+    truncated: true,
+    omittedChars,
+  };
+}
 
 type ManagedMcpSpecs = {
   mcpServers: AgentMcpBundle['mcpServers'];
@@ -75,29 +137,43 @@ function bundledUnrealPluginDir(): string {
 }
 
 async function promptLocalAppApproval(req: {
+  agentId?: string;
   toolName: string;
   safetyClass: SafetyClass;
   args: Record<string, unknown>;
   instance: { app: LocalAppKind; projectName: string | null; projectPath: string | null };
 }): Promise<boolean> {
-  const argsJson = JSON.stringify(req.args, null, 2);
-  const detail = argsJson.length > 1000 ? `${argsJson.slice(0, 1000)}…` : argsJson;
-  const target = req.instance.projectName ?? req.instance.projectPath ?? req.instance.app;
+  const formatted = formatApprovalDialogContent(req);
   const win = getMainWindow();
-  const options = {
-    type: 'question' as const,
-    buttons: ['Approve', 'Deny'],
+  const show = (options: Electron.MessageBoxOptions) =>
+    win && !win.isDestroyed()
+      ? dialog.showMessageBox(win, options)
+      : dialog.showMessageBox(options);
+
+  const first = await show({
+    type: 'question',
+    buttons: formatted.truncated ? ['Approve', 'Deny', 'Show full details'] : ['Approve', 'Deny'],
     defaultId: 1,
     cancelId: 1,
     title: 'Local App Tool Approval',
-    message: `Allow ${req.toolName} in ${req.instance.app} (${target})?`,
-    detail: `Safety class: ${req.safetyClass}\n\n${detail}`,
-  };
-  const response =
-    win && !win.isDestroyed()
-      ? await dialog.showMessageBox(win, options)
-      : await dialog.showMessageBox(options);
-  return response.response === 0;
+    message: formatted.message,
+    detail: formatted.detail,
+  });
+
+  if (formatted.truncated && first.response === 2) {
+    const second = await show({
+      type: 'question',
+      buttons: ['Approve', 'Deny'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Local App Tool Approval (Full Details)',
+      message: formatted.message,
+      detail: formatted.fullDetail,
+    });
+    return second.response === 0;
+  }
+
+  return first.response === 0;
 }
 
 export class LocalAppsService {
@@ -105,7 +181,9 @@ export class LocalAppsService {
   private policyStore = new LocalAppsPolicyStore();
   private policyPath: string | null = null;
   private agentAppsPath: string | null = null;
+  private pinsPath: string | null = null;
   private agentApps = new Map<string, LocalAppKind[]>();
+  private persistedPins: LocalAppPin[] = [];
   private readonly sessionBundles = new Map<string, AgentMcpBundle>();
   private managedDiscoveryPath: string | null = null;
   private readonly managedBundles = new Map<
@@ -114,8 +192,39 @@ export class LocalAppsService {
   >();
   private readonly allManagedBundles = new Set<AgentMcpBundle>();
   private managedRefreshTail: Promise<void> = Promise.resolve();
+  private watcherRefreshTail: Promise<void> = Promise.resolve();
+  private onLocalWatchersNeedRefresh:
+    | ((reason: { agentIds?: readonly string[] }) => Promise<void> | void)
+    | null = null;
+  private lastConnectedAppsKey = '';
   private desiredEnabled = false;
   private lifecycleTail: Promise<void> = Promise.resolve();
+
+  setOnLocalWatchersNeedRefresh(
+    handler: ((reason: { agentIds?: readonly string[] }) => Promise<void> | void) | null
+  ): void {
+    this.onLocalWatchersNeedRefresh = handler;
+  }
+
+  private connectedAppsKey(): string {
+    if (!this.broker) return '';
+    return Array.from(new Set(this.broker.listInstances().map((i) => i.app)))
+      .sort()
+      .join(',');
+  }
+
+  private scheduleLocalWatcherRefresh(reason: { agentIds?: readonly string[] }): void {
+    if (!this.onLocalWatchersNeedRefresh) return;
+    const handler = this.onLocalWatchersNeedRefresh;
+    const next = this.watcherRefreshTail.then(async () => {
+      try {
+        await handler(reason);
+      } catch (error) {
+        log.warn('Local watcher refresh for local apps failed', { error: String(error) });
+      }
+    });
+    this.watcherRefreshTail = next.catch(() => undefined);
+  }
 
   /**
    * Remove discovery files left behind by a previous run (for example a crash
@@ -155,6 +264,7 @@ export class LocalAppsService {
     const userData = app.getPath('userData');
     this.policyPath = join(userData, POLICY_FILENAME);
     this.agentAppsPath = join(userData, AGENT_APPS_FILENAME);
+    this.pinsPath = join(userData, PINS_FILENAME);
     this.managedDiscoveryPath = join(
       userData,
       MANAGED_MCP_DISCOVERY_DIRNAME,
@@ -168,23 +278,35 @@ export class LocalAppsService {
     await rm(this.managedDiscoveryPath, { force: true }).catch(() => undefined);
     await this.loadPolicy();
     await this.loadAgentApps();
+    await this.loadPins();
 
     this.broker = new LocalAppBroker({
       runtimeDir: userData,
       artifactsDir: join(userData, 'local-app-artifacts'),
       policyStore: this.policyStore,
+      onSocketError: (err) => log.warn('LocalAppBroker socket error', { error: err.message }),
     });
+    this.broker.loadPinnedInstances(this.persistedPins);
 
     const started = await this.broker.start();
     log.info('LocalAppBroker started', {
       port: started.port,
       discoveryFilePath: started.discoveryFilePath,
     });
-    const onInstanceChange = () => this.scheduleManagedRefresh();
+    this.lastConnectedAppsKey = this.connectedAppsKey();
+    const onInstanceChange = () => {
+      this.scheduleManagedRefresh();
+      const nextKey = this.connectedAppsKey();
+      if (nextKey !== this.lastConnectedAppsKey) {
+        this.lastConnectedAppsKey = nextKey;
+        this.scheduleLocalWatcherRefresh({});
+      }
+    };
     this.broker.on('instance_connected', onInstanceChange);
     this.broker.on('instance_disconnected', onInstanceChange);
     this.scheduleManagedRefresh();
     await this.managedRefreshTail;
+    this.scheduleLocalWatcherRefresh({});
   }
 
   async stop(): Promise<void> {
@@ -210,17 +332,19 @@ export class LocalAppsService {
     if (!this.broker) return;
     const broker = this.broker;
     this.broker = null;
+    this.lastConnectedAppsKey = '';
     await broker.stop();
+    this.scheduleLocalWatcherRefresh({});
   }
 
   /**
    * Persist an agent's configured local apps (e.g. from a template's `local_apps:`).
-   * Does not silently escalate per-agent `autoApprove` overrides: agents inherit
-   * the user's explicit Settings → Local apps policy unless the user opts in.
+   * Does not accept per-agent `autoApprove` overrides: agents inherit the user's
+   * explicit Settings → Local apps policy.
    */
   async configureAgentLocalApps(
     agentId: string,
-    entries: readonly { app: LocalAppKind; autoApprove?: readonly SafetyClass[] }[]
+    entries: readonly { app: LocalAppKind }[]
   ): Promise<void> {
     const apps = Array.from(new Set(entries.map((e) => e.app)));
     if (apps.length === 0) {
@@ -230,6 +354,7 @@ export class LocalAppsService {
     }
     await this.saveAgentApps();
     await this.enqueueManagedRefresh();
+    this.scheduleLocalWatcherRefresh({ agentIds: [agentId] });
   }
 
   /**
@@ -267,6 +392,7 @@ export class LocalAppsService {
       apps: targetApps,
       workingDir: options.workingDir,
       runtimeMode: options.runtimeMode,
+      livePolicy: true,
       onApprovalRequired: promptLocalAppApproval,
     });
     this.sessionBundles.set(options.sessionId, bundle);
@@ -420,8 +546,20 @@ export class LocalAppsService {
     return this.broker.listInstances(appKind);
   }
 
-  pinInstance(agentId: string, appKind: LocalAppKind, instanceId: string | null): void {
-    this.getBroker().pinInstance(agentId, appKind, instanceId);
+  async pinInstance(
+    agentId: string,
+    appKind: LocalAppKind,
+    instanceId: string | null
+  ): Promise<void> {
+    const broker = this.getBroker();
+    broker.pinInstance(agentId, appKind, instanceId);
+    this.persistedPins = broker.listPinnedInstances();
+    await this.savePins();
+  }
+
+  listPins(): LocalAppPin[] {
+    if (this.broker) return this.broker.listPinnedInstances();
+    return [...this.persistedPins];
   }
 
   getPolicy(): LocalAppsPolicyConfig {
@@ -545,6 +683,34 @@ export class LocalAppsService {
     await mkdir(dirname(this.agentAppsPath), { recursive: true });
     const obj = Object.fromEntries(this.agentApps.entries());
     await writeFile(this.agentAppsPath, JSON.stringify(obj, null, 2), 'utf8');
+  }
+
+  private async loadPins(): Promise<void> {
+    if (!this.pinsPath) return;
+    try {
+      const raw = await readFile(this.pinsPath, 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) {
+        this.persistedPins = [];
+        return;
+      }
+      this.persistedPins = parsed.filter(
+        (p): p is LocalAppPin =>
+          typeof p === 'object' &&
+          p !== null &&
+          typeof (p as LocalAppPin).agentId === 'string' &&
+          ((p as LocalAppPin).app === 'blender' || (p as LocalAppPin).app === 'unreal') &&
+          typeof (p as LocalAppPin).instanceId === 'string'
+      );
+    } catch {
+      this.persistedPins = [];
+    }
+  }
+
+  private async savePins(): Promise<void> {
+    if (!this.pinsPath) return;
+    await mkdir(dirname(this.pinsPath), { recursive: true });
+    await writeFile(this.pinsPath, JSON.stringify(this.persistedPins, null, 2), 'utf8');
   }
 }
 

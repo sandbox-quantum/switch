@@ -1,15 +1,20 @@
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { LocalAppBroker } from './broker';
+import { DEFAULT_PIN_AGENT_ID, LocalAppBroker } from './broker';
 import {
   BLENDER_BRIDGE_PLUGIN_VERSION,
+  effectiveSafetyClass,
   LOCAL_BROKER_PROTOCOL_VERSION,
+  LOCAL_TOOL_CATALOG,
   type LocalBrokerDiscoveryFile,
+  validateToolArgs,
 } from './protocol';
 
 function waitForEvent<T>(emitter: LocalAppBroker, event: string, timeoutMs = 5_000): Promise<T> {
@@ -471,5 +476,203 @@ time.sleep(10)
     const result = await callPromise;
     expect(result.ok).toBe(true);
     expect(result.data).toEqual({ ok: 'new' });
+  });
+
+  it('rejects schema-invalid tool args before routing or safety classification', async () => {
+    const { broker, port, token } = await makeBroker();
+    const ready = waitForEvent(broker, 'instance_connected');
+    sockets.push(await connectMockBlender(port, token, 'blender-val', '/game/a.blend'));
+    await ready;
+
+    const badEnum = await broker.callTool('unreal_manage_actors', { action: 'Delete' });
+    expect(badEnum.ok).toBe(false);
+    expect(badEnum.errorCode).toBe('INVALID_PARAMS');
+
+    const badMaxLines = await broker.callTool('unreal_read_logs', { maxLines: -1 });
+    expect(badMaxLines.ok).toBe(false);
+    expect(badMaxLines.errorCode).toBe('INVALID_PARAMS');
+
+    expect(
+      validateToolArgs(
+        LOCAL_TOOL_CATALOG.get('blender_manage_objects')!.inputSchema as Record<string, unknown>,
+        { action: 'reparent', targets: ['Cube'], parent: null }
+      )
+    ).toBeNull();
+  });
+
+  it('escalates code_plugin Fab installs, set_textures, replaceExisting imports, and cased delete', () => {
+    expect(
+      effectiveSafetyClass(LOCAL_TOOL_CATALOG.get('unreal_manage_actors')!, { action: 'Delete' })
+    ).toBe('destructive');
+    expect(
+      effectiveSafetyClass(LOCAL_TOOL_CATALOG.get('unreal_install_fab_listing')!, {
+        listingId: 'l1',
+        assetFormat: 'unreal-engine',
+        distributionMethod: 'code_plugin',
+      })
+    ).toBe('exec_code');
+    expect(
+      effectiveSafetyClass(LOCAL_TOOL_CATALOG.get('unreal_install_fab_listing')!, {
+        listingId: 'l1',
+        assetFormat: 'unreal-engine',
+        distributionMethod: 'CODE_PLUGIN',
+      })
+    ).toBe('exec_code');
+    expect(
+      effectiveSafetyClass(LOCAL_TOOL_CATALOG.get('unreal_install_fab_listing')!, {
+        listingId: 'l1',
+        assetFormat: 'unreal-engine',
+        distributionMethod: 'asset_pack',
+      })
+    ).toBe('file_io');
+    expect(
+      effectiveSafetyClass(LOCAL_TOOL_CATALOG.get('blender_manage_materials')!, {
+        action: 'set_textures',
+        materialName: 'M_Test',
+      })
+    ).toBe('file_io');
+    expect(
+      effectiveSafetyClass(LOCAL_TOOL_CATALOG.get('unreal_import_asset')!, {
+        sourcePath: '/a.fbx',
+        destinationPath: '/Game/Props',
+        replaceExisting: true,
+      })
+    ).toBe('destructive');
+    expect(
+      effectiveSafetyClass(LOCAL_TOOL_CATALOG.get('unreal_import_asset')!, {
+        sourcePath: '/a.fbx',
+        destinationPath: '/Game/Props',
+      })
+    ).toBe('file_io');
+  });
+
+  it('enforces livePolicy flips on already-provisioned auto servers and passes agentId', async () => {
+    const { broker, port, token } = await makeBroker();
+    const ready = waitForEvent(broker, 'instance_connected');
+    sockets.push(await connectMockBlender(port, token, 'blender-live', '/game/art/live.blend'));
+    await ready;
+
+    const prompts: { agentId?: string; toolName: string; safetyClass: string }[] = [];
+    const bundle = await broker.createAgentMcpServers({
+      agentId: 'artist-1',
+      apps: ['blender'],
+      workingDir: '/game/art',
+      runtimeMode: 'approval-required',
+      livePolicy: true,
+      onApprovalRequired: async (req) => {
+        prompts.push({
+          agentId: req.agentId,
+          toolName: req.toolName,
+          safetyClass: req.safetyClass,
+        });
+        return false;
+      },
+    });
+
+    try {
+      broker.policyStore.setGlobalMode('scene_edit', 'ask');
+      const autoSpec = bundle.mcpServers.switch_blender!;
+      const resp = await fetch(autoSpec.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          ...(autoSpec.headers ?? {}),
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'blender_manage_objects',
+            arguments: { action: 'create_primitive', primitive: 'cube' },
+          },
+        }),
+      });
+      expect(resp.status).toBe(200);
+      const body = (await resp.json()) as {
+        result?: { isError?: boolean; structuredContent?: { errorCode?: string } };
+      };
+      expect(prompts).toEqual([
+        { agentId: 'artist-1', toolName: 'blender_manage_objects', safetyClass: 'scene_edit' },
+      ]);
+      expect(body.result?.isError).toBe(true);
+      expect(body.result?.structuredContent?.errorCode).toBe('USER_DENIED');
+    } finally {
+      await bundle.close();
+    }
+  });
+
+  it('handles malformed unmasked WebSocket frames without crashing the broker', async () => {
+    const socketErrors: string[] = [];
+    const root = await mkdtemp(join(tmpdir(), 'switch-local-broker-err-'));
+    tempDirs.push(root);
+    const broker = new LocalAppBroker({
+      runtimeDir: root,
+      artifactsDir: join(root, 'artifacts'),
+      onSocketError: (err) => socketErrors.push(err.message),
+    });
+    brokers.push(broker);
+    const { port, token } = await broker.start();
+
+    const ready = waitForEvent(broker, 'instance_connected');
+    sockets.push(await connectMockBlender(port, token, 'blender-healthy', '/game/healthy.blend'));
+    await ready;
+
+    await new Promise<void>((resolve) => {
+      const raw = createConnection({ host: '127.0.0.1', port }, () => {
+        raw.write(
+          `GET /?token=${token} HTTP/1.1\r\n` +
+            `Host: 127.0.0.1:${port}\r\n` +
+            'Upgrade: websocket\r\n' +
+            'Connection: Upgrade\r\n' +
+            `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\n` +
+            'Sec-WebSocket-Version: 13\r\n\r\n'
+        );
+      });
+      let upgraded = false;
+      raw.on('data', (chunk) => {
+        if (!upgraded && chunk.toString('utf8').includes('101')) {
+          upgraded = true;
+          // Send an unmasked client text frame (RFC 6455 violation -> WS_ERR_EXPECTED_MASK).
+          raw.write(Buffer.from([0x81, 0x02, 0x68, 0x69]));
+        }
+      });
+      raw.on('close', () => resolve());
+      raw.on('error', () => resolve());
+    });
+
+    expect(socketErrors.length).toBeGreaterThanOrEqual(1);
+    const res = await broker.callTool('blender_get_state', {});
+    expect(res.ok).toBe(true);
+  });
+
+  it('uses default pinned instance when multiple instances match no workingDir', async () => {
+    const { broker, port, token } = await makeBroker();
+    const r1 = waitForEvent(broker, 'instance_connected');
+    sockets.push(
+      await connectMockBlender(port, token, 'blender-1', '/game/a.blend', () => ({
+        ok: true,
+        data: { picked: 'blender-1' },
+      }))
+    );
+    await r1;
+    const r2 = waitForEvent(broker, 'instance_connected');
+    sockets.push(
+      await connectMockBlender(port, token, 'blender-2', '/game/b.blend', () => ({
+        ok: true,
+        data: { picked: 'blender-2' },
+      }))
+    );
+    await r2;
+
+    const unpinned = await broker.callTool('blender_get_state', {});
+    expect(unpinned.ok).toBe(false);
+    expect(unpinned.errorCode).toBe('PROJECT_MISMATCH');
+
+    broker.pinInstance(DEFAULT_PIN_AGENT_ID, 'blender', 'blender-2');
+    const pinned = await broker.callTool('blender_get_state', {});
+    expect(pinned.ok).toBe(true);
+    expect(pinned.data).toEqual({ picked: 'blender-2' });
   });
 });

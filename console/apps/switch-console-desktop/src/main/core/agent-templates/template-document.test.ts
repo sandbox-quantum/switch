@@ -460,7 +460,7 @@ resources:
 });
 
 describe('local_apps on agent templates', () => {
-  it('parses shorthand and object local_apps entries and blocks elevated auto_approve', () => {
+  it('parses shorthand and object local_apps entries and warns on auto_approve', () => {
     const doc = `
 version: 1
 agent:
@@ -477,10 +477,9 @@ agent:
     const parsed = parseTemplateAgents(doc);
     expect(parsed.agents[0]!.localApps).toEqual([
       { app: 'blender', autoApprove: [] },
-      { app: 'unreal', autoApprove: ['read', 'visual'] },
+      { app: 'unreal', autoApprove: [] },
     ]);
-    expect(parsed.warnings.some((w) => w.includes('exec_code'))).toBe(true);
-    expect(parsed.warnings.some((w) => w.includes('destructive'))).toBe(true);
+    expect(parsed.warnings.some((w) => w.includes('auto_approve'))).toBe(true);
   });
 
   it('parses the example Blender 3D Asset Studio template cleanly', async () => {
@@ -495,9 +494,7 @@ agent:
     expect(parsed.warnings).toEqual([]);
     expect(parsed.unsaid).toEqual([]);
     expect(parsed.agents).toHaveLength(1);
-    expect(parsed.agents[0]!.localApps).toEqual([
-      { app: 'blender', autoApprove: ['read', 'visual', 'scene_edit'] },
-    ]);
+    expect(parsed.agents[0]!.localApps).toEqual([{ app: 'blender', autoApprove: [] }]);
   });
 
   it('parses the multi-agent Indie Game Studio template cleanly', async () => {
@@ -513,9 +510,9 @@ agent:
     expect(parsed.unsaid).toEqual([]);
     expect(parsed.agents).toHaveLength(3);
     expect(parsed.agents.map((a) => a.localApps)).toEqual([
-      [{ app: 'blender', autoApprove: ['read', 'visual', 'scene_edit'] }],
-      [{ app: 'unreal', autoApprove: ['read', 'visual', 'scene_edit'] }],
-      [{ app: 'unreal', autoApprove: ['read', 'visual'] }],
+      [{ app: 'blender', autoApprove: [] }],
+      [{ app: 'unreal', autoApprove: [] }],
+      [{ app: 'unreal', autoApprove: [] }],
     ]);
   });
 });

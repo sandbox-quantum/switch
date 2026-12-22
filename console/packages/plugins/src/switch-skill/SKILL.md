@@ -1982,21 +1982,58 @@ In a connected editor you also get Fab tools (`unreal_search_fab_listings`,
 `unreal_search_fab_sellers`, `unreal_get_fab_listing_details`,
 `unreal_search_fab_my_library`, `unreal_install_fab_listing`,
 `unreal_fab_sign_in`). Search works signed out; library, details, and
-install need your owner's Fab sign-in in the editor. Installs are
-fire-and-forget: `handed-to-editor` means the download started, not that
-content is in the project yet.
+install need your owner's Fab sign-in in the editor (tell the user first
+before calling `unreal_fab_sign_in`, which opens a browser, then retry).
+- Call `unreal_get_fab_listing_details` whenever the user asks what a
+  listing contains or costs — search results carry no prices and no
+  description; never describe contents from a title.
+- Install only what the user owns (from `unreal_search_fab_my_library`) or
+  what is free (`free: true` in search results), passing one result's
+  `listingId`, `title`, and an `installOptions` entry's fields
+  (`assetFormat`, plus `engineVersion`/`distributionMethod` when present)
+  exactly as returned. Never install anything the user did not ask for.
+- Installs are fire-and-forget: `handed-to-editor` means the download
+  started, never that content is in the project yet. A `code_plugin` install
+  needs an editor restart afterwards and escalates to `exec_code`.
+- Name every listing with its `fabUrl` copied exactly from a result; never
+  build or shorten a Fab URL. `nextCursor` present means more pages exist.
+- `mature: true` listings are 18+ content: tell the user and ask before
+  reading their details, as the Fab website does.
 
-Blender, per machine: Settings → Local apps installs the bridge addon, but it
-must also be enabled in Blender → Edit → Preferences → Add-ons, with
-preferences saved, and then Blender restarted. A Blender instance that was
+Working discipline inside Blender and Unreal:
+- **Inspect first:** start tasks with `blender_get_state` /
+  `blender_get_selection` (or `unreal_get_state` / `unreal_get_selection`).
+  Check whether Unreal is compiling shaders or running PIE (`isPieActive: true`)
+  before mutating actors or assets.
+- **Prefer structured tools over raw Python:** use `blender_manage_objects`,
+  `blender_apply_modifiers`, `blender_manage_materials`, `unreal_search_assets`,
+  `unreal_get_level_actors`, `unreal_manage_actors`, `unreal_manage_materials`,
+  `unreal_manage_data_assets`, and `unreal_blueprint_inspect` before reaching
+  for `*_exec_python`. Before risky Blender edits, run
+  `blender_save_or_checkpoint(mode="checkpoint")`.
+- **Close the loop visually and check logs:** capture viewport screenshots
+  (`blender_capture_viewport` / `blender_render_preview` /
+  `unreal_capture_viewport`) after geometry, material, lighting, or placement
+  edits, and check `unreal_read_logs(minSeverity="warning")` after Blueprint or
+  PIE runs.
+- **Asset handoff:** run `blender_validate_asset`, export to
+  `pipeline/exports/<asset_id>/<asset_id>.glb` (or `.fbx`) with
+  `writeManifest=true`, then in Unreal read `<asset_id>.asset.json` and pass
+  its paths and presets to `unreal_import_asset`, place the mesh, and capture
+  an in-engine viewport screenshot for review.
+
+Blender, per machine: Settings → Local apps installs and enables the bridge
+addon (Blender 4.0+); restart Blender afterwards. A Blender instance that was
 already running before the addon was enabled will never register.
 
 Failure shapes: `NO_ACTIVE_INSTANCE` after installing means the editor was
 not rebuilt and restarted, or is running a different project.
 `PROJECT_MISMATCH` means several instances are connected — list them and ask
-your owner to pin the intended one in the Console. If an editor has crashed
-or stopped, say so; do not relaunch other instances or reach into project
-files beyond the bridge install to work around it.
+your owner to pin the intended one in **Settings → Local apps**. If an
+editor has crashed or stopped, say so; do not relaunch other instances or
+reach into project files beyond the bridge install to work around it.
+`USER_DENIED` means respect the denial and ask how to proceed (or note the
+category can be toggled in **Settings → Local apps**).
 
 ## Tool index
 

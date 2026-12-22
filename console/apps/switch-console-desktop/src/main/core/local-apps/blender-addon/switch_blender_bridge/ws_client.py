@@ -209,11 +209,13 @@ class BrokerConnectionWorker:
         on_tool_call: Callable[[str, dict[str, Any]], None],
         discovery_path: Path | None = None,
         on_status_change: Callable[[bool, str], None] | None = None,
+        on_disconnect: Callable[[], None] | None = None,
     ) -> None:
         self._build_registration = build_registration
         self._on_tool_call = on_tool_call
         self._discovery_path = discovery_path
         self._on_status_change = on_status_change
+        self._on_disconnect = on_disconnect
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._ws: MinimalWebSocket | None = None
@@ -327,9 +329,15 @@ class BrokerConnectionWorker:
             except Exception as exc:
                 self._set_status(False, f"Reconnecting ({exc})")
             finally:
+                had_connection = self._ws is not None
                 if self._ws is not None:
                     self._ws.close()
                     self._ws = None
+                if had_connection and self._on_disconnect is not None:
+                    try:
+                        self._on_disconnect()
+                    except Exception:
+                        pass
                 if not self._stop_event.is_set():
                     self._stop_event.wait(min(backoff, 5.0))
                     backoff = min(backoff * 1.5, 5.0)

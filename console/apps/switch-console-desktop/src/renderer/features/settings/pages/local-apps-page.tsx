@@ -1,9 +1,12 @@
 import { PageHeader } from '@switch-console/chat-ui/primitives/page-header';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import { toast } from 'sonner';
 import { describeFailure } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { SectionLabel } from './settings-server';
+
+const DEFAULT_PIN_AGENT_ID = '__default__';
 
 type SafetyClassKey = 'read' | 'visual' | 'scene_edit' | 'file_io' | 'destructive' | 'exec_code';
 type ApprovalMode = 'auto' | 'ask';
@@ -47,6 +50,7 @@ const SAFETY_CLASS_META: readonly {
 
 export function LocalAppsSettingsPage() {
   const queryClient = useQueryClient();
+  const [uprojectPath, setUprojectPath] = useState('');
 
   const statusQuery = useQuery({
     queryKey: ['local-apps', 'status'],
@@ -60,6 +64,11 @@ export function LocalAppsSettingsPage() {
     refetchInterval: 4_000,
   });
 
+  const pinsQuery = useQuery({
+    queryKey: ['local-apps', 'pins'],
+    queryFn: () => rpc.localApps.listPins(),
+  });
+
   const blenderQuery = useQuery({
     queryKey: ['local-apps', 'blender-installs'],
     queryFn: () => rpc.localApps.discoverBlender(),
@@ -70,9 +79,69 @@ export function LocalAppsSettingsPage() {
     queryFn: () => rpc.localApps.discoverUnrealEngines(),
   });
 
+  const trimmedUprojectPath = uprojectPath.trim();
+  const unrealProjectQuery = useQuery({
+    queryKey: ['local-apps', 'unreal-project', trimmedUprojectPath],
+    queryFn: () => rpc.localApps.inspectUnrealProject(trimmedUprojectPath),
+    enabled: trimmedUprojectPath.endsWith('.uproject'),
+  });
+
   const policyQuery = useQuery({
     queryKey: ['local-apps', 'policy'],
     queryFn: () => rpc.localApps.getPolicy(),
+  });
+
+  const pinInstanceMutation = useMutation({
+    mutationFn: (params: { app: 'blender' | 'unreal'; instanceId: string | null }) =>
+      rpc.localApps.pinInstance({
+        agentId: DEFAULT_PIN_AGENT_ID,
+        app: params.app,
+        instanceId: params.instanceId,
+      }),
+    onSuccess: (res) => {
+      if (!res.success) {
+        toast.error(res.error);
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: ['local-apps', 'pins'] });
+    },
+    onError: (error) => {
+      toast.error(describeFailure(error, 'Could not update default pinned instance.').headline);
+    },
+  });
+
+  const installUnrealMutation = useMutation({
+    mutationFn: (path: string) =>
+      rpc.localApps.installUnrealBridge({
+        uprojectPath: path,
+        enableInUproject: true,
+      }),
+    onSuccess: (res) => {
+      if (!res.success) {
+        toast.error(res.error);
+        return;
+      }
+      toast.success('SwitchUnrealBridge installed. Rebuild and relaunch the editor to connect.');
+      void queryClient.invalidateQueries({ queryKey: ['local-apps', 'unreal-project'] });
+    },
+    onError: (error) => {
+      toast.error(describeFailure(error, 'Could not install SwitchUnrealBridge.').headline);
+    },
+  });
+
+  const uninstallUnrealMutation = useMutation({
+    mutationFn: (path: string) => rpc.localApps.uninstallUnrealBridge(path),
+    onSuccess: (res) => {
+      if (!res.success) {
+        toast.error(res.error);
+        return;
+      }
+      toast.success('SwitchUnrealBridge removed from project and .uproject.');
+      void queryClient.invalidateQueries({ queryKey: ['local-apps', 'unreal-project'] });
+    },
+    onError: (error) => {
+      toast.error(describeFailure(error, 'Could not remove SwitchUnrealBridge.').headline);
+    },
   });
 
   const setGlobalModeMutation = useMutation({
@@ -146,8 +215,19 @@ export function LocalAppsSettingsPage() {
 
   const brokerStatus = statusQuery.data?.data;
   const instances = instancesQuery.data?.data ?? [];
+  const pins = pinsQuery.data?.data ?? [];
+  const defaultPinByApp = new Map(
+    pins.filter((p) => p.agentId === DEFAULT_PIN_AGENT_ID).map((p) => [p.app, p.instanceId])
+  );
   const blenderInstalls = blenderQuery.data?.success ? blenderQuery.data.data : [];
   const unrealEngines = unrealEnginesQuery.data?.success ? unrealEnginesQuery.data.data : [];
+  const inspectedProject = unrealProjectQuery.data?.success ? unrealProjectQuery.data.data : null;
+  const inspectedProjectError =
+    unrealProjectQuery.data && !unrealProjectQuery.data.success
+      ? unrealProjectQuery.data.error
+      : unrealProjectQuery.error
+        ? describeFailure(unrealProjectQuery.error, 'Could not inspect .uproject.').headline
+        : null;
   const globalPolicy = policyQuery.data?.data.global;
   const agentOverrides = Object.entries(policyQuery.data?.data.byAgent ?? {});
 
@@ -218,9 +298,31 @@ export function LocalAppsSettingsPage() {
                       {inst.projectPath ?? 'Unsaved file'}
                     </p>
                   </div>
-                  <span className="shrink-0 rounded-full bg-green-500/15 px-2 py-0.5 text-xs text-green-600 dark:text-green-400">
-                    Connected
-                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={pinInstanceMutation.isPending}
+                      onClick={() => {
+                        const isPinned = defaultPinByApp.get(inst.app) === inst.instanceId;
+                        pinInstanceMutation.mutate({
+                          app: inst.app,
+                          instanceId: isPinned ? null : inst.instanceId,
+                        });
+                      }}
+                      className={`rounded-md border px-2 py-0.5 text-xs transition-colors disabled:opacity-50 ${
+                        defaultPinByApp.get(inst.app) === inst.instanceId
+                          ? 'border-foreground bg-foreground text-background'
+                          : 'hover:bg-muted border-border text-foreground'
+                      }`}
+                    >
+                      {defaultPinByApp.get(inst.app) === inst.instanceId
+                        ? 'Pinned'
+                        : 'Pin as default'}
+                    </button>
+                    <span className="shrink-0 rounded-full bg-green-500/15 px-2 py-0.5 text-xs text-green-600 dark:text-green-400">
+                      Connected
+                    </span>
+                  </div>
                 </div>
               ))}
             </div>
@@ -332,12 +434,115 @@ export function LocalAppsSettingsPage() {
                     <p className="truncate text-xs text-foreground-muted">{engine.enginePath}</p>
                   </div>
                   <span className="bg-muted shrink-0 rounded px-2 py-0.5 text-xs text-foreground-muted">
-                    C++ Bridge ready
+                    Engine detected
                   </span>
                 </div>
               ))}
             </div>
           )}
+
+          <div className="space-y-2 border-t border-border pt-3">
+            <p className="text-xs font-medium text-foreground">Project bridge (.uproject)</p>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={uprojectPath}
+                onChange={(e) => setUprojectPath(e.target.value)}
+                placeholder="/path/to/MyGame.uproject"
+                className="min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await rpc.localApps.pickUnrealProject();
+                  if (!res.success) {
+                    toast.error(res.error);
+                    return;
+                  }
+                  if (res.data) setUprojectPath(res.data);
+                }}
+                className="hover:bg-muted shrink-0 rounded-md border border-border px-2.5 py-1.5 text-xs text-foreground"
+              >
+                Choose .uproject
+              </button>
+            </div>
+            {trimmedUprojectPath && !trimmedUprojectPath.endsWith('.uproject') ? (
+              <p className="text-xs text-foreground-muted">
+                Enter or choose a path ending in{' '}
+                <code className="bg-muted rounded px-1">.uproject</code>.
+              </p>
+            ) : null}
+            {unrealProjectQuery.isFetching ? (
+              <p className="text-xs text-foreground-muted">Inspecting project…</p>
+            ) : inspectedProjectError ? (
+              <p className="text-xs text-destructive">{inspectedProjectError}</p>
+            ) : inspectedProject ? (
+              <div className="flex items-center justify-between gap-4 rounded-md border border-border px-3 py-2.5 text-sm">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 font-medium text-foreground">
+                    <span>{inspectedProject.projectName}</span>
+                    {inspectedProject.pluginInstalled ? (
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[11px] ${
+                          inspectedProject.pluginOutdated
+                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                            : 'bg-green-500/15 text-green-600 dark:text-green-400'
+                        }`}
+                      >
+                        {inspectedProject.pluginOutdated
+                          ? `Update available (v${inspectedProject.installedPluginVersion ?? '?'})`
+                          : `Bridge v${inspectedProject.installedPluginVersion ?? 'installed'}`}
+                      </span>
+                    ) : (
+                      <span className="bg-muted rounded px-1.5 py-0.5 text-[11px] text-foreground-muted">
+                        Not installed
+                      </span>
+                    )}
+                    {inspectedProject.pluginEnabledInUproject ? (
+                      <span className="bg-muted rounded px-1.5 py-0.5 text-[11px] text-foreground-muted">
+                        Enabled in .uproject
+                      </span>
+                    ) : null}
+                    {!inspectedProject.pythonScriptPluginEnabled ? (
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-600 dark:text-amber-400">
+                        PythonScriptPlugin disabled
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="truncate text-xs text-foreground-muted">
+                    {inspectedProject.engineAssociation
+                      ? `UE ${inspectedProject.engineAssociation} · `
+                      : ''}
+                    {inspectedProject.uprojectPath}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={installUnrealMutation.isPending}
+                    onClick={() => installUnrealMutation.mutate(inspectedProject.uprojectPath)}
+                    className="rounded-md bg-foreground px-2.5 py-1 text-xs font-medium text-background hover:opacity-90 disabled:opacity-50"
+                  >
+                    {inspectedProject.pluginInstalled
+                      ? inspectedProject.pluginOutdated
+                        ? 'Update bridge'
+                        : 'Reinstall'
+                      : 'Install bridge'}
+                  </button>
+                  {inspectedProject.pluginInstalled ? (
+                    <button
+                      type="button"
+                      disabled={uninstallUnrealMutation.isPending}
+                      onClick={() => uninstallUnrealMutation.mutate(inspectedProject.uprojectPath)}
+                      className="hover:bg-muted rounded-md border border-border px-2.5 py-1 text-xs text-foreground disabled:opacity-50"
+                    >
+                      Remove
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+          </div>
         </div>
       </section>
 
@@ -345,7 +550,7 @@ export function LocalAppsSettingsPage() {
         <SectionLabel>Auto-mode & approval policy</SectionLabel>
         <p className="text-xs text-foreground-muted">
           Choose which local app action categories run automatically and which ask for your approval
-          first. Applies to new agent sessions.
+          first. Applies immediately to local app tool calls.
         </p>
         <div className="divide-y divide-border rounded-lg border border-border">
           {SAFETY_CLASS_META.map((item) => {

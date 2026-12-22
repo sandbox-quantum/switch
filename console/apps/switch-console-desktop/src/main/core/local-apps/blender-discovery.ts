@@ -9,6 +9,16 @@ import { BLENDER_BRIDGE_PLUGIN_VERSION } from './protocol';
 const execFileAsync = promisify(execFile);
 
 export const BLENDER_ADDON_MODULE = 'switch_blender_bridge';
+export const MIN_BLENDER_VERSION = { major: 4, minor: 0 } as const;
+
+export function isSupportedBlenderVersion(majorMinor: string): boolean {
+  const match = majorMinor.match(/^(\d+)\.(\d+)$/);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  if (major > MIN_BLENDER_VERSION.major) return true;
+  return major === MIN_BLENDER_VERSION.major && minor >= MIN_BLENDER_VERSION.minor;
+}
 
 export interface DiscoveredBlenderInstall {
   executablePath: string;
@@ -113,7 +123,7 @@ export async function probeBlenderExecutable(
       timeout: 5_000,
     });
     const parsed = parseBlenderVersionOutput(stdout);
-    if (!parsed) return null;
+    if (!parsed || !isSupportedBlenderVersion(parsed.majorMinor)) return null;
 
     const addonsDir = resolveBlenderAddonsDir(parsed.majorMinor, platform);
     const addonPath = join(addonsDir, BLENDER_ADDON_MODULE);
@@ -188,14 +198,25 @@ export async function installBlenderAddon(options: {
 
   let enabledInPreferences = false;
   if (options.enableInPreferences && options.executablePath) {
+    const probed = await probeBlenderExecutable(options.executablePath);
+    if (!probed) {
+      throw new Error(
+        `Blender at ${options.executablePath} is missing or older than the minimum supported version (${MIN_BLENDER_VERSION.major}.${MIN_BLENDER_VERSION.minor}).`
+      );
+    }
     const expr = [
       'import bpy',
-      `bpy.ops.preferences.addon_enable(module="${BLENDER_ADDON_MODULE}")`,
+      `res = bpy.ops.preferences.addon_enable(module="${BLENDER_ADDON_MODULE}")`,
+      `assert res == {"FINISHED"}, f"addon_enable returned {res}"`,
       'bpy.ops.wm.save_userpref()',
     ].join('; ');
-    await execFileAsync(options.executablePath, ['--background', '--python-expr', expr], {
-      timeout: 30_000,
-    });
+    await execFileAsync(
+      options.executablePath,
+      ['--background', '--python-exit-code', '1', '--python-expr', expr],
+      {
+        timeout: 30_000,
+      }
+    );
     enabledInPreferences = true;
   }
 

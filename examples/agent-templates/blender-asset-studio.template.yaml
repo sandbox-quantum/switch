@@ -43,7 +43,6 @@ agent:
   addressing: owner
   local_apps:
     - app: blender
-      auto_approve: [read, visual, scene_edit]
   description: >-
     Game-ready 3D asset artist connected directly to your local Blender instance.
     Inspects scenes, iterates with viewport screenshots, validates topology/UVs,

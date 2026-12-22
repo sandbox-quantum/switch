@@ -63,5 +63,7 @@ describe('unreal-discovery', () => {
     await uninstallUnrealPlugin(uprojectPath);
     const removed = await inspectUnrealProject(uprojectPath);
     expect(removed.pluginInstalled).toBe(false);
+    expect(removed.pluginEnabledInUproject).toBe(false);
+    expect(removed.pythonScriptPluginEnabled).toBe(true);
   });
 });

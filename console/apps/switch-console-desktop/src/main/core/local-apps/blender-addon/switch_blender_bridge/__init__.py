@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import queue
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,9 @@ PLUGIN_VERSION = "0.1.0"
 PROTOCOL_VERSION = 1
 
 _INSTANCE_ID = f"blender-{os.getpid()}-{uuid.uuid4().hex[:6]}"
-_WORK_QUEUE: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue()
+_WORK_QUEUE: queue.Queue[tuple[str, dict[str, Any], float, int]] = queue.Queue()
+_QUEUE_LOCK = threading.Lock()
+_CONNECTION_GEN = 0
 _WORKER: BrokerConnectionWorker | None = None
 _TIMER_REGISTERED = False
 _SNAPSHOT_LOCK = threading.Lock()
@@ -89,8 +92,30 @@ def _build_registration() -> dict[str, Any]:
         return dict(_REGISTRATION_SNAPSHOT)
 
 
+def _clear_work_queue() -> None:
+    global _CONNECTION_GEN
+    with _QUEUE_LOCK:
+        _CONNECTION_GEN += 1
+        while True:
+            try:
+                _WORK_QUEUE.get_nowait()
+            except queue.Empty:
+                break
+
+
+def _on_worker_disconnect() -> None:
+    _clear_work_queue()
+
+
 def _enqueue_tool_call(request_id: str, params: dict[str, Any]) -> None:
-    _WORK_QUEUE.put((request_id, params))
+    try:
+        timeout_s = max(0.0, float(params.get("timeoutMs", 30_000)) / 1000.0)
+    except (TypeError, ValueError):
+        timeout_s = 30.0
+    deadline = time.monotonic() + timeout_s
+    with _QUEUE_LOCK:
+        gen = _CONNECTION_GEN
+        _WORK_QUEUE.put((request_id, params, deadline, gen))
 
 
 def _drain_work_queue() -> float | None:
@@ -109,9 +134,23 @@ def _drain_work_queue() -> float | None:
         )
     while True:
         try:
-            request_id, params = _WORK_QUEUE.get_nowait()
+            request_id, params, deadline, gen = _WORK_QUEUE.get_nowait()
         except queue.Empty:
             break
+        with _QUEUE_LOCK:
+            current_gen = _CONNECTION_GEN
+        if gen != current_gen:
+            continue
+        if time.monotonic() > deadline:
+            _WORKER.send_tool_result(
+                request_id,
+                {
+                    "ok": False,
+                    "errorCode": "MAIN_THREAD_TIMEOUT",
+                    "errorMessage": "Tool call expired before executing on Blender main thread.",
+                },
+            )
+            continue
         try:
             tool_name = str(params.get("name", ""))
             args = params.get("args") or {}
@@ -146,11 +185,14 @@ def _on_file_changed(_dummy: Any = None) -> None:
 
 def _start_bridge() -> None:
     global _WORKER, _TIMER_REGISTERED
+    if getattr(bpy.app, "background", False):
+        return
     _refresh_registration_snapshot()
     if _WORKER is None:
         _WORKER = BrokerConnectionWorker(
             build_registration=_build_registration,
             on_tool_call=_enqueue_tool_call,
+            on_disconnect=_on_worker_disconnect,
         )
     _WORKER.start()
     if not _TIMER_REGISTERED:
@@ -169,6 +211,7 @@ def _stop_bridge() -> None:
     if _WORKER is not None:
         _WORKER.stop()
         _WORKER = None
+    _clear_work_queue()
 
 
 class SWITCH_OT_reconnect(bpy.types.Operator):

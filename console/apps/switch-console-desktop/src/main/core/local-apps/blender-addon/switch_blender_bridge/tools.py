@@ -6,7 +6,7 @@ import contextlib
 import io
 import json
 import traceback
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -187,6 +187,8 @@ def handle_capture_viewport(
     prev_x = scene.render.resolution_x
     prev_y = scene.render.resolution_y
     prev_pct = scene.render.resolution_percentage
+    prev_file_format = scene.render.image_settings.file_format
+    prev_use_compositing = scene.render.use_compositing
     prev_selected = [o.name for o in bpy.context.selected_objects]
     prev_active = (
         bpy.context.view_layer.objects.active.name
@@ -220,6 +222,7 @@ def handle_capture_viewport(
         prev_view_location = region_3d.view_location.copy()
 
     try:
+        scene.render.image_settings.file_format = "PNG"
         scene.render.resolution_x = int(args.get("width", 1024))
         scene.render.resolution_y = int(args.get("height", 768))
         scene.render.resolution_percentage = 100
@@ -244,6 +247,7 @@ def handle_capture_viewport(
                         pass
                 bpy.ops.render.opengl(write_still=True)
         else:
+            scene.render.use_compositing = False
             bpy.ops.render.render(write_still=True)
 
         return {
@@ -266,6 +270,8 @@ def handle_capture_viewport(
         scene.render.resolution_x = prev_x
         scene.render.resolution_y = prev_y
         scene.render.resolution_percentage = prev_pct
+        scene.render.image_settings.file_format = prev_file_format
+        scene.render.use_compositing = prev_use_compositing
         if space_3d is not None and prev_shading is not None:
             space_3d.shading.type = prev_shading
         if region_3d is not None and prev_view_matrix is not None:
@@ -297,10 +303,20 @@ def handle_render_preview(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str
     prev_x = scene.render.resolution_x
     prev_y = scene.render.resolution_y
     prev_pct = scene.render.resolution_percentage
+    prev_file_format = scene.render.image_settings.file_format
+    prev_use_compositing = scene.render.use_compositing
+    prev_cycles_samples = scene.cycles.samples if hasattr(scene, "cycles") else None
+    prev_eevee_samples = (
+        scene.eevee.taa_render_samples
+        if hasattr(scene, "eevee") and hasattr(scene.eevee, "taa_render_samples")
+        else None
+    )
 
     try:
         engine = _resolve_render_engine(str(args.get("engine", "BLENDER_EEVEE_NEXT")))
         scene.render.engine = engine
+        scene.render.image_settings.file_format = "PNG"
+        scene.render.use_compositing = False
         samples = int(args.get("samples", 16))
         if engine == "CYCLES":
             scene.cycles.samples = samples
@@ -330,6 +346,16 @@ def handle_render_preview(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str
         scene.render.resolution_x = prev_x
         scene.render.resolution_y = prev_y
         scene.render.resolution_percentage = prev_pct
+        scene.render.image_settings.file_format = prev_file_format
+        scene.render.use_compositing = prev_use_compositing
+        if prev_cycles_samples is not None and hasattr(scene, "cycles"):
+            scene.cycles.samples = prev_cycles_samples
+        if (
+            prev_eevee_samples is not None
+            and hasattr(scene, "eevee")
+            and hasattr(scene.eevee, "taa_render_samples")
+        ):
+            scene.eevee.taa_render_samples = prev_eevee_samples
 
 
 def handle_manage_objects(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
@@ -778,7 +804,7 @@ def handle_export_asset(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, 
             "target_unreal_path": args.get("targetUnrealPath"),
             "collision": args.get("collision", "convex"),
             "generate_lods": bool(args.get("generateLods", True)),
-            "exported_at": datetime.now(UTC).isoformat(),
+            "exported_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
         }
         manifest_file.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         manifest_path = str(manifest_file)
@@ -814,7 +840,7 @@ def handle_save_or_checkpoint(
             cp_path = _resolve_user_path(str(custom), ctx)
         elif _blend_filepath():
             src = Path(str(_blend_filepath()))
-            stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")  # noqa: UP017
             cp_path = src.with_name(f"{src.stem}.checkpoint-{stamp}.blend")
         else:
             cp_path = Path(bpy.app.tempdir) / "switch_checkpoint.blend"

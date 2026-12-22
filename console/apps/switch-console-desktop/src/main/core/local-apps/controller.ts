@@ -1,4 +1,6 @@
 import { err, ok } from '@switch-console/shared';
+import { dialog } from 'electron';
+import { getMainWindow } from '@main/app/window';
 import { featureFlagsService } from '@main/core/feature-flags/feature-flags';
 import { createRPCController } from '@shared/lib/ipc/rpc';
 import type { ApprovalMode, SafetyClassPolicy } from './policy';
@@ -17,10 +19,16 @@ export const localAppsController = createRPCController({
 
   listInstances: (appKind?: LocalAppKind) => ok(localAppsService.listInstances(appKind)),
 
-  pinInstance: (params: { agentId: string; app: LocalAppKind; instanceId: string | null }) => {
+  listPins: () => ok(localAppsService.listPins()),
+
+  pinInstance: async (params: {
+    agentId: string;
+    app: LocalAppKind;
+    instanceId: string | null;
+  }) => {
     const disabled = localAppsDisabled();
     if (disabled) return disabled;
-    localAppsService.pinInstance(params.agentId, params.app, params.instanceId);
+    await localAppsService.pinInstance(params.agentId, params.app, params.instanceId);
     return ok();
   },
 
@@ -62,7 +70,7 @@ export const localAppsController = createRPCController({
 
   configureAgentLocalApps: async (params: {
     agentId: string;
-    entries: { app: LocalAppKind; autoApprove?: SafetyClass[] }[];
+    entries: { app: LocalAppKind }[];
   }) => {
     const disabled = localAppsDisabled();
     if (disabled) return disabled;
@@ -97,6 +105,23 @@ export const localAppsController = createRPCController({
     const disabled = localAppsDisabled();
     if (disabled) return disabled;
     return ok(await localAppsService.discoverUnrealEngines());
+  },
+
+  pickUnrealProject: async () => {
+    const disabled = localAppsDisabled();
+    if (disabled) return disabled;
+    const win = getMainWindow();
+    const options = {
+      title: 'Select Unreal Project',
+      properties: ['openFile'] as 'openFile'[],
+      filters: [{ name: 'Unreal Project', extensions: ['uproject'] }],
+    };
+    const result =
+      win && !win.isDestroyed()
+        ? await dialog.showOpenDialog(win, options)
+        : await dialog.showOpenDialog(options);
+    if (result.canceled) return ok(null);
+    return ok(result.filePaths[0] ?? null);
   },
 
   inspectUnrealProject: async (uprojectPath: string) => {

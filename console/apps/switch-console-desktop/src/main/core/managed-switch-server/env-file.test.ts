@@ -87,13 +87,11 @@ describe('buildEnvFile', () => {
     expect(vars.FEATURE_FLAGS_ENABLED).toBe(buildManagedServerFeatureFlags(false).join(','));
   });
 
-  it('sends a checkout stack only the flags its core does not always have on', () => {
+  it('sends no flag to a stack built from a checkout, where every one it would send is always on', () => {
     const checkout = buildEnvFile({ ...envParams, version: CHECKOUT_IMAGE_TAG });
-    expect(checkout).toContain(
-      `FEATURE_FLAGS_ENABLED=${buildManagedServerFeatureFlags(true).join(',')}`
-    );
+    expect(checkout).toMatch(/^FEATURE_FLAGS_ENABLED=$/m);
     expect(managedServerFeatureFlags(false, false, true)).toEqual([]);
-    expect(managedServerFeatureFlags(true, true, true)).toEqual(['additional_agent_providers']);
+    expect(managedServerFeatureFlags(true, true, true)).toEqual([]);
     expect(managedServerFeatureFlags(true, false, true)).toEqual([]);
   });
 
@@ -117,15 +115,12 @@ describe('buildEnvFile', () => {
     ]);
   });
 
-  it('runs the canary switch-core with the stable flags plus additional providers', () => {
-    expect(managedServerFeatureFlags(true, true, false)).toEqual([
-      ...STABLE_MANAGED_SERVER_FLAGS,
-      'additional_agent_providers',
-    ]);
-    expect(managedServerFeatureFlags(true, false, false)).toContain('group_chats');
-    expect(managedServerFeatureFlags(true, false, false)).not.toContain(
-      'additional_agent_providers'
+  it('runs the canary switch-core with the same flags as stable (no canary-only flags right now)', () => {
+    expect(managedServerFeatureFlags(true, true, false)).toEqual([...STABLE_MANAGED_SERVER_FLAGS]);
+    expect(managedServerFeatureFlags(true, true, false)).toEqual(
+      managedServerFeatureFlags(true, false, false)
     );
+    expect(managedServerFeatureFlags(true, false, false)).toContain('group_chats');
   });
 
   it('runs switch-core as the restricted runtime role, not the schema owner', () => {

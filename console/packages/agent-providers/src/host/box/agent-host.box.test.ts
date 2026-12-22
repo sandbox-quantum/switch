@@ -2122,6 +2122,45 @@ it('gives a session the credentials and binary of whoever runs its watcher now',
   });
 });
 
+it('brings a session onto its watcher template’s updated mcpServers and connectorMcpServers', () => {
+  const root = '/state';
+  const template = watchable(root);
+  template.start.input.mcpServers = {
+    switch_blender: {
+      transport: 'http',
+      url: 'http://127.0.0.1:2222/mcp',
+      headers: { Authorization: 'Bearer NEW' },
+    },
+    switch_blender_guarded: {
+      transport: 'http',
+      url: 'http://127.0.0.1:2223/mcp',
+      headers: { Authorization: 'Bearer NEW_GUARDED' },
+    },
+  };
+  template.start.input.connectorMcpServers = ['switch_blender_guarded'];
+
+  const saved = watchable(root);
+  saved.session = {
+    ...saved.session,
+    agentId: template.session.agentId,
+    sessionId: 'room-session',
+  };
+  saved.start.input.mcpServers = {
+    switch_blender: {
+      transport: 'http',
+      url: 'http://127.0.0.1:1111/mcp',
+      headers: { Authorization: 'Bearer OLD' },
+    },
+  };
+  delete saved.start.input.connectorMcpServers;
+
+  expect(definitionChanged(saved, template, null)).toBe(true);
+  const refreshed = withDefinitionOf(saved, template, null);
+  expect(refreshed.start.input.mcpServers).toEqual(template.start.input.mcpServers);
+  expect(refreshed.start.input.connectorMcpServers).toEqual(['switch_blender_guarded']);
+  expect(definitionChanged(refreshed, template, null)).toBe(false);
+});
+
 it('leaves a session that runs as a definition file on disk as the agent it runs as', () => {
   const root = '/state';
   const edited = watchable(root);

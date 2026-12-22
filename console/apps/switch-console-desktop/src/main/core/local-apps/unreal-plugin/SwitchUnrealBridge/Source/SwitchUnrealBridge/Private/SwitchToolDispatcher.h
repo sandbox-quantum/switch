@@ -72,7 +72,7 @@ private:
     TSharedRef<FJsonObject> HandleBlueprintInspect(const TSharedRef<FJsonObject>& Args);
     TSharedRef<FJsonObject> HandleControlPie(const TSharedRef<FJsonObject>& Args);
     TSharedRef<FJsonObject> HandleExecPython(const FString& Code, const FString& UndoLabel);
-    TSharedRef<FJsonObject> HandleViaPythonHelper(const FString& ToolName, const TSharedRef<FJsonObject>& Args, const FString& UndoLabel);
+    TSharedRef<FJsonObject> HandleViaPythonHelper(const FString& ToolName, const TSharedRef<FJsonObject>& Args, const FString& UndoLabel, const FString& WorkingDir);
 
     static TSharedRef<FJsonObject> MakeOk(const TSharedRef<FJsonObject>& Data, const FString& UndoLabel = FString());
     static TSharedRef<FJsonObject> MakeError(const FString& Code, const FString& Message);
