@@ -68,7 +68,7 @@ import {
 import { type GivenLogin, registerSealingKey, SealedLogins, sealingKeys } from './sealed-logins';
 import { CONTROLLER_CREDENTIAL, type SecretStore } from './secrets';
 import type { SelfUpdater } from './self-update';
-import { SkillDelivery } from './skill-delivery';
+import { SKILL_RETRY_DELAYS_MS, SkillDelivery } from './skill-delivery';
 import { SocketCalls } from './socket-calls';
 import type { Confirmation } from './start-guard';
 import {
@@ -1413,7 +1413,20 @@ export async function runController(
     void providers.refreshStale().catch((error: unknown) => failed('Checking providers', error));
   }, timing.resyncMs);
   let lastPeriodic = deps.now();
+  /** When a skill retry last pulled the assignment: at most once per shortest backoff. */
+  let skillsRetriedAt = -Infinity;
   const poll = setInterval(() => {
+    // A skill that couldn't be got is due again: its backoff is over, and the
+    // assignment is pulled afresh (a stored file may be readable again).
+    if (
+      !suspended &&
+      assignment !== null &&
+      deps.now() - skillsRetriedAt >= SKILL_RETRY_DELAYS_MS[0]! &&
+      skills.retryDue().size > 0
+    ) {
+      skillsRetriedAt = deps.now();
+      void sync('a skill is due another try');
+    }
     // Checks only what has expired: a CLI not found is looked for again within
     // about a minute, so one installed meanwhile is reported without a restart.
     void providers.refreshStale().catch((error: unknown) => failed('Checking providers', error));

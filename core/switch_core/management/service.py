@@ -169,7 +169,12 @@ from switch_core.quotas import (
     require_enrollment_code_room,
 )
 from switch_core.sealed_envelope import SealedLogin, key_id
-from switch_core.skill_delivery import SkillPiece, resolve_own_skills, skill_pieces
+from switch_core.skill_delivery import (
+    SkillPiece,
+    resolve_own_skills,
+    skill_pieces,
+    unavailable_skill,
+)
 from switch_core.skill_validation import (
     log_unrenderable_skill_once,
     render_skill_markdown_cached,
@@ -994,9 +999,8 @@ class ManagementService:
         )
         pieces = supports_skill_pieces(controller)
         archived = await is_archived(session, principal.tenant_id)
-        unavailable: dict[str, list[str]] = {}
         attached = await self._attached_wire_skills(
-            session, controller, [agent.id for _, agent in rows], unavailable
+            session, controller, [agent.id for _, agent in rows]
         )
         room_settings = await self.rooms.agent_settings_by_room(
             session, [agent.id for _row, agent in rows]
@@ -1010,7 +1014,6 @@ class ManagementService:
                     workspace_archived=archived,
                     room_settings=room_settings.get(agent.id, {}),
                     attached_skills=attached.get(agent.id, []),
-                    unavailable_skills=unavailable.get(agent.id, []),
                     skill_pieces=pieces,
                 )
                 for row, agent in rows
@@ -1022,30 +1025,30 @@ class ManagementService:
         session: AsyncSession,
         controller: AgentController,
         agent_ids: list[str],
-        unavailable: dict[str, list[str]] | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
         """Each agent's attached Library skills as the assignment sends them
         (`{name, content, files?}`, rendered), for a controller that takes
         them with the `skills` flag on; empty otherwise. A skill that can't be
-        read or rendered is logged and left out, so it can't stall the
-        others, and named in `unavailable` (by agent), so the assignment can
-        still say it is there."""
+        read or rendered is logged and keeps its place as `unavailable_skill`,
+        so it can't stall the others, still counts under the skill limit as
+        the Skills list counts it, and the index can still name it."""
         if not (
             supports_isolated_skills(controller)
             and skills_enabled(getattr(self.settings, "feature_flags", None) or {})
         ):
             return {}
         store = SkillStore()
+        order: dict[str, list[str]] = {}
         bundles = await store.list_bundles_for_agents(
             session,
             agent_ids,
             sharing_on=await store.sharing_on(session),
-            skipped=unavailable,
+            order=order,
         )
         wire_by_agent: dict[str, list[dict[str, Any]]] = {}
-        for agent_id, agent_bundles in bundles.items():
-            wire: list[dict[str, Any]] = []
-            for bundle in agent_bundles:
+        for agent_id, slugs in order.items():
+            readable: dict[str, dict[str, Any]] = {}
+            for bundle in bundles.get(agent_id, []):
                 try:
                     rendered = render_skill_markdown_cached(
                         bundle.skill.slug, bundle.skill.description, bundle.content
@@ -1058,8 +1061,6 @@ class ManagementService:
                         bundle.skill.updated_at,
                         exc,
                     )
-                    if unavailable is not None:
-                        unavailable.setdefault(agent_id, []).append(bundle.skill.slug)
                     continue
                 entry: dict[str, Any] = {
                     "name": bundle.skill.slug,
@@ -1067,8 +1068,10 @@ class ManagementService:
                 }
                 if bundle.files:
                     entry["files"] = dict(bundle.files)
-                wire.append(entry)
-            wire_by_agent[agent_id] = wire
+                readable[bundle.skill.slug] = entry
+            wire_by_agent[agent_id] = [
+                readable.get(slug) or unavailable_skill(slug) for slug in slugs
+            ]
         return wire_by_agent
 
     async def skill_piece(
@@ -2718,10 +2721,12 @@ class ManagementService:
         leases: ProcessLeases,
         templates: dict[str, dict[str, Any]] | None = None,
         signals: ReasonSignals | None = None,
+        inline_bytes: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         """The managed agent as the API shows it. `templates` is what
-        `templates_of_agents` read for a list of agents at once; without it,
-        this agent's is read."""
+        `templates_of_agents` read for a list of agents at once, and
+        `inline_bytes` what `_inline_skills_bytes` read; without them, this
+        agent's are read."""
         controller = None
         if row.controller_id is not None:
             controller = controllers.get(row.controller_id)
@@ -2742,15 +2747,9 @@ class ManagementService:
                 controller_ids=[controller.id] if controller is not None else [],
                 owner_ids=[agent.owner_id] if agent.owner_id else [],
             )
-        inline_skills_bytes = 0
-        if supports_isolated_skills(controller) and not supports_skill_pieces(
-            controller
-        ):
-            # Only an older controller takes skills inline, and only its
-            # agents are told when theirs are too many to carry that way.
-            store = SkillStore()
-            inline_skills_bytes = await store.attached_bytes(
-                session, agent.id, sharing_on=await store.sharing_on(session)
+        if inline_bytes is None:
+            inline_bytes = await self._inline_skills_bytes(
+                session, [(agent.id, controller)]
             )
         view = managed_agent_view(
             row,
@@ -2758,7 +2757,7 @@ class ManagementService:
             controller,
             self.state_of(controller, leases) if controller is not None else None,
             templates.get(agent.id),
-            inline_skills_bytes=inline_skills_bytes,
+            inline_skills_bytes=inline_bytes.get(agent.id, 0),
         )
         if not on or signals is None:
             # Without a box cluster, no reason and nothing read for it, as before.
@@ -2774,6 +2773,31 @@ class ManagementService:
             provider=provider if isinstance(provider, str) else None,
         )
         return view
+
+    async def _inline_skills_bytes(
+        self,
+        session: AsyncSession,
+        agents: list[tuple[str, AgentController | None]],
+    ) -> dict[str, int]:
+        """Per agent, the bytes of the Library skills it is sent inline: only
+        on an older controller (one that takes skills, not as pieces), and
+        only with the `skills` flag on, as `_attached_wire_skills` sends
+        them. Two statements for any number of agents; none when no agent
+        is on such a controller."""
+        inline = [
+            agent_id
+            for agent_id, controller in agents
+            if supports_isolated_skills(controller)
+            and not supports_skill_pieces(controller)
+        ]
+        if not inline or not skills_enabled(
+            getattr(self.settings, "feature_flags", None) or {}
+        ):
+            return {}
+        store = SkillStore()
+        return await store.attached_bytes_by_agent(
+            session, inline, sharing_on=await store.sharing_on(session)
+        )
 
     async def list_managed_agents(
         self, session: AsyncSession, tenant_id: str, owner_id: str
@@ -2802,9 +2826,29 @@ class ManagementService:
             if box_cluster_on()
             else None
         )
+        inline_bytes = await self._inline_skills_bytes(
+            session,
+            [
+                (
+                    agent.id,
+                    controllers.get(row.controller_id)
+                    if row.controller_id is not None
+                    else None,
+                )
+                for row, agent in rows
+            ],
+        )
         return [
             await self._view(
-                session, tenant_id, row, agent, controllers, leases, templates, signals
+                session,
+                tenant_id,
+                row,
+                agent,
+                controllers,
+                leases,
+                templates,
+                signals,
+                inline_bytes,
             )
             for row, agent in rows
         ]

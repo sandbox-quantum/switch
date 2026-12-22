@@ -2,10 +2,15 @@ import { mkdtempSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pieceOf, pieceSize, type SkillPiece } from '@switch-console/agent-providers';
+import {
+  pieceOf,
+  pieceSize,
+  type SkillIndex,
+  type SkillPiece,
+} from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { silentLogger } from './log';
-import { localPieceStore, SkillDelivery } from './skill-delivery';
+import { localPieceStore, type PieceStore, SkillDelivery } from './skill-delivery';
 
 const runbook = pieceOf({ name: 'runbook', content: '# Runbook\n', files: { 'notes.md': 'x' } });
 const checklist = pieceOf({ name: 'checklist', content: '# Checklist\n' });
@@ -71,6 +76,30 @@ describe('getting an agent’s skills onto this machine', () => {
     pieces.set(edited.digest, edited);
     await skills.deliver('a', 1, indexOf(runbook, edited), localPieceStore(store));
     expect(fetched).toEqual(['checklist']);
+  });
+
+  it('after a restart, finds the agent in line only when what was written is exactly its assigned set', async () => {
+    const ref = (piece: SkillPiece) => ({ name: piece.name, digest: piece.digest });
+    // Every piece is there: only the written index decides.
+    const holding = (written: SkillIndex | null): PieceStore => ({
+      present: async (refs) => new Set(refs.map((r) => r.digest)),
+      write: async () => {},
+      prune: async () => {},
+      written: async () => written,
+    });
+    const check = (definition: Parameters<SkillDelivery['check']>[1], written: SkillIndex | null) =>
+      delivery().check('a', definition, holding(written));
+    const both = { skills: [ref(runbook), ref(checklist)], own: [0, 1] };
+    expect(await check(indexOf(runbook, checklist), both)).toBe(true);
+    expect(await check(indexOf(), null)).toBe(true);
+    // A skill since removed still written: the host would still load it.
+    expect(await check(indexOf(runbook), both)).toBe(false);
+    expect(await check(indexOf(), { skills: [ref(runbook)], own: [0] })).toBe(false);
+    // The same pieces, but not all the agent's own.
+    const ownOnlyFirst = { skill_index: { ...indexOf(runbook, checklist).skill_index, own: [0] } };
+    expect(await check(ownOnlyFirst, both)).toBe(false);
+    // Nothing written, but skills assigned.
+    expect(await check(indexOf(runbook), null)).toBe(false);
   });
 
   it('turns an older server’s inline skills into pieces itself', async () => {

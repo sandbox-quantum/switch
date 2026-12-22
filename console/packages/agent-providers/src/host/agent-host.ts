@@ -2754,7 +2754,7 @@ export async function runAgentHost(
       if (placed) {
         const owner = await sessionConfig(placed);
         // The template as last read: every message passes here, and only a
-        // replaced config.json (`onConfigReplaced`) changes the identity
+        // replaced config.json or skill index (`onConfigReplaced`) changes the identity
         // compared. Reading the file each time races that replace on Windows.
         const current = latestTemplate;
         if (owner && otherIdentity(owner, current)) await retire(owner, current);

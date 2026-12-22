@@ -1586,7 +1586,7 @@ class SkillStore:
         *,
         sharing_on: bool,
         skip_invalid: bool = True,
-        skipped: dict[str, list[str]] | None = None,
+        order: dict[str, list[str]] | None = None,
     ) -> dict[str, list[SkillBundle]]:
         """Batch-load Library skill bundles attached to any of ``agent_ids``.
 
@@ -1602,7 +1602,8 @@ class SkillStore:
         When ``skip_invalid`` is True (the default, used by controller
         assignments and ``read_skill``), an unreadable or non-text skill is
         logged and skipped so one bad skill cannot stall other skills or other
-        agents on the same controller.
+        agents on the same controller. ``order`` collects, by agent, every
+        attached slug, skipped or not, in the order delivered.
         """
         if not agent_ids:
             return {}
@@ -1646,6 +1647,8 @@ class SkillStore:
         grouped: dict[str, list[SkillBundle]] = {}
         limited: dict[str, SkillBundle | None] = {}
         for agent_id, agent_owner_id, skill in pairs:
+            if order is not None:
+                order.setdefault(agent_id, []).append(skill.slug)
             if skill.id not in bundle_by_id:
                 try:
                     bundle_by_id[skill.id] = _decode_bundle(
@@ -1663,8 +1666,6 @@ class SkillStore:
                     bundle_by_id[skill.id] = None
             bundle = bundle_by_id[skill.id]
             if bundle is None:
-                if skipped is not None:
-                    skipped.setdefault(agent_id, []).append(skill.slug)
                 continue
             # Written by someone else: a kept copy's holder owns the row, but
             # not what is in it.
@@ -1691,8 +1692,6 @@ class SkillStore:
                         limited[skill.id] = None
                 limited_bundle = limited[skill.id]
                 if limited_bundle is None:
-                    if skipped is not None:
-                        skipped.setdefault(agent_id, []).append(skill.slug)
                     continue
                 bundle = limited_bundle
             grouped.setdefault(agent_id, []).append(bundle)
@@ -1805,27 +1804,33 @@ class SkillStore:
         )
         return {row[0]: int(row[1]) for row in result.all()}
 
-    async def attached_bytes(
-        self, session: AsyncSession, agent_id: str, *, sharing_on: bool
-    ) -> int:
-        """Stored bytes of every file of the Library skills attached to an
-        agent, as many as it is delivered (`list_agent_skills`)."""
-        ids = [
-            s.id
-            for s in await self.list_agent_skills(
-                session, agent_id, sharing_on=sharing_on
-            )
-        ]
-        if not ids:
-            return 0
+    async def attached_bytes_by_agent(
+        self, session: AsyncSession, agent_ids: list[str], *, sharing_on: bool
+    ) -> dict[str, int]:
+        """Per agent, stored bytes of every file of the Library skills
+        attached to it, as many as it is delivered (`list_agent_skills`), in
+        one statement; an agent with none attached is left out."""
+        if not agent_ids:
+            return {}
         tenant_id = require_tenant_id()
-        total = await session.scalar(
-            select(func.sum(SkillFile.size_bytes)).where(
+        stmt = (
+            select(agent_skills.c.agent_id, func.sum(SkillFile.size_bytes))
+            .join(Skill, Skill.id == agent_skills.c.skill_id)
+            .join(SkillFile, SkillFile.skill_id == Skill.id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id.in_(agent_ids),
+                Skill.tenant_id == tenant_id,
                 SkillFile.tenant_id == tenant_id,
-                SkillFile.skill_id.in_(ids),
             )
+            .group_by(agent_skills.c.agent_id)
         )
-        return int(total or 0)
+        if not sharing_on:
+            stmt = stmt.join(Agent, Agent.id == agent_skills.c.agent_id).where(
+                Agent.tenant_id == tenant_id, _usable_with_sharing_off()
+            )
+        result = await session.execute(stmt)
+        return {str(agent_id): int(total or 0) for agent_id, total in result.all()}
 
     async def main_contents(
         self, session: AsyncSession, skill_ids: list[str]

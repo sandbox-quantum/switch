@@ -191,8 +191,10 @@ export class SkillDelivery {
 
   /**
    * Whether the store holds every piece of the agent's assigned set, intact,
-   * and its written config names each: false when one is missing (deleted, or
-   * never got), so the agent is published again. Asked once per agent after
+   * and the index its config was written with is exactly that set: false when
+   * a piece is missing (deleted, or never got), or the index names a skill
+   * since removed, an older version, or another split of the agent's own and
+   * its rooms', so the agent is published again. Asked once per agent after
    * this controller starts. A store that can't be asked is treated as
    * `deliver` treats it: the agent stays as it is, its status says so, and
    * it is asked again after a wait.
@@ -202,12 +204,14 @@ export class SkillDelivery {
     definition: Pick<AgentDefinition, 'skills' | 'skill_index'>,
     store: PieceStore
   ): Promise<boolean> {
-    const { pool } = poolOf(definition);
+    const { pool, own, rooms } = poolOf(definition);
+    // What a launch with every piece got writes; no skills, no index file.
+    const assigned = reindexed(pool, own, rooms, new Map(), new Map());
     try {
-      const written = await store.written();
-      const present = await store.present(pool);
-      const named = new Set(written?.skills.map((ref) => ref.digest) ?? []);
-      const whole = pool.every((entry) => present.has(entry.digest) && named.has(entry.digest));
+      const written = (await store.written()) ?? { skills: [], own: [] };
+      const present = pool.length > 0 ? await store.present(pool) : new Set<string>();
+      const whole =
+        sameIndex(written, assigned) && pool.every((entry) => present.has(entry.digest));
       // Checked once a launch writing its set commits (`committed`); until
       // then it is due a try, and stays due if that launch doesn't land.
       if (whole) this.checked.add(agentId);
@@ -480,6 +484,20 @@ function poolOf(definition: Pick<AgentDefinition, 'skills' | 'skill_index'>): {
  * stands in for it (`standIn`), or left out, the own and room lists pointing
  * at the same skills as before.
  */
+/** Whether two indexes name the same skills, in order, the same as the agent's own and each room's. */
+function sameIndex(a: SkillIndex, b: SkillIndex): boolean {
+  const rooms = (index: SkillIndex) =>
+    JSON.stringify(Object.entries(index.rooms ?? {}).sort(([x], [y]) => (x < y ? -1 : 1)));
+  return (
+    a.skills.length === b.skills.length &&
+    a.skills.every(
+      (ref, at) => ref.name === b.skills[at]!.name && ref.digest === b.skills[at]!.digest
+    ) &&
+    JSON.stringify(a.own) === JSON.stringify(b.own) &&
+    rooms(a) === rooms(b)
+  );
+}
+
 function reindexed(
   pool: IndexEntry[],
   own: number[],

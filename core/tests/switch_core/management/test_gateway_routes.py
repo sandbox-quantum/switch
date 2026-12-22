@@ -53,6 +53,7 @@ from tests.switch_core.management.harness import (
     report_status,
     status_report,
 )
+from tests.switch_core.statement_counts import StatementCounts
 
 
 @pytest.fixture
@@ -1796,12 +1797,17 @@ class TestWhatTheAgentsDeviceSaysOfItsSkills:
             # A controller that takes no Library skills says nothing of them.
             assert await note(9, [], reason="config_too_large") is None
 
+    @pytest.mark.parametrize("skills_on", [True, False])
     async def test_an_older_controller_with_a_large_set_is_told_to_update(
-        self, harness: Harness
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        statement_counts: StatementCounts,
+        skills_on: bool,
     ) -> None:
+        harness = build_harness(session_factory, skills=skills_on)
         owner = await add_member(harness.session_factory, "ada")
         inline_only = ["skills.isolated"]
-        # Skills carried inline, counted with their files.
+        # Built-in skills carried inline, counted with their files.
         big = [
             {
                 "name": f"big-{at}",
@@ -1810,25 +1816,12 @@ class TestWhatTheAgentsDeviceSaysOfItsSkills:
             }
             for at in range(2)
         ]
-        async with harness.client() as client:
-            controller = await enroll_console(harness, client, owner)
-            await self._report(client, controller, 1, inline_only)
-            views = {}
-            for name, skills in [("small", big[:1]), ("large", big[:2])]:
-                created = await create_managed_agent(
-                    client,
-                    owner,
-                    name=name,
-                    controller_id=controller.controller_id,
-                    definition_body=definition(skills=skills),
-                )
-                assert created.status_code == 201, created.text
-                views[name] = created.json()["agent_id"]
-            # Two of the large one's are Library skills attached to it.
+
+        async def attach_library(agent_id: str, count: int) -> None:
             async with harness.session_factory() as session:
-                for at in range(2):
+                for _ in range(count):
                     skill = Skill(
-                        slug=f"lib-{at}",
+                        slug=f"lib-{uuid.uuid4().hex[:8]}",
                         title="Lib",
                         description="d",
                         owner_id=owner.id,
@@ -1842,19 +1835,55 @@ class TestWhatTheAgentsDeviceSaysOfItsSkills:
                     await session.execute(
                         insert(agent_user_skills).values(
                             tenant_id=TENANT_ZERO_ID,
-                            agent_id=views["large"],
+                            agent_id=agent_id,
                             skill_id=skill.id,
                         )
                     )
                 await session.commit()
+
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await self._report(client, controller, 1, inline_only)
+            views = {}
+            for name, skills in [("small", big[:1]), ("large", big[:1])]:
+                created = await create_managed_agent(
+                    client,
+                    owner,
+                    name=name,
+                    controller_id=controller.controller_id,
+                    definition_body=definition(skills=skills),
+                )
+                assert created.status_code == 201, created.text
+                views[name] = created.json()["agent_id"]
+            # The large one's Library skills: sent inline only with skills on.
+            await attach_library(views["large"], 3)
             await self._report(client, controller, 2, inline_only)
-            notes = {
-                name: (
-                    await client.get(
-                        f"/gateway/management/agents/{agent_id}",
-                        cookies=cookies_for(owner),
-                    )
-                ).json()["skills_note"]
-                for name, agent_id in views.items()
-            }
-        assert notes == {"small": None, "large": "controller_outdated"}
+
+            async def listed() -> dict[str, Any]:
+                response = await client.get(
+                    "/gateway/management/agents", cookies=cookies_for(owner)
+                )
+                assert response.status_code == 200, response.text
+                return {view["name"]: view["skills_note"] for view in response.json()}
+
+            with statement_counts.scope("two agents") as few:
+                notes = await listed()
+            # More agents with Library skills on the same older controller:
+            # the list runs no more statements for them.
+            for at in range(3):
+                created = await create_managed_agent(
+                    client,
+                    owner,
+                    name=f"more-{at}",
+                    controller_id=controller.controller_id,
+                    definition_body=definition(),
+                )
+                assert created.status_code == 201, created.text
+                await attach_library(created.json()["agent_id"], 1)
+            with statement_counts.scope("five agents") as many:
+                await listed()
+        assert notes == {
+            "small": None,
+            "large": "controller_outdated" if skills_on else None,
+        }
+        assert many.count == few.count, (few.statements, many.statements)

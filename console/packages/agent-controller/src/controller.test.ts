@@ -10,6 +10,8 @@ import {
   type DeviceConsentNeed,
   emptyDevicePolicy,
   openHubStream,
+  pieceOf,
+  pieceSize,
   sealAgentSecret,
   sealProviderLogin,
   writeDevicePolicy,
@@ -32,6 +34,7 @@ import type { LocalRelay } from './relay';
 import type { AgentAssignment, StatusReport } from './schemas';
 import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore, SEALING_KEY } from './secrets';
 import { type ReleaseInstaller, SelfUpdater, type UpdateAttempt } from './self-update';
+import { localPieceStore } from './skill-delivery';
 import type { Confirmation } from './start-guard';
 import { PathProviderLocator } from './status';
 import { ControllerStore } from './store';
@@ -1158,6 +1161,77 @@ describe('the release Switch names', () => {
     health.busy = [];
     expect(await running).toBe('restarting');
     expect(installed).toEqual(['0.2.0']);
+  });
+
+  it('tries a skill that couldn’t be got again once its backoff is over, without waiting for a resync', async () => {
+    // Only the status poll ticks, at a clock the test sets; the resync is a minute away.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let clock = Date.now();
+    const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
+    const asked: string[] = [];
+    const base = deps();
+    const timing = { ...base.timing, streamIdleMs: 10 * 60_000 };
+    runtime.skillStore = (agentId) => localPieceStore(join(dir, 'pieces', agentId));
+    core.setAssignment({
+      revision: 1,
+      agents: [
+        agent(1, {
+          definition: {
+            ...agent(1).definition,
+            skill_index: {
+              skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+              own: [0],
+            },
+          },
+        }),
+      ],
+    });
+    running = runController(
+      {
+        ...base,
+        timing,
+        now: () => clock,
+        fetch: (input, init) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url.includes(`/skills/${piece.digest}`)) asked.push(url);
+          return fetch(input, init);
+        },
+      },
+      stop.signal
+    );
+    // Not there yet: the agent starts without it, and the skill waits out its backoff.
+    await waitFor(() => runtime.launches('agent-1').length === 1 && asked.length === 1, 'a launch');
+    expect(runtime.launches('agent-1')[0]!.template.execution?.skillIndex?.skills ?? []).toEqual(
+      []
+    );
+    // Polls until nothing it reports changes, so no reconcile comes from a status change.
+    const poll = async (times: number) => {
+      for (let at = 0; at < times; at++) {
+        vi.advanceTimersByTime(timing.statusPollMs);
+        await delay(50);
+      }
+    };
+    await poll(10);
+    expect(asked).toHaveLength(1);
+    core.skillPieces.set(piece.digest, {
+      body: JSON.stringify({
+        name: piece.name,
+        digest: piece.digest,
+        files: [...piece.files].map(([path, data]) => ({ path, bytes: data.toString('base64') })),
+      }),
+    });
+    clock += 31_000;
+    await poll(10);
+    expect(asked).toHaveLength(2);
+    await waitFor(
+      () =>
+        runtime.launches('agent-1').at(-1)!.template.execution?.skillIndex?.skills?.[0]?.digest ===
+        piece.digest,
+      'the agent given the skill',
+      3_000
+    );
+    stop.abort();
+    expect(await running).toBe('stopped');
   });
 
   it('reports at the attached floor once a report taken after the socket attached went out', async () => {

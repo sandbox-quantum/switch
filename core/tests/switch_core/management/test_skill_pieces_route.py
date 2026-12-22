@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import uuid
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -22,7 +23,9 @@ from switch_core.gateway.skills import (
     create_skill,
     detach_skill_from_agent,
     get_skill_store,
+    list_agent_skills,
 )
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, set_skill_limits
 from switch_core.skill_object_client import InMemoryObjectClient
 from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
 from tests.switch_core.management.harness import (
@@ -311,4 +314,55 @@ async def test_a_piece_whose_stored_files_went_missing_is_asked_again_later(
         assert stand_in.status_code == 503, stand_in.text
         assert stand_in.json()["error"]["retryable"] is True
     finally:
+        reset_skill_blob_store()
+
+
+async def test_an_unreadable_skill_keeps_its_place_under_the_skill_limit(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """More skills attached than the limit allows (it was lowered since), and
+    one inside the limit unreadable: it keeps its place, so the index, the
+    pieces served and the Skills list all leave out the same one."""
+    mem = InMemoryObjectClient()
+
+    def _blob_store() -> DefaultSkillBlobStore:
+        return DefaultSkillBlobStore(
+            write_mode="s3",
+            object_client=mem,
+            key_prefix="limit",
+            cache_max_bytes=1024 * 1024,
+        )
+
+    set_skill_blob_store(_blob_store())
+    try:
+        harness = build_harness(session_factory, skills=True)
+        ada = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await _device(harness, client, ada)
+            agent_id = await _agent(client, ada, controller, "capped-bot")
+            for slug in ("alpha", "bravo", "charlie"):
+                await _attach(harness, ada, agent_id, slug, f"# {slug} body\n")
+            whole = (await _definitions(client, controller))[agent_id]["skill_index"]
+            charlie = _digest({"skill_index": whole}, "charlie")
+            set_skill_limits(replace(DEFAULT_SKILL_LIMITS, max_skills_per_agent=2))
+            set_skill_blob_store(_blob_store())
+            key = next(k for k, (v, _) in mem.objects.items() if b"alpha body" in v)
+            mem.objects.pop(key)
+            index = (await _definitions(client, controller))[agent_id]["skill_index"]
+            served = await _fetch(client, controller, agent_id, charlie)
+            async with harness.session_factory() as session:
+                listed = await list_agent_skills(
+                    agent_id, ada, session, get_skill_store()
+                )
+        assert sorted(s["name"] for s in index["skills"]) == ["alpha", "bravo"]
+        assert len(index["own"]) == 2
+        # Left out by the limit: not served either (asked again later, as
+        # anything is while one of the agent's skills can't be read).
+        assert served.status_code == 503, served.text
+        statuses = {s.slug: s.status for s in listed}
+        assert statuses["charlie"] == "over_count"
+        assert statuses["bravo"] != "over_count"
+        assert statuses["alpha"] != "over_count"
+    finally:
+        set_skill_limits(DEFAULT_SKILL_LIMITS)
         reset_skill_blob_store()

@@ -200,8 +200,25 @@ class OwnSkills:
     statuses: dict[str, SkillDeliveryStatus]
 
 
+UNAVAILABLE = "unavailable"
+"""Marks an attached skill whose stored files can't be read now
+(`unavailable_skill`): it keeps its place, under the skill limit too, but is
+no piece and is never sent inline."""
+
+
+def unavailable_skill(name: str) -> dict[str, Any]:
+    """The place of an attached skill that can't be read now."""
+    return {"name": name, UNAVAILABLE: True}
+
+
+def is_unavailable(skill: dict[str, Any]) -> bool:
+    return skill.get(UNAVAILABLE) is True
+
+
 def _clean_wire_skill(skill: dict[str, Any]) -> dict[str, Any]:
     """Normalize a wire skill entry, omitting `files` when None or empty."""
+    if is_unavailable(skill):
+        return unavailable_skill(str(skill.get("name") or ""))
     files = skill.get("files")
     cleaned: dict[str, Any] = {
         "name": str(skill.get("name") or ""),
@@ -265,9 +282,12 @@ class SkillPiece:
 
 def skill_pieces(delivered: list[dict[str, Any]]) -> list[SkillPiece]:
     """The pieces of ``delivered``, in order. A skill whose text a device
-    couldn't write is logged and left out, as an unrenderable one is."""
+    couldn't write is logged and left out, as an unrenderable one is, and one
+    that can't be read now (`unavailable_skill`) is no piece."""
     pieces: list[SkillPiece] = []
     for skill in delivered:
+        if is_unavailable(skill):
+            continue
         name = str(skill.get("name") or "")
         try:
             files = piece_files(skill)

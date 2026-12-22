@@ -54,6 +54,7 @@ from switch_core.skill_delivery import (
     definition_skills,
     definition_skills_bytes,
     device_skill_problems,
+    is_unavailable,
     skill_list_note,
 )
 from switch_core.skill_delivery import skill_pieces as _skill_pieces
@@ -923,7 +924,6 @@ def assignment_entry(
     workspace_archived: bool,
     room_settings: dict[str, dict[str, Any]],
     attached_skills: list[dict[str, Any]] | None = None,
-    unavailable_skills: list[str] | None = None,
     skill_pieces: bool = False,
 ) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
@@ -946,9 +946,9 @@ def assignment_entry(
     With `skill_pieces` (a controller that reports `skills.pieces`), the
     agent's skills go as `skill_index`, names and digests only, always present
     even when empty; the controller downloads each piece it lacks. Otherwise
-    they go inline as `skills`, as before. `unavailable_skills` are attached
-    skills whose stored files couldn't be read or rendered: named in the
-    index only."""
+    they go inline as `skills`, as before. An attached skill whose stored
+    files couldn't be read or rendered (`unavailable_skill`) keeps its place
+    under the skill limit, and is named in the index only."""
     definition = row.definition
     effective_skills = _merge_assignment_skills(
         list(definition.get("skills") or []), attached_skills
@@ -960,11 +960,16 @@ def assignment_entry(
         # says the skill failed, rather than publishing the agent without it.
         skills_field = {
             "skill_index": build_skill_index(
-                _skill_pieces(effective_skills), unavailable=unavailable_skills or []
+                _skill_pieces(effective_skills),
+                unavailable=[
+                    str(s["name"]) for s in effective_skills if is_unavailable(s)
+                ],
             )
         }
     else:
-        skills_field = {"skills": effective_skills} if effective_skills else {}
+        # An older controller drops a skill it can't be sent, as before.
+        inline = [s for s in effective_skills if not is_unavailable(s)]
+        skills_field = {"skills": inline} if inline else {}
     stopped = workspace_archived or agent.suspended_at is not None
     return {
         "agent_id": row.agent_id,
