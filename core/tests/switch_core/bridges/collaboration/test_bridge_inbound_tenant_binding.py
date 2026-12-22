@@ -430,7 +430,7 @@ class TestBridgeLevelWorkBindsTheBridgesTenant:
                     return SimpleNamespace(
                         id="agent-own", name="own-bot", tenant_id=BRIDGE_TENANT
                     )
-                if name == "foreign-bot":
+                if name == "foreign-bot" and tenant == "tenant-other":
                     return SimpleNamespace(
                         id="agent-foreign",
                         name="foreign-bot",

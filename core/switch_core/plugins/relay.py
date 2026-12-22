@@ -112,22 +112,32 @@ def _bearer(request: Request) -> str | None:
     return token.strip() if scheme.lower() == "bearer" and token.strip() else None
 
 
-def _unquote_all(value: str) -> str:
-    while (decoded := unquote(value)) != value:
+_MAX_UNQUOTE_PASSES = 10
+
+
+def _unquote_all(value: str) -> tuple[str, bool]:
+    """Decode percent-encoding up to `_MAX_UNQUOTE_PASSES` times, returning
+    the decoded string and whether decoding stabilized within the bound."""
+    for _ in range(_MAX_UNQUOTE_PASSES):
+        decoded = unquote(value)
+        if decoded == value:
+            return value, True
         value = decoded
-    return value
+    return value, unquote(value) == value
 
 
 def _is_store_path(path: str) -> bool:
     """Whether `path` names a path inside a store, with no `.` or `..`
     segment, backslash, query, fragment or control character, encoded or not."""
-    decoded = _unquote_all(path)
+    decoded, fully_decoded = _unquote_all(path)
+    if not fully_decoded:
+        return False
     return (
         path.startswith("/")
         and not any(bad in path or bad in decoded for bad in ("//", "\\", "?", "#"))
         and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in decoded)
         and not any(
-            segment in ("..", ".") or "/" in _unquote_all(segment)
+            segment in ("..", ".") or "/" in _unquote_all(segment)[0]
             for segment in path.split("/")
         )
         and not any(segment in ("..", ".") for segment in decoded.split("/"))
@@ -151,7 +161,7 @@ def let_through(
         if path in plugin.open_paths:
             return None
         if any(
-            path == prefix or path.startswith(prefix.rstrip("/") + "/")
+            prefix and (path == prefix or path.startswith(prefix.rstrip("/") + "/"))
             for prefix in plugin.self_checked_paths
         ):
             return None

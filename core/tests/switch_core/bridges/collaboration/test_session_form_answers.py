@@ -371,4 +371,3 @@ def test_a_non_decimal_digit_in_a_plain_reply_is_chat_and_never_raises() -> None
 
     assert resolve_plain_reply(request, form, "፩") is None
     assert isinstance(resolve_plain_reply(request, form, "1"), QuestionsResult)
-
