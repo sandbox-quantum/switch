@@ -1,0 +1,196 @@
+# switch-server: Switch's server in your own cluster, for a self-deployed install.
+#
+# This chart runs the `switch` chart (deploy/remote/helm/switch) with the self-deploy defaults below, and refuses to
+# render anything that breaks them (templates/_guards.tpl):
+#
+# - Postgres is yours (RDS from the Terraform module), reached with a verified TLS connection. Nothing in-cluster.
+# - No credential is ever a value. External Secrets builds every Secret from Secrets Manager; nobody copies one.
+# - Images are pinned by digest, from the release's `release.json`. No tags.
+# - Two load balancers: a public one for people and agents, and an internal one, reachable only inside the VPC, for
+#   the box cluster's calls (`/gateway/hosted-*`), which never appear on the public one.
+#
+# What the Terraform module's outputs fill in is marked [terraform: <output>]. What the release fills in is marked
+# [release.json: <key>]. Everything under `switch:` is passed to the `switch` chart, whose own values.yaml documents
+# each setting.
+
+# [release.json: release] The release these images are, e.g. 2027.01.0. Labels only; the digests below are what run.
+release: ""
+
+# [terraform: deployment_name] This install's name: the Secrets Manager paths are switch/<deployment>/...
+deployment: ""
+
+# [question] Who signs in first, as the server's admin. An e-mail address, not a secret.
+adminEmail: ""
+
+global:
+  # [terraform: image_registry] Only used for an image named without a registry; release.json's are full names.
+  imageRegistry: ""
+  imagePullSecrets: []
+
+# The Secrets this release reads, each built by External Secrets from Secrets Manager (templates/external-secrets.yaml)
+# before anything that reads them runs. The installing agent never sees a value: only these names.
+externalSecrets:
+  enabled: true
+  apiVersion: external-secrets.io/v1
+  # The store reading this account's Secrets Manager, on the server cluster's External Secrets role (Pod Identity).
+  # By default this chart makes it, namespaced, in the release's namespace only (templates/secret-store.yaml), so no
+  # other namespace can read Switch's secrets through it. create: false names a store you made instead.
+  store:
+    create: true
+    kind: SecretStore
+    name: switch-secrets-manager
+    # [terraform: region]
+    region: ""
+  refreshInterval: 1h
+  # Each Secret's source, under switch/<deployment>/. The box cluster can read only shared/*.
+  # [terraform: secret_names] The names the Terraform module makes.
+  keys:
+    secretKeys: server/secret-keys                    # SECRET_KEYS: <id>:<secret of 32+ characters>
+    controllerTokenSecret: server/controller-token-secret
+    agentRegistrationToken: server/agent-registration-token
+    adminPassword: server/gateway-admin-password
+    dbRuntimePassword: server/db-app-password
+    keyedIdKey: server/visibility-key                 # 32-4096 bytes; never changes after install
+    controllerToken: shared/controller-token
+    provisionerToken: shared/provisioner-token
+    reaperToken: shared/reaper-token
+    removerToken: shared/remover-token
+    networkToken: shared/network-token
+    egressThreatToken: shared/egress-threat-token
+    operatorToken: shared/operator-token              # the operator's routes: drain and restart workers
+    # The self-check's own bearer, for POST /gateway/hosted-selfcheck/report (the cluster dashboard). Empty: the
+    # self-check intake is off, and controller.json carries no selfcheck_token (a Core without the intake refuses one).
+    selfcheckToken: ""
+  # [terraform: db_master_secret_arn] The RDS master's password, in the secret RDS manages (its `password` field).
+  dbOwner:
+    key: ""
+    property: password
+
+# The one-off job that makes switch-core's database role, before each install and upgrade (templates/
+# db-runtime-role-job.yaml): it connects as the owner, creates the runtime role if it's missing (no superuser, no
+# BYPASSRLS, so row-level security applies to it), and sets its password as a SCRAM verifier, never in plain text.
+dbRuntimeRole:
+  enabled: true
+  # A role of that name this job didn't make (no mark of its own) stops the install. True takes it over once, marking
+  # it: only for this install's own role from an earlier run that stopped before marking it.
+  adoptExisting: false
+
+# The load balancers, through the AWS Load Balancer Controller (className: alb) or another controller.
+ingress:
+  # [terraform: certificate_arn] The ACM certificate, for both ALBs: it covers the server's host and boxes-api's.
+  certificateArn: ""
+  # Everything people and agents use, with no /gateway/hosted-* path on it.
+  public:
+    className: alb
+    # [terraform: server_url] Its host name, e.g. switch.example.com.
+    host: ""
+    # The certificate: an ACM ARN in annotations for an ALB, or a TLS Secret's name for nginx.
+    tlsSecretName: ""
+    annotations: {}
+  # The box cluster's calls (claims, reports, the controller's routes), reachable only inside the VPC.
+  internal:
+    className: alb
+    # [terraform: boxes_api_host] boxes-api.<domain>: a private zone in the VPC resolves it to this ALB, and the
+    # certificate covers it. The boxes chart's core.url is https://<this>.
+    host: ""
+    # The security group the internal ALB takes, admitting only the box cluster's system nodes (squid and the box
+    # workers), never box nodes. Required with an ALB, unless openToVpc says the whole VPC may reach it.
+    securityGroupId: ""
+    openToVpc: false
+    tlsSecretName: ""
+    annotations: {}
+
+switch:
+  ingress:
+    # The `switch` chart renders no Ingress: this chart's two take its place (templates/ingress.yaml).
+    mode: existing
+
+  networkPolicy:
+    enabled: true
+    # Your ingress controller's pods or the load balancers' subnets, as NetworkPolicyPeer entries; empty renders no
+    # policy for Core or the gateway.
+    ingressFrom: []
+
+  secrets:
+    # Built by External Secrets. The values below this stay empty: the render refuses any.
+    existingSecret: switch-core
+
+  switchCore:
+    # [release.json: core] <registry>/switch-core@sha256:<digest>
+    image: ""
+    # [terraform: server_url] https://<host>: where people sign in, and what links point at.
+    gatewayPublicUrl: ""
+    # A fixed name, so the Terraform module's Pod Identity association finds it.
+    serviceAccount:
+      create: true
+      name: switch-core
+    migrations:
+      # Migrates before an upgrade's pods start; a fresh install migrates in switch-core's own init container.
+      preUpgradeJob: true
+    featureFlags:
+      # private_cluster is what makes this a self-deployed install to switch-core and the dashboard (Organization
+      # settings › Cluster). The render refuses a list without it.
+      enabled: ["agent_management", "hosted_agents", "private_cluster"]
+
+    # Hosted agents: the box cluster's settings (with its services' tokens) and the key boxes are named by.
+    hostedControllerSecret: switch-hosted-controller
+    visibilityKeyedIdKeySecret: switch-visibility-key
+    # Every HOSTED_* setting. Empty uses switch-core's default, in brackets.
+    hostedLaunchCapacity: 20            # boxes that may run at once (0)
+    hostedBoxCeiling: 50                # boxes that may exist at once, 1-10000 (50)
+    hostedPoolSize: 0                   # boxes made ahead for first starts; each is a running box (0)
+    hostedProvisionsPerMinute: ""       # 1-60 (5)
+    hostedLaunchCapacityPerWorkspace: "" # 0 for none (10)
+    hostedBoxesPerPerson: ""            # 1-100 (3)
+    hostedIdleStopMinutes: 120          # a box sleeps after this long idle (120)
+    hostedDiskRetentionDays: 7          # a removed person's disks are kept this long (7)
+    hostedBoxUpdate: {}                 # see the switch chart's values.yaml
+    # waitLimitMinutes, onboardingGraceHours and the update sweep's stops, and for the cluster page
+    # awsAccountAlias [terraform: account_alias], awsAccountLast4 [terraform: aws_account_last4] (never the full id),
+    # awsRegion [terraform: region], alertTargetSet [terraform: alert_target_set] and boxUpdateMode (pinned|automatic).
+    hostedMore: {}
+
+  gateway:
+    enabled: true
+    # [release.json: gateway] <registry>/gateway@sha256:<digest>
+    image: ""
+    # The box cluster's routes, answered 404 by the dashboard's nginx, so the public load balancer's catch-all never
+    # reaches them (the render refuses this list without them).
+    refusedPaths:
+      - /gateway/hosted-controller
+      - /gateway/hosted-provisioner
+      - /gateway/hosted-network
+      - /gateway/hosted-selfcheck
+
+  # [terraform: server_url] The server's name, as people and agents know it: its host name.
+  clientIdentity:
+    serverName: ""
+
+  # A fresh install has no homeserver disk to keep.
+  retainTuwunelData: false
+  retainMattermostData: false
+
+  postgresql:
+    mode: existing
+    # verify-full checks the certificate and that it's the endpoint's: the host below must be the RDS endpoint.
+    sslMode: verify-full
+    caBundle:
+      # The public RDS CA bundle, which AGENT.md fetches from AWS's published URL into this ConfigMap.
+      existingConfigMap: switch-db-ca
+      key: ca.pem
+    # The runtime role's password: what switch-core serves every request as.
+    existingSecret: switch-db
+    existingSecretKey: DB_RUNTIME_PASSWORD
+    owner:
+      # [terraform: db_owner_username] The RDS master user, for migrations and grants only.
+      username: ""
+      existingSecret: switch-db
+      existingSecretKey: DB_OWNER_PASSWORD
+    requireRestrictedRole: true
+    external:
+      # [terraform: db_endpoint] The RDS endpoint.
+      host: ""
+      port: 5432
+      # The role switch-core serves as (made by the db-runtime-role hook).
+      username: switch_app
+      database: switch

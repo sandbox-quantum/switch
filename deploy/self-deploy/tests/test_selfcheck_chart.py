@@ -255,29 +255,54 @@ def render_fails(*extra: str) -> str:
     return ran.stderr
 
 
-def test_with_no_workers_address_it_refuses_rather_than_post_to_server_url() -> None:
-    assert "never the public server_url" in render_fails("--set", "selfcheck.coreUrl=")
+def test_with_no_workers_address_it_refuses() -> None:
+    """No selfcheck.coreUrl and no server_url: refused (by the workers' own requirement first, or the job's)."""
+    err = render_fails("--set", "selfcheck.coreUrl=", "--set", "server_url=")
+    assert (
+        "server_url is required" in err
+        or "never the boxes' public box.serverUrl" in err
+    )
 
 
-def test_the_post_address_may_not_be_server_urls_host() -> None:
+def test_the_post_address_may_not_be_the_boxes_public_host() -> None:
     err = render_fails("--set", "selfcheck.coreUrl=https://switch-core.example.net:443")
-    assert "server_url's host" in err
+    assert "box.serverUrl's host" in err
 
 
 def test_the_workers_address_is_used_when_selfcheck_names_none() -> None:
-    schema = json.loads((CHART / "values.schema.json").read_text())
-    if "coreUrl" not in schema["properties"]["workers"]["properties"]:
-        pytest.skip(
-            "workers.coreUrl comes with the boxes chart's split of the box and workers addresses"
-        )
-    docs = render(
-        "--set",
-        "selfcheck.coreUrl=",
-        "--set-json",
-        'workers={"coreUrl": "https://boxes-api.example.net"}',
-    )
+    """With no selfcheck.coreUrl, the job posts to server_url: the workers' internal (boxes-api) address."""
+    docs = render("--set", "selfcheck.coreUrl=")
     command = job_pod(docs)["spec"]["containers"][0]["command"]
     assert command[command.index("--post") + 1] == "https://boxes-api.example.net"
+
+
+def test_boxes_enrol_at_the_public_host_and_workers_and_gate_stay_on_boxes_api() -> (
+    None
+):
+    """The box URL split (switch-boxes v4.9): the operator's config and squid's Core host name the public
+    box.serverUrl, never boxes-api; the workers post to server_url (boxes-api); the node gate stays on boxes-api."""
+    docs = render("--set", "nodeGate.enabled=true")
+
+    def named(kind: str, name: str) -> dict:
+        return next(
+            d for d in docs if d["kind"] == kind and d["metadata"]["name"] == name
+        )
+
+    config = json.loads(
+        named("ConfigMap", "switch-box-operator")["data"]["config.json"]
+    )
+    assert config["server_url"] == "https://switch-core.example.net"
+    assert config["server_host"] == "switch-core.example.net"
+    squid = named("ConfigMap", "squid-base")["data"]["squid.conf"]
+    assert "acl switch_core dstdomain switch-core.example.net" in squid
+    assert "boxes-api" not in squid
+    gate = json.loads(named("ConfigMap", "switch-node-gate")["data"]["config.json"])
+    assert gate["server_host"] == "boxes-api.example.net"
+    container = named("Deployment", "switch-hosted-controller")["spec"]["template"][
+        "spec"
+    ]["containers"][0]
+    env = {e["name"]: e.get("value") for e in container["env"]}
+    assert env["SWITCH_HOSTED_WORKERS_CORE_URL"] == "https://boxes-api.example.net"
 
 
 def test_the_only_policy_in_the_hosted_namespace_selects_the_job_alone() -> None:

@@ -25,8 +25,13 @@ extra_images:
 # ── From the Terraform outputs (each name is the output's) ─────────────────────────────────────────────────────
 region: ""
 boxes_cluster_name: ""
-# Core's https URL, as the boxes cluster reaches it.
+# Core's https URL for the workers, operator, reaper, remover and drain: the internal name (boxes-api), which serves
+# only their routes.
 server_url: ""
+# What each box's controller enrols against: Core's full API on its public name (Terraform's server_url), reached
+# through squid. Never the internal boxes-api name, which serves only the workers' routes.
+box:
+  serverUrl: ""
 # Service → IAM role ARN. The Pod Identity associations themselves are Terraform's; the chart only records the role
 # on each account (annotation) so the self-check can compare. Only the node gate needs AWS (two read-only EC2 calls).
 pod_identity_roles: {}
@@ -87,8 +92,9 @@ coreCA:
 # ── The box operator (switch-box-operator, account switch-hosted-provisioner) ──────────────────────────────────
 operator:
   enabled: true
-  # Core's host name as a box reaches it directly, and the private ranges it resolves to (a box's one way out
-  # besides the proxy, on 443).
+  # The internal (boxes-api) host the workers reach, and the private ranges it resolves to (the internal ALB's own
+  # subnets). The operator keeps these ranges for boxes made before boxes went through squid; new boxes reach Core
+  # only through squid, at box.serverUrl.
   server_host: ""
   server_cidrs: []
   storage_class: gp3
@@ -137,10 +143,11 @@ remover:
 # Runs `selfcheck.py incluster` inside this cluster each hour and posts the boxes checks to Core, for the cluster
 # dashboard. Read-only: no exec, no AWS role, no Secret but the four lists.
 selfcheck:
-  enabled: true
+  # On once Core has the intake and Terraform has made shared/selfcheck-token (values_from_terraform.py turns it on).
+  enabled: false
   schedule: "17 * * * *"
   # Core's https address for the workers (its intake is a worker route, refused on the public address). Empty:
-  # workers.coreUrl. Never server_url's host: the chart refuses it.
+  # server_url (boxes-api). Never box.serverUrl's host: the chart refuses it.
   coreUrl: ""
   # Spares wanted before the spare devices line passes.
   warm_pool_min: 1
@@ -215,6 +222,13 @@ nodeGate:
     limits: {memory: 256Mi}
   responder:
     port: 8080
+
+# The boxes' disk class (named by operator.storage_class): EBS gp3 via the CSI driver, encrypted. Off if the cluster
+# already has it.
+storageClass:
+  create: true
+  # Empty uses the account's default EBS key.
+  kmsKeyId: ""
 
 runtimeClass:
   create: true

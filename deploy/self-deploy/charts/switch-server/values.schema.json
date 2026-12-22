@@ -1,0 +1,796 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "switch-server values (self-deploy)",
+  "type": "object",
+  "properties": {
+    "release": {
+      "type": "string",
+      "pattern": "^([0-9]{4}\\.[0-9]{2}\\.[0-9]+([.-][0-9A-Za-z.]+)?)?$",
+      "description": "[release.json: release] e.g. 2027.01.0",
+      "x-when-to-change": "On every upgrade, from the new release.json.",
+      "x-after-install": "restart"
+    },
+    "deployment": {
+      "type": "string",
+      "pattern": "^([a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?)?$",
+      "description": "[terraform: deployment_name]",
+      "x-when-to-change": "Never: it names every Secrets Manager path of this install.",
+      "x-after-install": "never"
+    },
+    "adminEmail": {
+      "type": "string",
+      "description": "[question] The first admin's e-mail address. Not a secret.",
+      "x-when-to-change": "At install: the first person to sign in as admin.",
+      "x-after-install": "safe"
+    },
+    "global": {
+      "type": "object",
+      "properties": {
+        "imageRegistry": {
+          "type": "string",
+          "description": "[terraform: image_registry]",
+          "x-when-to-change": "Only if you mirror images to your own registry.",
+          "x-after-install": "restart"
+        },
+        "imagePullSecrets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
+          },
+          "x-when-to-change": "Only for a private registry that needs a pull Secret.",
+          "x-after-install": "restart"
+        }
+      },
+      "x-when-to-change": "Only for a private registry.",
+      "x-after-install": "restart"
+    },
+    "externalSecrets": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "const": true,
+          "x-when-to-change": "Never: credentials come only from Secrets Manager.",
+          "x-after-install": "never"
+        },
+        "apiVersion": {
+          "enum": [
+            "external-secrets.io/v1",
+            "external-secrets.io/v1beta1"
+          ],
+          "x-when-to-change": "Only for an External Secrets operator older than 0.17 (v1beta1).",
+          "x-after-install": "safe"
+        },
+        "store": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "SecretStore",
+                "ClusterSecretStore"
+              ],
+              "x-when-to-change": "Only if your store is namespaced.",
+              "x-after-install": "safe"
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+              "x-when-to-change": "Only if your store has another name than AGENT.md gives it.",
+              "x-after-install": "safe"
+            },
+            "create": {
+              "type": "boolean",
+              "x-when-to-change": "Only to use a store you made yourself.",
+              "x-after-install": "restart"
+            },
+            "region": {
+              "type": "string",
+              "description": "[terraform: region]",
+              "x-when-to-change": "Never.",
+              "x-after-install": "never"
+            }
+          },
+          "x-when-to-change": "Only if your store differs from AGENT.md's.",
+          "x-after-install": "safe"
+        },
+        "refreshInterval": {
+          "type": "string",
+          "pattern": "^[0-9]+[smh]$",
+          "x-when-to-change": "To pick up a rotated secret sooner.",
+          "x-after-install": "safe"
+        },
+        "keys": {
+          "type": "object",
+          "properties": {
+            "secretKeys": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "SECRET_KEYS: <id>:<secret of 32+ characters>",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "controllerTokenSecret": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "CONTROLLER_TOKEN_SECRET: 32+ characters",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "agentRegistrationToken": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "AGENT_REGISTRATION_TOKEN",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "adminPassword": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "GATEWAY_ADMIN_PASSWORD",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "dbRuntimePassword": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "the runtime role's password",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "keyedIdKey": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "the keyed-id key, 32-4096 bytes; never changes after install",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "controllerToken": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "controller.json token",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "provisionerToken": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "controller.json provisioner_token",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "reaperToken": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "controller.json reaper_token",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "removerToken": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "controller.json remover_token",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "networkToken": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "controller.json network_report_token",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "egressThreatToken": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "controller.json egress_threat_token",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "operatorToken": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "controller.json operator_token",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "selfcheckToken": {
+              "type": "string",
+              "pattern": "^(shared/[a-z0-9-]+)?$",
+              "description": "controller.json selfcheck_token: the self-check's bearer for its report (the cluster dashboard). Empty: off. Set only with a Core that has the intake.",
+              "x-when-to-change": "When the cluster dashboard's self-check report is turned on (a Core with the intake, and Terraform's shared/selfcheck-token).",
+              "x-after-install": "restart"
+            }
+          },
+          "additionalProperties": false,
+          "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+          "x-after-install": "restart"
+        },
+        "dbOwner": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string",
+              "description": "[terraform: db_master_secret_arn]",
+              "x-when-to-change": "Never, unless the database is replaced.",
+              "x-after-install": "restart"
+            },
+            "property": {
+              "type": "string",
+              "x-when-to-change": "Never: RDS's managed secret keeps it in `password`.",
+              "x-after-install": "restart"
+            }
+          },
+          "additionalProperties": false,
+          "x-when-to-change": "Never, unless the database is replaced.",
+          "x-after-install": "restart"
+        }
+      },
+      "additionalProperties": false,
+      "x-when-to-change": "Rarely: the defaults match the Terraform module and AGENT.md.",
+      "x-after-install": "restart"
+    },
+    "dbRuntimeRole": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "x-when-to-change": "Never on RDS: without it switch-core has no role to serve as.",
+          "x-after-install": "never"
+        },
+        "adoptExisting": {
+          "type": "boolean",
+          "x-when-to-change": "Once, only to take over this install's own runtime role left unmarked by an earlier run.",
+          "x-after-install": "safe"
+        }
+      },
+      "additionalProperties": false,
+      "x-when-to-change": "Never on RDS.",
+      "x-after-install": "never"
+    },
+    "ingress": {
+      "type": "object",
+      "properties": {
+        "public": {
+          "type": "object",
+          "properties": {
+            "className": {
+              "type": "string",
+              "x-when-to-change": "Only with another ingress controller than the AWS Load Balancer Controller.",
+              "x-after-install": "restart"
+            },
+            "host": {
+              "type": "string",
+              "pattern": "(^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$)|^$",
+              "description": "[terraform: server_url] host; empty uses gatewayPublicUrl's",
+              "x-when-to-change": "Never: people, agents and links know the server by it.",
+              "x-after-install": "never"
+            },
+            "tlsSecretName": {
+              "type": "string",
+              "x-when-to-change": "For nginx: the certificate's Secret. With an ALB, leave it empty.",
+              "x-after-install": "safe"
+            },
+            "annotations": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "x-when-to-change": "For the certificate ARN, allowed source ranges, or WAF.",
+              "x-after-install": "safe"
+            }
+          },
+          "additionalProperties": false,
+          "x-when-to-change": "For the certificate and who may reach Switch.",
+          "x-after-install": "safe"
+        },
+        "internal": {
+          "type": "object",
+          "properties": {
+            "className": {
+              "type": "string",
+              "x-when-to-change": "Only with another ingress controller.",
+              "x-after-install": "restart"
+            },
+            "tlsSecretName": {
+              "type": "string",
+              "x-when-to-change": "For nginx only.",
+              "x-after-install": "safe"
+            },
+            "annotations": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "x-when-to-change": "For the certificate ARN or the subnets.",
+              "x-after-install": "safe"
+            },
+            "host": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+)?$",
+              "description": "[terraform: boxes_api_host]",
+              "x-when-to-change": "Never: the box cluster's core.url names it.",
+              "x-after-install": "never"
+            },
+            "securityGroupId": {
+              "type": "string",
+              "pattern": "^(sg-[0-9a-f]{8,17})?$",
+              "x-when-to-change": "When the box cluster's system nodes move to another security group.",
+              "x-after-install": "safe"
+            },
+            "openToVpc": {
+              "type": "boolean",
+              "x-when-to-change": "Only if no security group can single out the box cluster's system nodes.",
+              "x-after-install": "safe"
+            }
+          },
+          "additionalProperties": false,
+          "x-when-to-change": "For the certificate or the subnets; it stays internal.",
+          "x-after-install": "safe"
+        },
+        "certificateArn": {
+          "type": "string",
+          "pattern": "^(arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:certificate/[0-9a-f-]+)?$",
+          "description": "[terraform: certificate_arn]",
+          "x-when-to-change": "When the certificate is replaced.",
+          "x-after-install": "safe"
+        }
+      },
+      "additionalProperties": false,
+      "x-when-to-change": "For the certificate and who may reach Switch.",
+      "x-after-install": "safe"
+    },
+    "switch": {
+      "type": "object",
+      "properties": {
+        "ingress": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "const": "existing",
+              "x-when-to-change": "Never: this chart renders the Ingresses.",
+              "x-after-install": "never"
+            },
+            "agentApiPaths": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^/"
+              },
+              "x-when-to-change": "Only to add a route switch-core serves; never a /gateway/hosted-* one.",
+              "x-after-install": "safe"
+            }
+          },
+          "x-when-to-change": "Rarely.",
+          "x-after-install": "safe"
+        },
+        "networkPolicy": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "x-when-to-change": "Keep on.",
+              "x-after-install": "safe"
+            },
+            "ingressFrom": {
+              "type": "array",
+              "x-when-to-change": "To admit your load balancers' subnets.",
+              "x-after-install": "safe"
+            }
+          },
+          "x-when-to-change": "To admit your load balancers.",
+          "x-after-install": "safe"
+        },
+        "secrets": {
+          "type": "object",
+          "properties": {
+            "existingSecret": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+              "x-when-to-change": "Never.",
+              "x-after-install": "never"
+            }
+          },
+          "x-when-to-change": "Never: every other key here must stay empty.",
+          "x-after-install": "never"
+        },
+        "switchCore": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "string",
+              "pattern": "(^[a-z0-9][a-z0-9./_-]*(:[0-9]+)?/[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$)|^$",
+              "description": "[release.json: core]",
+              "x-when-to-change": "On every upgrade, from release.json.",
+              "x-after-install": "restart"
+            },
+            "gatewayPublicUrl": {
+              "type": "string",
+              "description": "[terraform: server_url]",
+              "x-when-to-change": "Never: sign-in cookies and links are bound to it.",
+              "x-after-install": "never"
+            },
+            "hostedControllerSecret": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+              "x-when-to-change": "Never.",
+              "x-after-install": "never"
+            },
+            "visibilityKeyedIdKeySecret": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+              "x-when-to-change": "Never.",
+              "x-after-install": "never"
+            },
+            "hostedLaunchCapacity": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ],
+              "x-when-to-change": "To let more boxes run at once.",
+              "x-after-install": "restart"
+            },
+            "hostedBoxCeiling": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ],
+              "x-when-to-change": "To let more boxes exist; keep it within the box cluster's room.",
+              "x-after-install": "restart"
+            },
+            "hostedPoolSize": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ],
+              "x-when-to-change": "To make first starts faster; each spare is a running box.",
+              "x-after-install": "restart"
+            },
+            "hostedProvisionsPerMinute": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ],
+              "x-when-to-change": "To make boxes faster or slower.",
+              "x-after-install": "restart"
+            },
+            "hostedLaunchCapacityPerWorkspace": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ],
+              "x-when-to-change": "To cap one workspace's boxes.",
+              "x-after-install": "restart"
+            },
+            "hostedBoxesPerPerson": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ],
+              "x-when-to-change": "To change how many workspaces' boxes one person may have.",
+              "x-after-install": "restart"
+            },
+            "hostedIdleStopMinutes": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ],
+              "x-when-to-change": "To make boxes sleep sooner or later.",
+              "x-after-install": "restart"
+            },
+            "hostedDiskRetentionDays": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]*$"
+                }
+              ],
+              "x-when-to-change": "To keep a removed person's disks longer or shorter.",
+              "x-after-install": "restart"
+            },
+            "hostedBoxUpdate": {
+              "type": "object",
+              "x-when-to-change": "When a box image update needs a deadline.",
+              "x-after-install": "restart"
+            },
+            "hostedMore": {
+              "type": "object",
+              "properties": {
+                "waitLimitMinutes": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]*$"
+                    }
+                  ],
+                  "x-when-to-change": "To let a first start wait longer.",
+                  "x-after-install": "restart"
+                },
+                "onboardingGraceHours": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]*$"
+                    }
+                  ],
+                  "x-when-to-change": "To change the onboarding grace.",
+                  "x-after-install": "restart"
+                },
+                "boxUpdateStopsPerSweep": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]*$"
+                    }
+                  ],
+                  "x-when-to-change": "To make updates move boxes faster or slower.",
+                  "x-after-install": "restart"
+                },
+                "boxUpdateDeadlineStopsPerSweep": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]*$"
+                    }
+                  ],
+                  "x-when-to-change": "The same, past an update's deadline.",
+                  "x-after-install": "restart"
+                },
+                "boxUpdateCriticalStopsPerSweep": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]*$"
+                    }
+                  ],
+                  "x-when-to-change": "The same, for a critical update.",
+                  "x-after-install": "restart"
+                },
+                "awsAccountAlias": {
+                  "type": "string",
+                  "pattern": "^([a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?)?$",
+                  "description": "[terraform: account_alias] The AWS account's alias, for the cluster page. Empty: the page shows the last 4 digits alone.",
+                  "x-when-to-change": "From Terraform, on install.",
+                  "x-after-install": "restart"
+                },
+                "awsAccountLast4": {
+                  "type": "string",
+                  "pattern": "^([0-9]{4})?$",
+                  "description": "[terraform: aws_account_last4] The AWS account id's last 4 digits, for the cluster page. Never the full id.",
+                  "x-when-to-change": "From Terraform, on install.",
+                  "x-after-install": "restart"
+                },
+                "awsRegion": {
+                  "type": "string",
+                  "pattern": "^([a-z]{2}(-gov)?-[a-z]+-[0-9])?$",
+                  "description": "[terraform: region] The deployment's AWS region, for the cluster page.",
+                  "x-when-to-change": "From Terraform, on install.",
+                  "x-after-install": "restart"
+                },
+                "alertTargetSet": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "string",
+                      "enum": [
+                        "",
+                        "true",
+                        "false"
+                      ]
+                    }
+                  ],
+                  "description": "[terraform: alert_target_set] Whether an alert e-mail is configured, for the cluster page. Never the address.",
+                  "x-when-to-change": "From Terraform, when the alert e-mail is set or removed.",
+                  "x-after-install": "restart"
+                },
+                "boxUpdateMode": {
+                  "type": "string",
+                  "enum": [
+                    "",
+                    "pinned",
+                    "automatic"
+                  ],
+                  "description": "How box images are updated, for the cluster page: pinned (by release) or automatic.",
+                  "x-when-to-change": "When the update mode changes.",
+                  "x-after-install": "restart"
+                },
+                "costDeploymentTag": {
+                  "type": "string",
+                  "pattern": "^([a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?)?$",
+                  "description": "[terraform: deployment_name] The switch:deployment tag value the cluster page's cost reads (Cost Explorer). Must be this install's deployment.",
+                  "x-when-to-change": "From Terraform, on install.",
+                  "x-after-install": "restart"
+                }
+              },
+              "additionalProperties": false,
+              "x-when-to-change": "Rarely.",
+              "x-after-install": "restart"
+            }
+          },
+          "x-when-to-change": "For the hosted settings, and the image on upgrade.",
+          "x-after-install": "restart"
+        },
+        "gateway": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "string",
+              "pattern": "(^[a-z0-9][a-z0-9./_-]*(:[0-9]+)?/[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$)|^$",
+              "description": "[release.json: gateway]",
+              "x-when-to-change": "On every upgrade, from release.json.",
+              "x-after-install": "restart"
+            },
+            "refusedPaths": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^/gateway/"
+              },
+              "x-when-to-change": "Never take the box cluster's routes out; add a path only to keep it off the public dashboard.",
+              "x-after-install": "restart"
+            }
+          },
+          "x-when-to-change": "On upgrade.",
+          "x-after-install": "restart"
+        },
+        "clientIdentity": {
+          "type": "object",
+          "properties": {
+            "serverName": {
+              "type": "string",
+              "description": "[terraform: server_url] host",
+              "x-when-to-change": "Never: members' ids carry it.",
+              "x-after-install": "never"
+            }
+          },
+          "x-when-to-change": "Never.",
+          "x-after-install": "never"
+        },
+        "postgresql": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "const": "existing",
+              "x-when-to-change": "Never.",
+              "x-after-install": "never"
+            },
+            "sslMode": {
+              "enum": [
+                "verify-full",
+                "verify-ca"
+              ],
+              "x-when-to-change": "Only verify-ca if you reach RDS through a name of your own.",
+              "x-after-install": "restart"
+            },
+            "requireRestrictedRole": {
+              "const": true,
+              "x-when-to-change": "Never.",
+              "x-after-install": "never"
+            },
+            "owner": {
+              "type": "object",
+              "properties": {
+                "username": {
+                  "type": "string",
+                  "description": "[terraform: db_owner_username]",
+                  "x-when-to-change": "Never, unless the database is replaced.",
+                  "x-after-install": "restart"
+                }
+              },
+              "x-when-to-change": "Never, unless the database is replaced.",
+              "x-after-install": "restart"
+            },
+            "external": {
+              "type": "object",
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "description": "[terraform: db_endpoint]",
+                  "x-when-to-change": "Only when the database moves.",
+                  "x-after-install": "restart"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "x-when-to-change": "Never.",
+                  "x-after-install": "restart"
+                },
+                "username": {
+                  "type": "string",
+                  "x-when-to-change": "Never: the runtime role.",
+                  "x-after-install": "never"
+                },
+                "database": {
+                  "type": "string",
+                  "x-when-to-change": "Never.",
+                  "x-after-install": "never"
+                }
+              },
+              "x-when-to-change": "Only when the database moves.",
+              "x-after-install": "restart"
+            }
+          },
+          "x-when-to-change": "Only when the database moves.",
+          "x-after-install": "restart"
+        }
+      },
+      "description": "The `switch` chart's settings.",
+      "x-when-to-change": "Everything here passes to the switch chart; see its values.yaml.",
+      "x-after-install": "restart"
+    }
+  },
+  "required": [
+    "release",
+    "switch"
+  ],
+  "additionalProperties": false,
+  "description": "Settings under `switch` not listed here pass to the `switch` chart as they are; templates/_guards.tpl checks the rules spanning several values. Each property says when to change it (x-when-to-change) and what changing it after install does (x-after-install: safe, restart, or never)."
+}

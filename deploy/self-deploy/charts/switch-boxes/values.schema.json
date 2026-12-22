@@ -838,7 +838,7 @@
           "description": "Run the hourly self-check.",
           "x-when-to-change": "Turn it off only if you don't use the cluster dashboard.",
           "x-after-install": "safe",
-          "default": true
+          "default": false
         },
         "schedule": {
           "type": "string",
@@ -851,8 +851,8 @@
         "coreUrl": {
           "type": "string",
           "pattern": "^(https://[a-z0-9.-]+(:[0-9]+)?)?$",
-          "description": "Core's https address for the workers. Empty: workers.coreUrl. Never server_url's host.",
-          "x-when-to-change": "Set it to the workers' internal address until workers.coreUrl exists.",
+          "description": "Core's https address for the workers. Empty: server_url (boxes-api). Never box.serverUrl's host.",
+          "x-when-to-change": "Only if the workers reach Core at another internal address than server_url.",
           "x-after-install": "safe",
           "default": ""
         },
@@ -900,6 +900,33 @@
               "memory": "192Mi"
             }
           }
+        }
+      }
+    },
+    "storageClass": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The boxes' disk class: EBS gp3 via the CSI driver, encrypted.",
+      "properties": {
+        "create": {
+          "type": "boolean",
+          "description": "Make it (off if the cluster has it)."
+        },
+        "kmsKeyId": {
+          "type": "string",
+          "description": "KMS key for the disks; empty uses the account's default EBS key."
+        }
+      }
+    },
+    "box": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Each box.",
+      "properties": {
+        "serverUrl": {
+          "type": "string",
+          "pattern": "^(https://[a-z0-9.-]+)?$",
+          "description": "What each box's controller enrols against: Core's public URL (Terraform's server_url), through squid. Never boxes-api."
         }
       }
     }

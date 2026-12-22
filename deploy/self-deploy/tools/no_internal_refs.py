@@ -34,8 +34,11 @@ WORD = re.compile(r"[a-z0-9][a-z0-9.\-]*[a-z0-9]")
 PATTERNS = {
     "Tailscale": re.compile(r"tailscale|\.ts\.net\b", re.I),
     "AWS account id": re.compile(r"(?<![0-9])(?!000000000000)[0-9]{12}(?![0-9])"),
-    "ECR registry": re.compile(r"\b[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com"),
-    "private host name": re.compile(r"\.(internal|corp|lan)\b", re.I),
+    "ECR registry": re.compile(
+        r"\b(?!000000000000)[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com"
+    ),
+    # A host name's last label; not the switch-server chart's own `ingress.internal` values key.
+    "private host name": re.compile(r"(?<!ingress)\.(internal|corp|lan)\b", re.I),
 }
 SKIP_SUFFIXES = {".png", ".jpg", ".gz", ".tgz", ".zip", ".pdf"}
 ALLOW = "internal-refs: allow"

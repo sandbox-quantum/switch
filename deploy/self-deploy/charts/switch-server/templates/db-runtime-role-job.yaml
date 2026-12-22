@@ -1,0 +1,229 @@
+{{- if .Values.dbRuntimeRole.enabled }}
+{{- $pg := .Values.switch.postgresql }}
+{{- $core := .Values.switch.switchCore }}
+# switch-core serves every request as a restricted role, so row-level security applies to it, and migrates as the
+# owner. On RDS only the owner (the master user) exists at first, and the `switch` chart can't make the other role
+# in a database it doesn't run. This does, before every install and upgrade, as the owner:
+#
+# - the role is created if it's missing (LOGIN, no superuser, no CREATEDB, no CREATEROLE, no BYPASSRLS);
+# - its password is set from the Secret as a SCRAM-SHA-256 verifier made here, so the server never sees the password
+#   and no log can hold it, and a rotated password reaches it;
+# - CONNECT on the database is revoked from PUBLIC: only the owner and it connect.
+#
+# Its table rights come from switch-core's own migration step, which re-issues them after every migration. It reads
+# the database Secret (built by External Secrets, hooks at weight -20) and the CA bundle, runs as the namespace's
+# default account with no token, on switch-core's image (Python and asyncpg), over a verified TLS connection.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-db-runtime-role
+  labels:
+    app.kubernetes.io/name: switch-server
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: db-runtime-role
+    switch.dev/release: {{ .Values.release | quote }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    # Before the `switch` chart's migration Job (weight 0).
+    "helm.sh/hook-weight": "-10"
+    # Kept after success too, with its pod, until the next run replaces it: its verdict stays readable.
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: switch-server
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: db-runtime-role
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $core.podSecurityContext | nindent 8 }}
+      containers:
+        - name: db-runtime-role
+          image: {{ $core.image }}
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-c"]
+          args:
+            - |
+              import asyncio, base64, hashlib, hmac, os, secrets, ssl
+              import asyncpg
+
+              def scram_verifier(password: str, iterations: int = 4096) -> str:
+                  """The SCRAM-SHA-256 verifier Postgres stores (RFC 5802/7677), made here, so the server is only
+                  ever sent the verifier and never the password."""
+                  salt = secrets.token_bytes(16)
+                  salted = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
+                  client_key = hmac.new(salted, b"Client Key", hashlib.sha256).digest()
+                  stored_key = hashlib.sha256(client_key).digest()
+                  server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
+                  b64 = lambda raw: base64.b64encode(raw).decode()
+                  return f"SCRAM-SHA-256${iterations}:{b64(salt)}${b64(stored_key)}:{b64(server_key)}"
+
+              def verdict(line: str) -> None:
+                  """The read-back's result, in the pod's termination message: it outlasts the logs, and kubectl
+                  shows it as `..terminated.message`. A fixed line, never a password."""
+                  try:
+                      with open("/dev/termination-log", "w") as out:
+                          out.write(line[:1000])
+                  except OSError:
+                      pass
+
+              MARK = "switch: the runtime role of this install (switch-server's db-runtime-role)"
+
+              async def main() -> None:
+                  tls = ssl.create_default_context(cafile=os.environ["DB_CA"])
+                  tls.check_hostname = os.environ["DB_SSL_MODE"] == "verify-full"
+                  conn = await asyncpg.connect(
+                      host=os.environ["DB_HOST"], port=int(os.environ["DB_PORT"]),
+                      user=os.environ["DB_OWNER_USER"], password=os.environ["DB_OWNER_PASSWORD"],
+                      database=os.environ["DB_NAME"], ssl=tls, timeout=30,
+                  )
+                  try:
+                      # Nothing of this session's statements in the server's log, should its parameter group log
+                      # DDL or failing statements. Needs rds_superuser, which the master has; said if refused.
+                      for setting in ("log_statement = 'none'", "log_min_error_statement = 'panic'"):
+                          try:
+                              await conn.execute(f"SET {setting}")
+                          except asyncpg.PostgresError as error:
+                              print(f"couldn't SET {setting.split()[0]} ({type(error).__name__}); the verifier keeps the password out of the log anyway")
+                      role = os.environ["RUNTIME_ROLE"]
+                      quoted = await conn.fetchval("SELECT quote_ident($1)", role)
+                      # The mark this job leaves on the role it makes, so a same-named role made outside Switch is
+                      # never adopted silently.
+                      mark = await conn.fetchval("SELECT quote_literal($1)", MARK)
+                      existing = await conn.fetchrow(
+                          "SELECT shobj_description(oid, 'pg_authid') AS comment FROM pg_roles WHERE rolname = $1",
+                          role,
+                      )
+                      if existing is None:
+                          await conn.execute(
+                              f"CREATE ROLE {quoted} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+                          )
+                          await conn.execute(f"COMMENT ON ROLE {quoted} IS {mark}")
+                          print("created the runtime role")
+                      elif existing["comment"] != MARK:
+                          if os.environ.get("ADOPT_EXISTING") != "true":
+                              raise SystemExit(
+                                  f"a role named {role} exists that this install didn't make. Name another in "
+                                  "postgresql.external.username, or, if it's this install's own from an earlier "
+                                  "run, set dbRuntimeRole.adoptExisting: true once."
+                              )
+                          try:
+                              await conn.execute(f"COMMENT ON ROLE {quoted} IS {mark}")
+                          except asyncpg.InsufficientPrivilegeError:
+                              raise SystemExit(
+                                  f"the role {role} wasn't made by {os.environ['DB_OWNER_USER']}, so it can't be taken "
+                                  "over: name another in postgresql.external.username"
+                              ) from None
+                          print("adopted the existing runtime role (dbRuntimeRole.adoptExisting)")
+                      verifier = scram_verifier(os.environ["RUNTIME_ROLE_PASSWORD"])
+                      literal = await conn.fetchval("SELECT quote_literal($1)", verifier)
+                      # LOGIN and the password only: RDS's master is rds_superuser, not a superuser, and Postgres
+                      # refuses it any change to SUPERUSER or BYPASSRLS, even to set NO. CREATE ROLE gave those.
+                      await conn.execute(f"ALTER ROLE {quoted} WITH LOGIN PASSWORD {literal}")
+                      # Read back: the role switch-core serves as must be under row-level security. A role found
+                      # with more (made by someone else) stops the install rather than serve as it.
+                      found = await conn.fetchrow(
+                          "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin"
+                          " FROM pg_roles WHERE rolname = $1",
+                          role,
+                      )
+                      if found is None or not found["rolcanlogin"]:
+                          raise SystemExit("the runtime role can't log in")
+                      too_much = [k for k in ("rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb") if found[k]]
+                      if too_much:
+                          raise SystemExit(
+                              f"the runtime role {role} has {', '.join(too_much)}: it must be a plain role under "
+                              "row-level security. Drop it (as the owner) or name another in postgresql.external.username."
+                          )
+                      # Membership carries attributes too: every role it's a member of, however indirectly
+                      # (pg_has_role follows the chain), must be plain, and none may be rds_superuser.
+                      granted = await conn.fetch(
+                          "SELECT r.rolname FROM pg_roles r WHERE r.rolname <> $1"
+                          " AND pg_has_role($1, r.oid, 'MEMBER')"
+                          " AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb"
+                          "      OR r.rolname IN ('rds_superuser', 'rds_password', 'pg_write_all_data', 'pg_read_all_data'))",
+                          role,
+                      )
+                      if granted:
+                          raise SystemExit(
+                              f"the runtime role {role} is a member of {', '.join(sorted(g['rolname'] for g in granted))}, "
+                              "which would take it out from under row-level security"
+                          )
+                      database = await conn.fetchval("SELECT quote_ident($1)", os.environ["DB_NAME"])
+                      # Only the owner and the runtime role connect to Switch's database.
+                      await conn.execute(f"REVOKE CONNECT ON DATABASE {database} FROM PUBLIC")
+                      await conn.execute(f"GRANT CONNECT ON DATABASE {database} TO {quoted}")
+                      verdict("ok: the runtime role is plain, under row-level security, marked, password set")
+                      print("the runtime role is ready")
+                  finally:
+                      await conn.close()
+
+              try:
+                  asyncio.run(main())
+              except SystemExit as stop:
+                  verdict(f"refused: {stop}")
+                  raise
+              except Exception as error:
+                  verdict(f"failed: {type(error).__name__}")
+                  raise
+          env:
+            - name: DB_HOST
+              value: {{ $pg.external.host | quote }}
+            - name: DB_PORT
+              value: {{ $pg.external.port | quote }}
+            - name: DB_NAME
+              value: {{ $pg.external.database | quote }}
+            - name: DB_SSL_MODE
+              value: {{ $pg.sslMode | quote }}
+            - name: DB_CA
+              value: /etc/switch-db/{{ $pg.caBundle.key }}
+            - name: DB_OWNER_USER
+              value: {{ $pg.owner.username | quote }}
+            - name: DB_OWNER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pg.owner.existingSecret }}
+                  key: {{ $pg.owner.existingSecretKey }}
+            - name: RUNTIME_ROLE
+              value: {{ $pg.external.username | quote }}
+            - name: ADOPT_EXISTING
+              value: {{ .Values.dbRuntimeRole.adoptExisting | default false | toString | quote }}
+            - name: RUNTIME_ROLE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pg.existingSecret }}
+                  key: {{ $pg.existingSecretKey }}
+          terminationMessagePath: /dev/termination-log
+          terminationMessagePolicy: File
+          securityContext:
+            {{- toYaml $core.securityContext | nindent 12 }}
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: db-ca
+              mountPath: /etc/switch-db
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: db-ca
+          configMap:
+            name: {{ $pg.caBundle.existingConfigMap }}
+        - name: tmp
+          emptyDir: {}
+{{- end }}

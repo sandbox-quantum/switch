@@ -1,7 +1,7 @@
 {{- if .Values.egress.enabled }}
 {{- $v := .Values }}
 {{- $s := $v.squid }}
-{{- $core := $v.operator.server_host }}
+{{- $core := trimPrefix "https://" ($v.box.serverUrl | default "") }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -19,7 +19,9 @@ data:
     cache deny all
     cache_mem 0 MB
     access_log stdio:/dev/stdout
-    cache_log stdio:/dev/stderr
+    cache_log /dev/stderr
+    cache_store_log none
+    logfile_rotate 0
     coredump_dir /tmp
     via off
     forwarded_for delete
@@ -101,7 +103,7 @@ spec:
       priorityClassName: switch-shared-services
       securityContext:
         runAsNonRoot: true
-        # The squid image's own user (proxy). Check against the image release.json names.
+        # ubuntu/squid's own user (proxy, uid 13).
         runAsUser: 13
         runAsGroup: 13
         fsGroup: 13
@@ -136,6 +138,7 @@ spec:
             - {name: tmp, mountPath: /tmp}
             - {name: spool, mountPath: /var/spool/squid}
             - {name: run, mountPath: /var/run/squid}
+            - {name: logs, mountPath: /var/log/squid}
       volumes:
         - {name: base, configMap: {name: squid-base}}
         - {name: boxes, configMap: {name: squid-boxes}}
@@ -143,6 +146,7 @@ spec:
         - {name: tmp, emptyDir: {sizeLimit: 256Mi}}
         - {name: spool, emptyDir: {sizeLimit: 64Mi}}
         - {name: run, emptyDir: {sizeLimit: 8Mi}}
+        - {name: logs, emptyDir: {sizeLimit: 64Mi}}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

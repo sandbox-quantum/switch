@@ -19,6 +19,15 @@ classes, the seeded lists (`box-map`, `pool-map`, `box-owners`, `box-removals`, 
 
 ## Installing
 
+    helm upgrade --install switch-boxes <chart> -n kube-system -f values.json --kubeconfig "$KC"
+
+`-n kube-system` holds only Helm's release record. Every object names its own namespace, and the chart makes its five
+namespaces itself (with their pod-security labels), so don't pre-create them or pass `-n switch-hosted`.
+
+**Teardown:** `helm uninstall switch-boxes -n kube-system` removes everything but the hooks, which are kept on purpose
+(the add-only box records). Then delete the five namespaces (`switch-hosted`, `egress-lists`, `egress-proxy`,
+`switch-drain-room`, `switch-node-gate`) and the ClusterSecretStore.
+
 Values come from three places, and none of them is a secret:
 
 - `release.json`, whole: `--set-json "release=$(cat release.json)"`. Images by digest only; the schema and the
@@ -55,10 +64,12 @@ gVisor class name are fixed to today's values in this cut: the controller's code
 `tools/values_from_terraform.py` writes the values from `terraform output -json`, `release.json`, where each image was
 copied (`images.json`, each digest checked equal to the release's) and the public CA bundle. It refuses a missing
 output, a box machine label or taint other than the controller's, and secret names outside one `switch/<d>/shared/`.
-Terraform outputs it reads: `region`, `boxes_cluster_name`, `box_node_selector`, `box_node_toleration`,
-`boxes_api_host` (Core's box-facing host, also the operator's `server_host`), `private_subnet_cidrs` (what that host
+Terraform outputs it reads: `server_url` (Core's public URL: what each box enrols against, through squid; never
+boxes-api, which serves only the workers' routes), `region`, `boxes_cluster_name`, `box_node_selector`, `box_node_toleration`,
+`boxes_api_host` (Core's box-facing host, also the operator's `server_host`), `internal_alb_subnet_cidrs` (the internal ALB's own subnets, 1 to 4 ranges of /24 or narrower, that this host
 resolves to), `availability_zones`, `squid_cluster_ip`, `secret_names`, and optionally `image_registry`,
-`pod_identity_roles`, `box_node_gate_taint`.
+`pod_identity_roles`, `box_node_gate_taint`, `volume_kms_key_arn` (the boxes' disks on the deployment's KMS
+key; it must stay the same on every upgrade, since a StorageClass's parameters can't change).
 
 ## RBAC: from the contract, checked in CI
 
@@ -99,7 +110,10 @@ Shipped as ValidatingAdmissionPolicies (Deny), each checked against the contract
 **Before customers** (security's list): a VAP holding the provisioner's creates (StatefulSets, Secrets, accounts,
 RoleBindings, namespaces) to box namespaces; a VAP on the node gate's Jobs (PSA labels, gVisor); default-deny
 NetworkPolicies for `switch-hosted`, `egress-lists`, `switch-node-gate` and `switch-drain-room`; the node gate tested
-and on; each service mounting only its own token (as now; keep it).
+and on; each service mounting only its own token (as now; keep it). Box placement: one box node group per AZ (min 0), cluster-autoscaler with
+`--balance-similar-node-groups` and node-template tags, and Terraform's `box_zones` naming only those AZs (the values
+script prefers it): a box is pinned to one zone (its disks are zonal), and one node group spread over AZs leaves boxes
+in the zone without a node unschedulable, with the autoscaler unable to help.
 
 **Not in this cut, needed before any box list passes its seal** (the check lists each with its sample count):
 

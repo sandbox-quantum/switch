@@ -45,3 +45,24 @@ globalDefault: false
 preemptionPolicy: Never
 description: Holds room on a machine for a box being moved; never preempts.
 {{- end }}
+{{- if .Values.storageClass.create }}
+---
+# The boxes' disks (data-agents, data-controller): EBS gp3 through the CSI driver, encrypted, bound where the box pod
+# first lands (its zone). The operator names this class (operator.storage_class); the contract's box policy expects gp3.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ .Values.operator.storage_class }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+  {{- with .Values.storageClass.kmsKeyId }}
+  kmsKeyId: {{ . | quote }}
+  {{- end }}
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+allowVolumeExpansion: true
+{{- end }}

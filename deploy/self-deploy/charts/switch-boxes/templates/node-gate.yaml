@@ -13,6 +13,7 @@ namespaces (agents-check-...-g1|px|rs) and to removing its own taint from a node
 {{- if $v.extra_images.gate_python }}
 {{- $python = include "boxes.image" (list "extra_images.gate_python" $v.extra_images.gate_python) }}
 {{- end }}
+{{- /* The gate checks Core direct (no proxy) on server_host, in server_cidrs: the internal boxes-api name. */}}
 {{- $config := dict
   "python_image" $python
   "alpine_image" (include "boxes.image" (list "extra_images.gate_alpine" $v.extra_images.gate_alpine))
@@ -68,7 +69,7 @@ data: {}
 {{- $mounts = "- name: gate-login\n  mountPath: /etc/switch-gate-login\n  readOnly: true" }}
 {{- $vols = "- name: gate-login\n  secret:\n    secretName: switch-proxy-login\n    defaultMode: 0440\n    items:\n      - key: https_proxy\n        path: https_proxy" }}
 {{- end }}
-{{ include "boxes.service" (dict "root" . "name" "switch-node-gate" "namespace" $ns "account" "switch-node-gate" "command" "switch-node-gate" "env" $env "items" $items "extraMounts" $mounts "extraVolumes" $vols "resources" $g.resources "token" true) }}
+{{ include "boxes.service" (dict "root" . "name" "switch-node-gate" "namespace" $ns "account" "switch-node-gate" "command" "switch-node-gate" "env" $env "items" $items "extraMounts" $mounts "extraVolumes" $vols "resources" $g.resources "token" true "checksum" (toJson $config)) }}
 ---
 # The proxy check's "other workload": a fixed in-cluster target that must stay unreachable from a box, direct or
 # through the proxy. It serves an empty directory and nothing else.

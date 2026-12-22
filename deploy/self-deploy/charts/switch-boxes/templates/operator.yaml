@@ -9,11 +9,16 @@
 {{- if not $v.squid.cluster_ip }}{{ fail "squid.cluster_ip is required: boxes reach the proxy by address" }}{{ end }}
 {{- if not $o.zones }}{{ fail "operator.zones is required" }}{{ end }}
 {{- if not $o.server_host }}{{ fail "operator.server_host is required" }}{{ end }}
+{{- $boxUrl := required "box.serverUrl is required (Core's public URL, Terraform's server_url)" $v.box.serverUrl }}
+{{- $boxHost := trimPrefix "https://" $boxUrl }}
+{{- if or (eq $boxHost $o.server_host) (eq $boxUrl $v.server_url) }}
+{{- fail "box.serverUrl must be Core's public URL, never the internal boxes-api name (it serves only the workers' routes, so a box could never enrol)" }}
+{{- end }}
 {{- if not $o.server_cidrs }}{{ fail "operator.server_cidrs is required" }}{{ end }}
 {{- $config := dict
-  "server_host" $o.server_host
+  "server_host" $boxHost
   "server_cidrs" $o.server_cidrs
-  "server_url" (required "server_url is required" $v.server_url)
+  "server_url" $boxUrl
   "image" $box
   "allowed_images" $allowed
   "storage_class" $o.storage_class
@@ -47,5 +52,5 @@ data:
   (dict "name" "SWITCH_BOX_OPERATOR_CORE_URL" "value" $v.server_url)
   (dict "name" "SWITCH_BOX_OPERATOR_CORE_TOKEN_FILE" "value" "/etc/switch-boxes/provisioner_token")
   (dict "name" "SWITCH_BOX_OPERATOR_CORE_CA" "value" "/etc/switch-boxes/core-ca.crt") }}
-{{ include "boxes.service" (dict "root" . "name" "switch-box-operator" "namespace" $v.namespaces.hosted "account" "switch-hosted-provisioner" "command" "switch-box-operator" "env" $env "items" $items "resources" $o.resources "token" true) }}
+{{ include "boxes.service" (dict "root" . "name" "switch-box-operator" "namespace" $v.namespaces.hosted "account" "switch-hosted-provisioner" "command" "switch-box-operator" "env" $env "items" $items "resources" $o.resources "token" true "checksum" (toJson (dict "config" $config "managed" $o.managed_settings "ca" $v.coreCA.bundle))) }}
 {{- end }}

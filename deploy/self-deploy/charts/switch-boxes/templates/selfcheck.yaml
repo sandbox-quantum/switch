@@ -8,13 +8,14 @@ package's own `selfcheck/selfcheck.py`, copied into files/ (a test keeps the two
 {{- $v := .Values }}
 {{- $c := $v.selfcheck }}
 {{- $ns := $v.namespaces }}
-{{- /* Core's address for the workers only: the intake is a worker route, refused on the public address. */ -}}
-{{- $coreUrl := $c.coreUrl | default (dig "coreUrl" "" $v.workers) }}
+{{- /* Core's address for the workers only (server_url, boxes-api): the intake is a worker route, refused on the
+public address the boxes use (box.serverUrl). */ -}}
+{{- $coreUrl := $c.coreUrl | default $v.server_url }}
 {{- if not (hasPrefix "https://" ($coreUrl | default "")) }}
-{{- fail "selfcheck needs Core's https address for the workers: selfcheck.coreUrl, or workers.coreUrl (never the public server_url)" }}
+{{- fail "selfcheck needs Core's https address for the workers: selfcheck.coreUrl, or server_url (never the boxes' public box.serverUrl)" }}
 {{- end }}
-{{- if and $v.server_url (eq (regexReplaceAll ":[0-9]+$" (urlParse $coreUrl).host "" | lower) (regexReplaceAll ":[0-9]+$" (urlParse $v.server_url).host "" | lower)) }}
-{{- fail "selfcheck's post address is server_url's host: the intake is refused there, and the token would cross the public load balancer. Set selfcheck.coreUrl to the workers' internal address" }}
+{{- if and $v.box.serverUrl (eq (regexReplaceAll ":[0-9]+$" (urlParse $coreUrl).host "" | lower) (regexReplaceAll ":[0-9]+$" (urlParse $v.box.serverUrl).host "" | lower)) }}
+{{- fail "selfcheck's post address is box.serverUrl's host (the public one): the intake is refused there, and the token would cross the public load balancer. Post to server_url, the workers' internal address" }}
 {{- end }}
 {{- if and $v.externalSecrets.enabled (not $v.externalSecrets.keys.selfcheckToken) }}
 {{- fail "selfcheck.enabled needs externalSecrets.keys.selfcheckToken (Terraform's shared/selfcheck-token)" }}

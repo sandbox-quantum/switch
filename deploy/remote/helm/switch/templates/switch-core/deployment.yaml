@@ -156,6 +156,20 @@ spec:
             - name: HOSTED_BOXES_PER_PERSON
               value: {{ . | quote }}
             {{- end }}
+            {{- $hostedMoreEnv := dict "waitLimitMinutes" "HOSTED_WAIT_LIMIT_MINUTES" "onboardingGraceHours" "HOSTED_ONBOARDING_GRACE_HOURS" "boxUpdateStopsPerSweep" "HOSTED_BOX_UPDATE_STOPS_PER_SWEEP" "boxUpdateDeadlineStopsPerSweep" "HOSTED_BOX_UPDATE_DEADLINE_STOPS_PER_SWEEP" "boxUpdateCriticalStopsPerSweep" "HOSTED_BOX_UPDATE_CRITICAL_STOPS_PER_SWEEP" "awsAccountAlias" "HOSTED_AWS_ACCOUNT_ALIAS" "awsAccountLast4" "HOSTED_AWS_ACCOUNT_LAST4" "awsRegion" "HOSTED_AWS_REGION" "alertTargetSet" "HOSTED_ALERT_TARGET_SET" "boxUpdateMode" "HOSTED_BOX_UPDATE_MODE" "costDeploymentTag" "CLUSTER_COST_DEPLOYMENT_TAG" }}
+            {{- range $key, $value := .Values.switchCore.hostedMore }}
+            {{- if not (hasKey $hostedMoreEnv $key) }}
+            {{- fail (printf "switchCore.hostedMore.%s is not a hosted setting: use one of %s." $key (keys $hostedMoreEnv | sortAlpha | join ", ")) }}
+            {{- end }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+            - name: {{ get $hostedMoreEnv $key }}
+              {{- if has $key (list "awsAccountAlias" "awsAccountLast4" "awsRegion" "alertTargetSet" "boxUpdateMode" "costDeploymentTag") }}
+              value: {{ toString $value | quote }}
+              {{- else }}
+              value: {{ int64 $value | quote }}
+              {{- end }}
+            {{- end }}
+            {{- end }}
             {{- $quotaEnv := dict "agentsPerUser" "QUOTA_AGENTS_PER_USER" "agentsPerWorkspace" "QUOTA_AGENTS_PER_WORKSPACE" "subagentsPerAgent" "QUOTA_SUBAGENTS_PER_AGENT" "roomsPerWorkspace" "QUOTA_ROOMS_PER_WORKSPACE" "roomsPerUserPerHour" "QUOTA_ROOMS_PER_USER_PER_HOUR" "apiKeysPerUser" "QUOTA_API_KEYS_PER_USER" "controllersPerUser" "QUOTA_CONTROLLERS_PER_USER" "enrollmentCodesPerUser" "QUOTA_ENROLLMENT_CODES_PER_USER" }}
             {{- range $key, $value := .Values.switchCore.quotas }}
             {{- if not (hasKey $quotaEnv $key) }}

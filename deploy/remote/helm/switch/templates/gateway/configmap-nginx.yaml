@@ -55,6 +55,14 @@ data:
             proxy_read_timeout 120s;
         }
 
+        {{- range .Values.gateway.refusedPaths }}
+        # Not served through the dashboard (gateway.refusedPaths): reached some other way, or not at all.
+        location ^~ {{ . }} {
+            access_log off;
+            return 404;
+        }
+        {{- end }}
+
         location /gateway {
             proxy_pass http://{{ include "switch.switchCoreHost" . }}:{{ .Values.switchCore.service.port }};
             proxy_set_header Host $host;
