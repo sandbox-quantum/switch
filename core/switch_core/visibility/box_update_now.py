@@ -324,6 +324,7 @@ def named_release(names: Mapping[str, str], digest: str) -> str | None:
     wanted = _bare_digest(digest)
     if not wanted:
         return None
+    found: set[str] = set()
     for full, name in names.items():
         known = _bare_digest(full)
         if known == wanted:
@@ -333,8 +334,9 @@ def named_release(names: Mapping[str, str], digest: str) -> str | None:
         if min(len(known), len(wanted)) >= MIN_DIGEST_HEX and (
             known.startswith(wanted) or wanted.startswith(known)
         ):
-            return name
-    return None
+            found.add(name)
+    # Two releases matching the same prefix: none is named, never a guess.
+    return found.pop() if len(found) == 1 else None
 
 
 def running_image(machine: CloudMachine) -> str | None:
