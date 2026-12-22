@@ -909,7 +909,7 @@ it('tells a conversation a room’s skills with its first message there, and aga
       { name: 'thanks', description: 'A haiku of thanks.' },
     ];
     expect(await answer(host, 3, 'thank you')).toContain(
-      "[Switch] Room room's skills changed. These are the ones you have there now; read one with read_skill (by its name) when it fits:\nBEGIN ROOM SKILLS\n- dow: Say what day it is.\n- thanks: A haiku of thanks.\nEND ROOM SKILLS"
+      "[Switch] Room room's skills changed. These are the ones you have there now. When one fits what you are asked there, read it with read_skill (by its name) before replying, and follow it.\nBEGIN ROOM SKILLS\n- dow: Say what day it is.\n- thanks: A haiku of thanks.\nEND ROOM SKILLS"
     );
 
     // Skills off on the server: nothing is said of them.

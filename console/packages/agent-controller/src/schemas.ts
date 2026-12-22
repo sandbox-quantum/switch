@@ -27,6 +27,8 @@ export const PROTOCOL_VERSION = 2;
  * `skills.isolated`: it delivers multi-file skills per session without writing into `<cwd>`.
  * `skills.pieces`: it takes an agent's skills as an index of digests (`skill_index`) and
  * downloads each piece it lacks, instead of bodies inline.
+ * `skills.rooms`: it puts the room skills its index names in `rooms` on disk for the agent's
+ * sessions in each room, beside its own; listed only with `skills.pieces`.
  * `provider.login.kiro_choice`: a Kiro browser sign-in takes `params.kiro`,
  * the account to sign in with (Builder ID, Google, GitHub or Identity Center).
  */
@@ -34,6 +36,7 @@ export const CONTROLLER_FEATURES = [
   'provider.login.browser',
   'skills.isolated',
   'skills.pieces',
+  'skills.rooms',
   'provider.login.kiro_choice',
 ] as const;
 /**

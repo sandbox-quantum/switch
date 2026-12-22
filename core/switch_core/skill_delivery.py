@@ -14,7 +14,7 @@ import hashlib
 import logging
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, get_args
 
@@ -310,14 +310,20 @@ def unavailable_digest(name: str) -> str:
 
 
 def build_skill_index(
-    pieces: list[SkillPiece], *, unavailable: Sequence[str] = ()
+    pieces: list[SkillPiece],
+    *,
+    unavailable: Sequence[str] = (),
+    rooms: Mapping[str, Sequence[SkillPiece]] | None = None,
 ) -> dict[str, Any]:
     """The index a `skills.pieces` controller gets in place of skill bodies:
     the pool of pieces (name, digest and raw size, for the controller to cap
     its download) and which of them are the agent's own. CHOO-5124's room
-    skills add a `rooms` map of indexes into the same pool. `unavailable`
+    skills add a `rooms` map of indexes into the same pool, by room id: a
+    room skill already in the pool (the same name and digest, in another room
+    too) is named by its index there rather than pooled twice. `unavailable`
     names own skills whose files can't be read now, each by
-    `unavailable_digest`, unless a piece already has the name."""
+    `unavailable_digest`, unless a piece already has the name. `rooms` is
+    left out when there are none."""
     named = {piece.name for piece in pieces}
     entries = [
         {"name": piece.name, "digest": piece.digest, "bytes": piece.size}
@@ -328,7 +334,29 @@ def build_skill_index(
             entries.append(
                 {"name": name, "digest": unavailable_digest(name), "bytes": 1}
             )
-    return {"skills": entries, "own": list(range(len(entries)))}
+    index: dict[str, Any] = {"skills": entries, "own": list(range(len(entries)))}
+    if rooms:
+        at = {(entry["name"], entry["digest"]): i for i, entry in enumerate(entries)}
+        room_map: dict[str, list[int]] = {}
+        for room_id, room_pieces in rooms.items():
+            picked: list[int] = []
+            for piece in room_pieces:
+                key = (piece.name, piece.digest)
+                if key not in at:
+                    at[key] = len(entries)
+                    entries.append(
+                        {
+                            "name": piece.name,
+                            "digest": piece.digest,
+                            "bytes": piece.size,
+                        }
+                    )
+                picked.append(at[key])
+            if picked:
+                room_map[room_id] = picked
+        if room_map:
+            index["rooms"] = room_map
+    return index
 
 
 # ── What the agent's Skills list says about each skill ────────────────────────

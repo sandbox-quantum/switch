@@ -175,6 +175,9 @@ does, and there is no polling tool to call.
   (`[Switch] Room <room> has skills for you…`), one `- name: description`
   line each, and so is the next message after the list changes. When one
   fits what you are asked there, read it with `read_skill` and follow it.
+  Where your machine puts room skills on disk, they are installed for your
+  session in that room beside your own and marked `(installed)` in the list:
+  use those as you use your own skills.
 
   A person's message can reach you without naming you. Each room has one **routing mode**, which
   decides what happens to a person's message that tags nobody:

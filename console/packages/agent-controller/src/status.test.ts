@@ -2493,6 +2493,7 @@ describe('StatusCollector', () => {
       'provider.login.browser',
       'skills.isolated',
       'skills.pieces',
+      'skills.rooms',
       'provider.login.kiro_choice',
       'controller.restart',
     ]);
@@ -2501,6 +2502,7 @@ describe('StatusCollector', () => {
       'provider.login.browser',
       'skills.isolated',
       'skills.pieces',
+      'skills.rooms',
       'provider.login.kiro_choice',
       'controller.unsupervised',
     ]);
@@ -2557,6 +2559,7 @@ describe('StatusCollector', () => {
         'provider.login.browser',
         'skills.isolated',
         'skills.pieces',
+        'skills.rooms',
         'provider.login.kiro_choice',
         'controller.unsupervised',
       ],
@@ -2785,6 +2788,7 @@ describe('StatusCollector', () => {
         'provider.login.browser',
         'skills.isolated',
         'skills.pieces',
+        'skills.rooms',
         'provider.login.kiro_choice',
         'provider.model_logins',
         'provider.antigravity_vertex',

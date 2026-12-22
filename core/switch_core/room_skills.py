@@ -42,7 +42,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from switch_core.skill_access import can_read_skill
-from switch_core.skill_limits import SkillLimits
+from switch_core.skill_limits import SKILL_INDEX_MAX_SKILLS_PER_AGENT, SkillLimits
 
 RoomSkillStatus = Literal[
     "sent",
@@ -139,6 +139,13 @@ def resolve_room_skills(
     own_ids = set(own_skill_ids)
     sent_status = _DELIVERY_STATUS[delivery]
     distinct: set[str] = set()
+    # Room skills share the agent's skill index with its own, which carries
+    # at most SKILL_INDEX_MAX_SKILLS_PER_AGENT: past what its own leave, the
+    # rest are over the count, as past the room-skill limit.
+    room_skill_cap = min(
+        limits.max_room_skills_per_agent,
+        max(0, SKILL_INDEX_MAX_SKILLS_PER_AGENT - len(set(own_skill_names))),
+    )
     ranked = sorted(rooms, key=lambda r: r.room_id)
     ranked.sort(key=lambda r: r.used_at, reverse=True)
     result.ranked = [room.room_id for room in ranked]
@@ -167,7 +174,7 @@ def resolve_room_skills(
         # Whole rooms, most recently used first, while both counts hold.
         fits = (
             len(result.rooms) < limits.max_skill_rooms_per_agent
-            and len(distinct | set(chosen)) <= limits.max_room_skills_per_agent
+            and len(distinct | set(chosen)) <= room_skill_cap
         )
         for skill_id in chosen:
             result.status[(room.room_id, skill_id)] = (

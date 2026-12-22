@@ -15,6 +15,7 @@ same files.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
 
@@ -50,6 +51,7 @@ from switch_core.process_lease import ProcessLeases
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
 from switch_core.sealed_envelope import key_id
 from switch_core.skill_delivery import (
+    SkillPiece,
     build_skill_index,
     definition_skills,
     definition_skills_bytes,
@@ -101,6 +103,7 @@ ISOLATED_SKILLS_FEATURE = "skills.isolated"
 # It takes skills as pieces: an index of names and digests in its assignment,
 # each piece downloaded by digest (`skill_delivery`), instead of inline bodies.
 SKILL_PIECES_FEATURE = "skills.pieces"
+ROOM_SKILLS_FEATURE = "skills.rooms"
 # It takes box model logins (`providers/box_model_logins.py`).
 MODEL_LOGINS_FEATURE = "provider.model_logins"
 # It runs Antigravity on a Vertex AI login, its own or the box's, through its
@@ -925,6 +928,7 @@ def assignment_entry(
     room_settings: dict[str, dict[str, Any]],
     attached_skills: list[dict[str, Any]] | None = None,
     skill_pieces: bool = False,
+    room_skill_pieces: Mapping[str, Sequence[SkillPiece]] | None = None,
 ) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
     `display_name` and `icon_url` read from its own row.
@@ -948,7 +952,10 @@ def assignment_entry(
     even when empty; the controller downloads each piece it lacks. Otherwise
     they go inline as `skills`, as before. An attached skill whose stored
     files couldn't be read or rendered (`unavailable_skill`) keeps its place
-    under the skill limit, and is named in the index only."""
+    under the skill limit, and is named in the index only. `room_skill_pieces`
+    are the room skills it gets on its device, by room id, for a controller
+    that also reports `skills.rooms`: they join the index's pool and its
+    `rooms` map, never inline."""
     definition = row.definition
     effective_skills = _merge_assignment_skills(
         list(definition.get("skills") or []), attached_skills
@@ -964,6 +971,7 @@ def assignment_entry(
                 unavailable=[
                     str(s["name"]) for s in effective_skills if is_unavailable(s)
                 ],
+                rooms=room_skill_pieces,
             )
         }
     else:
@@ -1224,6 +1232,15 @@ def supports_isolated_skills(controller: AgentController | None) -> bool:
     rather than writing into `<cwd>/.switch/skills`."""
     return controller is not None and ISOLATED_SKILLS_FEATURE in (
         controller.features or []
+    )
+
+
+def supports_room_skills(controller: AgentController | None) -> bool:
+    """Whether the controller puts an agent's room skills on disk for its
+    sessions in each room, from the index's `rooms` map: it reports
+    `skills.rooms`, which it sends only beside `skills.pieces`."""
+    return supports_skill_pieces(controller) and ROOM_SKILLS_FEATURE in (
+        controller.features or []  # type: ignore[union-attr]
     )
 
 

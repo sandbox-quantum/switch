@@ -128,6 +128,12 @@ export type SharedHostOptions = {
    * configuration written before they were recorded apart.
    */
   instructions: string | null;
+  /**
+   * The names of the skills this session has on disk (its `skillRefs`): a
+   * room skill among them is marked installed when the room's skills are
+   * listed, rather than looking like a second copy. Empty when none.
+   */
+  installedSkills?: readonly string[];
   /** The service tokens this session has been handed, scrubbed from every event it records. */
   redactions: Redactions;
   /** Its services falling back to the machine's own sign-in, shown in the session once it is up. */
@@ -1054,7 +1060,10 @@ export async function runSharedHost(
           await parentChannel.ask({ type: 'room-instructions', roomId })
         );
         // Where the server has skills off (or predates them) nothing is said of them.
-        const skills = answer.skills == null ? null : roomSkillsText(answer.skills);
+        const skills =
+          answer.skills == null
+            ? null
+            : roomSkillsText(answer.skills, new Set(options.installedSkills ?? []));
         const notes = [
           roomInstructionsNote(roomId, answer.instructions, toldRooms.rooms[roomId]),
           skills === null ? null : roomSkillsNote(roomId, skills, toldRooms.skills[roomId]),
@@ -1772,6 +1781,7 @@ export async function hostSessionProcess(input: {
         parent,
         parkAfterMs: parkAfterMs(),
         instructions: config.execution?.instructions ?? null,
+        installedSkills: (config.execution?.skillRefs ?? []).map((ref) => ref.name),
         redactions,
         serviceNotices,
         secretsDir: secrets.filesDir,

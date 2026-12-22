@@ -47,6 +47,7 @@ from switch_core.room_skills import (
     resolve_room_skills,
 )
 from switch_core.skill_access import can_read_skill
+from switch_core.skill_delivery import SkillPiece, skill_pieces
 from switch_core.skill_delivery import (
     SkillsChangeNotifier as SkillsChangeNotifier,
 )
@@ -760,7 +761,9 @@ DEVICE_UPDATE_HINTS = False
 def _delivery_of(managed: bool, features: list[str] | None) -> Delivery:
     if not managed:
         return "unmanaged"
-    if ROOM_SKILLS_FEATURE in (features or []):
+    # A device takes room skills on disk only by pieces, so it lists
+    # `skills.rooms` only beside `skills.pieces`; both, to be sure.
+    if ROOM_SKILLS_FEATURE in (features or []) and "skills.pieces" in (features or []):
         return "current"
     return "needs_update" if DEVICE_UPDATE_HINTS else "unmanaged"
 
@@ -1091,3 +1094,39 @@ async def unshare_skill_for_user(
         kept_copy_count=len(kept.copies),
         revisions=revisions,
     )
+
+
+async def room_skill_pieces_for(
+    session: AsyncSession, agent_ids: Collection[str]
+) -> dict[str, dict[str, list[SkillPiece]]]:
+    """The room skills each of `agent_ids` gets on its device, as pieces by
+    room id, for its skill index's `rooms` map: only an agent whose device
+    takes them (`current`), and only what the resolver sends it, which is
+    what `room_skill_index` lists (an own skill of the name wins, past the
+    counts is left out)."""
+    inputs = await load_room_skill_inputs(session, agent_ids)
+    resolved = inputs.resolve()
+    by_agent: dict[str, dict[str, list[SkillPiece]]] = {}
+    for agent_id, agent in inputs.agents.items():
+        resolution = resolved.get(agent_id)
+        if resolution is None or agent.delivery != "current":
+            continue
+        wires = {
+            (room.room_id, skill.skill_id): skill.wire
+            for room in agent.rooms
+            for skill in room.skills
+            if skill.wire is not None
+        }
+        rooms: dict[str, list[SkillPiece]] = {}
+        for room_id, skill_ids in resolution.rooms.items():
+            delivered = [
+                dict(wire)
+                for skill_id in skill_ids
+                if (wire := wires.get((room_id, skill_id))) is not None
+            ]
+            pieces = skill_pieces(delivered)
+            if pieces:
+                rooms[room_id] = pieces
+        if rooms:
+            by_agent[agent_id] = rooms
+    return by_agent

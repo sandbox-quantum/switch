@@ -42,17 +42,25 @@ export async function recordToldRoomInstructions(root: string, told: ToldRooms):
 /** A room skill as `connect_to_room` lists it for the calling agent. */
 export type RoomSkillEntry = { name: string; description: string; yours_instead?: boolean };
 
+const INSTALLED = ' (installed)';
+
 /**
  * The room's skills this agent gets, one line each, as it is told them; ''
  * for none. One it has its own skill of that name for (`yours_instead`) is
- * left out: its own is the one it uses.
+ * left out: its own is the one it uses. One the session has on disk
+ * (`installed`, by name) is marked so, since it is already among the
+ * session's own skills and is not a second copy.
  */
-export function roomSkillsText(skills: readonly RoomSkillEntry[]): string {
+export function roomSkillsText(
+  skills: readonly RoomSkillEntry[],
+  installed: ReadonlySet<string> = new Set()
+): string {
   return skills
     .filter((skill) => !skill.yours_instead)
     .map((skill) => {
       const description = skill.description.replace(/\s+/g, ' ').trim();
-      return description ? `- ${skill.name}: ${description}` : `- ${skill.name}`;
+      const line = description ? `- ${skill.name}: ${description}` : `- ${skill.name}`;
+      return installed.has(skill.name) ? `${line}${INSTALLED}` : line;
     })
     .sort()
     .join('\n');
@@ -73,10 +81,19 @@ export function roomSkillsNote(
     if (told === undefined) return null;
     return `[Switch] Room ${roomId} no longer has skills for you. The ones you were told of for it earlier no longer apply.`;
   }
+  const lines = text.split('\n');
+  const installed = lines.filter((line) => line.endsWith(INSTALLED)).length;
+  // On disk, a skill is used as the session's own; only the rest are read.
+  const how =
+    installed === lines.length
+      ? 'They are installed with your own skills: use one when it fits what you are asked there.'
+      : installed > 0
+        ? 'Those marked (installed) are among your own skills already; read any other with read_skill (by its name) before replying when it fits, and follow it.'
+        : 'When one fits what you are asked there, read it with read_skill (by its name) before replying, and follow it.';
   return (
     (told === undefined
-      ? `[Switch] Room ${roomId} has skills for you. When one fits what you are asked there, read it with read_skill (by its name) before replying, and follow it:\n`
-      : `[Switch] Room ${roomId}'s skills changed. These are the ones you have there now; read one with read_skill (by its name) when it fits:\n`) +
+      ? `[Switch] Room ${roomId} has skills for you. ${how}\n`
+      : `[Switch] Room ${roomId}'s skills changed. These are the ones you have there now. ${how}\n`) +
     'BEGIN ROOM SKILLS\n' +
     `${text}\n` +
     'END ROOM SKILLS'

@@ -138,6 +138,7 @@ from switch_core.management.schemas import (
     operation_wire,
     sealed_login_view,
     supports_isolated_skills,
+    supports_room_skills,
     supports_skill_pieces,
     takes_kiro_choice,
     takes_model_logins,
@@ -179,6 +180,7 @@ from switch_core.skill_validation import (
     log_unrenderable_skill_once,
     render_skill_markdown_cached,
 )
+from switch_core.skills_service import room_skill_pieces_for
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.catalogue import PROVIDER
 from switch_core.telemetry.milestones import reach
@@ -1002,6 +1004,9 @@ class ManagementService:
         attached = await self._attached_wire_skills(
             session, controller, [agent.id for _, agent in rows]
         )
+        room_pieces = await self._room_skill_pieces(
+            session, controller, [agent.id for _, agent in rows]
+        )
         room_settings = await self.rooms.agent_settings_by_room(
             session, [agent.id for _row, agent in rows]
         )
@@ -1015,6 +1020,7 @@ class ManagementService:
                     room_settings=room_settings.get(agent.id, {}),
                     attached_skills=attached.get(agent.id, []),
                     skill_pieces=pieces,
+                    room_skill_pieces=room_pieces.get(agent.id),
                 )
                 for row, agent in rows
             ],
@@ -1098,10 +1104,41 @@ class ManagementService:
         delivered = resolve_own_skills(
             list(row.definition.get("skills") or []), attached.get(agent_id, [])
         ).delivered
-        return next(
+        own = next(
             (piece for piece in skill_pieces(delivered) if piece.digest == digest),
             None,
         )
+        if own is not None:
+            return own
+        # And the room skills its index names, for a device that takes them.
+        rooms = (await self._room_skill_pieces(session, controller, [agent_id])).get(
+            agent_id, {}
+        )
+        return next(
+            (
+                piece
+                for pieces in rooms.values()
+                for piece in pieces
+                if piece.digest == digest
+            ),
+            None,
+        )
+
+    async def _room_skill_pieces(
+        self,
+        session: AsyncSession,
+        controller: AgentController,
+        agent_ids: list[str],
+    ) -> dict[str, dict[str, list[SkillPiece]]]:
+        """Each agent's room skills as pieces by room id, for a controller
+        that puts them on disk (`skills.rooms`) with the `skills` flag on;
+        empty otherwise, so an older device keeps getting them only by name."""
+        if not (
+            supports_room_skills(controller)
+            and skills_enabled(getattr(self.settings, "feature_flags", None) or {})
+        ):
+            return {}
+        return await room_skill_pieces_for(session, agent_ids)
 
     async def assignment_revision(
         self, session: AsyncSession, principal: ControllerPrincipal

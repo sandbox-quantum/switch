@@ -217,16 +217,20 @@ ASSIGNMENT_FORMAT = hashlib.sha256(
 ).hexdigest()[:12]
 
 
-def _etag(revision: int, skill_pieces: bool = False) -> str:
+def _etag(revision: int, skill_pieces: bool = False, room_skills: bool = False) -> str:
     # Skills as pieces change the assignment's shape, not its revision: a
     # controller that starts taking them must not be told its saved inline
-    # assignment is unchanged.
-    shape = "-p" if skill_pieces else ""
+    # assignment is unchanged. Room skills in its index the same way, for one
+    # that starts taking those.
+    shape = ("-p" if skill_pieces else "") + ("r" if room_skills else "")
     return f'"{ASSIGNMENT_FORMAT}{shape}-{revision}"'
 
 
 def _etag_matches(
-    if_none_match: str | None, revision: int, skill_pieces: bool = False
+    if_none_match: str | None,
+    revision: int,
+    skill_pieces: bool = False,
+    room_skills: bool = False,
 ) -> bool:
     if if_none_match is None:
         return False
@@ -236,7 +240,7 @@ def _etag_matches(
             return True
         if tag.startswith("W/"):
             tag = tag[2:]
-        if tag == _etag(revision, skill_pieces):
+        if tag == _etag(revision, skill_pieces, room_skills):
             return True
     return False
 
@@ -411,8 +415,12 @@ async def get_assignment(
         return JSONResponse(assignment)
     revision = assignment["revision"]
     pieces = any("skill_index" in agent["definition"] for agent in assignment["agents"])
-    headers = {"ETag": _etag(revision, pieces)}
-    if _etag_matches(if_none_match, revision, pieces):
+    rooms = any(
+        "rooms" in agent["definition"].get("skill_index", {})
+        for agent in assignment["agents"]
+    )
+    headers = {"ETag": _etag(revision, pieces, rooms)}
+    if _etag_matches(if_none_match, revision, pieces, rooms):
         return Response(status_code=304, headers=headers)
     return JSONResponse(assignment, headers=headers)
 

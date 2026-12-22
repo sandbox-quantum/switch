@@ -86,3 +86,33 @@ describe('roomSkillsNote', () => {
     );
   });
 });
+
+describe('room skills already on disk', () => {
+  it('are marked installed, and the note says to use them as the agent’s own', () => {
+    const all = roomSkillsText(
+      [
+        { name: 'dow', description: 'Say what day it is.' },
+        { name: 'thanks', description: 'A haiku of thanks.' },
+      ],
+      new Set(['dow', 'thanks', 'runbook'])
+    );
+    expect(all).toBe(
+      '- dow: Say what day it is. (installed)\n- thanks: A haiku of thanks. (installed)'
+    );
+    const note = roomSkillsNote('room-1', all, undefined)!;
+    expect(note).toContain('installed with your own skills: use one when it fits');
+    expect(note).not.toContain('read_skill');
+
+    const some = roomSkillsText(
+      [
+        { name: 'dow', description: 'Say what day it is.' },
+        { name: 'later', description: 'Not on disk yet.' },
+      ],
+      new Set(['dow'])
+    );
+    expect(some).toBe('- dow: Say what day it is. (installed)\n- later: Not on disk yet.');
+    expect(roomSkillsNote('room-1', some, undefined)).toContain(
+      'Those marked (installed) are among your own skills already; read any other with read_skill'
+    );
+  });
+});
