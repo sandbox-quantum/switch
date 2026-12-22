@@ -124,7 +124,8 @@ const launchesWhileQuitting = new LaunchesWhileQuitting(deeplinkFromArgv);
 
 app.on('second-instance', (_event, commandLine) => {
   if (quitting) {
-    launchesWhileQuitting.note(commandLine.slice(1));
+    const deeplink = deeplinkFromArgv(commandLine.slice(1));
+    launchesWhileQuitting.note(deeplink ? [deeplink] : []);
     return;
   }
   const win = BrowserWindow.getAllWindows()[0];
