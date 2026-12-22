@@ -26,7 +26,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 function runtime(): SplitRuntime {
   const link = {
-    launcherVersion: null as string | null,
+    launcherFeatures: new Set<string>() as ReadonlySet<string>,
     order: async (order: Omit<LauncherOrder, 'id'>) => {
       orders.push(order);
       return { kind: 'reply', id: orders.length, ok: true, ...answer(order) } as Reply;
@@ -183,7 +183,7 @@ describe('LaunchGate', () => {
   it('holds a launch back while the agent is failed or backing off', async () => {
     const gate = new LaunchGate(() => 0);
     const link = {
-      launcherVersion: null,
+      launcherFeatures: new Set<string>(),
       order: async () => ({ kind: 'reply', id: 1, ok: true }) as Reply,
     };
     let made: SplitRuntime | null = null;
@@ -215,7 +215,7 @@ describe('SplitRuntime.probe', () => {
         ? { ok: true, readiness: { status: 'authenticated', message: 'ok', models: [] } }
         : { ok: true };
     const link = {
-      launcherVersion: null,
+      launcherFeatures: new Set<string>(),
       order: async (order: Omit<LauncherOrder, 'id'>) => {
         orders.push(order);
         return { kind: 'reply', id: orders.length, ok: true, ...answer(order) } as Reply;
@@ -299,25 +299,5 @@ describe('SplitRuntime.setProbeEnv', () => {
     expect((await r.probe('claude', '/usr/bin/claude', dir, login)).status).toBe('authenticated');
     expect(orders).toHaveLength(1);
     expect(ended).toBe(1);
-  });
-});
-
-describe('which launchers take skills as pieces', () => {
-  it.each([
-    [null, false],
-    ['0.33.9', false],
-    ['0.34.0-dev.3', false],
-    ['not-a-version', false],
-    ['0.34.0', true],
-    ['0.35.1', true],
-  ])('a launcher saying %s gets pieces: %s', (version, takes) => {
-    const runtime = new SplitRuntime({
-      runner: { pieceStore: () => ({}) } as never,
-      link: { launcherVersion: version, order: async () => ({}) as never },
-      store: dataLayout('/data/controller'),
-      agents: dataLayout('/data/agents'),
-      workspaces: '/data/workspaces',
-    });
-    expect(runtime.skillStore('agent-1') !== null).toBe(takes);
   });
 });

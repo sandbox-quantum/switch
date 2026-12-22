@@ -21,6 +21,7 @@ import {
   encodeLine,
   type LauncherOrder,
   hostFailureCode,
+  LAUNCHER_FEATURES,
   LAUNCHER_ORDER_LINE_MAX,
   launcherOrderSchema,
   type LauncherReport,
@@ -172,14 +173,20 @@ export class Launcher {
     );
   }
 
-  /** The socket is open: say who this is. */
+  /**
+   * The socket is open: say who this is, and what it can do. One write, so
+   * the controller reads the features before anything its hello sets off.
+   */
   start(): void {
-    this.report({
-      kind: 'hello',
-      version: this.deps.version,
-      bundle: this.deps.bundle,
-      bootId: this.bootId,
-    });
+    if (this.closed) return;
+    this.deps.send(
+      encodeLine({
+        kind: 'hello',
+        version: this.deps.version,
+        bundle: this.deps.bundle,
+        bootId: this.bootId,
+      }) + encodeLine({ kind: 'features', features: [...LAUNCHER_FEATURES] })
+    );
   }
 
   /** Bytes from the controller. */

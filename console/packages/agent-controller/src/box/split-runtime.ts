@@ -135,7 +135,7 @@ export class SplitRuntime implements AgentRuntime {
   constructor(
     private readonly deps: {
       runner: LauncherRunner;
-      link: Pick<LauncherLink, 'order' | 'launcherVersion'>;
+      link: Pick<LauncherLink, 'order' | 'launcherFeatures'>;
       /** The controller's own data folder, where credentials are kept. */
       store: DataLayout;
       /** The agents' data folder as the agents container sees it. */
@@ -161,13 +161,12 @@ export class SplitRuntime implements AgentRuntime {
 
   /**
    * The agent's pieces, on the agents' volume, written through the launcher:
-   * only a launcher whose `hello` names a version that takes them
-   * (`LAUNCHER_SKILL_PIECES_SINCE`), whose agent hosts read the index. An
-   * older one, or a version that can't be read, gets none: skills go in the
-   * template, as before.
+   * only a launcher that named `skill-pieces` after its `hello`, whose agent
+   * hosts read the index. An older one gets none: skills go in the template,
+   * as before.
    */
   skillStore(agentId: string): PieceStore | null {
-    if (!launcherTakesPieces(this.deps.link.launcherVersion)) return null;
+    if (!launcherTakesPieces(this.deps.link.launcherFeatures)) return null;
     return this.deps.runner.pieceStore(agentId);
   }
 

@@ -22,6 +22,7 @@ import {
   LAUNCH_SKILL_BYTES,
   LAUNCH_SKILLS_MAX,
   type LauncherReport,
+  launcherReportSchema,
 } from './launcher-protocol';
 import { LauncherRunner } from './launcher-runner';
 import { OwnerMarkers } from './owner-marker';
@@ -35,6 +36,8 @@ const MY = 'b'.repeat(64);
 let dir: string;
 let proc: string;
 let sent: LauncherReport[];
+/** How many writes the launcher made, each one or more lines. */
+let writes: number;
 let logged: [string, Record<string, string | number>][];
 let launched: [string, LaunchOptions][];
 let signals: [number, string][];
@@ -70,7 +73,11 @@ function launcher(over: Partial<LauncherDeps> = {}): Launcher {
     close: async () => {},
   };
   const deps: LauncherDeps = {
-    send: (line) => void sent.push(JSON.parse(line) as LauncherReport),
+    send: (lines) => {
+      writes += 1;
+      for (const line of lines.split('\n').filter(Boolean))
+        sent.push(JSON.parse(line) as LauncherReport);
+    },
     runner: (_markers, recorder) => {
       spawned = recorder;
       return runner;
@@ -201,6 +208,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'launcher-'));
   proc = join(dir, 'proc');
   sent = [];
+  writes = 0;
   logged = [];
   launched = [];
   signals = [];
@@ -215,12 +223,17 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe('Launcher', () => {
-  it('says hello with a fresh boot id', () => {
+  it('says hello with a fresh boot id, then names its features, in one write', () => {
     const l = launcher();
     l.start();
     expect(sent).toEqual([
+      // Exactly main's hello: a controller from before features reads it strictly.
       { kind: 'hello', version: '0.2.0', bundle: 'bundle-1', bootId: l.bootId },
+      { kind: 'features', features: ['skill-pieces'] },
     ]);
+    // One write, so the controller has the features before anything its hello sets off.
+    expect(writes).toBe(1);
+    expect(sent.every((report) => launcherReportSchema.safeParse(report).success)).toBe(true);
     expect(l.bootId).toMatch(/^[0-9a-f]{32}$/);
   });
 
@@ -528,7 +541,12 @@ describe('Launcher: spawn and file safety', () => {
     l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1))));
     await answered(1);
     await eventually(() =>
-      expect(sent.at(-1)).toEqual({ kind: 'exited', agentId: X, launchId: 1, reason: 'wrong_port' })
+      expect(sent.at(-1)).toEqual({
+        kind: 'exited',
+        agentId: X,
+        launchId: 1,
+        reason: 'wrong_port',
+      })
     );
   });
 

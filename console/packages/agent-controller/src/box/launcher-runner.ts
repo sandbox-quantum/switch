@@ -176,12 +176,10 @@ export class LauncherRunner implements AgentRunner {
   private readonly launches = new Map<string, number>();
   /** A launch ordered and not yet answered: its host may say hello before the reply arrives. */
   private readonly pending = new Map<string, number>();
-  /** The launcher version that left an observe with `extras` unanswered: not asked so again. */
-  private extrasRefusedBy: string | null = null;
 
   constructor(
     private readonly deps: {
-      link: Pick<LauncherLink, 'order'> & Partial<Pick<LauncherLink, 'launcherVersion'>>;
+      link: Pick<LauncherLink, 'order'> & Partial<Pick<LauncherLink, 'launcherFeatures'>>;
       tickets: HostTickets;
       markers: Pick<OwnerMarkers, 'markerForLaunch'>;
       /** The agent's relay credentials, as the controller issued them. */
@@ -318,21 +316,12 @@ export class LauncherRunner implements AgentRunner {
 
   async observe(agentId: string): Promise<AgentObservation> {
     // What is wrong with its config and skill index, from a launcher that can say.
-    const version = this.deps.link.launcherVersion ?? null;
-    const extras = launcherTakesPieces(version) && this.extrasRefusedBy !== version;
-    const ask = (withExtras: boolean) =>
-      this.deps.link.order({
-        kind: 'observe',
-        agentId,
-        ...(withExtras ? { extras: true as const } : {}),
-      });
-    let reply = await ask(extras);
-    if (extras && !reply.ok && reply.code === 'timed_out') {
-      // A launcher that names a version past the gate but doesn't know the
-      // field (the gate set too low) never answers: asked plainly from now on.
-      this.extrasRefusedBy = version;
-      reply = await ask(false);
-    }
+    const extras = launcherTakesPieces(this.deps.link.launcherFeatures);
+    const reply = await this.deps.link.order({
+      kind: 'observe',
+      agentId,
+      ...(extras ? { extras: true as const } : {}),
+    });
     const none = (failure: string): AgentObservation => ({
       alive: false,
       configured: null,

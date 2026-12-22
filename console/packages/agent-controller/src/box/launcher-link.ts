@@ -82,8 +82,11 @@ export class LauncherLink {
   >();
   private lastMeasureAt: number | null = null;
   private lastBootId: string | null = null;
-  /** The connected launcher's version, as its `hello` said, or null before one. */
-  launcherVersion: string | null = null;
+  /**
+   * What the connected launcher said it can do, in the `features` line after
+   * its `hello`: none until then, and none again at every new hello.
+   */
+  launcherFeatures: ReadonlySet<string> = new Set();
   /** Launchers greeted since this controller started, so a box whose launcher keeps reconnecting shows. */
   private greetings = 0;
   private state: LinkState = 'waiting';
@@ -238,7 +241,7 @@ export class LauncherLink {
   private hello(report: Extract<LauncherReport, { kind: 'hello' }>): void {
     const restarted = this.lastBootId !== null && this.lastBootId !== report.bootId;
     this.lastBootId = report.bootId;
-    this.launcherVersion = report.version;
+    this.launcherFeatures = new Set();
     this.greetings += 1;
     // The first at INFO; any later one is a reconnect, logged at WARN with the count.
     this.deps.log(this.greetings === 1 ? 'launcher_connected' : 'launcher_reconnected', {
@@ -266,6 +269,10 @@ export class LauncherLink {
         waiting.resolve(report);
         return;
       }
+      case 'features':
+        this.launcherFeatures = new Set(report.features);
+        this.deps.log('launcher_features', { features: report.features.join(',') });
+        return;
       case 'measure':
         this.lastMeasureAt = this.deps.now();
         this.setState('live');

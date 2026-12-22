@@ -1,6 +1,5 @@
 import { SKILL_PIECE_MAX_BYTES } from '@switch-console/agent-providers';
 import { z } from 'zod';
-import { compareVersions } from '../update';
 import { KEPT_LOGIN_PROVIDERS } from './kept-logins';
 
 /**
@@ -31,22 +30,22 @@ export const LAUNCH_SKILL_BYTES = 64 * 1024;
  */
 export const LAUNCHER_ORDER_LINE_MAX = 2 * 1024 * 1024;
 /**
- * The first launcher that takes skills as pieces (`skills-present`,
- * `skill-piece`, `skills-prune`), and whose agent host reads
- * `execution.skillIndex`. An older one, or one whose version can't be read,
- * gets skills inline in the launch's template as before. Set to the first
- * `switch-agent-controller` release containing them, confirmed at release.
+ * What a launcher can do beyond the protocol's first version, as it names it
+ * in the `features` line it sends right after its `hello`. A launcher sends
+ * only what it knows; a controller ignores a name it doesn't know, and treats
+ * a launcher that sends no `features` line as having none.
+ *
+ * `skill-pieces`: takes skills as pieces (`skills-present`, `skill-piece`,
+ * `skills-prune`, `skills-index`), its agent hosts read the index beside the
+ * config, and it answers an `observe` asked with `extras`. Without it, skills
+ * go inline in the launch's template, and `observe` is asked plainly.
  */
-export const LAUNCHER_SKILL_PIECES_SINCE = '0.34.0';
+export const LAUNCHER_FEATURES = ['skill-pieces'] as const;
+export type LauncherFeature = (typeof LAUNCHER_FEATURES)[number];
 
-/** Whether a launcher whose `hello` named `version` takes skills as pieces; null or unreadable, no. */
-export function launcherTakesPieces(version: string | null | undefined): boolean {
-  if (!version) return false;
-  try {
-    return compareVersions(version, LAUNCHER_SKILL_PIECES_SINCE) >= 0;
-  } catch {
-    return false;
-  }
+/** Whether the connected launcher named `skill-pieces` in its `features` line. */
+export function launcherTakesPieces(features: ReadonlySet<string> | null | undefined): boolean {
+  return features?.has('skill-pieces') === true;
 }
 
 const agentId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
@@ -121,7 +120,7 @@ export const launcherOrderSchema = z.discriminatedUnion('kind', [
   /**
    * `extras`: also say what is wrong with the agent's saved config and its
    * skill index (`configProblem`, `skillIndex`). Asked only of a launcher
-   * that takes skills as pieces (`launcherTakesPieces`), so an older one
+   * that named `skill-pieces` (`launcherTakesPieces`), so an older one
    * never sees the field, and a newer launcher never sends a controller
    * fields it didn't ask for.
    */
@@ -304,6 +303,19 @@ export const launcherReportSchema = z.discriminatedUnion('kind', [
       bundle: z.string().regex(SAFE_LABEL),
       /** Fresh each time the agents container starts: a new one means every host is gone. */
       bootId: z.string().regex(/^[0-9a-f]{32}$/),
+    })
+    .strict(),
+  /**
+   * Sent right after `hello`, in the same write, by a launcher that has
+   * features (`LAUNCHER_FEATURES`). A separate line, not a field of `hello`:
+   * a controller from before it reads `hello` strictly, and so refuses only
+   * this line (logged once per connection) and still takes the launcher.
+   * Unknown names are allowed, so a newer launcher can name more.
+   */
+  z
+    .object({
+      kind: z.literal('features'),
+      features: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)).max(64),
     })
     .strict(),
   z
