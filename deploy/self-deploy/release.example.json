@@ -14,17 +14,17 @@
     "external-secrets": {
       "repo": "https://charts.external-secrets.io",
       "chart": "external-secrets",
-      "version": "0.0.0-pin-me"
+      "version": "2.15.0"
     },
     "aws-load-balancer-controller": {
       "repo": "https://aws.github.io/eks-charts",
       "chart": "aws-load-balancer-controller",
-      "version": "0.0.0-pin-me"
+      "version": "1.14.1"
     },
     "cluster-autoscaler": {
       "repo": "https://kubernetes.github.io/autoscaler",
       "chart": "cluster-autoscaler",
-      "version": "0.0.0-pin-me"
+      "version": "9.53.0"
     }
   }
 }

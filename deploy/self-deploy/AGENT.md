@@ -217,7 +217,9 @@ aws ssm start-session --target <terraform output bastion_instance_id> \
 
 ## Step 10. The cluster add-ons
 
-Each is pinned to the chart version in `release.json` (`addons`): use exactly that version, never "latest". Their
+Each is pinned to the chart version in `release.json` (`addons`): use exactly that version, never "latest". For
+this release they are External Secrets `2.15.0`, the AWS Load Balancer Controller `1.14.1` (its app, v2.14.1, matches
+the IAM policy Terraform grants it) and the cluster autoscaler `9.53.0` (app 1.34, the clusters' Kubernetes version). Their
 AWS rights come from Pod Identity roles Terraform already bound to these namespaces and service accounts
 (`terraform output -json addon_role_arns`, `external_secrets_role_arns`), so set no keys and no role annotations, and
 keep the service account names below.
@@ -231,10 +233,11 @@ for ctx in switch-server switch-boxes; do
     --kubeconfig ./kubeconfig --kube-context $ctx --wait --timeout 10m
 done
 
-# The AWS Load Balancer Controller, on the server cluster: it makes Switch's two load balancers.
+# The AWS Load Balancer Controller, on the server cluster: it makes Switch's two load balancers. Nodes block the
+# metadata endpoint for pods, so the region and the VPC's id are given (aws eks describe-cluster ... vpcId).
 helm upgrade --install aws-load-balancer-controller aws-load-balancer-controller \
   --repo <addons.aws-load-balancer-controller.repo> --version <addons.aws-load-balancer-controller.version> \
-  -n kube-system --set clusterName=switch-<name>-server --set region=<region> \
+  -n kube-system --set clusterName=switch-<name>-server --set region=<region> --set vpcId=<the VPC's id> \
   --set serviceAccount.name=aws-load-balancer-controller \
   --kubeconfig ./kubeconfig --kube-context switch-server --wait --timeout 10m
 
