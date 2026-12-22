@@ -101,7 +101,7 @@ def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
         "coreCA": {"bundle": ca},
         "operator": {
             "server_host": host,
-            "server_cidrs": output(outputs, "boxes_api_cidrs", "private_subnet_cidrs", "vpc_cidrs"),
+            "server_cidrs": output(outputs, "boxes_api_cidrs"),
             "zones": output(outputs, "box_zones", "availability_zones"),
         },
         "squid": {"cluster_ip": output(outputs, "squid_cluster_ip")},
@@ -113,6 +113,11 @@ def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
         out["extra_images"]["gate_alpine"] = images["alpine"]
     if isinstance(out["operator"]["server_cidrs"], str):
         out["operator"]["server_cidrs"] = [out["operator"]["server_cidrs"]]
+    # The operator's own rule (server_endpoint.server_cidrs): 1 to 4 private ranges, each /24 or narrower.
+    cidrs = out["operator"]["server_cidrs"]
+    if not 1 <= len(cidrs) <= 4 or any(int(c.split("/")[1]) < 24 for c in cidrs):
+        raise Refused(f"server_cidrs must be 1 to 4 ranges of /24 or narrower (what boxes_api_host resolves to), got "
+                      f"{cidrs}: Terraform's boxes_api_cidrs should be the internal ALB's own subnets")
     return out
 
 
