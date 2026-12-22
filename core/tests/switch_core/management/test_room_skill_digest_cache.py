@@ -197,3 +197,29 @@ async def test_a_skill_no_longer_sent_isnt_served_from_the_cache(
             await session.commit()
         got = await _fetch(client, device, agent_id, gone["digest"])
         assert got.status_code == 404
+
+
+async def test_a_wrong_digest_in_the_cache_falls_back_to_the_right_piece(
+    session_factory: async_sessionmaker[AsyncSession], decoded: list[str]
+) -> None:
+    """Every other sent skill's entry names the digest of the one asked for
+    (as a stale or corrupt entry could): the piece built for the first match
+    doesn't have that digest, so it isn't sent, and the long way finds the
+    skill that does."""
+    harness, _ada, device, agent_id, _rooms = await _world(session_factory)
+    async with harness.client() as client:
+        [definition] = (await _definitions(client, device)).values()
+        wanted = _room_skills(definition)[-1]
+        cache = piece_digests.cache()
+        entries = cache._entries
+        assert entries
+        for entry, digest in list(entries.items()):
+            if digest == wanted["digest"]:
+                del entries[entry]
+            else:
+                entries[entry] = wanted["digest"]
+        decoded.clear()
+        got = await _fetch(client, device, agent_id, wanted["digest"])
+        assert got.status_code == 200, got.text
+        assert got.json()["name"] == wanted["name"]
+        assert len(decoded) > 1
