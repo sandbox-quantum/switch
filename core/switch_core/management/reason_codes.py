@@ -35,6 +35,9 @@ GRANT_NO_ACCESS = "grant_no_access"
 DEFINITION_INVALID = "definition_invalid"
 REPO_CLONE_FAILED = "repo_clone_failed"
 CRASH_LOOP = "crash_loop"
+# The config an agent's host would read is too large for it (1 MiB): the
+# controller doesn't write it, and the agent runs as it was.
+CONFIG_TOO_LARGE = "config_too_large"
 OUT_OF_MEMORY = "out_of_memory"
 DISK_FULL = "disk_full"
 CAPACITY_EXCEEDED = "capacity_exceeded"
@@ -105,6 +108,7 @@ ALL_REASON_CODES = frozenset(
         DEFINITION_INVALID,
         REPO_CLONE_FAILED,
         CRASH_LOOP,
+        CONFIG_TOO_LARGE,
         OUT_OF_MEMORY,
         DISK_FULL,
         CAPACITY_EXCEEDED,

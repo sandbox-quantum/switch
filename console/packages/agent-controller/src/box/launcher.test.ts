@@ -1,17 +1,31 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSessionSecretsDir, SDK_SESSIONS_DIR_ENV } from '@switch-console/agent-providers';
+import {
+  createSessionSecretsDir,
+  pieceDigest,
+  pieceOf,
+  readPiece,
+  SDK_SESSIONS_DIR_ENV,
+  SKILL_INDEX_FILE,
+  type SkillPiece,
+} from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LaunchOutcomeUnknown } from '../errors';
+import { HostTickets } from '../host-tickets';
 import type { AgentRunner, LaunchOptions } from '../runtime';
 import { buildWatcherTemplate } from '../template';
 import { Launcher, type LauncherDeps, type PushOutcome, type SpawnRecorder } from './launcher';
 import {
   encodeLine,
+  LAUNCHER_ORDER_LINE_MAX,
   LAUNCH_SKILL_BYTES,
   LAUNCH_SKILLS_MAX,
   type LauncherReport,
+  launcherReportSchema,
 } from './launcher-protocol';
+import { LauncherRunner } from './launcher-runner';
+import { OwnerMarkers } from './owner-marker';
 import type { ProcessEntry } from './owner-marker';
 
 const X = '0fa651dd-faa3-4dda-80b8-f784b1750c95';
@@ -22,6 +36,8 @@ const MY = 'b'.repeat(64);
 let dir: string;
 let proc: string;
 let sent: LauncherReport[];
+/** How many writes the launcher made, each one or more lines. */
+let writes: number;
 let logged: [string, Record<string, string | number>][];
 let launched: [string, LaunchOptions][];
 let signals: [number, string][];
@@ -57,12 +73,17 @@ function launcher(over: Partial<LauncherDeps> = {}): Launcher {
     close: async () => {},
   };
   const deps: LauncherDeps = {
-    send: (line) => void sent.push(JSON.parse(line) as LauncherReport),
+    send: (lines) => {
+      writes += 1;
+      for (const line of lines.split('\n').filter(Boolean))
+        sent.push(JSON.parse(line) as LauncherReport);
+    },
     runner: (_markers, recorder) => {
       spawned = recorder;
       return runner;
     },
     credentialsPath: (agentId) => join(dir, 'agents', agentId, 'credentials.json'),
+    skillStore: (agentId) => join(dir, 'agents', agentId, 'skills'),
     // This launcher is pid 2, under tini (pid 1), as on a box.
     proc: { procRoot: proc, self: 2 },
     list: async (markers, agentIds) => {
@@ -187,6 +208,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'launcher-'));
   proc = join(dir, 'proc');
   sent = [];
+  writes = 0;
   logged = [];
   launched = [];
   signals = [];
@@ -201,12 +223,17 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe('Launcher', () => {
-  it('says hello with a fresh boot id', () => {
+  it('says hello with a fresh boot id, then names its features, in one write', () => {
     const l = launcher();
     l.start();
     expect(sent).toEqual([
+      // Exactly main's hello: a controller from before features reads it strictly.
       { kind: 'hello', version: '0.2.0', bundle: 'bundle-1', bootId: l.bootId },
+      { kind: 'features', features: ['skill-pieces'] },
     ]);
+    // One write, so the controller has the features before anything its hello sets off.
+    expect(writes).toBe(1);
+    expect(sent.every((report) => launcherReportSchema.safeParse(report).success)).toBe(true);
     expect(l.bootId).toMatch(/^[0-9a-f]{32}$/);
   });
 
@@ -268,8 +295,10 @@ describe('Launcher', () => {
     const outside = join(dir, 'elsewhere');
     l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 1), directory: inside })));
     l.feed(Buffer.from(encodeLine({ ...launchOrder(Y, MY, 2), directory: inData })));
+    await answered(1, 2);
+    // After the first: a newer launch of the same agent would supersede it.
     l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 3), directory: outside })));
-    await answered(1, 2, 3);
+    await answered(3);
     expect(existsSync(inside)).toBe(true);
     expect(existsSync(inData)).toBe(false);
     expect(existsSync(outside)).toBe(false);
@@ -512,7 +541,12 @@ describe('Launcher: spawn and file safety', () => {
     l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1))));
     await answered(1);
     await eventually(() =>
-      expect(sent.at(-1)).toEqual({ kind: 'exited', agentId: X, launchId: 1, reason: 'wrong_port' })
+      expect(sent.at(-1)).toEqual({
+        kind: 'exited',
+        agentId: X,
+        launchId: 1,
+        reason: 'wrong_port',
+      })
     );
   });
 
@@ -585,6 +619,49 @@ describe('Launcher: other requests', () => {
         observation: { alive: true, health: null, failure: null, outdated: false },
       },
     ]);
+  });
+
+  it('says what is wrong with the config and the index only when asked', async () => {
+    const l = launcher({
+      runner: () => ({
+        observe: async () => ({
+          alive: true,
+          configured: null,
+          flags: null,
+          health: null,
+          failure: null,
+          takenOver: null,
+          outdated: false,
+          configProblem: 'damaged',
+          skillIndex: 'missing',
+        }),
+        launch: async () => {},
+        stop: async () => {},
+        close: async () => {},
+      }),
+    });
+    l.feed(Buffer.from(encodeLine({ kind: 'observe', id: 1, agentId: X, extras: true })));
+    l.feed(Buffer.from(encodeLine({ kind: 'observe', id: 2, agentId: X })));
+    await answered(1, 2);
+    expect(sent).toContainEqual({
+      kind: 'reply',
+      id: 1,
+      ok: true,
+      observation: {
+        alive: true,
+        health: null,
+        failure: null,
+        outdated: false,
+        configProblem: 'damaged',
+        skillIndex: 'missing',
+      },
+    });
+    expect(sent).toContainEqual({
+      kind: 'reply',
+      id: 2,
+      ok: true,
+      observation: { alive: true, health: null, failure: null, outdated: false },
+    });
   });
 
   it('runs a probe here with the gateway’s probe environment', async () => {
@@ -721,5 +798,251 @@ describe('Launcher.checkHosts', () => {
     await l.checkHosts();
     expect(sent).toEqual([{ kind: 'exited', agentId: X, launchId: 1, reason: 'gone' }]);
     expect(launched).toHaveLength(2);
+  });
+});
+
+describe('skills as pieces, through real launcher orders', () => {
+  /** A runner whose orders go over a real line to a real launcher, and come back as it replies. */
+  const throughLine = (l: Launcher) => {
+    let next = 100;
+    return new LauncherRunner({
+      link: {
+        order: async (order) => {
+          const id = next++;
+          const line = encodeLine({ ...order, id } as never);
+          expect(Buffer.byteLength(line)).toBeLessThanOrEqual(LAUNCHER_ORDER_LINE_MAX);
+          l.feed(Buffer.from(line));
+          await answered(id);
+          return sent.find((report) => report.kind === 'reply' && report.id === id) as never;
+        },
+      },
+      tickets: new HostTickets(),
+      markers: new OwnerMarkers(Buffer.alloc(32, 7)),
+      credentials: () => null,
+      now: () => 1,
+    });
+  };
+  /** Text a JSON line would escape at every turn: quotes, backslashes, controls, newlines. */
+  const hostile = (size: number, seed: number) => {
+    const alphabet = ['"', '\\', '\n', '\u0001', '\u001f', 'é', '😀', '\u2028', 'a'];
+    const parts: string[] = [];
+    let bytes = 0;
+    for (let at = 0; bytes < size - 8; at++) {
+      const char = alphabet[(at * 7 + seed) % alphabet.length]!;
+      parts.push(char);
+      bytes += Buffer.byteLength(char);
+    }
+    return parts.join('');
+  };
+
+  it('writes 16 skills at the per-skill limit and one at the ceiling, each byte for byte', async () => {
+    const l = launcher();
+    const store = throughLine(l).pieceStore(X);
+    const pieces: SkillPiece[] = [];
+    for (let at = 0; at < 16; at++)
+      pieces.push(
+        pieceOf(
+          at % 2 === 0
+            ? { name: `plain-${at}`, content: 'p'.repeat(256 * 1024 - 64) }
+            : {
+                name: `hostile-${at}`,
+                content: hostile(128 * 1024, at),
+                files: { 'notes/ünï.md': hostile(128 * 1024 - 64, at + 1) },
+              }
+        )
+      );
+    pieces.push(pieceOf({ name: 'ceiling', content: hostile(1024 * 1024 - 64, 99) }));
+    for (const piece of pieces) await store.write(piece);
+    for (const piece of pieces)
+      expect((await readPiece(join(dir, 'agents', X, 'skills', piece.digest), piece))?.digest).toBe(
+        piece.digest
+      );
+    expect(await store.present(pieces)).toEqual(new Set(pieces.map((piece) => piece.digest)));
+  });
+
+  it('refuses a piece that is not the one its digest names, and writes nothing', async () => {
+    const l = launcher();
+    const store = throughLine(l).pieceStore(X);
+    const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
+    const forged = { ...piece, files: new Map([['SKILL.md', Buffer.from('# Something else\n')]]) };
+    await expect(store.write(forged)).rejects.toThrow('did not write the skill runbook');
+    expect(await store.present([piece])).toEqual(new Set());
+  });
+
+  it('refuses a piece with a path that leaves its folder, even when its digest matches', async () => {
+    const l = launcher();
+    const store = throughLine(l).pieceStore(X);
+    const files = new Map([
+      ['SKILL.md', Buffer.from('# Runbook\n')],
+      ['../../escape.md', Buffer.from('out')],
+    ]);
+    const hostilePiece = { name: 'runbook', digest: pieceDigest('runbook', files), files };
+    await expect(store.write(hostilePiece)).rejects.toThrow('did not write the skill runbook');
+    expect(existsSync(join(dir, 'agents', X, 'escape.md'))).toBe(false);
+    expect(existsSync(join(dir, 'agents', 'escape.md'))).toBe(false);
+    expect(await store.present([hostilePiece])).toEqual(new Set());
+  });
+
+  it('says which index the agent’s config was last written with, or none', async () => {
+    const l = launcher();
+    const store = throughLine(l).pieceStore(X);
+    expect(await store.written()).toBeNull();
+    const index = { skills: [{ name: 'runbook', digest: 'a'.repeat(64) }], own: [0] };
+    mkdirSync(join(dir, 'agents', X), { recursive: true });
+    writeFileSync(join(dir, 'agents', X, SKILL_INDEX_FILE), JSON.stringify({ index }));
+    expect(await store.written()).toEqual(index);
+  });
+
+  it('keeps only the pieces it is told to', async () => {
+    const l = launcher();
+    const store = throughLine(l).pieceStore(X);
+    const one = pieceOf({ name: 'one', content: '# One\n' });
+    const two = pieceOf({ name: 'two', content: '# Two\n' });
+    await store.write(one);
+    await store.write(two);
+    await store.prune(new Set([two.digest]));
+    expect(await store.present([one, two])).toEqual(new Set([two.digest]));
+  });
+});
+
+describe('a launch held up and overtaken', () => {
+  const runnerWith = (launch: AgentRunner['launch']) => ({
+    runner: ((_markers, recorder) => ({
+      observe: async () => ({
+        alive: true,
+        configured: null,
+        flags: null,
+        health: null,
+        failure: null,
+        takenOver: null,
+        outdated: false,
+      }),
+      launch: async (agentId: string, template: never, options: LaunchOptions) => {
+        await launch(agentId, template, options);
+        recorder(agentId, 99, Buffer.alloc(32, 1));
+      },
+      stop: async () => {},
+      close: async () => {},
+    })) as LauncherDeps['runner'],
+  });
+
+  it('starts nothing for a launch a newer one overtook before it wrote anything', async () => {
+    const started: string[] = [];
+    const l = launcher(
+      runnerWith(async (_agentId, template) => void started.push(template.start.input.cwd))
+    );
+    const older = { ...launchOrder(X, MX, 1), directory: join(dir, 'workspaces', 'older') };
+    const newer = { ...launchOrder(X, MX, 2), directory: join(dir, 'workspaces', 'newer') };
+    l.feed(Buffer.from(encodeLine(older) + encodeLine(newer)));
+    await answered(1, 2);
+    expect(sent).toContainEqual({ kind: 'reply', id: 1, ok: false, code: 'failed' });
+    expect(sent).toContainEqual({ kind: 'reply', id: 2, ok: true });
+    expect(started).toHaveLength(1);
+    // An order older than the newest is refused outright.
+    l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 3), launchId: 0 })));
+    await answered(3);
+    expect(sent).toContainEqual({ kind: 'reply', id: 3, ok: false, code: 'failed' });
+    expect(started).toHaveLength(1);
+  });
+
+  it('runs one launch of an agent at a time: a newer one waits for the one under way', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const events: string[] = [];
+    let calls = 0;
+    const l = launcher(
+      runnerWith(async () => {
+        const call = ++calls;
+        events.push(`start ${call}`);
+        if (call === 1) await held;
+        events.push(`end ${call}`);
+      })
+    );
+    l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1))));
+    await eventually(() => expect(events).toEqual(['start 1']));
+    l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 2))));
+    await settle();
+    expect(events).toEqual(['start 1']);
+    release();
+    await answered(1, 2);
+    expect(events).toEqual(['start 1', 'end 1', 'start 2', 'end 2']);
+  });
+});
+
+describe('a launch the controller stopped waiting for', () => {
+  it('lands late, then the retry, with a newer id, waits for it and lands over it', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const landed: string[] = [];
+    let entered = 0;
+    const l = launcher({
+      runner: ((_markers: unknown, recorder: SpawnRecorder) => ({
+        observe: async () => ({
+          alive: true,
+          configured: null,
+          flags: null,
+          health: null,
+          failure: null,
+          takenOver: null,
+          outdated: false,
+        }),
+        launch: async (agentId: string, template: { start: { input: { cwd: string } } }) => {
+          entered += 1;
+          if (template.start.input.cwd.endsWith('slow')) await held;
+          landed.push(template.start.input.cwd.split('/').at(-1)!);
+          recorder(agentId, 99, Buffer.alloc(32, landed.length));
+        },
+        stop: async () => {},
+        close: async () => {},
+      })) as unknown as LauncherDeps['runner'],
+    });
+    let next = 200;
+    const runner = new LauncherRunner({
+      link: {
+        order: async (order) => {
+          const id = next++;
+          l.feed(Buffer.from(encodeLine({ ...order, id } as never)));
+          // The first launch: the controller stops waiting before the launcher is done.
+          if (order.kind === 'launch' && id === 200)
+            return { kind: 'reply', id, ok: false, code: 'timed_out' } as never;
+          await answered(id);
+          return sent.find((r) => r.kind === 'reply' && r.id === id) as never;
+        },
+      },
+      tickets: new HostTickets(),
+      markers: new OwnerMarkers(Buffer.alloc(32, 7)),
+      credentials: () => ({
+        endpoint: 'http://127.0.0.1:1',
+        token: 'swlr_x',
+        hub: 'ws://127.0.0.1:1/hub',
+        providerLogin: null,
+      }),
+      now: () => 1,
+    });
+    const template = () =>
+      launchOrder(X, MX, 1).template as unknown as Parameters<typeof runner.launch>[1] & {
+        start: { input: { cwd: string } };
+      };
+    const slow = structuredClone(template());
+    slow.start.input.cwd = join(dir, 'workspaces', 'slow');
+    const retry = structuredClone(template());
+    retry.start.input.cwd = join(dir, 'workspaces', 'retry');
+    const options = {
+      isolation: 'isolated' as const,
+      restart: false,
+      replaceIdentity: false,
+      clearTakenOver: false,
+    };
+    // Counted as unknown at the controller, not failed.
+    await expect(runner.launch(X, slow, options)).rejects.toBeInstanceOf(LaunchOutcomeUnknown);
+    // Past every check, it is writing when the retry comes.
+    await eventually(() => expect(entered).toBe(1));
+    const again = runner.launch(X, retry, options);
+    await settle();
+    // The retry waits for the slow one; once that lands, the retry lands over it.
+    expect(landed).toEqual([]);
+    release();
+    await again;
+    expect(landed).toEqual(['slow', 'retry']);
   });
 });

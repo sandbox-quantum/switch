@@ -10,6 +10,7 @@ import {
   clearTakenOver,
   commandLineNames,
   ensureSharedProcess,
+  FileTooLargeError,
   GIVEN_LOGIN_VARIABLES,
   hostedCredentialSchema,
   inProcessSupervision,
@@ -30,6 +31,7 @@ import {
   runAgentHost,
   SessionLinks,
   sharedConfigSchema,
+  SKILL_PIECES_DIR,
   sweepSessionSecrets,
   type SharedHostConfig,
   type Supervision,
@@ -40,7 +42,9 @@ import {
   WatcherControl,
   type WatcherHealthFile,
   watcherHealthFileSchema,
+  skillIndexFileState,
   watchFlagsSchema,
+  withSkillIndexFile,
 } from '@switch-console/agent-providers';
 import { z } from 'zod';
 import { ReasonedError } from './errors';
@@ -48,6 +52,7 @@ import { errorMessage, type Logger } from './log';
 import { agentWorkspace, type DataLayout, expandHome, insideDataDir } from './paths';
 import type { Isolation, Provider } from './schemas';
 import type { GivenLogin } from './sealed-logins';
+import { localPieceStore, type PieceStore } from './skill-delivery';
 
 const execute = promisify(execFile);
 
@@ -102,6 +107,30 @@ export type AgentObservation = {
    * host's current health only; false otherwise.
    */
   outdated: boolean;
+  /**
+   * `too_large`: the saved `config.json` is larger than this controller reads
+   * (`MAX_CONFIG_BYTES`), written before skills moved out of it; the next
+   * start rewrites it, keeping its identity. `newer`: it is JSON this
+   * controller doesn't know the shape of, as a newer one writes; the agent is
+   * left as it is, and only it. `damaged`: it isn't JSON at all; the next
+   * start writes it afresh. `unobservable`: the agent's files couldn't be
+   * read at all (set by reconcile, never by a runtime). `configured` is null
+   * for each.
+   */
+  configProblem?: 'too_large' | 'newer' | 'damaged' | 'unobservable';
+  /**
+   * The skill index beside the config (`skill-index.json`): `missing` when
+   * there is none (normal for inline skills), `damaged` when it is there and
+   * doesn't read, which leaves the agent without its skills. Absent from a
+   * runtime that can't look (a split box).
+   */
+  skillIndex?: 'present' | 'missing' | 'damaged';
+  /**
+   * Nothing could be observed (a split box's launcher didn't answer): the
+   * rest stands in for a host that isn't running, and says nothing about
+   * its config.
+   */
+  unobserved?: true;
 };
 
 /** What an agent with no agent host root at all looks like. */
@@ -196,6 +225,20 @@ export interface AgentRuntime extends AgentRunner, WarmsRooms {
    * opens their secrets over the hub, and names itself in their credentials.
    */
   readonly hubSecrets?: true;
+  /**
+   * Where the agent's skill pieces go, beside its `config.json`, when its agent
+   * host reads them (`skill-pieces.ts`): null where it can't (a split box whose
+   * launcher is too old), and absent from a runtime that never can. Its skills
+   * then go in the config instead.
+   */
+  skillStore?(agentId: string): PieceStore | null;
+  /**
+   * The config the agent's host was last written with, its skills put back
+   * on it: what it starts on when a newer one can't be written
+   * (`config_too_large`). Null when there is none, or it can't be read;
+   * absent where this controller can't read it (a split box).
+   */
+  writtenConfig?(agentId: string): Promise<SharedHostConfig | null>;
   /** Where the agent host of an agent of `provider` reads its credentials file. */
   credentialsPath(agentId: string, provider: Provider): string;
   /** The credentials file as written, or null when there is none or it cannot be read. */
@@ -616,10 +659,31 @@ export async function readRoot(
   root: string
 ): Promise<Omit<AgentObservation, 'alive' | 'outdated'>> {
   const configPath = join(root, 'config.json');
-  const config = await readUntrusted(configPath, { maxBytes: MAX_CONFIG_BYTES, within: root });
+  let config: string | null;
+  try {
+    config = await readUntrusted(configPath, { maxBytes: MAX_CONFIG_BYTES, within: root });
+  } catch (error) {
+    // A config from before skills moved out of it: its size alone. Anything
+    // else unreadable is still an error, never taken for this.
+    if (!(error instanceof FileTooLargeError)) throw error;
+    return {
+      configured: null,
+      configProblem: 'too_large',
+      ...(await readRootRest(root)),
+    };
+  }
   let configured: AgentObservation['configured'] = null;
   if (config !== null) {
-    const parsed = parseUntrustedJson(config, sharedConfigSchema, configPath);
+    let parsed: SharedHostConfig;
+    try {
+      parsed = parseUntrustedJson(config, sharedConfigSchema, configPath);
+    } catch {
+      return {
+        configured: null,
+        configProblem: configProblemOf(config),
+        ...(await readRootRest(root)),
+      };
+    }
     configured = {
       provider: parsed.start.provider,
       cwd: parsed.start.input.cwd,
@@ -627,6 +691,48 @@ export async function readRoot(
       permissionMode: parsed.start.input.agentDefinition?.permissionMode ?? null,
     };
   }
+  return { configured, skillIndex: await skillIndexFileState(root), ...(await readRootRest(root)) };
+}
+
+/**
+ * The config in `root` as its host reads it, skills beside it put back
+ * (`withSkillIndexFile`); null when there is none, or it is too large or
+ * unreadable.
+ */
+export async function readWrittenConfig(root: string): Promise<SharedHostConfig | null> {
+  const configPath = join(root, 'config.json');
+  try {
+    const text = await readUntrusted(configPath, { maxBytes: MAX_CONFIG_BYTES, within: root });
+    if (text === null) return null;
+    return await withSkillIndexFile(root, parseUntrustedJson(text, sharedConfigSchema, configPath));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why a config this controller can't parse can't be used: `newer` when the
+ * only thing wrong is keys it doesn't know (what a newer controller adds),
+ * `damaged` for anything else (not JSON, not an object, a key missing).
+ */
+function configProblemOf(text: string): 'newer' | 'damaged' {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return 'damaged';
+  }
+  const parsed = sharedConfigSchema.safeParse(json);
+  if (parsed.success) return 'damaged';
+  return parsed.error.issues.every((issue) => issue.code === 'unrecognized_keys')
+    ? 'newer'
+    : 'damaged';
+}
+
+/** Everything `readRoot` reads but the configuration. */
+async function readRootRest(
+  root: string
+): Promise<Pick<AgentObservation, 'flags' | 'health' | 'failure' | 'takenOver'>> {
   let flags: WatchFlags | null = null;
   try {
     flags = await readWatchFlags(root);
@@ -634,7 +740,6 @@ export async function readRoot(
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   return {
-    configured,
     flags,
     health: null,
     failure: await readFailure(root),
@@ -642,7 +747,8 @@ export async function readRoot(
   };
 }
 
-const MAX_CONFIG_BYTES = 1024 * 1024;
+/** The largest `config.json` a controller reads back, and so writes. */
+export const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_RECORD_BYTES = 64 * 1024;
 const failureRecordSchema = z.object({ message: z.string() });
 
@@ -914,7 +1020,10 @@ export class InProcessRuntime implements AgentRuntime {
         start: async ({ root: prepared, configPath }) => {
           // What was written, not what was asked for: an earlier run's
           // configuration keeps its session identity.
-          const written = sharedConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')));
+          const written = await withSkillIndexFile(
+            prepared,
+            sharedConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')))
+          );
           this.start(agentId, prepared, written);
         },
         stop: async () => {
@@ -1069,6 +1178,14 @@ export class InProcessRuntime implements AgentRuntime {
 
   agentStateRoot(agentId: string): string {
     return this.deps.layout.watcherRoot(agentId);
+  }
+
+  skillStore(agentId: string): PieceStore {
+    return localPieceStore(join(this.deps.layout.watcherRoot(agentId), SKILL_PIECES_DIR));
+  }
+
+  writtenConfig(agentId: string): Promise<SharedHostConfig | null> {
+    return readWrittenConfig(this.deps.layout.watcherRoot(agentId));
   }
 
   /** False when the agent host does not run in this process. */

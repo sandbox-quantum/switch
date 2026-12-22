@@ -243,6 +243,9 @@ export interface ManagedAgent {
   controller_state: ControllerState | null;
   /** Whether the agent's controller advertises isolated multi-file skill delivery (`skills.isolated`). */
   controller_supports_skills?: boolean;
+  /** What the agent's machine says of its skills as a whole, or null; absent
+   * from older servers. Values this client doesn't know mean nothing to it. */
+  skills_note?: string | null;
   desired_state: DesiredState;
   revision: number;
   definition: Definition;
