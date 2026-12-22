@@ -163,8 +163,7 @@ class SetupPart(BaseModel):
 
 
 class PluginManifest(BaseModel):
-    """A plug-in as it is installed: by an admin through the gateway, or by
-    the server's configuration (`SWITCH_PLUGINS`)."""
+    """A plug-in as it is installed through the gateway."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 

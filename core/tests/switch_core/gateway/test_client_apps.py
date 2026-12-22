@@ -4,9 +4,7 @@ which addresses count as theirs. No database."""
 from __future__ import annotations
 
 import pytest
-from pydantic import ValidationError
 
-from switch_core.config import SwitchConfig
 from switch_core.gateway.client_apps import (
     MAX_CLIENT_APPS,
     NEXT_MAX_LENGTH,
@@ -26,23 +24,6 @@ def _manifest(urls: list[str]) -> dict[str, object]:
         "name": "Playground",
         "screens": {"urls": urls},
     }
-
-
-def _config(urls: list[str]) -> SwitchConfig:
-    return SwitchConfig(
-        db_host="h",
-        db_port="5432",
-        db_user="u",
-        db_password="p",
-        db_name="d",
-        id_server_name="m",
-        agent_registration_token="t",
-        secret_keys="test:" + "x" * 40,
-        gateway_admin_email="a@b.c",
-        gateway_admin_password="pw",
-        feature_flags_enabled="plugins",
-        switch_plugins=[_manifest(urls)],
-    )
 
 
 # ── A plug-in's screens' URLs ────────────────────────────────────────────────
@@ -95,20 +76,21 @@ def test_a_bad_base_url_is_refused(entry: str) -> None:
         check_app_url(entry)
 
 
-def test_the_config_refuses_a_declared_plugins_bad_url_at_start() -> None:
-    with pytest.raises(ValidationError, match="loopback"):
-        _config(["http://switch.example.com/"])
+def test_a_manifest_with_a_bad_screens_url_is_refused() -> None:
+    with pytest.raises(PluginError, match="loopback"):
+        check_basics(
+            PluginManifest.model_validate(_manifest(["http://switch.example.com/"]))
+        )
 
 
 def test_a_plugins_screens_are_served_at_a_limited_number_of_urls() -> None:
     urls = [f"https://app{i}.example.com/" for i in range(MAX_CLIENT_APPS + 1)]
     with pytest.raises(PluginError, match="at most"):
         check_basics(PluginManifest.model_validate(_manifest(urls)))
-    with pytest.raises(ValidationError, match="at most"):
-        _config(urls)
-    [declared] = _config(urls[:MAX_CLIENT_APPS]).switch_plugins
-    assert declared.screens is not None
-    assert declared.screens.urls == urls[:MAX_CLIENT_APPS]
+    within = PluginManifest.model_validate(_manifest(urls[:MAX_CLIENT_APPS]))
+    check_basics(within)
+    assert within.screens is not None
+    assert within.screens.urls == urls[:MAX_CLIENT_APPS]
 
 
 # ── A sign-in's `next` ───────────────────────────────────────────────────────

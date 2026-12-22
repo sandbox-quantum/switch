@@ -90,8 +90,7 @@ export function tileColor(app: Pick<AppEntry, "slug" | "about">): TileColor {
 }
 
 /** Who made the app, as a line of text; null where nobody is recorded. */
-export function madeByLabel(app: Pick<AppEntry, "madeBy" | "plugin">): string | null {
-  if (app.plugin?.declared) return "Switch";
+export function madeByLabel(app: Pick<AppEntry, "madeBy">): string | null {
   if (app.madeBy === null) return null;
   return app.madeBy.kind === "agent" ? `agent ${app.madeBy.name}` : app.madeBy.name;
 }

@@ -73,9 +73,7 @@ changes them, `items.RoomItems` keeps items), the routes in
   is shown once, when it is made: on installing a plug-in with a store, on
   giving one a store, and on rotating it. Changing a plug-in keeps its id, its
   secret and its items. Removing one removes every item it keeps from every
-  room. A plug-in declared in the server's configuration (below) is none of
-  theirs: installing its slug, changing it, rotating its secret or removing it
-  is refused (409 `PLUGIN_DECLARED`).
+  room.
 - **Listing a workspace's plug-ins, and running an action:** anyone in the
   workspace; never a secret. An agent runs an action only where it says
   `agentsMayRun`.
@@ -105,7 +103,7 @@ People, signed in (`/gateway`, cookie session):
 
 `plugin` is `{pluginId, slug, name, description, store: {baseUrl, kept,
 itemTypes, relayUrl, openPaths, selfCheckedPaths} | null, urls, roomKinds,
-actions: [{name, title, agentsMayRun, params}], agents, settings, declared,
+actions: [{name, title, agentsMayRun, params}], agents, settings,
 hosted, liveVersion, previewUrlTemplate, createdAt}`; `secret` is null where
 the write made none, and for a store Switch keeps (`kept`), whose secret is
 shown to nobody; `item` is
@@ -137,8 +135,8 @@ signature = HMAC-SHA256(key = the shared secret as UTF-8 bytes,
 
 base64url has no padding. `iat` and `exp` are Unix seconds; a pass lasts 300
 seconds. `sub` is the person's user id or the agent's id. `plugin` is the
-plugin's id in the item's workspace and `plugin_slug` its slug; a declared
-plugin, the same in every workspace, checks the slug.
+plugin's id in the item's workspace and `plugin_slug` its slug, which a
+service installed under one slug in several workspaces checks.
 
 ## Agents reach the store through Switch
 
@@ -185,9 +183,9 @@ X-Switch-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + raw body)>
 {"item": <room item id>, "revision": <int>, "summary": {...}?, "title": "..."?}
 ```
 
-`X-Switch-Plugin` may name the plugin by slug, which is how a declared plugin
-serving every workspace names itself: a value that is no plugin's id is taken
-as a slug, the workspace is the item's (found from its id across workspaces,
+`X-Switch-Plugin` may name the plugin by slug, which is how a service
+installed under one slug in several workspaces names itself: a value that is
+no plugin's id is taken as a slug, the workspace is the item's (found from its id across workspaces,
 `tenant_of_room_item`), and the notice must be signed with the secret of the
 plugin with that slug there.
 
@@ -300,8 +298,7 @@ a slug with versions and no plug-in is a draft. Making a version live
 installs the plug-in from that version's manifest, or changes the installed
 one to it (its id, secret and items stay), and serves that version from then
 on; going back to an older version is the same call. The live version cannot
-be deleted. A declared plug-in cannot be hosted, a package being uploaded per
-workspace; it may have Switch keep its items.
+be deleted.
 
 ### Agents publishing
 
@@ -430,36 +427,6 @@ Every answer carries nosniff and no-referrer, and a sandbox by host:
 - Passes are still HMAC with the plug-in's secret.
 - Uploads in one workspace are serialised.
 - The slugs `drafts` and `packages` are taken by the routes above.
-
-## Plug-ins declared in configuration
-
-A deployment whose database is rebuilt on each release, or that runs a plug-in
-beside Switch, declares it instead of having an admin install it: a list of
-manifests, each with `secretEnv` where it has items:
-
-```
-SWITCH_PLUGINS='[{"slug": "playground", "name": "Design playground",
-                  "items": {"baseUrl": "https://designs.example.com",
-                            "types": [...]},
-                  "screens": {"urls": ["https://switch.example.com/playground/"]},
-                  "rooms": {"kinds": ["design"], "actions": [...]},
-                  "secretEnv": "SWITCH_PLUGIN_SECRET_PLAYGROUND"}]'
-SWITCH_PLUGIN_SECRET_PLAYGROUND=<the shared secret>
-```
-
-`secretEnv` names the environment variable holding the secret, so it comes
-from wherever the deployment keeps secrets. The declaration is checked at
-start by the rules installing follows, with no slug twice, no room kind owned
-twice, and the secret variable set and not empty; a bad one stops the
-server. At start, under the
-boot lock, every workspace gets each declared plugin (created where missing,
-brought up to the declaration where it differs, in one upsert on the
-workspace and slug), and a workspace created later gets them as it is made
-(`ClientLifecycleService.create_tenant`). A plug-in an admin had installed
-under a declared slug becomes the declared one, with the declared secret,
-and a warning is logged. `GET /plugins` lists a declared plug-in with
-`declared: true`. The Helm chart declares plug-ins that run outside it this
-way (`plugins.declared`, each one's secret from a Secret of its own).
 
 ## Installing a plug-in locally
 

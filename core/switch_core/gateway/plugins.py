@@ -52,11 +52,8 @@ A plug-in whose screens Switch hosts is uploaded as a package, in versions
 - `DELETE /plugins/{slug}/versions/{n}` for a manager: a version that is not
   live.
 
-A plug-in the server's configuration installs (`SWITCH_PLUGINS`) is listed
-with `declared` true and can be neither installed again, changed, removed
-nor given a new secret here (409 `PLUGIN_DECLARED`). Refusals are answered as
-`{"detail": {"code", "message"}}`; a template run refused as
-`from-template-document` refuses one.
+Refusals are answered as `{"detail": {"code", "message"}}`; a template run
+refused as `from-template-document` refuses one.
 """
 
 from __future__ import annotations
@@ -269,8 +266,6 @@ class PluginView(CamelModel):
     actions: list[ActionView]
     agents: list[AgentView]
     settings: dict[str, Any]
-    # Installed by the server's configuration rather than by an admin here.
-    declared: bool
     # Switch serves its screens from an uploaded package: `urls` is then
     # their one address, `live_version` the version served (null until one is
     # made live), and `preview_url_template` where any version is served,
@@ -339,7 +334,6 @@ class PluginView(CamelModel):
             ],
             agents=[AgentView(**agent) for agent in plugin.agents],
             settings=dict(plugin.settings),
-            declared=plugins.is_declared(plugin.slug),
             hosted=plugin.hosted,
             live_version=plugin.live_version,
             preview_url_template=plugins.preview_url_template(plugin),
@@ -347,7 +341,7 @@ class PluginView(CamelModel):
             setup=SetupView.of(plugin.setup, plugin.settings),
             needs_setup=len(setup_missing(plugin.setup, plugin.settings)),
             made_by=_made_by(first),
-            can_manage=can_manage and not plugins.is_declared(plugin.slug),
+            can_manage=can_manage,
             created_at=plugin.created_at.isoformat(),
         )
 

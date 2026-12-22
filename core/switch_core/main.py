@@ -1688,7 +1688,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     plugins = Plugins(
         session_factory=session_factory,
         keyring=config.keyring,
-        declared=config.switch_plugins,
         urls=gateway_app.state.app_urls,
         apps_url=config.plugin_apps_url,
     )
@@ -1702,9 +1701,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     gateway_app.state.plugin_packages = plugin_packages
     protocol.plugins = plugins
     protocol.plugin_packages = plugin_packages
-    # A workspace made from now on has the declared plug-ins from the start;
-    # the ones there are get them below, at boot.
-    client_lifecycle.add_tenant_provisioner(plugins.declare_in)
     if plugins_enabled(config.feature_flags):
         agent_bridge_app.include_router(
             create_plugin_notice_router(room_items), tags=["plugins"]
@@ -1782,12 +1778,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
 
     agent_bridge_app.mount("/gateway", gateway_app)
 
-    # ── Ensure system clients and declared plug-ins exist ──────────────────
+    # ── Ensure system clients exist ────────────────────────────────────────
     # Under the boot lock: it checks, then creates, and two processes starting
     # on a fresh install would otherwise both create tenant zero's admin.
     async with boot_lock(config):
         await client_lifecycle.ensure_system_client("admin")
-        await plugins.declare_everywhere()
     # Read once now, so a database that cannot answer stops the start rather
     # than the first browser request that needs a plug-in's origin.
     await gateway_app.state.app_urls.urls()

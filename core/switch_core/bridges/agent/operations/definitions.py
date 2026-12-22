@@ -87,7 +87,7 @@ from switch_core.plugins.publishing import (
     publish_url,
     sign_publish_pass,
 )
-from switch_core.plugins.service import Plugins, declared_plugin
+from switch_core.plugins.service import Plugins
 from switch_core.providers.registry import offered_provider_ids
 from switch_core.rooms_yaml import (
     GroupSpec,
@@ -2673,8 +2673,6 @@ async def get_plugin_publish_pass(plugin: str) -> dict[str, Any]:
             "to 39 lowercase letters, digits or hyphens, and not one of "
             f"{', '.join(sorted(RESERVED_SLUGS))}."
         )
-    if _plugins().is_declared(plugin):
-        raise declared_plugin(plugin)
     _packages().require_apps_address()
     expires_at = int(datetime.now(UTC).timestamp()) + PUBLISH_PASS_SECONDS
     return {
@@ -2732,8 +2730,6 @@ async def request_plugin_version_live(plugin: str, version: int) -> dict[str, An
         caller_id, "ask for a plug-in's version to be made live"
     )
     room_id = await require_connected_room()
-    if _plugins().is_declared(plugin):
-        raise declared_plugin(plugin)
     async with protocol.session_factory() as session:
         going = await _packages().going_live(session, plugin, version)
     if going.live_version == version:
