@@ -262,9 +262,11 @@ helm upgrade --install aws-load-balancer-controller aws-load-balancer-controller
   --set serviceAccount.name=aws-load-balancer-controller \
   --kubeconfig ./kubeconfig --kube-context switch-server --wait --timeout 10m
 
-# The node autoscaler, on the boxes cluster: it adds device machines as people start devices.
+# The node autoscaler, on the boxes cluster: it adds device machines as people start devices. Its Deployment must be
+# named cluster-autoscaler (fullnameOverride): the workers' cluster watch and the self-check look for that name.
 helm upgrade --install cluster-autoscaler cluster-autoscaler --repo <addons.cluster-autoscaler.repo> \
   --version <addons.cluster-autoscaler.version> -n kube-system \
+  --set fullnameOverride=cluster-autoscaler \
   --set autoDiscovery.clusterName=switch-<name>-boxes --set awsRegion=<region> \
   --set rbac.serviceAccount.name=cluster-autoscaler \
   --kubeconfig ./kubeconfig --kube-context switch-boxes --wait --timeout 10m
