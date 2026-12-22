@@ -44,6 +44,7 @@ from switch_core.db.models import (
     ServiceConnection,
     ServiceGrant,
     ServiceOAuthClient,
+    Tenant,
     User,
 )
 from switch_core.db.stores.custom_connector_store import CustomConnectorStore
@@ -54,6 +55,7 @@ from switch_core.gateway.service_connections import (
     router as service_connections_router,
 )
 from switch_core.outbound import GuardedAsyncClient, OutboundPolicy
+from switch_core.tenant_context import tenant_scope
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import (
     ISSUER,
@@ -284,6 +286,53 @@ async def test_the_store_keeps_each_workspaces_connectors(world, session_factory
         assert await store.list_all(session) == []
         with pytest.raises(LookupError):
             await store.change(session, slug, name="Gone")
+
+
+async def test_same_slug_across_workspaces_stays_isolated(world, session_factory):
+    ada = await add_member(session_factory, "ada")
+    other_tenant = "tenant-other"
+    slug = "custom-deadbeef"
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name="Other"))
+        await session.flush()
+        session.add_all(
+            [
+                CustomConnector(
+                    tenant_id=TENANT_ZERO_ID,
+                    slug=slug,
+                    owner_id=ada.id,
+                    audience="workspace",
+                    url=URL,
+                    name="Zero Connector",
+                    description="In tenant zero.",
+                    auth_type="none",
+                ),
+                CustomConnector(
+                    tenant_id=other_tenant,
+                    slug=slug,
+                    owner_id=ada.id,
+                    audience="workspace",
+                    url="https://other.example.com/mcp",
+                    name="Other Connector",
+                    description="In other tenant.",
+                    auth_type="none",
+                ),
+            ]
+        )
+        await session.commit()
+
+    custom = world.broker.custom_connectors
+    assert custom is not None
+    await custom.load_all()
+
+    with tenant_scope(TENANT_ZERO_ID):
+        zero_entry = custom.get(slug)
+        assert zero_entry is not None
+        assert zero_entry.name == "Zero Connector"
+    with tenant_scope(other_tenant):
+        other_entry = custom.get(slug)
+        assert other_entry is not None
+        assert other_entry.name == "Other Connector"
 
 
 async def test_a_personal_connector_is_its_adders_alone(world, session_factory):

@@ -19,6 +19,7 @@ from switch_core.db.models import (
     ApiKey,
     Client,
     CollaborationBridge,
+    CustomConnector,
     Document,
     RoomGroup,
     Tenant,
@@ -165,6 +166,52 @@ class TestPerTenantUniqueness:
                 is_default=True,
             )
             session.add(second)
+            with pytest.raises(IntegrityError):
+                await session.flush()
+
+    async def test_custom_connector_slug_is_unique_per_tenant_not_globally(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            tenant_a = await _make_tenant(session, TENANT_A)
+            tenant_b = await _make_tenant(session, TENANT_B)
+            owner = await _make_user(session, "connector-owner")
+
+            in_a = CustomConnector(
+                tenant_id=tenant_a.id,
+                slug="custom-deadbeef",
+                owner_id=owner.id,
+                audience="workspace",
+                url="https://mcp-a.example.com/mcp",
+                name="Connector A",
+                description="In tenant A",
+                auth_type="none",
+            )
+            in_b = CustomConnector(
+                tenant_id=tenant_b.id,
+                slug="custom-deadbeef",
+                owner_id=owner.id,
+                audience="workspace",
+                url="https://mcp-b.example.com/mcp",
+                name="Connector B",
+                description="In tenant B",
+                auth_type="none",
+            )
+            session.add_all([in_a, in_b])
+            await session.commit()
+            session.expunge_all()
+
+            duplicate_in_a = CustomConnector(
+                tenant_id=tenant_a.id,
+                slug="custom-deadbeef",
+                owner_id=owner.id,
+                audience="personal",
+                url="https://mcp-a2.example.com/mcp",
+                name="Duplicate A",
+                description="Duplicate in tenant A",
+                auth_type="none",
+            )
+            session.add(duplicate_in_a)
             with pytest.raises(IntegrityError):
                 await session.flush()
 

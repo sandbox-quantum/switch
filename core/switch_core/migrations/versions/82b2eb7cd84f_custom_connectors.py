@@ -102,7 +102,6 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("tenant_id", "slug"),
-        sa.UniqueConstraint("slug", name="uq_custom_connectors_slug"),
         sa.CheckConstraint(
             "audience IN ('personal', 'workspace')",
             name="ck_custom_connectors_audience",

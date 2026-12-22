@@ -6408,7 +6408,6 @@ class CustomConnector(TenantScoped, Base):
     __tablename__ = "custom_connectors"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", "slug"),
-        UniqueConstraint("slug", name="uq_custom_connectors_slug"),
         CheckConstraint(
             "audience IN ('personal', 'workspace')",
             name="ck_custom_connectors_audience",
