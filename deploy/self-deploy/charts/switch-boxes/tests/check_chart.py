@@ -399,6 +399,19 @@ def check_configs(docs: list[dict[str, Any]], report: list[str]) -> bool:
     return ok
 
 
+def check_rollout(docs: list[dict[str, Any]], report: list[str]) -> bool:
+    """The operator's (and the node gate's) pod template carries its config's checksum, so a config change rolls it:
+    each Deployment that mounts a ConfigMap of its own has `checksum/config`."""
+    ok = True
+    for d in docs:
+        if d["kind"] != "Deployment" or d["metadata"]["name"] not in ("switch-box-operator", "switch-node-gate"):
+            continue
+        if "checksum/config" not in d["spec"]["template"]["metadata"].get("annotations", {}):
+            ok = False
+            report.append(f"FAIL rollout: {d['metadata']['name']} has no checksum/config, so a config change won't roll it")
+    return ok
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("rendered", type=Path, help="the output of helm template")
@@ -413,6 +426,7 @@ def main() -> int:
         check_rbac(rbac, contract, args.migration_runners, report),
         check_samples(rbac, policies, set(contract["groups"]), args.migration_runners, report),
         check_configs(docs, report),
+        check_rollout(docs, report),
     ]
     print("\n".join(report))
     if not all(results):

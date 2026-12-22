@@ -2,7 +2,7 @@
 One hosted service: a Deployment of one replica from the controller image, on its own account, with its token
 projected (expiring) only when it calls the API, its files read-only, nothing else mounted.
 Call with dict: root, name, namespace, account, command, env (list of name/value maps), items (projected sources),
-resources, token (bool), and optional raw YAML: extraEnv, extraMounts, extraVolumes.
+resources, token (bool), and optional raw YAML: extraEnv, extraMounts, extraVolumes; checksum (its config, as text).
 */}}
 {{- define "boxes.service" -}}
 {{- $root := .root -}}
@@ -29,6 +29,10 @@ spec:
         app.kubernetes.io/part-of: switch-boxes
       annotations:
         switch.dev/release: {{ $root.Values.release.release | default "unset" | quote }}
+        {{- with .checksum }}
+        # The service's own configuration: a change rolls its pod (a mounted ConfigMap alone never restarts it).
+        checksum/config: {{ . | sha256sum | trunc 16 }}
+        {{- end }}
     spec:
       serviceAccountName: {{ .account }}
       automountServiceAccountToken: false

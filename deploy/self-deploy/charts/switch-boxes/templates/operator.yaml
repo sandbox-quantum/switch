@@ -52,5 +52,5 @@ data:
   (dict "name" "SWITCH_BOX_OPERATOR_CORE_URL" "value" $v.server_url)
   (dict "name" "SWITCH_BOX_OPERATOR_CORE_TOKEN_FILE" "value" "/etc/switch-boxes/provisioner_token")
   (dict "name" "SWITCH_BOX_OPERATOR_CORE_CA" "value" "/etc/switch-boxes/core-ca.crt") }}
-{{ include "boxes.service" (dict "root" . "name" "switch-box-operator" "namespace" $v.namespaces.hosted "account" "switch-hosted-provisioner" "command" "switch-box-operator" "env" $env "items" $items "resources" $o.resources "token" true) }}
+{{ include "boxes.service" (dict "root" . "name" "switch-box-operator" "namespace" $v.namespaces.hosted "account" "switch-hosted-provisioner" "command" "switch-box-operator" "env" $env "items" $items "resources" $o.resources "token" true "checksum" (toJson (dict "config" $config "managed" $o.managed_settings "ca" $v.coreCA.bundle))) }}
 {{- end }}

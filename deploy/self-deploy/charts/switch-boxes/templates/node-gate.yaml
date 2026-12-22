@@ -69,7 +69,7 @@ data: {}
 {{- $mounts = "- name: gate-login\n  mountPath: /etc/switch-gate-login\n  readOnly: true" }}
 {{- $vols = "- name: gate-login\n  secret:\n    secretName: switch-proxy-login\n    defaultMode: 0440\n    items:\n      - key: https_proxy\n        path: https_proxy" }}
 {{- end }}
-{{ include "boxes.service" (dict "root" . "name" "switch-node-gate" "namespace" $ns "account" "switch-node-gate" "command" "switch-node-gate" "env" $env "items" $items "extraMounts" $mounts "extraVolumes" $vols "resources" $g.resources "token" true) }}
+{{ include "boxes.service" (dict "root" . "name" "switch-node-gate" "namespace" $ns "account" "switch-node-gate" "command" "switch-node-gate" "env" $env "items" $items "extraMounts" $mounts "extraVolumes" $vols "resources" $g.resources "token" true "checksum" (toJson $config)) }}
 ---
 # The proxy check's "other workload": a fixed in-cluster target that must stay unreachable from a box, direct or
 # through the proxy. It serves an empty directory and nothing else.
