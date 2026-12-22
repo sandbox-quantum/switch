@@ -21,8 +21,10 @@ import {
 } from '../runtime';
 import type { Provider } from '../schemas';
 import type { GivenLogin } from '../sealed-logins';
+import type { PieceStore } from '../skill-delivery';
 import { keptLoginVariables } from './kept-logins';
 import type { LauncherLink } from './launcher-link';
+import { launcherTakesPieces } from './launcher-protocol';
 import { credentialsCrossing, type LauncherRunner } from './launcher-runner';
 
 /** Hub-refused tickets (`spent`, `wrong_agent`) that mark an agent failed, and over how long. */
@@ -133,7 +135,7 @@ export class SplitRuntime implements AgentRuntime {
   constructor(
     private readonly deps: {
       runner: LauncherRunner;
-      link: Pick<LauncherLink, 'order'>;
+      link: Pick<LauncherLink, 'order' | 'launcherFeatures'>;
       /** The controller's own data folder, where credentials are kept. */
       store: DataLayout;
       /** The agents' data folder as the agents container sees it. */
@@ -155,6 +157,17 @@ export class SplitRuntime implements AgentRuntime {
    */
   setProbeEnv(probeEnv: ProbeEnv | undefined): void {
     this.probeEnv = probeEnv;
+  }
+
+  /**
+   * The agent's pieces, on the agents' volume, written through the launcher:
+   * only a launcher that named `skill-pieces` after its `hello`, whose agent
+   * hosts read the index. An older one gets none: skills go in the template,
+   * as before.
+   */
+  skillStore(agentId: string): PieceStore | null {
+    if (!launcherTakesPieces(this.deps.link.launcherFeatures)) return null;
+    return this.deps.runner.pieceStore(agentId);
   }
 
   /** For the runner, at launch: the agent's relay credentials, or null. */

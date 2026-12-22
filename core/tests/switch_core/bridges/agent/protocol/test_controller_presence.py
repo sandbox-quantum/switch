@@ -983,10 +983,11 @@ def _addressing_client(
     ns._sender_role = _sender_role
     ns._mid_turn_delivery = lambda: "steer"
 
-    async def _no_notice(*_args: Any) -> None:
+    async def _no_notice(*_args: Any, **_kwargs: Any) -> None:
         return None
 
     ns._switch_notice = _no_notice
+    ns._message_switch_notice = _no_notice
 
     async def _still_here(_row: object) -> bool:
         return True  # still a member of ROOM, so its replies are posted

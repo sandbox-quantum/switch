@@ -19,12 +19,12 @@ from typing import Any
 
 import pytest
 
-from switch_core.bridges.agent.operations import definitions
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     reset_call_context,
     set_call_context,
 )
+from switch_core.bridges.agent.operations import definitions
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.protocol.agent_connections import (
     PROTOCOL_VERSION,
@@ -129,7 +129,9 @@ def _protocol(
         agent_session_store=store,
         session_factory=session_factory,
         agent_store=SimpleNamespace(get=_returning(agent)),
-        room_store=SimpleNamespace(get=_returning(room_model)),
+        room_store=SimpleNamespace(
+            get=_returning(room_model), touch_agent_connected=_returning(None)
+        ),
         require_room_member=require_room_member,
         list_participants=list_participants,
         list_room_resources=list_room_resources,

@@ -18,7 +18,7 @@ import yaml
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import owner_only_policy
-from switch_core.bridges.agent.operations.callctx import CallContext, call_context
+from switch_core.bridges.agent.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.operations.skills import attach_skill, read_skill
 from switch_core.db.models import User
@@ -293,6 +293,7 @@ async def test_sharing_off_takes_only_other_peoples_skills_off_and_on_puts_them_
             SimpleNamespace(  # type: ignore[arg-type]
                 session_factory=harness.session_factory,
                 config=SimpleNamespace(feature_flags={"skills": True}),
+                agent_store=AgentStore(),
                 telemetry=None,
             )
         )

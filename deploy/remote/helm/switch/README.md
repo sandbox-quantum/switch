@@ -529,18 +529,20 @@ that many decisions in a row fail (defaults 5 and 300 s). To turn auto-route
 off for the whole server during an incident, run `switch-auto-route off` in a
 switch-core pod; see `docs/old/decision-routing.md`.
 
-## Plug-ins run elsewhere
+## Plug-ins
 
-A plug-in whose services run outside this chart, say another release in the
-namespace, is declared with `plugins.declared`: each entry is its whole
-manifest (slug, name and the parts it has, agents' instructions written in)
-and, for one with items, `secret` naming the existing Secret and key holding
-the secret its store shares with Switch. switch-core installs each in every
-workspace (`SWITCH_PLUGINS`, the secret in `SWITCH_PLUGIN_SECRET_<SLUG>`),
-and nobody can change or remove it from the dashboard. `plugins.ingressFrom`
-lists the NetworkPolicy peers, such as that release's pods, admitted to
-switch-core's API port for its stores' change notices and its web apps'
-`/gateway` calls.
+Plug-ins are installed from the dashboard, in each workspace. For one whose
+services run outside this chart, say another release in the namespace,
+`plugins.ingressFrom` lists the NetworkPolicy peers, such as that release's
+pods, admitted to switch-core's API port for its stores' change notices and
+its web apps' `/gateway` calls.
+
+A plug-in may instead have Switch serve its screens and keep its items, so
+that it runs nothing of its own. That needs `plugins.appsUrl`, the apps
+address (`PLUGIN_APPS_URL`): a public https origin on a host that is not the
+dashboard's, such as `https://apps.example.com`. The chart renders no Ingress
+for that host; route every path on it (`/apps`, `/plugins` and `/gateway`) to
+switch-core's API port. switch-core answers hosted screens on that host alone.
 
 ## Creation quotas
 

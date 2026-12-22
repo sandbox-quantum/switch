@@ -116,6 +116,13 @@ interface SessionRecord {
   items: Map<string, ProviderItem>;
   pendingApprovals: Map<string, { turnId: string }>;
   pendingQuestions: Map<string, { turnId: string }>;
+  /**
+   * How full the context was after this session's latest assistant message,
+   * and the model that measured it.
+   */
+  context?: { model: { providerID: string; modelID: string }; usedTokens: number };
+  /** Each model's context window, as OpenCode's catalog gave it, or null when it gave none. */
+  windows: Map<string, number | null>;
 }
 
 export class OpencodeAdapter implements ProviderAdapter {
@@ -200,6 +207,7 @@ export class OpencodeAdapter implements ProviderAdapter {
       stopping: false,
       exited: false,
       messageUsage: new Map(),
+      windows: new Map(),
       childSessions: new Set(),
       usage: new CumulativeUsage(),
       awaitingBusy: false,
@@ -350,6 +358,18 @@ export class OpencodeAdapter implements ProviderAdapter {
     await record.transport.replyQuestion(requestId, toQuestionAnswers(answers));
   }
 
+  async contextUsage(
+    sessionId: string
+  ): Promise<{ usedTokens: number; windowTokens: number | null } | null> {
+    const record = this.require(sessionId);
+    const context = record.context;
+    if (!context) return null;
+    const key = `${context.model.providerID}/${context.model.modelID}`;
+    if (!record.windows.has(key) && record.transport.contextWindow)
+      record.windows.set(key, await record.transport.contextWindow(context.model));
+    return { usedTokens: context.usedTokens, windowTokens: record.windows.get(key) ?? null };
+  }
+
   async canCompact(sessionId: string): Promise<boolean> {
     return Boolean(this.require(sessionId).transport.compact);
   }
@@ -498,8 +518,12 @@ export class OpencodeAdapter implements ProviderAdapter {
         const info = event.properties.info;
         record.messageRoles.set(info.id, info.role);
         this.recordMessageUsage(record, info);
+        this.recordContext(record, info);
         return;
       }
+      case 'session.compacted':
+        this.compacted(record);
+        return;
       case 'message.part.updated':
         this.handlePart(record, event.properties.part, event);
         return;
@@ -823,6 +847,52 @@ export class OpencodeAdapter implements ProviderAdapter {
       cacheReadTokens: info.tokens.cache.read,
       cacheWriteTokens: info.tokens.cache.write,
     });
+  }
+
+  /**
+   * The context after an assistant message is what the model read for it and
+   * what it wrote. A compaction's summary replaces the conversation, so after
+   * one the context is the summary alone.
+   */
+  private recordContext(record: SessionRecord, info: OpencodeMessage): void {
+    if (info.role !== 'assistant') return;
+    const { tokens } = info;
+    const usedTokens = info.summary
+      ? tokens.output
+      : (tokens.total ?? tokens.input + tokens.cache.read + tokens.cache.write + tokens.output);
+    if (usedTokens <= 0) return;
+    record.context = {
+      model: { providerID: info.providerID, modelID: info.modelID },
+      usedTokens,
+    };
+  }
+
+  /**
+   * A compaction OpenCode ran on its own inside a turn, when the context
+   * overflowed, shown as a compaction item. The one Console asks for runs
+   * outside any turn, and `compactSession` reports it.
+   */
+  private compacted(record: SessionRecord): void {
+    const turnId = record.activeTurnId;
+    if (!turnId || record.compaction) return;
+    this.emit(
+      record,
+      {
+        type: 'item.completed',
+        item: {
+          id: randomUUID(),
+          type: 'context_compaction',
+          status: 'completed',
+          title: 'Context compaction',
+          compaction: {
+            trigger: 'auto',
+            tokensBefore: record.context?.usedTokens ?? null,
+            tokensAfter: null,
+          },
+        },
+      },
+      turnId
+    );
   }
 
   private takeUsage(record: SessionRecord): TokenUsage[] {

@@ -203,6 +203,10 @@ class StopTarget:
     thread_id: str | None
     # The session's running turn now, which the pressed control must still name.
     running_turn_id: str | None
+    # Whether the status on the pressed message can be redrawn now to show
+    # what the press did: not while the platform holds updates back, and never
+    # on a post it refused to let us edit.
+    status_can_show: bool
 
 
 @dataclass
@@ -2684,12 +2688,19 @@ class AgentSessionActivityPublisher:
                 return None
             view, running = found
         assert view.row.room_id is not None
+        key = ("turn", view.row.agent_id, view.row.session_id, view.row.turn_id)
+        drawn = self._drawn.get(key)
         return StopTarget(
             agent_id=view.row.agent_id,
             session_id=view.row.session_id,
             room_id=view.row.room_id,
             thread_id=view.row.thread_id,
             running_turn_id=running,
+            status_can_show=(
+                (drawn is None or ref not in drawn.refused_posts)
+                and not self._retries.waiting(key)
+                and self._adapter.rich_updates_held_for() <= 0
+            ),
         )
 
     async def _turn_at(

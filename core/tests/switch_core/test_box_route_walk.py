@@ -190,14 +190,31 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/plugins"),
     ("gateway", "GET", "/plugins/{slug}"),
     ("gateway", "PUT", "/plugins/{slug}"),
+    ("gateway", "PATCH", "/plugins/{slug}"),
+    ("gateway", "GET", "/plugins/{slug}/cover"),
+    ("gateway", "PUT", "/plugins/{slug}/cover"),
+    ("gateway", "DELETE", "/plugins/{slug}/cover"),
+    ("gateway", "PUT", "/plugins/{slug}/setup"),
     ("gateway", "DELETE", "/plugins/{slug}"),
     ("gateway", "GET", "/plugins/{slug}/manifest"),
     ("gateway", "POST", "/plugins/{slug}/secret"),
     ("gateway", "POST", "/plugins/{slug}/actions/{name}"),
+    ("gateway", "GET", "/plugins/drafts"),
+    ("gateway", "POST", "/plugins/packages"),
+    ("gateway", "GET", "/plugins/{slug}/versions"),
+    ("gateway", "POST", "/plugins/{slug}/versions/{version}/live"),
+    ("gateway", "DELETE", "/plugins/{slug}/versions/{version}"),
     ("gateway", "GET", "/chats/{room_id}/items"),
     ("gateway", "POST", "/chats/{room_id}/items"),
     ("gateway", "DELETE", "/chats/{room_id}/items/{item_id}"),
     ("gateway", "POST", "/chats/{room_id}/items/{item_id}/pass"),
+    # A controller downloads its agents' skills, one piece at a time, on every
+    # kind of machine, with or without a box cluster.
+    (
+        "agent_bridge",
+        "GET",
+        "/v1/management/controllers/{controller_id}/agents/{agent_id}/skills/{digest}",
+    ),
 }
 
 

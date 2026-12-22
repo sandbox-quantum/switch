@@ -1,6 +1,6 @@
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
 
 from sqlalchemy import (
@@ -234,7 +234,7 @@ class RoomStore:
                 (Room.id == room_agents.c.room_id)
                 & (room_agents.c.agent_id == agent_id),
             )
-            .where(Room.id == room_id)
+            .where(Room.id == room_id, Room.tenant_id == require_tenant_id())
         )
         row = result.one_or_none()
         if row is None:
@@ -784,6 +784,33 @@ class RoomStore:
         if purge_after is not None:
             room.messages_purge_after = purge_after
         await session.flush()
+
+    # How fresh `room_agents.last_connected_at` is kept: a reconnect within
+    # this window writes nothing, so a busy agent doesn't write on every call.
+    LAST_CONNECTED_GRANULARITY = timedelta(minutes=10)
+
+    async def touch_agent_connected(
+        self, session: AsyncSession, room_id: str, agent_id: str
+    ) -> None:
+        """Record that ``agent_id`` connected to ``room_id`` now
+        (`room_agents.last_connected_at`), unless it already did within
+        `LAST_CONNECTED_GRANULARITY`. What ranks an agent's rooms by recent
+        use. A room the agent isn't in has no row, and nothing is written."""
+        now = datetime.now(UTC)
+        await session.execute(
+            update(room_agents)
+            .where(
+                room_agents.c.tenant_id == require_tenant_id(),
+                room_agents.c.room_id == room_id,
+                room_agents.c.agent_id == agent_id,
+                or_(
+                    room_agents.c.last_connected_at.is_(None),
+                    room_agents.c.last_connected_at
+                    < now - self.LAST_CONNECTED_GRANULARITY,
+                ),
+            )
+            .values(last_connected_at=now)
+        )
 
     async def add_agents(
         self,

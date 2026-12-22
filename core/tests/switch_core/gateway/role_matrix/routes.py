@@ -1836,7 +1836,35 @@ ROUTES: dict[str, Case] = {
     "GET /gateway/plugins/{slug}/manifest": get(
         f"{G}/plugins/no-such-plugin/manifest",
         admins(ok=404),
-        why="Only an admin reads a plug-in's manifest; there is no such plug-in here.",
+        why="An admin or its maker reads a plug-in's manifest; there is no such plug-in here.",
+    ),
+    "GET /gateway/plugins/{slug}/cover": get(
+        f"{G}/plugins/no-such-plugin/cover",
+        admins(ok=404),
+        why="A plug-in not installed shows its cover to an admin or its maker; there is no such plug-in here.",
+    ),
+    "PATCH /gateway/plugins/{slug}": patch(
+        f"{G}/plugins/no-such-plugin",
+        admins(ok=404),
+        json={"name": "Renamed", "description": None, "color": None},
+        why="An admin or its maker renames one; there is no such plug-in here.",
+    ),
+    "PUT /gateway/plugins/{slug}/setup": put(
+        f"{G}/plugins/no-such-plugin/setup",
+        admins(ok=404),
+        json={"values": {}},
+        why="An admin or its maker fills in what one needs; there is no such plug-in here.",
+    ),
+    "PUT /gateway/plugins/{slug}/cover": put(
+        f"{G}/plugins/no-such-plugin/cover",
+        admins(ok=415),
+        json={"not": "multipart"},
+        why="An admin or its maker sets one's cover; refused then, the body being no multipart form.",
+    ),
+    "DELETE /gateway/plugins/{slug}/cover": delete(
+        f"{G}/plugins/no-such-plugin/cover",
+        admins(ok=404),
+        why="An admin or its maker removes one's cover; there is no such plug-in here.",
     ),
     "POST /gateway/plugins": post(
         f"{G}/plugins",
@@ -1858,7 +1886,33 @@ ROUTES: dict[str, Case] = {
     "DELETE /gateway/plugins/{slug}": delete(
         f"{G}/plugins/no-such-plugin",
         admins(ok=404),
-        why="Only an admin removes one; there is no such plug-in here.",
+        why="An admin or its maker removes one; there is no such plug-in here.",
+    ),
+    "GET /gateway/plugins/drafts": get(
+        f"{G}/plugins/drafts",
+        anyone(),
+        why="Anyone lists the plug-ins not installed yet that they manage.",
+    ),
+    "POST /gateway/plugins/packages": post(
+        f"{G}/plugins/packages",
+        anyone(ok=415),
+        json={"not": "multipart"},
+        why="Anyone uploads a package; refused, the body being no multipart form.",
+    ),
+    "GET /gateway/plugins/{slug}/versions": get(
+        f"{G}/plugins/no-such-plugin/versions",
+        admins(),
+        why="An admin or its maker lists a plug-in's versions; a slug with none has an empty list.",
+    ),
+    "POST /gateway/plugins/{slug}/versions/{version}/live": post(
+        f"{G}/plugins/no-such-plugin/versions/1/live",
+        admins(ok=404),
+        why="Only an admin makes a version live; there is no such version here.",
+    ),
+    "DELETE /gateway/plugins/{slug}/versions/{version}": delete(
+        f"{G}/plugins/no-such-plugin/versions/1",
+        admins(ok=404),
+        why="An admin or its maker deletes a version; there is no such version here.",
     ),
     "POST /gateway/plugins/{slug}/actions/{name}": post(
         f"{G}/plugins/no-such-plugin/actions/start",

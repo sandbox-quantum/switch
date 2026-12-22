@@ -1723,9 +1723,9 @@ something quite different from one attached constantly.
   than preview), or have an agent overwrite an existing skill (`save_skill`).
 - `skill_deleted` — delete a skill (`DELETE /gateway/skills/{id}`).
 - `skill_shared` — share a private skill with the workspace
-  (`POST /gateway/skills/{id}/share`).
+  (`POST /gateway/skills/{id}/share` or an agent's `share_skill`).
 - `skill_unshared` — return a shared skill to private
-  (`POST /gateway/skills/{id}/unshare`).
+  (`POST /gateway/skills/{id}/unshare` or an agent's `unshare_skill`).
 - `skill_duplicated` — duplicate a skill into your Library
   (`POST /gateway/skills/{id}/duplicate`).
 - `skill_attached` — attach a skill to an agent

@@ -20,9 +20,11 @@ somewhere else between the check and the connection.
 from __future__ import annotations
 
 import asyncio
+import functools
 import ipaddress
 import re
 import socket
+import ssl
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -250,6 +252,18 @@ class _GuardedNetworkBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
+@functools.cache
+def _ssl_context(verify: bool) -> ssl.SSLContext:
+    """The TLS context every guarded client with this setting shares.
+
+    Building one reads the CA bundle from disk, which takes milliseconds of
+    blocking work, and a caller may build a client per agent: hundreds in a
+    row stall the event loop for seconds. A context holds no per-connection
+    state, so one serves them all.
+    """
+    return httpx.create_ssl_context(verify=verify, trust_env=False)
+
+
 def guarded_transport(
     policy: OutboundPolicy, *, verify: bool = True
 ) -> httpx.AsyncHTTPTransport:
@@ -263,14 +277,15 @@ def guarded_transport(
     TLS still verifies against the hostname, because httpcore sends the URL's
     host as SNI whatever address the socket connected to.
     """
-    transport = httpx.AsyncHTTPTransport(verify=verify, trust_env=False)
+    ssl_context = _ssl_context(verify)
+    transport = httpx.AsyncHTTPTransport(verify=ssl_context, trust_env=False)
     # httpx exposes no way to hand its pool a network backend, so the pool it
     # built is replaced with an equivalent one that has ours.
     # `test_outbound.py` makes a real request through this client and would
     # fail if httpx stopped routing connections through `_pool`.
     limits = _POOL_LIMITS
     transport._pool = httpcore.AsyncConnectionPool(
-        ssl_context=httpx.create_ssl_context(verify=verify, trust_env=False),
+        ssl_context=ssl_context,
         max_connections=limits.max_connections,
         max_keepalive_connections=limits.max_keepalive_connections,
         keepalive_expiry=limits.keepalive_expiry,

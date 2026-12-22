@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.operations.callctx import CallContext, call_context
+from switch_core.bridges.agent.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.operations.skills import read_skill
 from switch_core.db.models import (
@@ -645,6 +645,7 @@ async def test_unavailable_missing_corrupt_and_assignment_etag(
                 SimpleNamespace(  # type: ignore[arg-type]
                     session_factory=session_factory,
                     config=SimpleNamespace(feature_flags={"skills": True}),
+                    agent_store=AgentStore(),
                 )
             )
             with call_context(

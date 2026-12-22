@@ -20,17 +20,17 @@ from switch_core.bridges.agent.api.operations import (
     call_operation,
     list_operations,
 )
+from switch_core.bridges.agent.callctx import (
+    CallContext,
+    current_call_context,
+    reset_call_context,
+    set_call_context,
+)
 from switch_core.bridges.agent.mcp import server as mcp_server
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations import get_operation, registry
 from switch_core.bridges.agent.operations.agent_management import (
     AGENT_MANAGEMENT_OPERATIONS,
-)
-from switch_core.bridges.agent.operations.callctx import (
-    CallContext,
-    current_call_context,
-    reset_call_context,
-    set_call_context,
 )
 from switch_core.bridges.agent.protocol.types import SendTargetedResult, SentMessage
 from switch_core.logging_context import current_log_context
@@ -332,10 +332,14 @@ async def test_a_post_is_sent_under_the_hosts_key(
             sent.append(kwargs)
             return SendTargetedResult(event_id="$event", target_statuses={}, trust=None)
 
-    async def _room() -> str:
-        return "room-1"
+    from switch_core.bridges.agent.operations.context import PostingRoom
 
-    monkeypatch.setattr(definitions, "require_connected_room", _room)
+    async def _posting(room_id: str | None = None) -> PostingRoom:
+        return PostingRoom(
+            room_id=room_id or "room-1", origin_room_id=None, cross_room=False
+        )
+
+    monkeypatch.setattr(definitions, "posting_room", _posting)
     monkeypatch.setattr(definitions, "get_protocol", lambda: _Protocol())
     arguments: dict[str, Any] = {"body": "the reply"}
     if operation == "send_targeted_message":
