@@ -159,8 +159,8 @@ describe('a granted vendor’s MCP servers', () => {
     expect(result.content).toEqual([{ type: 'text', text: 'found 2 for bugs' }]);
     expect(calls).toEqual([{ name: 'search_items', args: { query: 'bugs' } }]);
     expect(vendors.asked).toEqual([
-      { type: 'service-token', service: 'example', rejected: null },
-      { type: 'service-token', service: 'example', rejected: null },
+      { type: 'service-token', service: 'example', rejected: null, insufficient: null },
+      { type: 'service-token', service: 'example', rejected: null, insufficient: null },
     ]);
     expect(seen.length).toBeGreaterThan(0);
   });
@@ -370,8 +370,8 @@ describe('a granted vendor’s MCP servers', () => {
     const tools = await (await client(vendors.specs.example!)).listTools();
     expect(tools.tools).toHaveLength(1);
     expect(vendors.asked).toEqual([
-      { type: 'service-token', service: 'example', rejected: null },
-      { type: 'service-token', service: 'example', rejected: STALE },
+      { type: 'service-token', service: 'example', rejected: null, insufficient: null },
+      { type: 'service-token', service: 'example', rejected: STALE, insufficient: null },
     ]);
   });
 

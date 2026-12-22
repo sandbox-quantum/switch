@@ -55,7 +55,7 @@ from switch_core.plugins.preview_tickets import (
     PreviewClaims,
     sign_preview_ticket,
 )
-from switch_core.plugins.service import Installed, declared_plugin, no_such_plugin
+from switch_core.plugins.service import Installed, no_such_plugin
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -315,8 +315,6 @@ class PluginPackages:
         )
         raw = _manifest_in(files)
         checked = check_manifest(manifest_of(raw))
-        if self._plugins.is_declared(checked.slug):
-            raise declared_plugin(checked.slug)
         if not checked.hosted:
             raise refused(
                 f"The package's {MANIFEST_FILE} does not say "
@@ -419,10 +417,7 @@ class PluginPackages:
 
     async def _changeable(self, session: AsyncSession, slug: str) -> Plugin | None:
         """The installed plug-in `slug`, or None for one with versions and
-        none live. Raises for a slug with neither, and for a plug-in the
-        server's configuration installs."""
-        if self._plugins.is_declared(slug):
-            raise declared_plugin(slug)
+        none live. Raises for a slug with neither."""
         await self._installed.lock(session)
         plugin = await self._installed.get_by_slug(session, slug)
         if plugin is None and await self._versions.count_for_slug(session, slug) == 0:

@@ -20,7 +20,6 @@ function makePlugin(overrides: Partial<Plugin> = {}): Plugin {
     actions: [],
     agents: [{ key: "designer", description: "Builds the pages", instructions: "" }],
     settings: {},
-    declared: false,
     hosted: false,
     liveVersion: null,
     previewUrlTemplate: null,

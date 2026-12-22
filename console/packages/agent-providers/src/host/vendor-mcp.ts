@@ -555,7 +555,12 @@ class VendorServer {
 
   private async credential(rejected: string | null): Promise<ServiceCredential> {
     const answer = serviceTokenAnswerSchema.parse(
-      await this.deps.ask({ type: 'service-token', service: this.service, rejected })
+      await this.deps.ask({
+        type: 'service-token',
+        service: this.service,
+        rejected,
+        insufficient: null,
+      })
     );
     if (answer.kind === 'refused') {
       // The CLI shows the server with no tools and no reason; the session says why.

@@ -183,6 +183,7 @@ _AFTER_NINETEENTH = (
 _AFTER_TWENTY_FIRST = (
     "d7a4c1e86b52",  # how an app is shown: its steps, colour and cover
     "e1b5d2f97a63",  # an app's look kept by the workspace, and its setup
+    "6c2a9e4f1b37",  # service_grants.withheld_permissions
 )
 # Ours on a branch of its own from `52f9cd717c8f` (room_user_skills), the
 # merge joining it with main's hosted plug-ins revision, the twentieth merge

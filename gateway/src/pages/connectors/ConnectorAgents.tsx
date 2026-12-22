@@ -1,6 +1,7 @@
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
+import { withheldNotes } from "@switch-console/chat-ui/model/service-grants";
 import { AlertDescription, AlertTitle, Alert as ConsoleAlert } from "@switch-console/chat-ui/primitives/alert";
-import { Plus, TriangleAlert } from "lucide-react";
+import { ExternalLink, Info, Plus, TriangleAlert } from "lucide-react";
 import {
   Alert,
   Autocomplete,
@@ -10,6 +11,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Link,
   Stack,
   TextField,
   Typography,
@@ -253,6 +255,37 @@ function AgentCard({
             />
           </Box>
         )}
+        {!warning &&
+          !accountChanged &&
+          withheldNotes(entry.grant).map((note) => (
+            <Stack
+              key={note.text}
+              direction="row"
+              spacing={0.75}
+              sx={{ mt: 1, alignItems: "center" }}
+              title={note.text}
+              data-testid={`connector-agent-withheld-${entry.agentId}`}
+            >
+              <Box component="span" aria-hidden sx={{ display: "inline-flex", color: "text.secondary" }}>
+                <Info size={14} />
+              </Box>
+              <Typography variant="caption" noWrap sx={{ flex: 1, minWidth: 0, color: "text.secondary" }}>
+                {note.short}
+              </Typography>
+              {note.link && (
+                <Button
+                  size="small"
+                  component={Link}
+                  href={note.link.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  endIcon={<ExternalLink size={12} />}
+                >
+                  {note.link.label}
+                </Button>
+              )}
+            </Stack>
+          ))}
         {entry.addressingOpen && (
           <Typography variant="caption" component="p" sx={{ color: "text.secondary" }}>
             {openAgentNote(entry.ownerName)}

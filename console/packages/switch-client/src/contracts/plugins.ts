@@ -110,8 +110,8 @@ export const pluginSchema = z.object({
   actions: z.array(pluginActionSchema),
   agents: z.array(pluginAgentSchema),
   settings: z.record(z.string(), z.unknown()),
-  /** Installed by the server's configuration rather than by an admin. */
-  declared: z.boolean(),
+  /** Always false; older releases of this client required it. */
+  declared: z.boolean().optional(),
   /**
    * Switch serves its screens from an uploaded package: `urls` is then their
    * one address. False from a server that predates hosted plug-ins.

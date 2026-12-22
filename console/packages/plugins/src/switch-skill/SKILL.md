@@ -1772,7 +1772,10 @@ ui-avatars.com is not accepted.
     pasted token allows), and what you
     were granted yourself (`you.grants`: each service, its access, the
     account, its state, and for GitHub the repositories by name, with any
-    it no longer reaches and why);
+    it no longer reaches and why, and `withheld_permissions`: any permission,
+    such as Issues, the last token was made without, because the Switch
+    GitHub App doesn't ask for it yet or the account's installation hasn't
+    accepted it, with who has to act and where);
   - their agents and, when you have "can manage agents", their machines and
     how each agent runs on them (left out otherwise).
 

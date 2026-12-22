@@ -1,7 +1,6 @@
-"""A workspace with the design playground installed from the server's
-configuration, as `main` keeps it: a small copy of the playground's manifest
-(`playground.json`) declared as a plug-in, its store and all, real chat, room
-and template services on real Postgres, and the gateway's plug-in routes
+"""A workspace whose admin installed the design playground: a small copy of
+the playground's manifest (`playground.json`), its store and all, real chat,
+room and template services on real Postgres, and the gateway's plug-in routes
 behind a header that says who is asking, which a hosted plug-in's preview
 reads too. The server has an apps address
 (`APPS_URL`), and the same app serves hosted screens and kept stores, which
@@ -55,7 +54,7 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.plugins import plugin_error_response
 from switch_core.gateway.plugins import router as plugins_router
-from switch_core.plugins.declared import DeclaredPlugin
+from switch_core.plugins.bundle import PluginManifest
 from switch_core.plugins.hosted import Viewer, create_hosted_router
 from switch_core.plugins.items import RoomItems
 from switch_core.plugins.kept_store import create_kept_store_router
@@ -82,7 +81,6 @@ from tests.switch_core.gateway.conftest import (
 
 TENANT = "00000000-0000-0000-0000-000000000000"
 MANIFEST_PATH = Path(__file__).resolve().parent / "playground.json"
-SECRET_ENV = "SWITCH_PLUGIN_SECRET_PLAYGROUND"
 # Where this server serves hosted screens and kept stores to browsers.
 APPS_URL = "https://apps.example.com"
 # As a request's `Host` header.
@@ -92,12 +90,6 @@ PACKAGE_MAX_BYTES = 256 * 1024
 
 def playground_manifest() -> dict[str, Any]:
     return dict(json.loads(MANIFEST_PATH.read_text()))
-
-
-def playground() -> DeclaredPlugin:
-    return DeclaredPlugin.model_validate(
-        {**playground_manifest(), "secretEnv": SECRET_ENV}
-    )
 
 
 def config() -> SwitchConfig:
@@ -167,9 +159,8 @@ async def _agent(
 
 @pytest.fixture
 async def world(
-    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> AsyncIterator[World]:
-    monkeypatch.setenv(SECRET_ENV, "playground-secret-" + "x" * 24)
     settings = config()
     async with session_factory() as session:
         alice = await _user(session, "alice", "member")
@@ -212,11 +203,16 @@ async def world(
     plugins = Plugins(
         session_factory=session_factory,
         keyring=TEST_KEYRING,
-        declared=[playground()],
         urls=installed_app_urls(session_factory, enabled=True, apps_url=None),
         apps_url=APPS_URL,
     )
-    await plugins.declare_in(TENANT)
+    async with session_factory() as session:
+        await plugins.install(
+            session,
+            PluginManifest.model_validate(playground_manifest()),
+            created_by=admin.id,
+        )
+        await session.commit()
     packages = PluginPackages(
         plugins=plugins,
         keyring=TEST_KEYRING,

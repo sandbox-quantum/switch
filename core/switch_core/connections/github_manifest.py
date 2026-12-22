@@ -28,8 +28,8 @@ NAME_LIMIT = 34
 
 # What GitHub shows on the App's page and when someone installs it.
 DESCRIPTION = (
-    "Lets AI agents in Switch clone, branch, push and open pull requests in "
-    "the repositories you choose, acting as this App."
+    "Lets AI agents in Switch clone, branch, push, open pull requests and "
+    "work on issues in the repositories you choose, acting as this App."
 )
 
 GITHUB_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
@@ -91,8 +91,8 @@ def github_app_manifest(
     organization: ManifestOrganization | None,
     name_tag: str,
 ) -> dict[str, Any]:
-    """Every setting the hand-made App needs: called back at Switch, Contents
-    and Pull requests read and write, installable by any account or, with
+    """Every setting the hand-made App needs: called back at Switch, Contents,
+    Pull requests and Issues read and write, installable by any account or, with
     `only_owner`, only by the account that owns it (a private App), and no
     webhook, which Switch doesn't use. `hook_attributes` is left out rather
     than sent inactive: GitHub checks its URL either way, and refuses one it
@@ -104,7 +104,11 @@ def github_app_manifest(
         "redirect_url": redirect_url,
         "callback_urls": [callback_url],
         "public": not only_owner,
-        "default_permissions": {"contents": "write", "pull_requests": "write"},
+        "default_permissions": {
+            "contents": "write",
+            "pull_requests": "write",
+            "issues": "write",
+        },
         "default_events": [],
         "request_oauth_on_install": False,
     }

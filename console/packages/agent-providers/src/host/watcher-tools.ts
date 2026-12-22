@@ -338,7 +338,8 @@ export function sessionToolAnswerer(deps: {
   };
 
   return async (caller, ask) => {
-    if (ask.type === 'service-token') return services.answer(ask.service, ask.rejected);
+    if (ask.type === 'service-token')
+      return services.answer(ask.service, ask.rejected, ask.insufficient);
     if (ask.type === 'agent-secrets')
       return deliverAgentSecrets({
         endpoint: deps.identity,

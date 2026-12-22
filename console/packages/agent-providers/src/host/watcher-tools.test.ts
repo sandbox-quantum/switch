@@ -389,6 +389,7 @@ it('answers a service token ask from Switch, as the agent, and scrubs the token 
       type: 'service-token',
       service: 'github',
       rejected: null,
+      insufficient: null,
     });
     expect(answered).toMatchObject({ kind: 'token', token: 'synthetic-issued' });
     const [url, init] = fetchMock.mock.calls[0]!;
@@ -397,6 +398,49 @@ it('answers a service token ask from Switch, as the agent, and scrubs the token 
     );
     expect(init).toMatchObject({ method: 'POST', headers: { Authorization: 'Bearer agent-key' } });
     expect(redactions.text('synthetic-issued')).toBe('[REDACTED]');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('passes on that the service said a token cannot do something, so Switch is asked for another', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'watcher-tools-'));
+  roots.push(base);
+  let minted = 0;
+  const fetchMock = vi.fn<typeof fetch>(async () => {
+    minted += 1;
+    return new Response(
+      JSON.stringify({
+        token: `synthetic-issued-${minted}`,
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        resources: {},
+        withheld_permissions:
+          minted === 1 ? [{ permission: 'issues', level: 'write', given: null }] : [],
+      })
+    );
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    const answer = sessionToolAnswerer({
+      identity: { agentId: 'agent', endpoint: 'https://switch.test/api/agent', token: 'agent-key' },
+      connectionId: 'connection',
+      placements: await SessionPlacements.open(base, () => []),
+      publish: async () => {},
+      placementsNameCallRooms: () => false,
+      redactions: new Redactions(),
+      openSecret: null,
+      secretLeases: new SecretLeases(),
+      recheckSecrets: async () => {},
+    });
+    const from = await caller(base, 'session');
+    const ask = { type: 'service-token' as const, service: 'github', rejected: null };
+    expect(await answer(from, { ...ask, insufficient: null })).toMatchObject({
+      token: 'synthetic-issued-1',
+    });
+    expect(await answer(from, { ...ask, insufficient: 'synthetic-issued-1' })).toMatchObject({
+      token: 'synthetic-issued-2',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   } finally {
     vi.unstubAllGlobals();
   }

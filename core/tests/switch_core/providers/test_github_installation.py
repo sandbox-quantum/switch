@@ -286,3 +286,179 @@ async def test_mint_refuses_a_token_that_reaches_another_level(signing, monkeypa
     )
     with pytest.raises(GitHubError, match="invalid repository credential"):
         await signing[0].mint(456, [789], {"contents": "read", "pull_requests": "read"})
+
+
+def installation_body(**permissions: str) -> dict:
+    return {
+        "id": 456,
+        "account": {"login": "example-org", "id": 1},
+        "html_url": "https://github.com/organizations/example-org/settings/installations/456",
+        "permissions": {"metadata": "read", **permissions},
+    }
+
+
+async def test_reads_what_an_installation_accepted_as_the_app(signing, monkeypatch):
+    issuer, key = signing
+
+    async def get(_client, url, **kwargs):
+        assert url == "https://api.github.com/app/installations/456"
+        assertion = kwargs["headers"]["Authorization"].removeprefix("Bearer ")
+        jwt.decode(
+            assertion, key.public_key(), algorithms=["RS256"], issuer="example-client"
+        )
+        return httpx.Response(
+            200, json=installation_body(contents="write", issues="write")
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    installation = await issuer.installation(456)
+    assert installation.permissions == {
+        "metadata": "read",
+        "contents": "write",
+        "issues": "write",
+    }
+    assert installation.account == "example-org"
+    assert installation.html_url.endswith("/settings/installations/456")
+
+
+@pytest.mark.parametrize(
+    "response,retryable",
+    [
+        (httpx.Response(404, json={"message": "Not Found"}), False),
+        (httpx.Response(200, json={"id": 456}), False),
+        (
+            httpx.Response(
+                200, json={"id": 456, "permissions": {}, "account": {"login": ""}}
+            ),
+            False,
+        ),
+        (httpx.Response(200, text="not json"), False),
+        (httpx.Response(500), True),
+        (httpx.Response(429), True),
+    ],
+    ids=[
+        "gone",
+        "no-permissions",
+        "empty-login",
+        "not-json",
+        "server-error",
+        "rate-limited",
+    ],
+)
+async def test_an_installation_github_will_not_describe_is_refused(
+    signing, monkeypatch, response, retryable
+):
+    monkeypatch.setattr(httpx.AsyncClient, "get", AsyncMock(return_value=response))
+    with pytest.raises(GitHubError) as raised:
+        await signing[0].installation(456)
+    assert isinstance(raised.value, GitHubUnavailableError) == retryable
+
+
+@pytest.mark.parametrize(
+    "html_url",
+    ["http://github.com/settings/installations/456", "javascript:alert(1)"],
+    ids=["http", "javascript"],
+)
+async def test_an_installation_with_a_non_https_url_drops_the_url(
+    signing, monkeypatch, html_url
+):
+    body = installation_body(contents="read")
+    body["html_url"] = html_url
+    monkeypatch.setattr(
+        httpx.AsyncClient, "get", AsyncMock(return_value=httpx.Response(200, json=body))
+    )
+    installation = await signing[0].installation(456)
+    assert installation.html_url is None
+
+
+@pytest.mark.parametrize("installation_id", [0, -1, True])
+async def test_an_invalid_installation_is_not_asked_about(
+    signing, monkeypatch, installation_id
+):
+    get = AsyncMock()
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    with pytest.raises(GitHubError):
+        await signing[0].installation(installation_id)
+    get.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "owner,named,settings_url",
+    [
+        (
+            {"login": "example-org", "type": "Organization"},
+            "example-org",
+            "https://github.com/organizations/example-org/settings/apps/example-switch",
+        ),
+        (
+            {"login": "example-user", "type": "User"},
+            "example-user",
+            "https://github.com/settings/apps/example-switch",
+        ),
+        ({"slug": "example-enterprise", "name": "Example"}, None, None),
+        ({"login": "", "type": "Organization"}, None, None),
+        (None, None, None),
+    ],
+    ids=["organization", "user", "enterprise", "empty-login", "no-owner"],
+)
+async def test_reads_what_the_app_asks_for_and_where_its_owner_changes_it(
+    signing, monkeypatch, owner, named, settings_url
+):
+    issuer, key = signing
+
+    async def get(_client, url, **kwargs):
+        assert url == "https://api.github.com/app"
+        assertion = kwargs["headers"]["Authorization"].removeprefix("Bearer ")
+        jwt.decode(
+            assertion, key.public_key(), algorithms=["RS256"], issuer="example-client"
+        )
+        return httpx.Response(
+            200,
+            json={
+                "slug": "example-switch",
+                "owner": owner,
+                "permissions": {"metadata": "read", "contents": "write", "odd": 7},
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    app = await issuer.app()
+    assert app.permissions == {"metadata": "read", "contents": "write"}
+    assert app.owner == named
+    assert app.settings_url == settings_url
+
+
+@pytest.mark.parametrize(
+    "response,retryable",
+    [
+        (httpx.Response(401, json={"message": "Bad credentials"}), False),
+        (httpx.Response(200, json={"slug": "example-switch"}), False),
+        (httpx.Response(200, json={"permissions": {}, "slug": ""}), False),
+        (httpx.Response(200, text="not json"), False),
+        (httpx.Response(502), True),
+        (httpx.Response(429), True),
+    ],
+    ids=[
+        "refused",
+        "no-permissions",
+        "no-slug",
+        "not-json",
+        "server-error",
+        "rate-limited",
+    ],
+)
+async def test_an_app_github_will_not_describe_is_refused(
+    signing, monkeypatch, response, retryable
+):
+    monkeypatch.setattr(httpx.AsyncClient, "get", AsyncMock(return_value=response))
+    with pytest.raises(GitHubError) as raised:
+        await signing[0].app()
+    assert isinstance(raised.value, GitHubUnavailableError) == retryable
+
+
+async def test_an_app_read_that_cannot_reach_github_is_retryable(signing, monkeypatch):
+    monkeypatch.setattr(
+        httpx.AsyncClient, "get", AsyncMock(side_effect=httpx.ConnectError("down"))
+    )
+    with pytest.raises(GitHubUnavailableError):
+        await signing[0].app()
