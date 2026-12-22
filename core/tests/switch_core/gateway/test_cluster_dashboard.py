@@ -1146,6 +1146,9 @@ def test_c8_1_a_release_is_named_however_its_digest_is_written(image, key) -> No
     assert named_release(names, image) == "2026.12.0-dev.9a96c01"
     assert named_release(names, f"sha256:{'c' * 64}") is None
     assert named_release(names, "") is None
+    # Shorter than the operator's 12-hex short form: could match two releases.
+    assert named_release(names, HEX[:11]) is None
+    assert named_release({f"sha256:{HEX[:11]}": "x"}, HEX) is None
 
 
 def test_c8_1_the_devices_show_the_release_most_of_them_run() -> None:

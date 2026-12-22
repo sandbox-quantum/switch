@@ -304,6 +304,11 @@ async def release_names(session: AsyncSession) -> Mapping[str, str]:
     }
 
 
+# The shortest digest prefix a release is matched by: the operator's short
+# form.
+MIN_DIGEST_HEX = 12
+
+
 def _bare_digest(image: str) -> str:
     """The hex of an image's digest, however it's written: a full ref
     (`registry/repo@sha256:…`, from any registry), `sha256:…`, or the hex,
@@ -321,7 +326,13 @@ def named_release(names: Mapping[str, str], digest: str) -> str | None:
         return None
     for full, name in names.items():
         known = _bare_digest(full)
-        if known and (known.startswith(wanted) or wanted.startswith(known)):
+        if known == wanted:
+            return name
+        # A prefix only from the operator's 12-hex short form up: anything
+        # shorter could match two releases.
+        if min(len(known), len(wanted)) >= MIN_DIGEST_HEX and (
+            known.startswith(wanted) or wanted.startswith(known)
+        ):
             return name
     return None
 
