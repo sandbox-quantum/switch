@@ -90,7 +90,6 @@ SelfcheckCheck = Literal[
     "boxes: device disk StorageClass",
     "boxes: spare devices",
     "boxes: claimed devices",
-    "boxes: box server answers enrolment",
 ]
 # The self-check's in-cluster checks, exactly as it names them. The self-check
 # ships the same list (`deploy/self-deploy/selfcheck/incluster-checks.json`),
