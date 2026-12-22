@@ -690,6 +690,48 @@ def check_selfcheck(problems: list[str]) -> None:
         problems.append("selfcheck_token is in controller.json with the self-check off")
 
 
+#: Core's /gateway/hosted-* routes that are people's own, reached from the dashboard and Console: public.
+PEOPLES_HOSTED = {"/gateway/hosted-machines"}
+
+
+def check_hosted_routes_classified(problems: list[str]) -> None:
+    """Every /gateway/hosted-* prefix Core serves is either the box cluster's (internal only, refused on the public
+    side: HOSTED) or people's own (PEOPLES_HOSTED). A new one fails here until someone says which, so a box-only
+    route is never public by default. And every prefix the box workers call is the box cluster's."""
+    repo = CHART.parents[3]
+    core = repo / "core" / "switch_core"
+    controller = repo / "deploy" / "hosted" / "controller" / "src"
+    if not core.is_dir() or not controller.is_dir():
+        problems.append(
+            "Core's or the box workers' source isn't beside the chart: can't check the hosted routes"
+        )
+        return
+    served = set()
+    for path in core.rglob("*.py"):
+        for prefix in re.findall(
+            r'(?:APIRouter\(prefix=|@router\.[a-z]+\()"(/hosted-[a-z-]+)',
+            path.read_text(),
+        ):
+            served.add("/gateway" + prefix)
+    called = set()
+    for path in controller.rglob("*.py"):
+        called |= set(re.findall(r'"(/gateway/hosted-[a-z-]+)', path.read_text()))
+    unclassified = served - set(HOSTED) - PEOPLES_HOSTED
+    if unclassified:
+        problems.append(
+            f"Core serves {sorted(unclassified)}, which is neither the box cluster's (add it to switchServer.hostedPaths, "
+            "switch.gateway.refusedPaths and HOSTED) nor people's own (PEOPLES_HOSTED)"
+        )
+    if set(HOSTED) - served:
+        problems.append(
+            f"the chart refuses {sorted(set(HOSTED) - served)}, which Core no longer serves"
+        )
+    if called - set(HOSTED):
+        problems.append(
+            f"the box workers call {sorted(called - set(HOSTED))}, which isn't on the internal load balancer"
+        )
+
+
 def main() -> int:
     problems: list[str] = []
     check_example(problems)
@@ -697,6 +739,7 @@ def main() -> int:
     check_account_line(problems)
     check_settings(problems)
     check_values_from_terraform(problems)
+    check_hosted_routes_classified(problems)
     for path, value, message in REFUSED:
         code, out = render(changed(path, value))
         if code == 0:
@@ -710,7 +753,7 @@ def main() -> int:
             )
     for problem in problems:
         print("FAIL:", problem)
-    total = len(REFUSED) + 3
+    total = len(REFUSED) + 6
     print(
         f"{total} groups of checks, {len(problems)} failed"
         if problems

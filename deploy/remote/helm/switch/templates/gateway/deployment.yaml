@@ -16,6 +16,9 @@ spec:
       labels:
         {{- include "switch.labels" . | nindent 8 }}
         {{- include "switch.selectorLabels" (dict "Release" .Release "component" "gateway") | nindent 8 }}
+      annotations:
+        # nginx's config is mounted by subPath, which a running pod never sees change: a new config rolls the pod.
+        checksum/config: {{ include (print $.Template.BasePath "/gateway/configmap-nginx.yaml") . | sha256sum }}
     spec:
       {{- if .Values.global.imagePullSecrets }}
       {{- include "switch.imagePullSecrets" . | nindent 6 }}
