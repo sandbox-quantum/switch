@@ -75,7 +75,8 @@ describe("ClusterPage", () => {
   });
 
   it("links to how to update", async () => {
-    answerFetch({ "GET /org/org-1/cluster": [200, HEALTHY] });
+    const fresh = { ...HEALTHY, selfcheck: { ...HEALTHY.selfcheck, ran_at: new Date().toISOString() } };
+    answerFetch({ "GET /org/org-1/cluster": [200, fresh] });
     show();
     await screen.findByText("Healthy");
     expect(screen.getByRole("link", { name: "How to update or change it →" }).getAttribute("href")).toBe("/settings/org/self-deploy");

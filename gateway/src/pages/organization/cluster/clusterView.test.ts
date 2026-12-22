@@ -68,11 +68,35 @@ describe("C7-1 Health card", () => {
 
 describe("W-2 the pill", () => {
   it("is Healthy, Needs attention, or not reported", () => {
-    expect(pill(read(HEALTHY).health)).toEqual({ tone: "ok", label: "Healthy" });
-    expect(pill(read(NEEDS_ATTENTION).health)).toEqual({ tone: "critical", label: "Needs attention" });
-    expect(pill(read({ ...HEALTHY, health: { ...HEALTHY.health, state: "warning" } }).health).label).toBe("Needs attention");
-    expect(pill(read(NOT_REPORTED_YET).health).label).toBe("Not reported yet");
-    expect(pill(null).label).toBe("Not reported yet");
+    expect(pill(read(HEALTHY), NOW)).toEqual({ tone: "ok", label: "Healthy" });
+    expect(pill(read(NEEDS_ATTENTION), NOW)).toEqual({ tone: "critical", label: "Needs attention" });
+    expect(pill(read({ ...HEALTHY, health: { ...HEALTHY.health, state: "warning" } }), NOW)).toEqual({
+      tone: "warning",
+      label: "Check",
+    });
+    // Only a warning on the Problems card: amber, not Healthy.
+    expect(pill(read({ ...HEALTHY, deployment: { ...HEALTHY.deployment, alert_target_set: false } }), NOW).label).toBe("Check");
+    expect(
+      pill(read({ ...NOT_REPORTED_YET, deployment: { ...NOT_REPORTED_YET.deployment, alert_target_set: true } }), NOW).label,
+    ).toBe("Not reported yet");
+    expect(pill(read({}), NOW).label).toBe("Not reported yet");
+  });
+
+  it("C11-1 / W-2 a failed check the health lines don't cover still makes it Needs attention", () => {
+    const r = read({
+      ...HEALTHY,
+      selfcheck: {
+        state: "fail",
+        ran_at: "2026-12-22T08:12:00Z",
+        failed: [{ check: "boxes: sandbox runtime", reason: "" }],
+        results: [
+          { check: "boxes: box operator", state: "pass", reason: "1/1 ready" },
+          { check: "boxes: sandbox runtime", state: "fail", reason: "" },
+        ],
+      },
+    });
+    expect(problems(r, NOW).map((p) => p.text)).toEqual(["Self-check: boxes: sandbox runtime failed."]);
+    expect(pill(r, NOW)).toEqual({ tone: "critical", label: "Needs attention" });
   });
 
   it("the empty state shows until the cluster reports", () => {
@@ -142,6 +166,7 @@ describe("C9-1 Devices card", () => {
     const card = devicesCard(read({ ...HEALTHY, devices: { live: 2 } }).devices);
     expect(texts(card)[0]).toBe("2 in use · not reported asleep · not reported spare");
     expect(texts(card)[1]).toBe("Most devices allowed: not reported");
+    expect(card.lines.map((l) => l.tone)).toEqual(["unknown", "unknown", "unknown"]);
   });
 });
 
@@ -190,7 +215,7 @@ describe("C11-1 Self-check card", () => {
 
   it("never run says how to run one", () => {
     const card = selfcheckCard(read(NOT_REPORTED_YET).selfcheck, NOW);
-    expect(texts(card)).toEqual(["No self-check has reported yet.", "Run one from a terminal: selfcheck all"]);
+    expect(texts(card)).toEqual(["No self-check has reported yet.", "Run one from a terminal: ./selfcheck.sh all"]);
   });
 
   it("with every check's result, counts the passes and keeps WARN and INFO visible", () => {

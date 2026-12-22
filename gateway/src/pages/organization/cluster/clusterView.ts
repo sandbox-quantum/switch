@@ -150,12 +150,19 @@ export interface Pill {
   label: string;
 }
 
-/** The pill beside the title. */
-export function pill(health: Health | null): Pill {
-  if (health === null || health.state === "unknown") return { tone: "unknown", label: "Not reported yet" };
-  return health.state === "ok"
-    ? { tone: "ok", label: "Healthy" }
-    : { tone: "critical", label: "Needs attention" };
+/** The pill beside the title: the worst state on the page, the cluster's
+ * health and the Problems card both, so a failed check is never shown beside
+ * "Healthy". Red "Needs attention" for anything critical, amber "Check" for a
+ * warning, and "Healthy" only when Problems is empty. */
+export function pill(report: ClusterReport, now: Date): Pill {
+  const found = problems(report, now);
+  const health = report.health?.state ?? "unknown";
+  if (health === "critical" || found.some((p) => p.tone === "critical")) {
+    return { tone: "critical", label: "Needs attention" };
+  }
+  if (health === "warning" || found.length > 0) return { tone: "warning", label: "Check" };
+  if (health === "unknown") return { tone: "unknown", label: "Not reported yet" };
+  return { tone: "ok", label: "Healthy" };
 }
 
 /** Whether the cluster has reported nothing yet: shown as the empty state. */
@@ -227,13 +234,14 @@ export function versionCard(version: Version | null): CardView {
 
 export function devicesCard(devices: Devices | null): CardView {
   if (devices === null) return unreadable("Devices", "the devices");
+  const known = (...values: (number | null)[]): Tone => (values.some((v) => v === null) ? "unknown" : "ok");
   const lines: ViewLine[] = [
     {
-      tone: "ok",
+      tone: known(devices.live, devices.asleep, devices.spareReady),
       text: `${fmtCount(devices.live)} in use · ${fmtCount(devices.asleep)} asleep · ${fmtCount(devices.spareReady)} spare`,
     },
-    { tone: "ok", text: `Most devices allowed: ${fmtCount(devices.ceiling)}` },
-    { tone: "ok", text: `Devices per person: ${fmtCount(devices.perPersonLimit)}` },
+    { tone: known(devices.ceiling), text: `Most devices allowed: ${fmtCount(devices.ceiling)}` },
+    { tone: known(devices.perPersonLimit), text: `Devices per person: ${fmtCount(devices.perPersonLimit)}` },
   ];
   if (devices.nodesBox !== null) {
     const ready = devices.nodesReady ?? 0;
@@ -279,7 +287,7 @@ export function selfcheckStale(selfcheck: SelfCheck | null, now: Date): boolean 
   return !Number.isNaN(at) && now.getTime() - at > STALE_SELFCHECK_MS;
 }
 
-export const RUN_SELFCHECK = "selfcheck all";
+export const RUN_SELFCHECK = "./selfcheck.sh all";
 
 const CHECK_TONE: Record<"pass" | "fail" | "warn" | "info", Tone> = {
   pass: "ok",

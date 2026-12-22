@@ -2,6 +2,16 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import SelfDeployPage, { COMMANDS } from "./SelfDeployPage";
 
+// The self-deploy package's AGENT.md, read through Vite rather than node:fs, which the gateway has no types for.
+// Absent on a branch without the package, where the check below says so and is skipped.
+const AGENT_MD = Object.values(
+  import.meta.glob<string>("../../../../../deploy/self-deploy/AGENT.md", {
+    query: "?raw",
+    import: "default",
+    eager: true,
+  }),
+)[0];
+
 describe("SelfDeployPage", () => {
   afterEach(() => {
     cleanup();
@@ -19,6 +29,13 @@ describe("SelfDeployPage", () => {
     expect(text).not.toMatch(/15 minutes of your time/);
   });
 
+  it("C4-1 says cost estimates are coming, with no figure, until they're checked", () => {
+    render(<SelfDeployPage />);
+    const cost = screen.getByRole("region", { name: "What it costs" });
+    expect(cost.textContent).toContain("Cost estimates coming soon.");
+    expect(cost.textContent).not.toMatch(/\$/);
+  });
+
   it("C5-1 each command's copy button copies exactly it", async () => {
     const writeText = vi.fn(() => Promise.resolve());
     vi.stubGlobal("navigator", { clipboard: { writeText } });
@@ -27,6 +44,26 @@ describe("SelfDeployPage", () => {
       await act(async () => fireEvent.click(screen.getByRole("button", { name: `Copy “${command}”` })));
       expect(writeText).toHaveBeenLastCalledWith(command);
     }
+  });
+
+  it.skipIf(AGENT_MD === undefined)("C5-1 every command is word for word AGENT.md's", () => {
+    // AGENT.md's section for the person: the login and the self-check are its two sh blocks, and each
+    // sentence is the backticked text after its label.
+    const doc = AGENT_MD ?? "";
+    const start = doc.indexOf("## What the person says to start each job");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const rest = doc.slice(start + 1);
+    const next = rest.search(/^## /m);
+    const section = next === -1 ? rest : rest.slice(0, next);
+    const blocks = [...section.matchAll(/```sh\n([\s\S]*?)\n```/g)].map((m) => m[1].trim());
+    const said = (label: string) => section.match(new RegExp(`${label}:\\**\\s*\`([^\`]+)\``))?.[1];
+    expect({
+      logIn: blocks[0],
+      install: said("Install"),
+      update: said("Update"),
+      rollBack: said("Roll back"),
+      selfcheck: blocks[1],
+    }).toEqual(COMMANDS);
   });
 
   it("C6-1 asks for no key or token, and has no field at all", () => {

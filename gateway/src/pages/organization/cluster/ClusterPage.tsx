@@ -57,7 +57,7 @@ function ToneIcon({ tone }: { tone: Tone }) {
   );
 }
 
-const TONE_WORD: Record<Tone, string> = { ok: "OK", warning: "Warning", critical: "Problem", unknown: "No data" };
+const TONE_WORD: Record<Tone, string> = { ok: "OK", warning: "Warning", critical: "Problem", unknown: "Unknown" };
 
 function ClusterCard({ card }: { card: CardView }) {
   const footerIsLink = card.title === "Version" && !card.unreadable;
@@ -123,7 +123,7 @@ const visuallyHidden = {
 
 const PILL_COLOR: Record<Tone, "success" | "warning" | "error" | "default"> = {
   ok: "success",
-  warning: "error",
+  warning: "warning",
   critical: "error",
   unknown: "default",
 };
@@ -146,7 +146,7 @@ export default function ClusterPage() {
   }, [refetch]);
 
   const now = new Date();
-  const status = report === null ? null : pill(report.health);
+  const status = report === null ? null : pill(report, now);
   const account = report === null ? null : accountLine(report.deployment);
 
   return (

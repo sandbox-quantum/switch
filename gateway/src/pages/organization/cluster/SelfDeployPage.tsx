@@ -12,14 +12,24 @@ export const SELF_DEPLOY_LINKS: Readonly<Record<"package" | "walkthrough" | "rel
   agentMd: null,
 };
 
+/** What a cluster costs a month in AWS, by size, as estimates. Empty until
+ * the figures are checked against a real install's device size: the page then
+ * says estimates are coming rather than showing numbers that could be wrong. */
+export const COST_BY_SIZE: readonly { size: string; people: string; perMonth: string }[] = [];
+
+export const COST_NOTE =
+  "Estimates at AWS list prices (US East), before any savings plan, which can cut 30–40%. AI usage is billed by your AI provider. Data transfer is extra and grows with use.";
+
+export const COST_COMING = "Cost estimates coming soon.";
+
 /** What someone types or says, word for word as the walkthrough has it, each
  * with a copy button that copies exactly it. */
 export const COMMANDS = {
-  logIn: "aws sso login",
-  install: "Read AGENT.md and deploy Switch",
-  update: "Update Switch to the latest release",
-  rollBack: "Roll back Switch",
-  selfcheck: "selfcheck all",
+  logIn: "aws sso login --profile <their profile>",
+  install: "Read AGENT.md and deploy Switch into this AWS account.",
+  update: "Update Switch to the latest release, following AGENT.md.",
+  rollBack: "Roll back Switch to the version before, following AGENT.md.",
+  selfcheck: "./selfcheck.sh all",
 } as const;
 
 function CopyButton({ text }: { text: string }) {
@@ -156,6 +166,41 @@ export default function SelfDeployPage() {
           <Typography>Removing deletes only what this install made. Your own network and domain stay.</Typography>
         </Column>
       </Box>
+      <Card variant="outlined" component="section" id="cost" aria-label="What it costs" sx={{ p: 2.5 }}>
+        <Typography variant="subtitle1" component="h2" sx={{ fontWeight: 600, mb: 1 }}>
+          What it costs
+        </Typography>
+        {COST_BY_SIZE.length === 0 ? (
+          <Typography variant="body2">{COST_COMING}</Typography>
+        ) : (
+          <>
+            <Box
+              component="table"
+              sx={{ borderCollapse: "collapse", "& th, & td": { textAlign: "left", py: 0.5, pr: 4, fontSize: 14 } }}
+            >
+              <thead>
+                <tr>
+                  <th scope="col">Size</th>
+                  <th scope="col">For</th>
+                  <th scope="col">In your AWS</th>
+                </tr>
+              </thead>
+              <tbody>
+                {COST_BY_SIZE.map((row) => (
+                  <tr key={row.size}>
+                    <th scope="row">{row.size}</th>
+                    <td>{row.people}</td>
+                    <td>{row.perMonth}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </Box>
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 1.5 }}>
+              {COST_NOTE}
+            </Typography>
+          </>
+        )}
+      </Card>
       <Typography variant="caption" sx={{ color: "text.secondary" }}>
         Commands are shown exactly as in the walkthrough, with a copy button each. Nothing on this page asks for a key
         or a password.
