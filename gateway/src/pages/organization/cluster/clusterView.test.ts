@@ -11,6 +11,7 @@ import {
   noReportYet,
   pill,
   problems,
+  problemsCard,
   selfcheckCard,
   versionCard,
 } from "./clusterView";
@@ -177,9 +178,28 @@ describe("C10-1 Cost card", () => {
     expect(card.footer).toMatch(/^From your AWS billing · updated /);
   });
 
-  it("labels a whole-account cost", () => {
-    const card = costCard(read({ ...HEALTHY, cost: { ...HEALTHY.cost, state: "account_wide" } }).cost, NOW);
-    expect(texts(card)).toContain("Whole AWS account, not just Switch");
+  it("a whole-account cost says so in its title and tag, the figure grey, and no forecast", () => {
+    const card = costCard(
+      read({ ...HEALTHY, cost: { ...HEALTHY.cost, state: "account_wide", note: "account_wide" } }).cost,
+      NOW,
+    );
+    expect(card.title).toContain("whole AWS account");
+    expect(card.tag).toBe("Not just Switch");
+    expect(texts(card)).toEqual([
+      "$1,240 so far this month",
+      "This is everything billed to this AWS account. To see Switch's cost on its own, turn on the switch:deployment cost tag in AWS Billing. Switch's figure then appears here within 24 hours.",
+    ]);
+    expect(card.lines[0].style).toBe("secondary");
+    expect(card.lines.some((l) => l.style === "headline")).toBe(false);
+    expect(card.lines.every((l) => l.tone !== "ok")).toBe(true);
+    expect(JSON.stringify(card)).not.toMatch(/Estimate|1,900/);
+    expect(card.footer).toBe("From your AWS billing · updated daily");
+  });
+
+  it("only Switch's own cost gets the headline figure", () => {
+    const card = costCard(read(HEALTHY).cost, NOW);
+    expect(card.title).toBe("Cost");
+    expect(card.lines[0].style).toBe("headline");
   });
 
   it("unavailable says why and never shows $0, even if 0.0 is sent", () => {
@@ -289,11 +309,43 @@ describe("C12-1 Problems card", () => {
     expect(found.map((p) => p.text)).toEqual([
       "Devices: A device someone is using isn't running.",
       "Spare devices: No spare devices are ready, so first starts are slow.",
-      "Alert A7 is open (2 times).",
+      "The cluster's report to Switch is late.",
       "Self-check: boxes: claimed devices failed.",
       "Web proxy: The self-check found a problem with the web proxy.",
     ]);
     expect(found.every((p) => p.action.length > 0)).toBe(true);
+  });
+
+  it("W-1 alerts read in plain words with their code apart, and point at the alert email only once one is set", () => {
+    const body = (set: boolean) => ({
+      ...HEALTHY,
+      deployment: { ...HEALTHY.deployment, alert_target_set: set },
+      health: {
+        ...HEALTHY.health,
+        state: "critical",
+        alerts: [
+          { id: "A4", severity: "critical", count: 1, since: "2026-12-22T14:54:00Z" },
+          { id: "A6", severity: "critical", count: 4, since: "2026-12-22T10:38:00Z" },
+          { id: "A99", severity: "warning", count: 1, since: "2026-12-22T10:38:00Z" },
+        ],
+      },
+    });
+    const unset = problems(read(body(false)), NOW).filter((p) => p.code !== undefined);
+    expect(unset.map((p) => [p.text, p.code])).toEqual([
+      ["One of the cluster's computers is low on memory or can't be read.", "A4"],
+      ["A Switch service is running fewer copies than it should.", "A6, 4 open"],
+      ["An alert is open.", "A99"],
+    ]);
+    expect(unset.every((p) => p.action === "Details: run ./selfcheck.sh all")).toBe(true);
+    const set = problems(read(body(true)), NOW).filter((p) => p.code !== undefined);
+    expect(set[0].action).toBe("Details: run ./selfcheck.sh all. Your alert email has more.");
+    const card = problemsCard(read(body(false)), NOW);
+    expect(card.lines.find((l) => l.code === "A4")?.text).not.toMatch(/A4/);
+  });
+
+  it("W-3 fact cards (Version, Devices, Cost) carry no icons; Health, Self-check and Problems do", () => {
+    const all = cards(read(HEALTHY), NOW);
+    expect(all.filter((c) => c.icons === false).map((c) => c.title)).toEqual(["Version", "Devices", "Cost"]);
   });
 
   it("includes an unset alert email", () => {

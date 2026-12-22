@@ -29,7 +29,7 @@ export const COST_COMING = "Cost estimates coming soon.";
 /** What someone types or says, word for word as the walkthrough has it, each
  * with a copy button that copies exactly it. */
 export const COMMANDS = {
-  logIn: "aws sso login --profile <their profile>",
+  logIn: "aws sso login --profile <your profile>",
   install: "Read AGENT.md and deploy Switch into this AWS account.",
   update: "Update Switch to the latest release, following AGENT.md.",
   rollBack: "Roll back Switch to the version before, following AGENT.md.",

@@ -67,6 +67,17 @@ describe("ClusterPage", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
+  it("C10-1 a whole-account cost is titled so, with its tag read out", async () => {
+    const wide = { ...HEALTHY, cost: { ...HEALTHY.cost, state: "account_wide", note: "account_wide" } };
+    answerFetch({ "GET /org/org-1/cluster": [200, wide] });
+    show();
+    const card = await screen.findByRole("region", { name: "Cost: whole AWS account" });
+    expect(screen.queryByRole("region", { name: "Cost" })).toBeNull();
+    expect(within(card).getByText("Not just Switch")).toBeTruthy();
+    expect(within(card).getByText(/everything billed to this AWS account/)).toBeTruthy();
+    expect(card.textContent).not.toMatch(/Estimate/);
+  });
+
   it("W-2 shows no EKS, Helm or Terraform on screen", async () => {
     answerFetch({ "GET /org/org-1/cluster": [200, NEEDS_ATTENTION] });
     const { container } = show();
