@@ -44,7 +44,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any, ClassVar, Literal
@@ -59,7 +59,6 @@ from switch_core.bridges.collaboration.adapter import (
     ActivityMark,
     ActivityMarkRefused,
     AgentIdentity,
-    AgentIdentityConflict,
     ChannelNotBindable,
     MessagePartlySent,
     PlatformAdapter,
@@ -129,7 +128,6 @@ from switch_core.bridges.collaboration.zulip.agent_bots import (
     AgentBotElsewhere,
     AgentBots,
     Roster,
-    bot_name,
     is_agent_bot_email,
 )
 from switch_core.bridges.collaboration.zulip.client import (
@@ -467,6 +465,11 @@ def _remember_vote(poll: dict[str, Any], submessage_id: int) -> None:
 
 #: How many owner accounts that made the agents' bots are remembered.
 _OWNERS_KEPT = 10
+#: How many agents whose bot a removal left active are named in what it says.
+_LEFT_NAMED = 5
+#: The deactivations of agents' bots going on after their connection's
+#: removal (`ZulipAdapter.withdraw`), held so none is collected unfinished.
+_RETIRING: set[asyncio.Task[str | None]] = set()
 
 
 def _retry_after(exc: BaseException) -> float:
@@ -534,6 +537,7 @@ class ZulipAdapter(PlatformAdapter):
     keeps_quiet_unless_listening: ClassVar[bool] = True
     persists_adapter_state: ClassVar[bool] = True
     shared_claim_is_a_fault: ClassVar[bool] = True
+    withdraws_unstarted: ClassVar[bool] = True
     # A Generic bot cannot archive a channel, and its people keep its history.
     channel_on_delete: ClassVar[ChannelRetirement] = "left"
     supports_directory_search: ClassVar[bool] = True
@@ -601,6 +605,9 @@ class ZulipAdapter(PlatformAdapter):
     #: Seconds between tries to make the agents' bots again while the agent
     #: bots owner can't, by the copy that holds the bridge.
     agent_bots_retry_seconds: float = 300.0
+    #: Seconds a removal waits for the agents' bots to be deactivated before
+    #: the rest goes on in the background (`withdraw`).
+    withdraw_wait_seconds: float = 5.0
 
     def __init__(self, *, config: ZulipConnectionConfig) -> None:
         super().__init__()
@@ -1107,63 +1114,141 @@ class ZulipAdapter(PlatformAdapter):
 
     async def withdraw(self, others: Sequence[PlatformAdapter]) -> None:
         """Deactivate the bots this connection holds in Zulip, as it is
-        removed: each agent's bot, unless another connection to the same
-        organization runs here and posts as them too, and the Switch bot where
-        Switch made it (`made_bot_id`). A bot someone made in Zulip is theirs
-        and stays. Nothing listens from here on, so nothing asks Zulip with a
-        bot that is going. Raises naming each bot left active."""
+        removed: the Switch bot where Switch made it (`made_bot_id`), and each
+        agent's bot, unless another connection to the same organization runs
+        here and posts as them too. A bot someone made in Zulip is theirs and
+        stays. Nothing listens from here on, so nothing asks Zulip with a bot
+        that is going. On a copy that never started too
+        (`withdraws_unstarted`): what the connection kept is then read from
+        its stored state. Raises naming each bot left active.
+
+        The Switch bot goes first: it is what hears the organization. The
+        agents' bots may be hundreds, one call each, paced to the owner
+        account's rate limit (`AgentBots.retire_all`), so they are
+        deactivated through a client of their own. What is not done within
+        `withdraw_wait_seconds` goes on in the background, and what that
+        leaves active is logged as it ends."""
         self._started = False
         await self._stop_tasks()
         self._unmarked = []
-        left: list[str] = []
-        if self._agent_bots is not None:
-            agent_ids = set(self._kept_agent_bots) | {
-                bot.agent_id for bot in self._agent_bots.known()
-            }
-            shared = any(
-                isinstance(other, ZulipAdapter)
-                and other._config.server_url == self._config.server_url
-                for other in others
-            )
-            if shared and agent_ids:
-                logger.warning(
-                    "Another connection to Zulip at %s runs here, so the agents' "
-                    "bots it posts as are left active",
-                    self._config.server_url,
+        opened = self._http is None
+        if opened:
+            self._restore_state()
+            self._http = zulip_client.api_client(self._config, self.outbound_policy)
+        try:
+            left = [
+                bot
+                for bot in (
+                    await self._withdraw_switch_bot(),
+                    await self._withdraw_agent_bots(others),
                 )
-                left.append(
-                    "the agents' bots, which another connection to this "
-                    "organization posts as"
-                )
-            else:
-                for agent_id in sorted(agent_ids):
-                    try:
-                        await self._agent_bots.retire(agent_id)
-                    except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
-                        logger.warning(
-                            "Could not deactivate the Zulip bot of agent %s as its "
-                            "connection was removed: %s",
-                            agent_id,
-                            exc,
-                        )
-                        left.append(f"the bot of agent {agent_id}")
-        elif self._kept_agent_bots:
-            logger.warning(
-                "The Zulip connection kept bots for %d agents, but no longer has "
-                "the account that made them, so they are left active",
-                len(self._kept_agent_bots),
-            )
-            left.append(
-                "the agents' bots, as the connection no longer has the account "
-                "that made them"
-            )
-        switch_bot = await self._withdraw_switch_bot()
-        if switch_bot is not None:
-            left.append(switch_bot)
+                if bot is not None
+            ]
+        finally:
+            if opened and self._http is not None:
+                await self._http.aclose()
+                self._http = None
         if left:
             raise BridgeOperationError(
                 "Removing the Zulip connection left active: " + "; ".join(left)
             )
+
+    async def _withdraw_agent_bots(
+        self, others: Sequence[PlatformAdapter]
+    ) -> str | None:
+        """Deactivate the agents' bots this connection made, for `withdraw`;
+        what was left active, or None, or None too where it goes on in the
+        background."""
+        agent_ids = set(self._kept_agent_bots)
+        if self._agent_bots is not None:
+            agent_ids |= {bot.agent_id for bot in self._agent_bots.known()}
+        if not agent_ids:
+            return None
+        if any(
+            isinstance(other, ZulipAdapter)
+            and other._config.server_url == self._config.server_url
+            for other in others
+        ):
+            logger.warning(
+                "Another connection to Zulip at %s runs here, so the agents' "
+                "bots it posts as are left active",
+                self._config.server_url,
+            )
+            return (
+                "the agents' bots, which another connection to this "
+                "organization posts as"
+            )
+        if not (self._config.owner_email and self._config.owner_api_key):
+            logger.warning(
+                "The Zulip connection kept bots for %d agents, but no longer has "
+                "the account that made them, so they are left active",
+                len(agent_ids),
+            )
+            return (
+                "the agents' bots, as the connection no longer has the account "
+                "that made them"
+            )
+        retiring = asyncio.create_task(
+            self._retire_agent_bots(
+                self._config.owner_email, self._config.owner_api_key, agent_ids
+            )
+        )
+        _RETIRING.add(retiring)
+        retiring.add_done_callback(_RETIRING.discard)
+        done, _ = await asyncio.wait({retiring}, timeout=self.withdraw_wait_seconds)
+        if not done:
+            logger.warning(
+                "Deactivating the Zulip bots of %d agents goes on in the "
+                "background, paced to Zulip's rate limit; what it leaves active "
+                "is logged as it ends",
+                len(agent_ids),
+            )
+            return None
+        return retiring.result()
+
+    async def _retire_agent_bots(
+        self, owner_email: str, owner_api_key: str, agent_ids: set[str]
+    ) -> str | None:
+        """Deactivate the bots of `agent_ids` through a client of the owner
+        account's own, which the adapter stopping doesn't close; what was
+        left active, or None, said in the log either way."""
+        bots = AgentBots(
+            owner=self._account_client(owner_email, owner_api_key),
+            make_client=self._account_client,
+            unique_names=lambda: False,
+            earlier_owners=lambda: (),
+        )
+        try:
+            left = await bots.retire_all(agent_ids)
+        except asyncio.CancelledError:
+            logger.error(
+                "Deactivating the Zulip bots of %d agents stopped before it "
+                "finished, as the server shut down; those not done yet are "
+                "left active",
+                len(agent_ids),
+            )
+            raise
+        except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
+            logger.error(
+                "Could not deactivate the Zulip bots of %d agents as their "
+                "connection was removed, so they are left active: %s",
+                len(agent_ids),
+                exc,
+            )
+            return "the agents' bots"
+        finally:
+            await bots.close()
+        if not left:
+            return None
+        logger.error(
+            "Removing the Zulip connection left the bots of %d agents active: %s",
+            len(left),
+            ", ".join(left),
+        )
+        named = [f"the bot of agent {agent_id}" for agent_id in left[:_LEFT_NAMED]]
+        if len(left) > _LEFT_NAMED:
+            named.append(f"the bots of {len(left) - _LEFT_NAMED} more agents")
+        return "; ".join(named)
 
     async def _withdraw_switch_bot(self) -> str | None:
         """Deactivate the Switch bot Switch made for this connection, through
@@ -5473,46 +5558,6 @@ class ZulipAdapter(PlatformAdapter):
         return sorted(found, key=lambda user: user.display_name.casefold())
 
     # ── Agent bots ───────────────────────────────────────────────────────────
-
-    async def check_agent_identity_name(
-        self, agent_id: str, new_name: str, new_display_name: str | None
-    ) -> None:
-        """Refuse a rename that would give the agent's bot a name Zulip keeps
-        for another account: the agent would be renamed in Switch and post
-        through the Switch bot. The bot shows the display name where the agent
-        has one, so a new name under an unchanged display name has nothing to
-        check. Where Zulip can't be asked, the rename goes ahead, said in the
-        log, and a clash shows at the next sync as the agent's failure."""
-        if self._agent_bots is None:
-            return
-        known = next(
-            (a for a in self._known_agents or [] if a.agent_id == agent_id), None
-        )
-        before = known or AgentIdentity(
-            agent_id=agent_id, name="", description="", display_name=None
-        )
-        renamed = replace(before, name=new_name, display_name=new_display_name)
-        if known is not None and bot_name(renamed) == bot_name(known):
-            return
-        try:
-            if not self._listening:
-                self._unique_names = await self._names_unique()
-            holder = await self._agent_bots.name_holder(renamed)
-        except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
-            logger.warning(
-                "Could not ask Zulip whether the bot of agent %s can take the "
-                "name %r, so the rename goes ahead: %s",
-                before.name or agent_id,
-                bot_name(renamed),
-                exc,
-            )
-            return
-        if holder is not None:
-            raise AgentIdentityConflict(
-                f"Zulip already has an account named {holder!r}, so the "
-                f"agent's Zulip bot couldn't take the name {bot_name(renamed)!r}. "
-                "Pick another name, or rename that account in Zulip first."
-            )
 
     async def _names_unique(self) -> bool:
         """Whether the organization requires unique names, asked of Zulip: a

@@ -570,6 +570,28 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **Removing a Zulip connection deactivates every bot it made.** Before, a
+  connection with hundreds of agents stopped after about fifty: each agent's
+  bot costs a call by the agent bots owner's account, Zulip's rate limit
+  refused the rest, and they stayed active, along with the Switch bot Switch
+  had made. The Switch bot now goes first, and the agents' bots follow at the
+  pace the owner's rate limit allows, waiting when Zulip says to rather than
+  giving up. What isn't done within a few seconds carries on in the
+  background, and what it leaves active is logged when it ends. A connection
+  removed while it isn't running on the server handling the removal (it
+  crashed, say) is cleaned up the same way, from what it stored.
+- **Making many agents' Zulip bots stays within the owner's rate limit.**
+  Switch reads the allowance Zulip reports with every answer and, once a
+  tenth is left, waits for it to refill, so the person whose account it is
+  can still use Zulip. A call refused all the same is made again after the
+  wait Zulip asks for. Before, a large organization had a share of its agents
+  fail with Zulip's rate limit and wait five minutes for the next try.
+- **A Zulip bot whose name another account holds is numbered.** The agent's
+  bot takes "Name (2)", or the lowest number free, and goes back to the plain
+  name once that is free, instead of the agent posting through the Switch
+  bot. Renaming an agent to a name taken in Zulip is no longer refused, and a
+  deactivated bot whose name was taken since is renamed before it is brought
+  back.
 - **Connecting from the wrong address names both addresses.** When a
   connector can't start because the page is open on a different host from the
   one the vendor returns sign-ins to, the message now says which is which:

@@ -1,7 +1,8 @@
 """Removing a Zulip connection (`ZulipAdapter.withdraw`), against `FakeZulip`:
 the bots it holds are deactivated (the Switch bot where Switch made it, and
 each agent's bot unless another connection to the same organization posts as
-them), and what is left active is said."""
+them), within the owner account's rate limit, from a copy that never started
+too, and what is left active is said."""
 
 from __future__ import annotations
 
@@ -11,10 +12,18 @@ import logging
 import pytest
 
 from switch_core.bridges.collaboration.models import BridgeOperationError
+from switch_core.bridges.collaboration.zulip import adapter as zulip_adapter
 from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
+from switch_core.bridges.collaboration.zulip.client import Pace
 from switch_core.bridges.collaboration.zulip.config import ZulipConnectionConfig
 
-from .test_zulip_agent_bots import DEPLOYER, NOTES, _holding, icons  # noqa: F401
+from .test_zulip_agent_bots import (  # noqa: F401
+    DEPLOYER,
+    NOTES,
+    _agents,
+    _holding,
+    icons,
+)
 from .zulip_fakes import (
     BOT_EMAIL,
     BOT_ID,
@@ -288,3 +297,88 @@ async def test_nothing_asks_zulip_as_the_bot_once_it_is_going(
     assert "did not stop cleanly" not in caplog.text
     assert not zulip.users[BOT_ID]["is_active"]
     assert zulip.users[BOT_ID]["email"] == BOT_EMAIL
+
+
+async def test_every_agents_bot_goes_within_the_owners_rate_limit(
+    zulip: FakeZulip, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The removal makes a call for each bot with the owner's account, whose
+    allowance a connection with hundreds of agents spends many times over:
+    it waits for the allowance rather than giving up on the bots after it."""
+    monkeypatch.setattr(Pace, "margin_seconds", 0.01)
+    adapter, _ = await _holding(zulip, config=MADE_CONFIG)
+    assert await adapter.sync_agent_identities(_agents(30)) == []
+    zulip.limit(OWNER_ID, 10, 0.3)
+
+    await adapter.withdraw([])
+    await adapter.stop()
+
+    active = _active(zulip)
+    assert len(active) == 31
+    assert not any(active.values())
+    assert zulip.refused_for_rate == []
+
+
+async def test_the_switch_bot_goes_first(zulip: FakeZulip) -> None:
+    """It is what hears the organization: deactivated before the agents'
+    bots spend the owner's allowance."""
+    adapter, _ = await _holding(zulip, config=MADE_CONFIG)
+    await adapter.sync_agent_identities([NOTES, DEPLOYER])
+
+    await adapter.withdraw([])
+    await adapter.stop()
+
+    deletes = [r.url.path for r in zulip.requests if r.method == "DELETE"]
+    assert deletes[0] == f"/api/v1/bots/{BOT_ID}"
+    assert len([d for d in deletes if d.startswith("/api/v1/bots/")]) == 3
+
+
+async def test_what_isnt_done_in_time_goes_on_in_the_background(
+    zulip: FakeZulip, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """So removing a connection with hundreds of agents doesn't keep its
+    caller waiting minutes; the bots still all go, after the adapter is
+    stopped."""
+    monkeypatch.setattr(Pace, "margin_seconds", 0.01)
+    adapter, _ = await _holding(zulip, config=MADE_CONFIG)
+    assert await adapter.sync_agent_identities(_agents(30)) == []
+    zulip.limit(OWNER_ID, 10, 0.3)
+    adapter.withdraw_wait_seconds = 0.0
+
+    await adapter.withdraw([])
+    await adapter.stop()
+    left_then = sum(_active(zulip).values())
+    await asyncio.wait_for(asyncio.gather(*zulip_adapter._RETIRING), 10)
+
+    assert left_then > 0
+    assert not any(_active(zulip).values())
+
+
+async def test_a_copy_that_never_started_withdraws_what_its_state_kept(
+    zulip: FakeZulip,
+) -> None:
+    """A connection removed while it runs nowhere in the process removing it
+    is withdrawn through a copy built from its stored record: the bots its
+    state kept go, and the Switch bot Switch made."""
+    adapter, heard = await _holding(zulip, config=MADE_CONFIG)
+    await adapter.sync_agent_identities([NOTES, DEPLOYER])
+    await adapter.stop()
+    copy, _ = make_adapter(heard.saved[-1], listening=False, config=MADE_CONFIG)
+
+    await copy.withdraw([])
+
+    assert _active(zulip) == {BOT_NAME: False, "Notes Helper": False, "deployer": False}
+    assert copy._http is None
+
+
+async def test_a_copy_that_never_started_asks_whether_names_must_be_unique(
+    zulip: FakeZulip,
+) -> None:
+    zulip.realm["require_unique_names"] = True
+    adapter, heard = await _holding(zulip, config=MADE_CONFIG)
+    await adapter.stop()
+    copy, _ = make_adapter(heard.saved[-1], listening=False, config=MADE_CONFIG)
+
+    await copy.withdraw([])
+
+    assert zulip.users[BOT_ID]["full_name"] == f"{BOT_NAME} (unused {BOT_ID})"
