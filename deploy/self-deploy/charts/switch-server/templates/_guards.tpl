@@ -149,6 +149,9 @@ The self-deploy rules, checked before anything renders. Each failure says what t
 {{- if and .awsAccountLast4 (not (regexMatch "^[0-9]{4}$" (toString .awsAccountLast4))) -}}
 {{- fail "switch.switchCore.hostedMore.awsAccountLast4 must be the account id's last 4 digits, never more (the full id never reaches Switch)" -}}
 {{- end -}}
+{{- if and .costDeploymentTag (ne (toString .costDeploymentTag) (toString $.Values.deployment)) -}}
+{{- fail "switch.switchCore.hostedMore.costDeploymentTag must be this install's deployment (the switch:deployment tag on everything Terraform made)" -}}
+{{- end -}}
 {{- if and .awsRegion (not (regexMatch "^[a-z]{2}(-gov)?-[a-z]+-[0-9]$" (toString .awsRegion))) -}}
 {{- fail "switch.switchCore.hostedMore.awsRegion must be an AWS region" -}}
 {{- end -}}

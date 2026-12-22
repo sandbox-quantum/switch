@@ -273,6 +273,7 @@ REFUSED = [
     ("switch.switchCore.hostedMore", {"awsAccountLast4": "123456789012"}, "awsAccountLast4 must be the account id's last 4 digits"),
     ("switch.switchCore.hostedMore", {"alertTargetSet": "ops@example.com"}, "alertTargetSet must be true or false"),
     ("switch.switchCore.hostedMore", {"boxUpdateMode": "nightly"}, "boxUpdateMode must be pinned or automatic"),
+    ("switch.switchCore.hostedMore", {"costDeploymentTag": "someone-else"}, "costDeploymentTag must be this install's deployment"),
 ]
 
 
@@ -537,7 +538,7 @@ def check_values_from_terraform(problems: list[str]) -> None:
             )
             return
         code, out = render(json.loads(made.stdout))
-        if any(f"name: {n}" not in out for n in ("HOSTED_AWS_ACCOUNT_LAST4", "HOSTED_AWS_REGION", "HOSTED_ALERT_TARGET_SET", "HOSTED_BOX_UPDATE_MODE")) or "123456789012" in out:
+        if any(f"name: {n}" not in out for n in ("HOSTED_AWS_ACCOUNT_LAST4", "HOSTED_AWS_REGION", "HOSTED_ALERT_TARGET_SET", "HOSTED_BOX_UPDATE_MODE", "CLUSTER_COST_DEPLOYMENT_TAG")) or "123456789012" in out:
             problems.append("values_from_terraform.py doesn't carry the account's last 4 digits (and only those)")
         if (
             "alb.ingress.kubernetes.io/subnets: subnet-0aaaaaaaaaaaaaaaa,subnet-0bbbbbbbbbbbbbbbb"
@@ -576,9 +577,9 @@ def check_values_from_terraform(problems: list[str]) -> None:
 
 def check_account_line(problems: list[str]) -> None:
     """The cluster page's account line reaches switch-core as the alias and the last 4 digits, never more."""
-    code, out = render(changed("switch.switchCore.hostedMore", {"awsAccountAlias": "acme-switch", "awsAccountLast4": "0012", "awsRegion": "us-east-2", "alertTargetSet": "true", "boxUpdateMode": "pinned"}))
+    code, out = render(changed("switch.switchCore.hostedMore", {"awsAccountAlias": "acme-switch", "awsAccountLast4": "0012", "awsRegion": "us-east-2", "alertTargetSet": "true", "boxUpdateMode": "pinned", "costDeploymentTag": "acme"}))
     core = named(out, "Deployment", "sd-switch-core") if code == 0 else ""
-    for name, value in (("HOSTED_AWS_ACCOUNT_ALIAS", "acme-switch"), ("HOSTED_AWS_ACCOUNT_LAST4", "0012"), ("HOSTED_AWS_REGION", "us-east-2"), ("HOSTED_ALERT_TARGET_SET", "true"), ("HOSTED_BOX_UPDATE_MODE", "pinned")):
+    for name, value in (("HOSTED_AWS_ACCOUNT_ALIAS", "acme-switch"), ("HOSTED_AWS_ACCOUNT_LAST4", "0012"), ("HOSTED_AWS_REGION", "us-east-2"), ("HOSTED_ALERT_TARGET_SET", "true"), ("HOSTED_BOX_UPDATE_MODE", "pinned"), ("CLUSTER_COST_DEPLOYMENT_TAG", "acme")):
         if not re.search(rf"- name: {name}\n\s+value: \"?{value}\"?\n", core):
             problems.append(f"{name} doesn't reach switch-core")
 

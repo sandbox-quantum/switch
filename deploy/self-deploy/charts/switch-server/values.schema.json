@@ -660,6 +660,13 @@
                   "description": "How box images are updated, for the cluster page: pinned (by release) or automatic.",
                   "x-when-to-change": "When the update mode changes.",
                   "x-after-install": "restart"
+                },
+                "costDeploymentTag": {
+                  "type": "string",
+                  "pattern": "^([a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?)?$",
+                  "description": "[terraform: deployment_name] The switch:deployment tag value the cluster page's cost reads (Cost Explorer). Must be this install's deployment.",
+                  "x-when-to-change": "From Terraform, on install.",
+                  "x-after-install": "restart"
                 }
               },
               "additionalProperties": false,

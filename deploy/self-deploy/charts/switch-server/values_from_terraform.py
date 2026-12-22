@@ -92,6 +92,8 @@ def values(
     if alias:
         hosted_more["awsAccountAlias"] = alias
     hosted_more["awsRegion"] = output(tf, "region")
+    # The cost card reads Cost Explorer filtered on the deployment's own tag (switch:deployment = its name).
+    hosted_more["costDeploymentTag"] = deployment
     # Whether an alert e-mail is set, never the address; without the output, not set.
     alert = tf.get("alert_target_set", {}).get("value", False)
     if not isinstance(alert, bool):
