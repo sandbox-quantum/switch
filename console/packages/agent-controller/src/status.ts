@@ -23,7 +23,7 @@ import type { BoxModelLogins } from './box/box-model-logins';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { MeminfoReading } from './box/meminfo';
 import type { RestState } from './box/rest';
-import { NEWER_CONFIG_DETAIL, UNOBSERVABLE_DETAIL } from './config-problems';
+import { isConfigProblemDetail } from './config-problems';
 import { bypassWithheldDetail, type DefinitionContext } from './device-policy';
 import { ReasonedError } from './errors';
 import { errorMessage, type Logger } from './log';
@@ -1563,9 +1563,7 @@ export function mapAgentProcess(input: {
   // Or left as it is under a config only a newer Switch reads: running, and why.
   const stuck =
     row?.failure?.revision === assignment.revision &&
-    (row.failure.reason === 'config_too_large' ||
-      row.failure.detail === NEWER_CONFIG_DETAIL ||
-      row.failure.detail === UNOBSERVABLE_DETAIL)
+    (row.failure.reason === 'config_too_large' || isConfigProblemDetail(row.failure.detail))
       ? { reason: row.failure.reason, detail: truncate(row.failure.detail) }
       : null;
   if (row?.failure && row.failure.revision === assignment.revision && !(stuck && observation.alive))

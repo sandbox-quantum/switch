@@ -21,6 +21,7 @@ import {
   reconcile,
   type ReconcileDeps,
   NEWER_CONFIG_DETAIL,
+  NEWER_CONFIG_DETAIL_CLOUD,
   UNOBSERVABLE_DETAIL,
   CONFIG_TOO_LARGE_RETRY_MS,
   configTooLargeDetail,
@@ -978,6 +979,32 @@ it('clears the failure an unreadable config left once it reads again, without a 
   await reconcile(assignment(agent()), deps());
   expect(runtime.launches('agent-1')).toHaveLength(1);
   expect(store.agent('agent-1')?.failure).toBeNull();
+});
+
+it('keeps a newer-config problem through an observe that didn’t answer', async () => {
+  await reconcile(assignment(agent()), deps());
+  const running = runtime.observation('agent-1');
+  running.alive = true;
+  running.flags = { enabled: true, spawn: true };
+  running.configProblem = 'newer';
+  await reconcile(assignment(agent()), deps());
+  expect(store.agent('agent-1')?.failure?.detail).toBe(NEWER_CONFIG_DETAIL);
+  // The launcher didn't answer: nothing is known of the config, so nothing changes.
+  runtime.agents.set('agent-1', {
+    ...emptyObservation(),
+    failure: 'The launcher in the agents container is not connected.',
+    unobserved: true,
+  });
+  await reconcile(assignment(agent()), deps());
+  expect(store.agent('agent-1')?.failure?.detail).toBe(NEWER_CONFIG_DETAIL);
+  expect(runtime.launches('agent-1')).toHaveLength(1);
+});
+
+it('words a newer config on a Switch Cloud machine as one updated for its user', async () => {
+  runtime.observation('agent-1').configProblem = 'newer';
+  await reconcile(assignment(agent()), { ...deps(), box: true });
+  expect(store.agent('agent-1')?.failure?.detail).toBe(NEWER_CONFIG_DETAIL_CLOUD);
+  expect(store.agent('agent-1')?.failure?.detail).not.toMatch(/Updating Switch/);
 });
 
 it('stops an agent asked to stop, whatever its config', async () => {

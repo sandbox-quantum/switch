@@ -10,7 +10,12 @@ import {
   type SharedHostConfig,
 } from '@switch-console/agent-providers';
 import type { AgentRemovalDeps, LeftoverWatch } from './box/agent-removal';
-import { NEWER_CONFIG_DETAIL, UNOBSERVABLE_DETAIL } from './config-problems';
+import {
+  isConfigProblemDetail,
+  NEWER_CONFIG_DETAIL,
+  NEWER_CONFIG_DETAIL_CLOUD,
+  UNOBSERVABLE_DETAIL,
+} from './config-problems';
 import {
   type DefinitionContext,
   effectiveDefinition,
@@ -90,7 +95,11 @@ export type Action =
 /** How long a config too large to write waits before it is built again. */
 export const CONFIG_TOO_LARGE_RETRY_MS = 5 * 60_000;
 
-export { NEWER_CONFIG_DETAIL, UNOBSERVABLE_DETAIL } from './config-problems';
+export {
+  NEWER_CONFIG_DETAIL,
+  NEWER_CONFIG_DETAIL_CLOUD,
+  UNOBSERVABLE_DETAIL,
+} from './config-problems';
 
 /** Box mode: how long a restart for new credentials waits for a session's turn to end before it goes ahead anyway. */
 export const CREDENTIAL_RESTART_WAIT_MS = 10 * 60 * 1000;
@@ -308,7 +317,11 @@ export function planReconcile(input: {
       // one's, after a downgrade, or files it can't open. Only this agent
       // waits; said once per revision. Stopping it (above) needs no config.
       const detail =
-        observation.configProblem === 'newer' ? NEWER_CONFIG_DETAIL : UNOBSERVABLE_DETAIL;
+        observation.configProblem !== 'newer'
+          ? UNOBSERVABLE_DETAIL
+          : input.box
+            ? NEWER_CONFIG_DETAIL_CLOUD
+            : NEWER_CONFIG_DETAIL;
       if (row?.failure?.revision !== entry.revision || row.failure.detail !== detail)
         actions.push({ kind: 'unreadable', agentId, revision: entry.revision, detail });
       continue;
@@ -327,12 +340,13 @@ export function planReconcile(input: {
       });
       continue;
     }
-    if (
-      row?.failure?.detail === NEWER_CONFIG_DETAIL ||
-      row?.failure?.detail === UNOBSERVABLE_DETAIL
-    )
+    if (isConfigProblemDetail(row?.failure?.detail)) {
+      // An observe that didn't answer (a split box's launcher, slow) says
+      // nothing about the config: the last known problem stands.
+      if (observation.unobserved) continue;
       // Readable again (Switch was updated): the failure no longer holds.
       actions.push({ kind: 'readable', agentId });
+    }
     const suspended = input.suspended?.has(agentId) ?? false;
     if (suspended && applied !== null && applied >= entry.revision) continue;
     const credentialsChanged = input.credentialsChanged.has(agentId);

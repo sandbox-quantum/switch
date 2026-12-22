@@ -125,6 +125,12 @@ export type AgentObservation = {
    * runtime that can't look (a split box).
    */
   skillIndex?: 'present' | 'missing' | 'damaged';
+  /**
+   * Nothing could be observed (a split box's launcher didn't answer): the
+   * rest stands in for a host that isn't running, and says nothing about
+   * its config.
+   */
+  unobserved?: true;
 };
 
 /** What an agent with no agent host root at all looks like. */

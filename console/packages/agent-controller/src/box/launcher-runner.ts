@@ -111,6 +111,20 @@ export function credentialsCrossing(
     .sort();
 }
 
+const CONFIG_PROBLEMS = ['too_large', 'newer', 'damaged'] as const;
+const SKILL_INDEX_STATES = ['present', 'missing', 'damaged'] as const;
+
+/** `{[key]: value}` when `value` is one of `codes`, nothing otherwise. */
+function known<const T extends readonly string[], K extends string>(
+  codes: T,
+  value: string | null | undefined,
+  key: K
+): { [P in K]?: T[number] } {
+  return value && (codes as readonly string[]).includes(value)
+    ? ({ [key]: value } as { [P in K]?: T[number] })
+    : {};
+}
+
 /** What the controller takes from an `observe` reply: these fields and nothing else. */
 const observationSchema = z
   .object({
@@ -119,8 +133,9 @@ const observationSchema = z
     // Any string is read, but only a known code is believed; anything else is `other`.
     failure: z.string().max(64).nullable(),
     outdated: z.boolean(),
-    configProblem: z.enum(['too_large', 'newer', 'damaged']).nullable().optional(),
-    skillIndex: z.enum(['present', 'missing', 'damaged']).nullable().optional(),
+    // Codes from a newer launcher this controller doesn't know read as absent.
+    configProblem: z.string().max(32).nullable().optional(),
+    skillIndex: z.string().max(32).nullable().optional(),
   })
   .strict();
 /**
@@ -161,6 +176,8 @@ export class LauncherRunner implements AgentRunner {
   private readonly launches = new Map<string, number>();
   /** A launch ordered and not yet answered: its host may say hello before the reply arrives. */
   private readonly pending = new Map<string, number>();
+  /** The launcher version that left an observe with `extras` unanswered: not asked so again. */
+  private extrasRefusedBy: string | null = null;
 
   constructor(
     private readonly deps: {
@@ -301,12 +318,21 @@ export class LauncherRunner implements AgentRunner {
 
   async observe(agentId: string): Promise<AgentObservation> {
     // What is wrong with its config and skill index, from a launcher that can say.
-    const extras = launcherTakesPieces(this.deps.link.launcherVersion);
-    const reply = await this.deps.link.order({
-      kind: 'observe',
-      agentId,
-      ...(extras ? { extras: true as const } : {}),
-    });
+    const version = this.deps.link.launcherVersion ?? null;
+    const extras = launcherTakesPieces(version) && this.extrasRefusedBy !== version;
+    const ask = (withExtras: boolean) =>
+      this.deps.link.order({
+        kind: 'observe',
+        agentId,
+        ...(withExtras ? { extras: true as const } : {}),
+      });
+    let reply = await ask(extras);
+    if (extras && !reply.ok && reply.code === 'timed_out') {
+      // A launcher that names a version past the gate but doesn't know the
+      // field (the gate set too low) never answers: asked plainly from now on.
+      this.extrasRefusedBy = version;
+      reply = await ask(false);
+    }
     const none = (failure: string): AgentObservation => ({
       alive: false,
       configured: null,
@@ -315,6 +341,7 @@ export class LauncherRunner implements AgentRunner {
       failure,
       takenOver: null,
       outdated: false,
+      unobserved: true,
     });
     // Not answered (the launcher lost or slow): said by its fixed code.
     if (!reply.ok) return none(failureLine(reply.code ?? 'failed'));
@@ -330,8 +357,8 @@ export class LauncherRunner implements AgentRunner {
       failure: seen.data.failure === null ? null : failureLine(seen.data.failure),
       takenOver: null,
       outdated: seen.data.outdated,
-      ...(seen.data.configProblem ? { configProblem: seen.data.configProblem } : {}),
-      ...(seen.data.skillIndex ? { skillIndex: seen.data.skillIndex } : {}),
+      ...known(CONFIG_PROBLEMS, seen.data.configProblem, 'configProblem'),
+      ...known(SKILL_INDEX_STATES, seen.data.skillIndex, 'skillIndex'),
     };
   }
 

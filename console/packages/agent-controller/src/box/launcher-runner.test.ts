@@ -327,4 +327,44 @@ describe('LauncherRunner', () => {
     await older.runner.observe(AGENT);
     expect(older.orders[0]).toEqual({ kind: 'observe', agentId: AGENT });
   });
+
+  it('reads a config or index code it doesn’t know as absent, not as a failure', async () => {
+    const newer = setup(
+      () => ({
+        ok: true,
+        observation: {
+          alive: true,
+          health: null,
+          failure: null,
+          outdated: false,
+          configProblem: 'from-the-future',
+          skillIndex: 'sideways',
+        },
+      }),
+      LAUNCHER_SKILL_PIECES_SINCE
+    );
+    const seen = await newer.runner.observe(AGENT);
+    expect(seen.alive).toBe(true);
+    expect(seen.failure).toBeNull();
+    expect(seen).not.toHaveProperty('configProblem');
+    expect(seen).not.toHaveProperty('skillIndex');
+  });
+
+  it('asks plainly from then on when a launcher past the gate leaves an observe with extras unanswered', async () => {
+    const plain = { alive: true, health: null, failure: null, outdated: false };
+    const old = setup(
+      (order) =>
+        'extras' in order ? { ok: false, code: 'timed_out' } : { ok: true, observation: plain },
+      LAUNCHER_SKILL_PIECES_SINCE
+    );
+    expect((await old.runner.observe(AGENT)).alive).toBe(true);
+    expect((await old.runner.observe(AGENT)).alive).toBe(true);
+    // Asked with extras once only, then plainly.
+    expect(old.orders.filter((order) => 'extras' in order)).toHaveLength(1);
+  });
+
+  it('marks an observation the launcher didn’t answer as unobserved', async () => {
+    const lost = setup(() => ({ ok: false, code: 'launcher_lost' }));
+    expect(await lost.runner.observe(AGENT)).toMatchObject({ unobserved: true, alive: false });
+  });
 });
