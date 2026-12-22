@@ -61,8 +61,10 @@ def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
     digest_of(images.get("pause", ""), "images.json pause")
     selector = output(outputs, "box_node_selector")
     toleration = output(outputs, "box_node_toleration", "box_node_taint")
-    if selector != FIXED_SELECTOR:
-        raise Refused(f"box_node_selector must be {FIXED_SELECTOR} (the operator schedules boxes there), got {selector}")
+    # The box machines' labels must include the operator's (other labels, such as the node gate's level, are fine:
+    # the chart still selects on switch.dev/pool=agents alone).
+    if not isinstance(selector, dict) or any(selector.get(k) != v for k, v in FIXED_SELECTOR.items()):
+        raise Refused(f"box_node_selector must include {FIXED_SELECTOR} (the operator schedules boxes there), got {selector}")
     if {k: toleration.get(k) for k in FIXED_TAINT} != FIXED_TAINT:
         raise Refused(f"box_node_toleration must match {FIXED_TAINT}, got {toleration}")
     host = output(outputs, "boxes_api_host")
