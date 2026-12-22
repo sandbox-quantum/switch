@@ -318,3 +318,22 @@ describe("C14-2 nothing personal reaches the page", () => {
     expect(JSON.stringify(cards(r, NOW))).not.toMatch(/@/);
   });
 });
+
+describe("Core's own answer shape (ClusterView in cluster_dashboard.py)", () => {
+  it("reads pydantic's datetimes and a missing cluster report (nodes: null)", () => {
+    const body = {
+      ...HEALTHY,
+      generated_at: "2026-12-22T08:12:00.123456Z",
+      devices: { ...HEALTHY.devices, nodes: null },
+      health: { ...HEALTHY.health, alerts: [{ id: "A12", severity: "warning", count: 1, since: "2026-12-22T07:50:00+00:00" }] },
+      selfcheck: { state: "pass", ran_at: "2026-12-22T08:12:00+00:00", failed: [], results: [] },
+    };
+    const r = read(body);
+    expect(r.devices?.nodesBox).toBeNull();
+    expect(texts(devicesCard(r.devices))).toHaveLength(3);
+    expect(r.health?.alerts.map((a) => a.id)).toEqual(["A12"]);
+    expect(healthCard(r.health, r.deployment, r.generatedAt, NOW).footer).toMatch(/^Checked /);
+    // An empty results list reads as the older summary, not "0 of 0 passed".
+    expect(texts(selfcheckCard(r.selfcheck, NOW))[0]).toBe("Every check passed");
+  });
+});
