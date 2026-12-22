@@ -542,6 +542,13 @@ lists the NetworkPolicy peers, such as that release's pods, admitted to
 switch-core's API port for its stores' change notices and its web apps'
 `/gateway` calls.
 
+A plug-in may instead have Switch serve its screens and keep its items, so
+that it runs nothing of its own. That needs `plugins.appsUrl`, the apps
+address (`PLUGIN_APPS_URL`): a public https origin on a host that is not the
+dashboard's, such as `https://apps.example.com`. The chart renders no Ingress
+for that host; route every path on it (`/apps`, `/plugins` and `/gateway`) to
+switch-core's API port. switch-core answers hosted screens on that host alone.
+
 ## Creation quotas
 
 switch-core limits how much one person and one workspace may create. Each
