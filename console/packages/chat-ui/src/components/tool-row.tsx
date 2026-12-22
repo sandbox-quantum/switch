@@ -144,20 +144,23 @@ export const ToolRow = observer(function ToolRow({
   state,
   detail,
   serverId,
+  turnRoomId,
 }: {
   item: ChatActivityItem;
   state: ToolState;
   detail: ToolDetail | null;
   serverId: string;
+  turnRoomId?: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const host = useChatHost();
   const connectorName = host.useConnectorName(serverId, customConnectorSlug(item, detail));
-  const targetRoomId = crossRoomPostTarget(item, item.roomId);
+  const originRoomId = turnRoomId ?? item.roomId;
+  const targetRoomId = crossRoomPostTarget(item, originRoomId);
   const targetRoomName = targetRoomId
     ? (host.roomName?.(targetRoomId) ?? host.chats.chat(targetRoomId)?.name ?? null)
     : null;
-  const presentation = presentTool(item, detail, connectorName, targetRoomName);
+  const presentation = presentTool(item, detail, connectorName, targetRoomName, originRoomId);
   const { details, truncated } = presentation;
   const failed = state === 'failed';
   return (

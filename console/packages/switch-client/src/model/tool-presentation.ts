@@ -270,7 +270,8 @@ export function presentTool(
   item: ToolItem,
   detail: ToolDetail | null,
   connectorName?: string | null,
-  targetRoomName?: string | null
+  targetRoomName?: string | null,
+  turnRoomId?: string | null
 ): ToolPresentation {
   const running = item.status === 'in-progress';
   const titled = fromTitle(item.title);
@@ -388,7 +389,7 @@ export function presentTool(
         }
       }
       if (tool && CROSS_ROOM_POST_TOOLS.has(tool)) {
-        const crossTarget = crossRoomPostTarget(item, item.roomId);
+        const crossTarget = crossRoomPostTarget(item, turnRoomId ?? item.roomId);
         if (crossTarget !== null) {
           const where = targetRoomName?.trim() || 'another room';
           const failed = item.status === 'failed';

@@ -194,6 +194,7 @@ from switch_core.text_limits import AGENT_NAME_MAX_CHARS, check_length
 from switch_core.transport import (
     TransportError,
 )
+from switch_core.transport.content import CROSS_ROOM_POST_KEY
 from switch_core.trust.attachments import check_attachments
 from switch_core.trust.client import (
     GuardrailBlockedError,
@@ -2370,14 +2371,17 @@ class AgentCore:
                 room, event_id, annotation, outcome
             )
         # The agent has replied, so clear any typing indicator raised when the
-        # inbound message arrived. The message itself is already delivered, so a
-        # failure here is degraded-but-functional, not a reason to fail the send.
-        try:
-            await self._set_typing(agent_id, room, False)
-        except Exception:
-            logger.warning(
-                "Failed to clear typing indicator for room %s", room_id, exc_info=True
-            )
+        # inbound message arrived — except on cross-room posts, where another
+        # session of the same agent may be actively working in `room`.
+        if not (extra_content and CROSS_ROOM_POST_KEY in extra_content):
+            try:
+                await self._set_typing(agent_id, room, False)
+            except Exception:
+                logger.warning(
+                    "Failed to clear typing indicator for room %s",
+                    room_id,
+                    exc_info=True,
+                )
         # A box start's first reply is timed from here (`agent_replies`).
         await agent_replied(agent_id, datetime.now(UTC))
         telemetry = getattr(self, "telemetry", None)
@@ -2585,12 +2589,15 @@ class AgentCore:
                 notice_error = await self._post_trust_alert_notice(
                     room, posted[0]["event_id"], *caption_alert
                 )
-        try:
-            await self._set_typing(agent_id, room, False)
-        except Exception:
-            logger.warning(
-                "Failed to clear typing indicator for room %s", room_id, exc_info=True
-            )
+        if not (extra_content and CROSS_ROOM_POST_KEY in extra_content):
+            try:
+                await self._set_typing(agent_id, room, False)
+            except Exception:
+                logger.warning(
+                    "Failed to clear typing indicator for room %s",
+                    room_id,
+                    exc_info=True,
+                )
         telemetry = getattr(self, "telemetry", None)
         if telemetry is not None and telemetry.enabled:
             await report_agent_reply(

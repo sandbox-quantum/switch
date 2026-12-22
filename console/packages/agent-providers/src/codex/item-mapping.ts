@@ -89,7 +89,10 @@ export function mapCodexItem(raw: CodexThreadItem, lifecycle: ItemLifecycle): Pr
         }
       }
       const rawArgs =
-        item.arguments && typeof item.arguments === 'object' && !Array.isArray(item.arguments)
+        item.server === 'switch' &&
+        item.arguments &&
+        typeof item.arguments === 'object' &&
+        !Array.isArray(item.arguments)
           ? (item.arguments as Record<string, unknown>)
           : null;
       const roomId =

@@ -169,12 +169,15 @@ _AFTER_SEVENTEENTH = (
     "3b7e1c9a5d24",  # cloud_machines box rollback and no-room retries
     "44f12dc6c6a7",  # collaboration_bridges.adapter_state
     "52f9cd717c8f",  # the index for the turns running in a room
-    "c9e2f5a7d314",  # plug-ins hosted by Switch: files, versions, kept stores
 )
 _TARGET_ROOM_ID = "c8f1a2b4d903"
 _TARGET_ROOM_ID_PARENT = "3b7e1c9a5d24"
 _EIGHTEENTH_MERGE = "9a4e7c2f1b86"
-_HEAD = _EIGHTEENTH_MERGE
+_MAIN_NINETEENTH = (
+    "c9e2f5a7d314"  # plug-ins hosted by Switch: files, versions, kept stores
+)
+_NINETEENTH_MERGE = "b3d6f1a8c420"
+_HEAD = _NINETEENTH_MERGE
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -419,9 +422,15 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # Eighteenth merge last, with target_room_id once after its parent, then
-    # ours after the seventeenth merge in order, then that merge, and
-    # the support requests revision once, somewhere after its parent.
+    # Nineteenth merge last, with main's hosted-plugins revision once after
+    # 52f9cd717c8f, then eighteenth merge, with target_room_id once after its
+    # parent, then ours after the seventeenth merge in order.
+    assert ran[-1] == _NINETEENTH_MERGE
+    ran = ran[:-1]
+    assert ran.count(_MAIN_NINETEENTH) == 1
+    if _AFTER_SEVENTEENTH[-1] in ran:
+        assert ran.index(_MAIN_NINETEENTH) > ran.index(_AFTER_SEVENTEENTH[-1])
+    ran = [r for r in ran if r != _MAIN_NINETEENTH]
     assert ran[-1] == _EIGHTEENTH_MERGE
     ran = ran[:-1]
     assert ran.count(_TARGET_ROOM_ID) == 1
@@ -527,6 +536,16 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    nineteenth = script.get_revision(_NINETEENTH_MERGE)
+    assert nineteenth is not None
+    assert set(nineteenth._all_down_revisions) == {
+        _MAIN_NINETEENTH,
+        _EIGHTEENTH_MERGE,
+    }
+    assert (
+        script.get_revision(_MAIN_NINETEENTH).down_revision  # type: ignore[union-attr]
+        == _AFTER_SEVENTEENTH[-1]
+    )
     eighteenth = script.get_revision(_EIGHTEENTH_MERGE)
     assert eighteenth is not None
     assert set(eighteenth._all_down_revisions) == {
@@ -1339,7 +1358,14 @@ async def test_a_database_at_target_room_id_upgrades_to_head_and_runs_mains_two_
         ran: list[str] = []
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade("head", ran))
-        assert ran == ["44f12dc6c6a7", "52f9cd717c8f", _EIGHTEENTH_MERGE]
+        assert ran[-1] == _NINETEENTH_MERGE
+        assert set(ran) == {
+            "44f12dc6c6a7",
+            "52f9cd717c8f",
+            _EIGHTEENTH_MERGE,
+            _MAIN_NINETEENTH,
+            _NINETEENTH_MERGE,
+        }
         assert await _version(engine) == [_HEAD]
         assert (
             await _scalar(

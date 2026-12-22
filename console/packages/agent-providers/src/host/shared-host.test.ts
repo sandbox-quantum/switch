@@ -2163,6 +2163,225 @@ it('clears unmatched tool-pipe answers when a turn ends so they cannot label a l
   }
 }, 20000);
 
+it('keeps a queued target_room_id across a transient failure when reporting activity', async () => {
+  const host = await start({ rooms: true });
+  const asks = (type: string) =>
+    host.parent.sent.filter(
+      (message): message is typeof message & { id: number; ask: Record<string, unknown> } =>
+        message.kind === 'ask' && message.ask?.type === type
+    );
+  const answer = (id: number, value: unknown) =>
+    host.parent.port.emit('message', { kind: 'answer', id, ok: true, value });
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Post in B') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+    await until(() =>
+      expect(activity().some((row) => row.kind === 'turn' && row.turn_id === turnId)).toBe(true)
+    );
+
+    const posting = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: 'room-b', body: 'hi B' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(1));
+    answer(asks('tool')[0]!.id, {
+      content: [{ type: 'text', text: '{"event_id":"e1","room_id":"room-b"}' }],
+    });
+    await posting;
+
+    // Make the first activity POST for call-retry fail transiently (503) before recovering.
+    host.switchCore.state.failNextActivity = true;
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-retry',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+    await until(() =>
+      expect(
+        activity().filter((row) => row.item_id === JSON.stringify([turnId, 'call-retry'])).length
+      ).toBeGreaterThanOrEqual(2)
+    );
+    const retriedRow = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-retry']))
+      .at(-1);
+    expect(retriedRow).toMatchObject({ target_room_id: 'room-b' });
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
+it('truncates an overlong tool-pipe room_id to 200 chars so it does not trigger 422', async () => {
+  const host = await start({ rooms: true });
+  const asks = (type: string) =>
+    host.parent.sent.filter(
+      (message): message is typeof message & { id: number; ask: Record<string, unknown> } =>
+        message.kind === 'ask' && message.ask?.type === type
+    );
+  const answer = (id: number, value: unknown) =>
+    host.parent.port.emit('message', { kind: 'answer', id, ok: true, value });
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Post to long room') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+
+    const longRoom = 'r'.repeat(250);
+    const p1 = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: longRoom, body: 'hi' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(1));
+    answer(asks('tool')[0]!.id, {
+      isError: true,
+      content: [{ type: 'text', text: 'Not a member' }],
+    });
+    await p1;
+
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-long',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+    await until(() =>
+      expect(
+        activity().filter((row) => row.item_id === JSON.stringify([turnId, 'call-long'])).length
+      ).toBeGreaterThan(0)
+    );
+    const longRow = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-long']))
+      .at(-1);
+    expect(longRow).toMatchObject({ status: 'failed', target_room_id: 'r'.repeat(200) });
+
+    // A subsequent normal cross-room post must still carry target_room_id.
+    const p2 = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: 'room-b', body: 'hi B' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(2));
+    answer(asks('tool')[1]!.id, {
+      content: [{ type: 'text', text: '{"event_id":"e2","room_id":"room-b"}' }],
+    });
+    await p2;
+
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-after-long',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+    await until(() =>
+      expect(
+        activity().filter((row) => row.item_id === JSON.stringify([turnId, 'call-after-long']))
+          .length
+      ).toBeGreaterThan(0)
+    );
+    const afterRow = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-after-long']))
+      .at(-1);
+    expect(afterRow).toMatchObject({ status: 'completed', target_room_id: 'room-b' });
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
+it('does not let a non-Switch MCP tool dequeue a queued Switch post target_room_id', async () => {
+  const host = await start({ rooms: true });
+  const asks = (type: string) =>
+    host.parent.sent.filter(
+      (message): message is typeof message & { id: number; ask: Record<string, unknown> } =>
+        message.kind === 'ask' && message.ask?.type === type
+    );
+  const answer = (id: number, value: unknown) =>
+    host.parent.port.emit('message', { kind: 'answer', id, ok: true, value });
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Post to Slack and B') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+
+    const posting = host.channel.ask({
+      type: 'tool',
+      name: 'post_message',
+      arguments: { room_id: 'room-b', body: 'hi B' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(1));
+    answer(asks('tool')[0]!.id, {
+      content: [{ type: 'text', text: '{"event_id":"e1","room_id":"room-b"}' }],
+    });
+    await posting;
+
+    // A non-Switch tool named post_message finishes first; it must NOT steal the queued room-b.
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-slack',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'post_message',
+        tool: 'post_message',
+      },
+    });
+    host.emit({
+      type: 'item.completed',
+      turnId,
+      item: {
+        id: 'call-switch',
+        type: 'mcp_tool_call',
+        status: 'completed',
+        title: 'mcp_switch_post_message',
+        tool: 'mcp_switch_post_message',
+      },
+    });
+    await until(() =>
+      expect(
+        activity().filter((row) => row.item_id === JSON.stringify([turnId, 'call-switch'])).length
+      ).toBeGreaterThan(0)
+    );
+    const slackRow = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-slack']))
+      .at(-1);
+    const switchRow = activity()
+      .filter((row) => row.item_id === JSON.stringify([turnId, 'call-switch']))
+      .at(-1);
+    expect(slackRow).not.toHaveProperty('target_room_id');
+    expect(switchRow).toMatchObject({ target_room_id: 'room-b' });
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
 it('tells the session to rejoin its room once a reset asked for there has applied', async () => {
   const host = await start({ resettable: true });
   try {
@@ -2684,6 +2903,60 @@ it('does not echo a refused cross-room post into the asking room', async () => {
     });
     await until(() => expect(asks('tool')).toHaveLength(1));
     answer(asks('tool')[0]!.id, {
+      isError: true,
+      content: [{ type: 'text', text: 'Unknown target: secret-roster-member' }],
+    });
+    await posting;
+
+    host.emit({ type: 'turn.completed', turnId, outcome: 'completed', usage: [] });
+    await until(() => expect(asks('room-reply')).toHaveLength(1));
+    expect(asks('room-reply')[0]!.ask).toEqual({
+      type: 'room-reply',
+      roomId: 'room',
+      threadId: null,
+      body: 'I finished without replying.',
+    });
+    answer(asks('room-reply')[0]!.id, null);
+  } finally {
+    expect(await host.stop()).toBeNull();
+  }
+});
+
+it('does not echo a refused post into the asking room after hopping via connect_to_room', async () => {
+  const host = await start({ rooms: true });
+  const asks = (type: string) =>
+    host.parent.sent.filter(
+      (message): message is typeof message & { id: number; ask: Record<string, unknown> } =>
+        message.kind === 'ask' && message.ask?.type === type
+    );
+  const answer = (id: number, value: unknown) =>
+    host.parent.port.emit('message', { kind: 'answer', id, ok: true, value });
+  try {
+    expect(
+      await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'hop to B and ping') })
+    ).toMatchObject({ ok: true });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+
+    const hopping = host.channel.ask({
+      type: 'tool',
+      name: 'connect_to_room',
+      arguments: { room_id: 'other' },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(1));
+    answer(asks('tool')[0]!.id, {
+      structuredContent: { room_id: 'other' },
+      content: [{ type: 'text', text: '{"room_id":"other"}' }],
+    });
+    await hopping;
+
+    const posting = host.channel.ask({
+      type: 'tool',
+      name: 'send_targeted_message',
+      arguments: { body: 'Hi ghost!', target_names: ['ghost'] },
+    });
+    await until(() => expect(asks('tool')).toHaveLength(2));
+    answer(asks('tool')[1]!.id, {
       isError: true,
       content: [{ type: 'text', text: 'Unknown target: secret-roster-member' }],
     });

@@ -405,6 +405,7 @@ async def media_cross_room_content(
     else:
         # No caller headers (direct REST or older Console): mark cross-room
         # only when the agent has no live connection/session in this room.
+        await protocol.connections.refresh(agent_id)
         if protocol.connections.live_in_room(agent_id, room_id):
             return None
         return cross_room_post_content(None)

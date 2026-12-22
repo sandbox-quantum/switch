@@ -76,8 +76,8 @@ from sqlalchemy import (
     func,
     literal,
     literal_column,
-    or_,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert
@@ -684,9 +684,10 @@ class RoomReads:
     async def cross_room_reply_notice(
         self, session: AsyncSession, agent_id: str, thread_id: str | None
     ) -> str | None:
-        """Batched across all agent members of this room (O(1) queries per
-        message, regardless of agent count). Returns a trusted Switch notice
-        when `agent_id`'s latest own message in `thread_id` (or top-level) after
+        """Batched across all agent members of this room in one LATERAL query
+        (plus a membership check only for agents whose latest unread message
+        carries the cross-room marker). Returns a trusted Switch notice when
+        `agent_id`'s latest own message in `thread_id` (or top-level) after
         its unread floor was posted from outside this room."""
         if thread_id not in self._cross_room_notices:
             self._cross_room_notices[thread_id] = await self._load_cross_room_notices(
@@ -716,33 +717,49 @@ class RoomReads:
             session, self.tenant_id, self.room_id
         )
         floors = {aid: max(caught_up.get(aid, 0), window_start) for aid in agent_ids}
-        min_floor = min(floors.values())
 
-        filters = [
-            Message.tenant_id == self.tenant_id,
-            Message.room_id == self.room_id,
-            Message.sender_id.in_(list(member_by_sender)),
-            Message.event_type == "m.room.message",
-            Message.seq > min_floor,
-            ~Message.content.has_key(AUTO_REPLY_FLAG),
-            ~Message.content.has_key(SAID_FOR_AGENT_FLAG),
-        ]
+        sender_ids = list(member_by_sender)
+        sender_floors = [floors[member_by_sender[s].agent.id] for s in sender_ids]
         if thread_id is not None:
-            filters.append(
-                or_(
-                    Message.transport_event_id == thread_id,
-                    Message.thread_root_event_id == thread_id,
-                )
+            thread_sql = (
+                "(m.transport_event_id = :thread_id "
+                "OR m.thread_root_event_id = :thread_id)"
             )
         else:
-            filters.append(Message.thread_root_event_id.is_(None))
+            thread_sql = "m.thread_root_event_id IS NULL"
 
+        # One LATERAL index scan per member using each member's own floor and
+        # LIMIT 1 on (room_id, seq DESC), avoiding a shared min_floor scan/sort
+        # when another member in the room is dormant.
         latest_rows = (
             await session.execute(
-                select(Message.sender_id, Message.seq, Message.content)
-                .where(*filters)
-                .distinct(Message.sender_id)
-                .order_by(Message.sender_id, Message.seq.desc())
+                text(
+                    "SELECT v.sender_id, m.seq, m.content "
+                    "FROM unnest(CAST(:senders AS text[]), CAST(:floors AS bigint[])) "
+                    "  AS v(sender_id, floor) "
+                    "JOIN LATERAL ("
+                    "  SELECT seq, content FROM messages m "
+                    "  WHERE m.tenant_id = :tenant_id "
+                    "    AND m.room_id = :room_id "
+                    "    AND m.sender_id = v.sender_id "
+                    "    AND m.event_type = 'm.room.message' "
+                    "    AND m.seq > v.floor "
+                    "    AND NOT (m.content ? :auto_flag) "
+                    "    AND NOT (m.content ? :said_flag) "
+                    f"   AND {thread_sql} "
+                    "  ORDER BY m.seq DESC "
+                    "  LIMIT 1"
+                    ") m ON TRUE"
+                ),
+                {
+                    "senders": sender_ids,
+                    "floors": sender_floors,
+                    "tenant_id": self.tenant_id,
+                    "room_id": self.room_id,
+                    "auto_flag": AUTO_REPLY_FLAG,
+                    "said_flag": SAID_FOR_AGENT_FLAG,
+                    "thread_id": thread_id,
+                },
             )
         ).all()
 

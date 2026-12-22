@@ -558,14 +558,32 @@ export async function runSharedHost(
     // the provider calls the tool in its own transcript.
     const SWITCH_POST_TOOLS = new Set(['post_message', 'send_targeted_message', 'send_attachment']);
     const SWITCH_POST_TITLE =
-      /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])?(post_message|send_targeted_message|send_attachment)(?:[\s:]|$)/;
+      /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])(post_message|send_targeted_message|send_attachment)(?:[\s:]|$)/;
+    const MAX_TARGET_ROOM_ID = 200;
     const answeredTargetRooms = new Map<string, { roomId?: string; failed: boolean }[]>();
+    let connectedRoomId: string | undefined;
     const hosted = host;
     stopHearingTools =
       parentChannel?.onToolAnswered((name, result, args) => {
+        if (
+          name === 'connect_to_room' &&
+          typeof result === 'object' &&
+          result !== null &&
+          (result as { isError?: unknown }).isError !== true
+        ) {
+          const structured = (result as { structuredContent?: Record<string, unknown> })
+            .structuredContent;
+          const roomFromResult =
+            typeof structured?.room_id === 'string' && structured.room_id.trim()
+              ? structured.room_id.trim()
+              : typeof args?.room_id === 'string' && args.room_id.trim()
+                ? args.room_id.trim()
+                : undefined;
+          if (roomFromResult) connectedRoomId = roomFromResult;
+        }
         const callRoomId =
           typeof args?.room_id === 'string' && args.room_id.trim()
-            ? args.room_id.trim()
+            ? args.room_id.trim().slice(0, MAX_TARGET_ROOM_ID)
             : undefined;
         const failure = postFailure(name, result);
         if (SWITCH_POST_TOOLS.has(name)) {
@@ -577,7 +595,7 @@ export async function runSharedHost(
         if (posted) hosted.agentPostedToRoom(posted.roomId);
         if (actedInSwitch(name, result)) hosted.agentActedInSwitch();
         if (failure !== null) {
-          hosted.agentPostFailed(failure, callRoomId);
+          hosted.agentPostFailed(failure, callRoomId ?? connectedRoomId);
         }
       }) ?? null;
 
@@ -621,14 +639,15 @@ export async function runSharedHost(
     let refusesBackground = false;
     const sendCompatible = async (item: Report): Promise<void> => {
       let report = item;
-      if (
+      const clearOnSuccess =
         report.kind === 'activity' &&
         report.row.kind === 'turn' &&
         report.row.status !== 'queued' &&
-        report.row.status !== 'running'
-      ) {
-        answeredTargetRooms.clear();
-      }
+        report.row.status !== 'running';
+      let matchedAnswer: {
+        queue: { roomId?: string; failed: boolean }[];
+        entry: { roomId?: string; failed: boolean };
+      } | null = null;
       if (
         report.kind === 'activity' &&
         report.row.kind === 'tool-activity' &&
@@ -638,13 +657,13 @@ export async function runSharedHost(
           SWITCH_POST_TITLE.exec(report.row.tool ?? '')?.[1] ??
           SWITCH_POST_TITLE.exec(report.row.title)?.[1];
         const queue = bare ? answeredTargetRooms.get(bare) : undefined;
-        let queued: { roomId?: string; failed: boolean } | undefined;
         if (queue && queue.length > 0) {
           const rowRoomId = report.row.target_room_id;
           const rowFailed = report.row.status === 'failed';
           // Match terminal reports only: oldest answer for the row's target
           // room (or oldest overall when the row carries no target), using
-          // outcome only as a tie-break when the row arrives failed.
+          // outcome only as a tie-break when the row arrives failed. Peek now
+          // and splice only after `send(report)` succeeds so retries keep it.
           let idx = -1;
           if (rowRoomId !== undefined) {
             if (rowFailed) idx = queue.findIndex((e) => e.roomId === rowRoomId && e.failed);
@@ -653,17 +672,18 @@ export async function runSharedHost(
             if (rowFailed) idx = queue.findIndex((e) => e.failed);
             if (idx === -1) idx = 0;
           }
-          if (idx !== -1) [queued] = queue.splice(idx, 1);
-        }
-        if (queued) {
-          const nextRow = {
-            ...report.row,
-            ...(queued.roomId && report.row.target_room_id === undefined
-              ? { target_room_id: queued.roomId }
-              : {}),
-            ...(queued.failed && report.row.status === 'completed' ? { status: 'failed' } : {}),
-          };
-          report = { kind: 'activity', row: nextRow };
+          if (idx !== -1) {
+            const entry = queue[idx]!;
+            matchedAnswer = { queue, entry };
+            const nextRow = {
+              ...report.row,
+              ...(entry.roomId && report.row.target_room_id === undefined
+                ? { target_room_id: entry.roomId }
+                : {}),
+              ...(entry.failed && report.row.status === 'completed' ? { status: 'failed' } : {}),
+            };
+            report = { kind: 'activity', row: nextRow };
+          }
         }
       }
       if (
@@ -690,6 +710,11 @@ export async function runSharedHost(
       for (;;) {
         try {
           await send(report);
+          if (matchedAnswer) {
+            const idx = matchedAnswer.queue.indexOf(matchedAnswer.entry);
+            if (idx !== -1) matchedAnswer.queue.splice(idx, 1);
+          }
+          if (clearOnSuccess) answeredTargetRooms.clear();
           return;
         } catch (error) {
           if (
@@ -721,7 +746,7 @@ export async function runSharedHost(
             error.message.includes('target_room_id')
           ) {
             const { target_room_id: _targetRoomId, ...row } = report.row;
-            refusesTargetRoom = true;
+            if (error.message.includes('extra_forbidden')) refusesTargetRoom = true;
             console.warn(
               `Switch refused the target room of ${row.item_id}, so cross-room post rows are omitted: ${error.message}`
             );

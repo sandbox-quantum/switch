@@ -743,4 +743,25 @@ it('projects and reports target_room_id on cross-room Switch posting tools, and 
     )
   );
   expect(inRoom[0]).not.toHaveProperty('target_room_id');
+
+  const nonSwitch = rows(
+    project(
+      {
+        type: 'item.completed',
+        sessionId: 'sess',
+        turnId: 'turn',
+        item: {
+          id: 'call-slack',
+          type: 'mcp_tool_call',
+          status: 'completed',
+          title: 'slack.post_message',
+          tool: 'slack.post_message',
+          toolName: 'post_message',
+          payload: { room_id: 'C123', body: 'hi slack' },
+        },
+      },
+      50
+    )
+  );
+  expect(nonSwitch[0]).not.toHaveProperty('target_room_id');
 });

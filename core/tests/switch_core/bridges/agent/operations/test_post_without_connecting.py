@@ -1427,3 +1427,226 @@ async def test_session_activity_stores_and_exposes_target_room_id(
         assert failed_nonmember_row is not None
         assert failed_nonmember_row.target_room_id == ""
         assert ActivityItemView.of(failed_nonmember_row).target_room_id == ""
+
+
+async def test_http_media_refreshes_connections_before_live_in_room(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """`/media` without connection/room headers refreshes connections before
+    checking `live_in_room`, so a connection opened on another process is seen
+    and the upload is not stamped as cross-room."""
+    async with session_factory() as session:
+        owner = await _seed_user(session, TENANT_ZERO_ID, "owner")
+        agent, client_row = await _seed_agent(
+            session, TENANT_ZERO_ID, owner.id, "alpha"
+        )
+        room_b = await _seed_room(session, TENANT_ZERO_ID, owner.id, "Room B")
+        await _join_agent(session, TENANT_ZERO_ID, room_b, agent, client_row)
+        await session.commit()
+
+    process = process_on(session_factory)
+    transport = process.transport(client_row)
+    core = _build_agent_core(
+        session_factory, agent=agent, client_row=client_row, transport=transport
+    )
+
+    refreshed: list[str] = []
+
+    async def _refresh_from_other_process(agent_id: str) -> None:
+        refreshed.append(agent_id)
+        conn = core.connections.open(
+            agent_id=agent_id,
+            connection_id="conn-remote",
+            scope={room_b.id},
+            delivery_filter="addressed",
+            spawn_capable=False,
+            position={OWN_EVENTS: 0},
+            declaration=ClientDeclaration(),
+            expected_generation=None,
+        )
+        core.connections.claim_room(conn, room_b.id)
+
+    core.connections.refresh = _refresh_from_other_process  # type: ignore[method-assign]
+
+    req = SimpleNamespace(scope={})
+    upload = UploadFile(filename="remote.txt", file=io.BytesIO(b"hello"))
+    with tenant_scope(TENANT_ZERO_ID):
+        res = await agent_handlers.upload_media(
+            request=req,  # type: ignore[arg-type]
+            agent_id=agent.id,
+            room_id=room_b.id,
+            agent=agent,
+            protocol=core,
+            file=upload,
+        )
+
+    assert refreshed == [agent.id]
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        row = await session.scalar(
+            select(Message).where(
+                Message.room_id == room_b.id,
+                Message.transport_event_id == str(res["event_id"]),
+            )
+        )
+        assert row is not None
+        assert CROSS_ROOM_POST_KEY not in (row.content or {})
+
+
+async def test_cross_room_post_does_not_clear_target_room_typing(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Cross-room send_message and send_media do not clear the target room's
+    typing indicator, while in-room posts still do."""
+    async with session_factory() as session:
+        owner = await _seed_user(session, TENANT_ZERO_ID, "owner")
+        agent, client_row = await _seed_agent(
+            session, TENANT_ZERO_ID, owner.id, "alpha"
+        )
+        room_a = await _seed_room(session, TENANT_ZERO_ID, owner.id, "Room A")
+        room_b = await _seed_room(session, TENANT_ZERO_ID, owner.id, "Room B")
+        await _join_agent(session, TENANT_ZERO_ID, room_a, agent, client_row)
+        await _join_agent(session, TENANT_ZERO_ID, room_b, agent, client_row)
+        await session.commit()
+
+    process = process_on(session_factory)
+    transport = process.transport(client_row)
+    core = _build_agent_core(
+        session_factory, agent=agent, client_row=client_row, transport=transport
+    )
+
+    typing_calls: list[tuple[str, str, bool]] = []
+
+    async def _record_typing(agent_id: str, room: Room, typing: bool) -> None:
+        typing_calls.append((agent_id, room.id, typing))
+
+    core._set_typing = _record_typing  # type: ignore[method-assign]
+
+    with tenant_scope(TENANT_ZERO_ID):
+        await core.send_message(
+            agent.id,
+            room_b.id,
+            "cross-room message",
+            extra_content=cross_room_post_content(room_a.id),
+        )
+        await core.send_media(
+            agent.id,
+            room_b.id,
+            [(b"abc", "cross.txt", "text/plain")],
+            extra_content=cross_room_post_content(room_a.id),
+        )
+        assert typing_calls == []
+
+        await core.send_message(agent.id, room_b.id, "in-room message")
+        await core.send_media(
+            agent.id, room_b.id, [(b"def", "inroom.txt", "text/plain")]
+        )
+        assert typing_calls == [
+            (agent.id, room_b.id, False),
+            (agent.id, room_b.id, False),
+        ]
+
+
+async def test_cross_room_reply_notice_per_member_floor_with_dormant_member(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Each member's notice query uses its own caught-up floor (via LATERAL)
+    so a dormant member at seq 0 neither breaks nor leaks stale notices to an
+    active member who has already caught up."""
+    async with session_factory() as session:
+        owner = await _seed_user(session, TENANT_ZERO_ID, "owner")
+        dormant, dormant_client = await _seed_agent(
+            session, TENANT_ZERO_ID, owner.id, "dormant"
+        )
+        active, active_client = await _seed_agent(
+            session, TENANT_ZERO_ID, owner.id, "active"
+        )
+        room_a = await _seed_room(session, TENANT_ZERO_ID, owner.id, "Room A")
+        room_b = await _seed_room(session, TENANT_ZERO_ID, owner.id, "Room B")
+        await _join_agent(session, TENANT_ZERO_ID, room_a, dormant, dormant_client)
+        await _join_agent(session, TENANT_ZERO_ID, room_b, dormant, dormant_client)
+        await _join_agent(session, TENANT_ZERO_ID, room_a, active, active_client)
+        await _join_agent(session, TENANT_ZERO_ID, room_b, active, active_client)
+        alice = await _seed_human_client(session, TENANT_ZERO_ID, "alice", room_b)
+        await session.commit()
+
+    process = process_on(session_factory)
+    buffer = db_buffer_on(session_factory)
+    dormant_core = _build_agent_core(
+        session_factory,
+        agent=dormant,
+        client_row=dormant_client,
+        transport=process.transport(dormant_client),
+    )
+    active_core = _build_agent_core(
+        session_factory,
+        agent=active,
+        client_row=active_client,
+        transport=process.transport(active_client),
+    )
+
+    with tenant_scope(TENANT_ZERO_ID):
+        await dormant_core.send_message(
+            dormant.id,
+            room_b.id,
+            "dormant cross-room post",
+            extra_content=cross_room_post_content(room_a.id),
+        )
+        res_active = await active_core.send_message(
+            active.id,
+            room_b.id,
+            "active cross-room post",
+            extra_content=cross_room_post_content(room_a.id),
+        )
+
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        active_msg = await session.scalar(
+            select(Message).where(
+                Message.room_id == room_b.id,
+                Message.transport_event_id == res_active.event_id,
+            )
+        )
+        assert active_msg is not None
+        active_caught_up = active_msg.seq
+
+    # Active agent catches up past its own cross-room post; dormant stays at 0.
+    await buffer.caught_up(
+        TENANT_ZERO_ID,
+        active.id,
+        Reader("sess-active", is_session=True),
+        room_b.id,
+        active_caught_up,
+        "conn-active",
+    )
+
+    await process.say(room_b, "@dormant @active check in", sender=alice)
+    await process.idle()
+
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        dormant_rows = list(
+            (
+                await session.scalars(
+                    select(AgentEventRow)
+                    .where(AgentEventRow.agent_id == dormant.id)
+                    .order_by(AgentEventRow.seq.asc())
+                )
+            ).all()
+        )
+        active_rows = list(
+            (
+                await session.scalars(
+                    select(AgentEventRow)
+                    .where(AgentEventRow.agent_id == active.id)
+                    .order_by(AgentEventRow.seq.asc())
+                )
+            ).all()
+        )
+
+    assert len(dormant_rows) == 1
+    assert len(active_rows) == 1
+    dormant_evt = AgentEvent.model_validate(dormant_rows[0].payload)
+    active_evt = AgentEvent.model_validate(active_rows[0].payload)
+    assert isinstance(dormant_evt.payload, MessagePayload)
+    assert isinstance(active_evt.payload, MessagePayload)
+    assert dormant_evt.payload.switch_notice is not None
+    assert room_a.id in dormant_evt.payload.switch_notice
+    assert active_evt.payload.switch_notice is None

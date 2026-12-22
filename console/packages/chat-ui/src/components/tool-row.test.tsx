@@ -68,4 +68,19 @@ describe('ToolRow cross-room room name lookup', () => {
     );
     expect(screen.getByText('Switch: posted in another room')).toBeTruthy();
   });
+
+  it('uses turnRoomId when item.roomId is null', () => {
+    const rooms = new Map([['room-mm', 'town-square']]);
+    const host = stubChatHost({
+      chats: { chat: () => undefined } as never,
+      roomName: (id) => rooms.get(id) ?? null,
+    });
+    const item = { ...crossRoomItem('room-mm'), roomId: null };
+    render(
+      <ChatHostProvider host={host}>
+        <ToolRow item={item} turnRoomId="room-a" state="done" detail={null} serverId="srv-1" />
+      </ChatHostProvider>
+    );
+    expect(screen.getByText('Switch: posted in town-square')).toBeTruthy();
+  });
 });
