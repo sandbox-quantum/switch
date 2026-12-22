@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.server
 import io
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -1003,3 +1004,78 @@ def test_switch_answer_is_pinned_to_the_box_controllers_rule(
 ) -> None:
     """agent-controller `api.ts` `failure()`: an `errorEnvelopeSchema` envelope, or `{"detail": {"code": <non-empty>}}`."""
     assert selfcheck.switch_answer(body) is switch
+
+
+@pytest.mark.parametrize(
+    "out",
+    [
+        '{"apiVersion": "v1", "items": []}\n',
+        "apiVersion: v1\nitems: []\n",
+        "agents-box-k1-a   switch-proxy-login   Opaque   1\n",
+    ],
+)
+def test_proxy_logins_that_arent_the_five_column_table_are_unread(
+    world: World, package: Path, out: str
+) -> None:
+    real = world.run
+
+    def run(argv: list[str]) -> selfcheck.Ran:
+        if "--no-headers" in argv:
+            return selfcheck.Ran(0, out, "")
+        return real(argv)
+
+    report = by_name(selfcheck.check_all(settings(package), run, healthy, lambda: NOW))
+    result = report["boxes: claimed devices"]
+    assert (
+        result.status == WARN and "couldn't read the web proxy logins" in result.words
+    )
+
+
+def test_kubectl_runs_without_the_persons_kuberc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dict] = []
+
+    def fake(argv, **kw):  # type: ignore[no-untyped-def]
+        seen.append(kw["env"])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(selfcheck.shutil, "which", lambda name: "/bin/" + name)
+    monkeypatch.setattr(selfcheck.subprocess, "run", fake)
+    selfcheck.run_command(["kubectl", "get", "nodes"])
+    selfcheck.run_command(["aws", "--version"])
+    assert seen[0]["KUBECTL_KUBERC"] == "false"
+    assert seen[1].get("KUBECTL_KUBERC") == os.environ.get("KUBECTL_KUBERC")
+
+
+def test_no_proxy_login_secret_at_all_is_no_login(package: Path) -> None:
+    """On the dummy a spare has no switch-proxy-login Secret, so no row: the same as DATA 0."""
+    s = type(
+        "S",
+        (),
+        {
+            "config": {"boxes": {"context": "switch-boxes"}},
+            "kubectl": lambda self, *a: ["kubectl", *a],
+        },
+    )()
+    out = TABLE.format(ns="agents-box-k1-b", data=2)
+    found = selfcheck.proxy_logins(s, lambda argv: selfcheck.Ran(0, out, ""))  # type: ignore[arg-type]
+    assert found == {"agents-box-k1-b"} and "agents-box-k1-a" not in found
+    assert selfcheck.proxy_logins(s, lambda argv: selfcheck.Ran(0, "", "")) == set()  # type: ignore[arg-type]
+
+
+def test_every_row_counts_past_kubectls_500_row_pages(package: Path) -> None:
+    """kubectl fetches the list 500 at a time (limit=500, then continue) and prints every row: all are counted."""
+    s = type(
+        "S",
+        (),
+        {
+            "config": {"boxes": {"context": "switch-boxes"}},
+            "kubectl": lambda self, *a: ["kubectl", *a],
+        },
+    )()
+    out = "".join(
+        TABLE.format(ns=f"agents-box-k1-{i:016x}", data=1 + i % 2) for i in range(1234)
+    )
+    found = selfcheck.proxy_logins(s, lambda argv: selfcheck.Ran(0, out, ""))  # type: ignore[arg-type]
+    assert found is not None and len(found) == 1234

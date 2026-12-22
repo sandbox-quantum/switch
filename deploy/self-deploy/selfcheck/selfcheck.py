@@ -150,13 +150,27 @@ class Ran:
 Runner = Callable[[list[str]], Ran]
 
 
+def command_env(argv: list[str]) -> dict[str, str]:
+    """The environment a command runs with. kubectl never reads the person's kuberc, whose defaults (an output
+    format for `get`, say) would change what it fetches and prints."""
+    env = dict(os.environ)
+    if argv[:1] == ["kubectl"]:
+        env["KUBECTL_KUBERC"] = "false"
+    return env
+
+
 def run_command(argv: list[str], timeout: float = 120.0) -> Ran:
     """A command's result. A tool that isn't installed is exit code 127, as a shell gives."""
     if shutil.which(argv[0]) is None:
         return Ran(127, "", f"{argv[0]}: not installed")
     try:
         done = subprocess.run(
-            argv, capture_output=True, text=True, timeout=timeout, check=False
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            env=command_env(argv),
         )
     except subprocess.TimeoutExpired:
         return Ran(124, "", f"{argv[0]}: timed out after {int(timeout)} s")
@@ -1343,6 +1357,11 @@ def spare_problem(pod: dict[str, Any]) -> str | None:
     return None
 
 
+def run_skips_secrets(run: Runner) -> bool:
+    """The hourly job's runner reads no Secret but the lists, by design: there, the proxy logins aren't a failure."""
+    return bool(getattr(run, "skips_secrets", False))
+
+
 def proxy_logins(s: Settings, run: Runner) -> set[str] | None:
     """The namespaces whose web proxy login is filled in (it's made empty, and egress-lists writes it). Read as the
     API server's own table (kubectl's default output, no `-o`, no `--sort-by`): each row carries the Secret's name and
@@ -1363,14 +1382,13 @@ def proxy_logins(s: Settings, run: Runner) -> set[str] | None:
         return None
     found = set()
     for line in ran.out.splitlines():
+        if not line.strip():
+            continue
         cells = line.split()
-        # NAMESPACE NAME TYPE DATA AGE
-        if (
-            len(cells) >= 4
-            and cells[1] == name
-            and cells[3].isdigit()
-            and int(cells[3]) > 0
-        ):
+        # NAMESPACE NAME TYPE DATA AGE, and nothing else (JSON or YAML here means kubectl was told to fetch objects).
+        if len(cells) != 5 or cells[1] != name or not cells[3].isdigit():
+            return None
+        if int(cells[3]) > 0:
             found.add(cells[0])
     return found
 
@@ -1555,6 +1573,7 @@ def check_claimed(s: Settings, run: Runner, report: Report, now: float) -> None:
     )
     mine = [p for p in pods if p["metadata"]["namespace"] in claimed - removed]
     logins = proxy_logins(s, run)
+    unread = logins is None and not run_skips_secrets(run)
     latest_claim = box_map_written_at(s, run)
     why = []
     for p in mine:
@@ -1579,14 +1598,18 @@ def check_claimed(s: Settings, run: Runner, report: Report, now: float) -> None:
     words = f"{len(mine) - len(why)} of {len(mine)} running devices healthy"
     if counts:
         words += " (" + ", ".join(f"{n}: {w}" for w, n in counts.items()) + ")"
+    if unread:
+        words += "; couldn't read the web proxy logins"
     report.add(
-        FAIL if broken else WARN if waiting else PASS,
+        FAIL if broken else WARN if waiting or unread else PASS,
         "boxes: claimed devices",
         words,
         "A claimed device that won't start or keeps restarting: read its controller container's log (kubectl logs -c controller). If it says it can't enrol, see the enrolment line."
         if broken
         else "A claimed device is still waiting for its enrolment code or its web proxy login: run the check again in two minutes. If it's still waiting, check Core's log (the code) or the egress lists line and its log (the login)."
         if waiting
+        else "The web proxy logins couldn't be read as the API server's table: check you're on the boxes context with the admin role, then run the check again."
+        if unread
         else "",
     )
 
