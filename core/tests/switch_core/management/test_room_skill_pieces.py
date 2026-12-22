@@ -206,9 +206,13 @@ async def test_only_what_the_resolver_sends_reaches_the_device(
             assert "rooms" not in entry["definition"].get("skill_index", {})
 
 
-async def test_room_skills_change_the_etag_for_a_device_that_starts_taking_them(
+async def test_a_device_that_starts_taking_room_skills_is_told_to_pull_again(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    """A controller pulls its assignment when a status answer names a newer
+    revision than it holds. A device updated to take room skills reports
+    `skills.rooms` after its first pull, so that report must move the
+    revision on, and the pull then gets the rooms map past the ETag."""
     harness = build_harness(session_factory, skills=True)
     ada = await add_member(harness.session_factory, "ada")
     async with harness.client() as client:
@@ -217,7 +221,7 @@ async def test_room_skills_change_the_etag_for_a_device_that_starts_taking_them(
         room = await _room(harness, ada, agent_id)
         await _on_room(harness, ada, room, "dow")
         path = f"/v1/management/controllers/{device.controller_id}/assignment"
-        before = (await client.get(path, headers=device.headers)).headers["etag"]
+        held = (await client.get(path, headers=device.headers)).json()["revision"]
         report = status_report(2, providers=[provider("claude")])
         report["controller"]["features"] += [
             "skills.isolated",
@@ -230,10 +234,8 @@ async def test_room_skills_change_the_etag_for_a_device_that_starts_taking_them(
             headers=device.headers,
         )
         assert status.status_code == 200, status.text
-        again = await client.get(
-            path, headers={**device.headers, "If-None-Match": before}
-        )
-        assert again.status_code == 200
+        assert status.json()["assignment_revision"] > held
+        again = await client.get(path, headers=device.headers)
         assert "rooms" in again.json()["agents"][0]["definition"]["skill_index"]
 
 

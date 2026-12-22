@@ -1245,6 +1245,7 @@ class ManagementService:
             previous_status = controller.status
         before = _status_signature(previous_status)
         logins_before = _provider_logins(previous_status)
+        shape_before = _assignment_shape(controller)
         stored = await self.controllers.record_status(
             session,
             principal.tenant_id,
@@ -1267,6 +1268,16 @@ class ManagementService:
         # above, and the release the controller is told depends on the status
         # it just reported.
         await session.refresh(controller)
+        if stored and _assignment_shape(controller) != shape_before:
+            # The assignment it is sent takes another shape now (skills as
+            # pieces, room skills on disk), but its revision is unchanged, and
+            # the controller pulls only for a newer one: a device updated to
+            # take room skills would keep its old assignment until something
+            # else changed. Moved on here, the answer below tells it to pull.
+            await self.controllers.bump_assignment_revision(
+                session, principal.tenant_id, principal.controller_id
+            )
+            await session.refresh(controller)
         owner_id = controller.owner_id
         if stored and controller.kind == "ec2":
             await record_controller_status(
@@ -3964,6 +3975,12 @@ def _status_signature(status: dict[str, Any] | None) -> dict[str, Any] | None:
 
 # One reader for the machine behind a controller, shared with the switch.
 _controller_backend = controller_backend
+
+
+def _assignment_shape(controller: AgentController) -> tuple[bool, bool]:
+    """What in the controller's features changes the shape of the assignment
+    it is sent: skills as pieces, and room skills in the index."""
+    return supports_skill_pieces(controller), supports_room_skills(controller)
 
 
 def _refuse_box_without_cluster(backend: str | None) -> None:
