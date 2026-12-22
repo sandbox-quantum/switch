@@ -19,6 +19,9 @@ function makePlugin(overrides: Partial<Plugin> = {}): Plugin {
     agents: [],
     settings: {},
     declared: false,
+    hosted: false,
+    liveVersion: null,
+    previewUrlTemplate: null,
     createdAt: "2026-01-01T00:00:00Z",
     ...overrides,
   };
@@ -33,6 +36,7 @@ describe("PluginsPage", () => {
   it("renders http and https screen URLs as links", async () => {
     signedInAs("admin");
     answer({
+      "GET /plugins/drafts": [200, { drafts: [] }],
       "GET /plugins": [200, { plugins: [makePlugin()] }],
     });
     render(<PluginsPage />);
@@ -46,6 +50,7 @@ describe("PluginsPage", () => {
   it("does not render non-http(s) screen URLs as links", async () => {
     signedInAs("admin");
     answer({
+      "GET /plugins/drafts": [200, { drafts: [] }],
       "GET /plugins": [
         200,
         {
