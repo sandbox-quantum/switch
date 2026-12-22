@@ -305,6 +305,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "switch-operator-box-image-only",
         ],
         "autoscaler": ["kube-system", "cluster-autoscaler"],
+        # The names the autoscaler's chart gives it without `fullnameOverride` (AGENT.md step 10 sets it): found under
+        # one, it's running, but Switch's cluster watch doesn't see it.
+        "autoscaler_other_names": ["cluster-autoscaler-aws-cluster-autoscaler"],
         "warm_pool_min": 1,
         "storage_class": "gp3",
         # Core's CA in the box workers' pod, for the enrolment probe.
@@ -1105,7 +1108,9 @@ def list_secret_entries(
     return total
 
 
-def check_boxes(s: Settings, run: Runner, report: Report, now: float) -> None:
+def check_boxes(
+    s: Settings, run: Runner, report: Report, now: float, probe_enrolment: bool
+) -> None:
     c = s.config["boxes"]
     ctx = c["context"]
     for name, (ns, deployment) in c["deployments"].items():
@@ -1134,14 +1139,27 @@ def check_boxes(s: Settings, run: Runner, report: Report, now: float) -> None:
         ran = run(
             s.kubectl(ctx, "-n", ns, "get", "deployment", deployment, "-o", "json")
         )
+        found_as = deployment
+        for other in c.get("autoscaler_other_names") or []:
+            if ran.code == 0:
+                break
+            ran = run(
+                s.kubectl(ctx, "-n", ns, "get", "deployment", other, "-o", "json")
+            )
+            found_as = other
         ok, words = ready(ran.json()) if ran.code == 0 else (False, "not found")
+        renamed = ran.code == 0 and found_as != deployment
+        if renamed:
+            words += f", found as {found_as}, not {deployment}"
         report.add(
-            PASS if ok else FAIL,
+            FAIL if not ok else WARN if renamed else PASS,
             "boxes: node autoscaler",
             words,
-            ""
-            if ok
-            else "Without it, devices run out of room. Install it (AGENT.md step 12).",
+            "Without it, devices run out of room. Install it (AGENT.md step 10)."
+            if not ok
+            else f"It runs, but Switch's cluster watch looks for {deployment} and counts it missing. Install it again with fullnameOverride={deployment} (AGENT.md step 10)."
+            if renamed
+            else "",
         )
     nodes = (
         items(
@@ -1215,7 +1233,8 @@ def check_boxes(s: Settings, run: Runner, report: Report, now: float) -> None:
     check_storage_class(s, run, report)
     check_warm_pool(s, run, report)
     check_claimed(s, run, report, now)
-    check_enrol_route(s, run, report)
+    if probe_enrolment:
+        check_enrol_route(s, run, report)
 
 
 #: The VPC CNI's network-policy agent, by the container names it has had.
@@ -2173,7 +2192,7 @@ def check_all(
     check_routes(s, run, report)
     check_server(s, run, report)
     check_public_url(s, report, fetch)
-    check_boxes(s, run, report, wall())
+    check_boxes(s, run, report, wall(), probe_enrolment=True)
     check_images(s, run, report)
     check_signatures(s, run, report)
     return report
@@ -2511,17 +2530,12 @@ def kubectl_to_path(argv: list[str]) -> str | None:
     return f"/{prefix}/{where}{plural}" + (f"/{name}" if name else "") + query
 
 
-def in_cluster_runner(
-    api: Callable[[str], tuple[int, str]],
-    local: Callable[[list[str]], Ran],
-) -> Runner:
+def in_cluster_runner(api: Callable[[str], tuple[int, str]]) -> Runner:
     """A Runner for the hourly job, which has python3 and no kubectl or aws: each `kubectl get` the checks make is
-    read from the API (`api(path) -> (status, body)`), the enrolment probe runs here, and anything else is refused
-    as not installed (so `aws` falls back as it does on a laptop without it)."""
+    read from the API (`api(path) -> (status, body)`). It runs nothing else: anything else is refused as not
+    installed (so `aws` falls back as it does on a laptop without it)."""
 
     def run(argv: list[str]) -> Ran:
-        if argv[:1] == ["kubectl"] and "exec" in argv and ENROL_PROBE_PY in argv:
-            return local([sys.executable, *argv[argv.index("--") + 2 :]])
         if argv[:1] != ["kubectl"]:
             return Ran(127, "", f"{argv[0]}: not used from inside the cluster")
         path = kubectl_to_path(argv)
@@ -2571,7 +2585,8 @@ def check_incluster(
     s: Settings, run: Runner, wall: Callable[[], float] = time.time
 ) -> Report:
     report = Report("incluster")
-    check_boxes(s, run, report, wall())
+    # No enrolment probe from inside: the boxes enrol at the public address, and the job's traffic stays in the VPC.
+    check_boxes(s, run, report, wall(), probe_enrolment=False)
     return report
 
 
@@ -2632,7 +2647,7 @@ def incluster_main(args: argparse.Namespace, run: Runner | None) -> int:
             f"{INCLUSTER_FILE.name} is missing or lists no checks: nothing could be reported"
         )
     s = in_cluster_settings(Path(args.config))
-    runner = run or in_cluster_runner(kube_api, run_command)
+    runner = run or in_cluster_runner(kube_api)
     report = check_incluster(s, runner)
     show(report, args.json)
     if args.post:

@@ -47,6 +47,12 @@ def output(outputs: dict, *names: str, required: bool = True):
     return None
 
 
+def as_list(value) -> list[str]:
+    if value is None:
+        return []
+    return [value] if isinstance(value, str) else list(value)
+
+
 def digest_of(image: str, what: str) -> str:
     m = DIGEST.match(image or "")
     if not m:
@@ -157,7 +163,15 @@ def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
                 else "",
             }
         },
-        "selfcheck": {"enabled": "shared/selfcheck-token" in secret_names},
+        "selfcheck": {
+            "enabled": "shared/selfcheck-token" in secret_names,
+            # Where the hourly job may go on 443: the VPC's private subnets (the Kubernetes API's private endpoint)
+            # and the internal ALB's subnets (Core's address for the workers). Nothing public.
+            "egressCidrs": as_list(
+                output(outputs, "private_subnet_cidrs", required=False)
+            )
+            + as_list(output(outputs, "internal_alb_subnet_cidrs", "boxes_api_cidrs")),
+        },
         "coreCA": {"bundle": ca},
         "operator": {
             "server_host": host,
@@ -193,6 +207,13 @@ def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
         raise Refused(
             f"server_cidrs must be 1 to 4 ranges of /24 or narrower (what boxes_api_host resolves to), got "
             f"{cidrs}: Terraform's internal_alb_subnet_cidrs (the internal ALB's own subnets)"
+        )
+    if out["selfcheck"]["enabled"] and not output(
+        outputs, "private_subnet_cidrs", required=False
+    ):
+        raise Refused(
+            "private_subnet_cidrs is missing from the Terraform outputs: the self-check job's traffic is held to the VPC "
+            "with it (the Kubernetes API's private endpoint is in those subnets). Update the Terraform module."
         )
     return out
 

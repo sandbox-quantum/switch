@@ -1077,3 +1077,22 @@ def test_every_row_counts_past_kubectls_500_row_pages(package: Path) -> None:
     )
     found = selfcheck.proxy_logins(s, lambda argv: selfcheck.Ran(0, out, ""))  # type: ignore[arg-type]
     assert found is not None and len(found) == 1234
+
+
+def test_the_autoscaler_under_its_charts_own_name_is_a_warning_not_a_fail(
+    world: World, package: Path
+) -> None:
+    """The dummy: installed without fullnameOverride, so it runs as cluster-autoscaler-aws-cluster-autoscaler."""
+    world.deployments[("kube-system", "cluster-autoscaler-aws-cluster-autoscaler")] = (
+        world.deployments.pop(("kube-system", "cluster-autoscaler"))
+    )
+    result = by_name(all_checks(world, package))["boxes: node autoscaler"]
+    assert result.status == WARN
+    assert "found as cluster-autoscaler-aws-cluster-autoscaler" in result.words
+    assert "fullnameOverride=cluster-autoscaler" in result.fix
+
+
+def test_no_autoscaler_under_any_name_still_fails(world: World, package: Path) -> None:
+    world.deployments.pop(("kube-system", "cluster-autoscaler"))
+    result = by_name(all_checks(world, package))["boxes: node autoscaler"]
+    assert result.status == FAIL and result.words == "not found"

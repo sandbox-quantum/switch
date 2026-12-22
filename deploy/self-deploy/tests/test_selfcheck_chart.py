@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -317,3 +318,125 @@ def test_the_only_policy_in_the_hosted_namespace_selects_the_job_alone() -> None
     assert [d["spec"]["podSelector"] for d in hosted] == [
         {"matchLabels": {"app": "switch-selfcheck"}}
     ]
+
+
+def boxes_values_script():  # type: ignore[no-untyped-def]
+    spec = importlib.util.spec_from_file_location(
+        "boxes_values", CHART / "tools" / "values_from_terraform.py"
+    )
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+def terraform_outputs(**extra: object) -> dict:
+    d = "example"
+    names = {
+        n: f"switch/{d}/shared/{n}"
+        for n in (
+            "controller-token",
+            "provisioner-token",
+            "reaper-token",
+            "remover-token",
+            "selfcheck-token",
+        )
+    }
+    raw = {
+        "box_node_selector": {"switch.dev/pool": "agents"},
+        "box_node_toleration": {
+            "key": "switch.dev/pool",
+            "value": "agents",
+            "effect": "NoSchedule",
+        },
+        "boxes_api_host": "boxes-api.switch.example.com",
+        "server_url": "https://switch.example.com",
+        "secret_names": {f"shared/{k}": v for k, v in names.items()},
+        "region": "us-east-2",
+        "boxes_cluster_name": f"switch-{d}-boxes",
+        "internal_alb_subnet_cidrs": ["10.40.1.0/24", "10.40.2.0/24"],
+        "box_zones": ["us-east-2a"],
+        "squid_cluster_ip": "172.20.0.10",
+        **extra,
+    }
+    return {
+        k: {"value": v} for k, v in raw.items()
+    }  # as `terraform output -json` writes them
+
+
+def release_and_images() -> tuple[dict, dict]:
+    digest = "@sha256:" + "a" * 64
+    release = {
+        k: f"ghcr.io/example/{k}{digest}"
+        for k in ("controller", "box", "squid", "core", "gateway")
+    }
+    images = {
+        k: f"registry.example.com/switch-example/{k}{digest}"
+        for k in ("controller", "box", "squid", "pause")
+    }
+    return release, images
+
+
+def test_the_values_script_holds_the_jobs_traffic_to_the_vpcs_ranges() -> None:
+    script = boxes_values_script()
+    release, images = release_and_images()
+    ca = "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n"
+    out = script.values(
+        terraform_outputs(private_subnet_cidrs=["10.40.64.0/19", "10.40.96.0/19"]),
+        release,
+        images,
+        ca,
+    )
+    assert out["selfcheck"]["enabled"] is True
+    assert out["selfcheck"]["egressCidrs"] == [
+        "10.40.64.0/19",
+        "10.40.96.0/19",
+        "10.40.1.0/24",
+        "10.40.2.0/24",
+    ]
+    with pytest.raises(script.Refused, match="private_subnet_cidrs"):
+        script.values(terraform_outputs(), release, images, ca)
+
+
+def test_the_jobs_443_goes_only_to_the_vpcs_ranges() -> None:
+    """Security's must-fix: no egress rule reaches everywhere (`to: []` or no `to`), and 443 goes to the given ranges."""
+    docs = render()
+    policy = next(
+        d
+        for d in docs
+        if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "switch-selfcheck"
+    )
+    for rule in policy["spec"]["egress"]:
+        assert rule.get("to"), rule
+    web = [
+        r for r in policy["spec"]["egress"] if any(p["port"] == 443 for p in r["ports"])
+    ]
+    assert len(web) == 1
+    cidrs = [t["ipBlock"]["cidr"] for t in web[0]["to"]]
+    assert cidrs and all(not c.startswith("0.0.0.0") for c in cidrs)
+    assert all(
+        set(t) == {"ipBlock"} and "except" not in t["ipBlock"] for t in web[0]["to"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("cidrs", "words"),
+    [
+        ("[]", "selfcheck.egressCidrs is empty"),
+        ('["0.0.0.0/0"]', "isn't a private range"),
+        ('["8.8.8.0/24"]', "isn't a private range"),
+    ],
+)
+def test_the_chart_refuses_a_public_or_missing_range(cidrs: str, words: str) -> None:
+    assert words in render_fails("--set-json", f"selfcheck.egressCidrs={cidrs}")
+
+
+def test_the_job_can_read_the_autoscaler_under_its_charts_own_name() -> None:
+    rules = [
+        r
+        for ns, r in selfcheck_rules(render())
+        if ns == "kube-system" and "deployments" in r["resources"]
+    ]
+    assert {n for r in rules for n in r["resourceNames"]} == {
+        "cluster-autoscaler",
+        "cluster-autoscaler-aws-cluster-autoscaler",
+    }

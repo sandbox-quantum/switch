@@ -1,7 +1,6 @@
 {
  "checks": [
   "boxes: box operator",
-  "boxes: box server answers enrolment",
   "boxes: box workers",
   "boxes: claimed devices",
   "boxes: device disk StorageClass",

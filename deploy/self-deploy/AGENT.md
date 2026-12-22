@@ -437,8 +437,9 @@ deployment's route tables still reaches the internet, and the access entries, ro
 (INFO lines: tell the person, change nothing).
 
 The boxes chart also runs the boxes checks every hour from inside the cluster (CronJob `switch-selfcheck`, read-only)
-and sends the results to Switch, for the cluster dashboard. It's not a replacement for this run: it can't see the
-server cluster, the web address or the signatures.
+and sends the results to Switch, for the cluster dashboard. Its traffic stays inside the VPC. It's not a replacement
+for this run: it can't see the server cluster, the web address or the signatures, and it doesn't check that devices
+can enrol (that needs the public address, which only this run reaches).
 
 Tell the person: the cluster dashboard is for the whole server. One install is meant for one customer, and every
 organization's admins on it see the whole server's devices and cost, not only their own organization's.
