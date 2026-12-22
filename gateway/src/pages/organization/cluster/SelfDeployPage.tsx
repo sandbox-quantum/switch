@@ -12,13 +12,17 @@ export const SELF_DEPLOY_LINKS: Readonly<Record<"package" | "walkthrough" | "rel
   agentMd: null,
 };
 
-/** What a cluster costs a month in AWS, by size, as estimates. Empty until
- * the figures are checked against a real install's device size: the page then
- * says estimates are coming rather than showing numbers that could be wrong. */
-export const COST_BY_SIZE: readonly { size: string; people: string; perMonth: string }[] = [];
+/** What a cluster costs a month in AWS, by size, as estimates at list prices:
+ * the low end a quarter of people using their agents at once, the high end
+ * half. An empty list shows that estimates are coming instead. */
+export const COST_BY_SIZE: readonly { size: string; people: string; perMonth: string }[] = [
+  { size: "Small", people: "up to 10 people", perMonth: "about $1,050–1,450 a month" },
+  { size: "Medium", people: "up to 50 people", perMonth: "about $1,950–3,150 a month" },
+  { size: "Large", people: "up to 100 people", perMonth: "about $3,400–5,400 a month" },
+];
 
 export const COST_NOTE =
-  "Estimates at AWS list prices (US East), before any savings plan, which can cut 30–40%. AI usage is billed by your AI provider. Data transfer is extra and grows with use.";
+  "Estimates at AWS list prices (US East), before any savings plan, which can cut 30–40%. The lower figure assumes a quarter of people use their agents at the same time, the higher one half. AI usage is billed by your AI provider. Data transfer is extra and grows with use.";
 
 export const COST_COMING = "Cost estimates coming soon.";
 
