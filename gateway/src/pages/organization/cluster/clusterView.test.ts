@@ -194,6 +194,15 @@ describe("C10-1 Cost card", () => {
     }
   });
 
+  it("loading, before the first reading, says so and never shows $0", () => {
+    const card = costCard(
+      read({ ...HEALTHY, cost: { state: "unavailable", month_to_date_usd: null, forecast_usd: null, note: "loading" } }).cost,
+      NOW,
+    );
+    expect(texts(card)).toEqual(["Cost is loading…"]);
+    expect(JSON.stringify(card)).not.toMatch(/\$|connected/);
+  });
+
   it("an ok state with no amount is treated as unavailable", () => {
     const card = costCard(read({ ...HEALTHY, cost: { state: "ok", month_to_date_usd: null } }).cost, NOW);
     expect(JSON.stringify(card)).not.toMatch(/\$/);

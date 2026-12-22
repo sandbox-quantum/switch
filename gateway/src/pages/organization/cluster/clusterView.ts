@@ -267,6 +267,10 @@ export function costCard(cost: Cost | null, now: Date): CardView {
   if (cost === null) return unreadable("Cost", "the cost");
   const updated = when(cost.updatedAt, now);
   const footer = `From your AWS billing${updated === null ? "" : ` · updated ${updated}`}`;
+  if (cost.state === "unavailable" && cost.note === "loading") {
+    // Just after a restart, before the first reading: not a problem to fix, and still no figure.
+    return { title: "Cost", tone: "unknown", lines: [{ tone: "unknown", text: "Cost is loading…" }], footer: "" };
+  }
   if (cost.state === "unavailable" || cost.monthToDateUsd === null) {
     // Never a figure: an unknown cost is not $0.
     const why = (cost.note !== null ? COST_WHY[cost.note] : undefined) ?? null;
