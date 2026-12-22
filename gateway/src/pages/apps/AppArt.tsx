@@ -41,7 +41,11 @@ function useCover(slug: string, cover: string | null): string | null {
   return url;
 }
 
-/** A tile in `color`, holding `image` where there is one and a glyph in its corner where there is not. */
+/**
+ * A tile in `color`: `image` framed on it where there is one, larger than the
+ * tile and cut off at its right and bottom so a screenshot stays legible, and
+ * a glyph in its corner where there is not.
+ */
 export function Tile({
   color,
   image,
@@ -50,7 +54,7 @@ export function Tile({
   sx,
 }: {
   color: TileColor;
-  /** The address of the picture that covers the tile. */
+  /** The address of the picture framed on the tile. */
   image: string | null;
   /** The glyph's size in pixels. */
   glyph: number;
@@ -72,7 +76,14 @@ export function Tile({
           component="img"
           src={image}
           alt=""
-          sx={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
+          sx={{
+            position: "absolute",
+            left: "9%",
+            top: "13%",
+            width: "128%",
+            borderRadius: "8px",
+            boxShadow: "0 10px 30px -12px rgba(20, 24, 31, 0.45), 0 0 0 1px rgba(20, 24, 31, 0.08)",
+          }}
         />
       ) : (
         <Box aria-hidden sx={{ position: "absolute", opacity: 0.55, ...inset }}>
@@ -85,21 +96,24 @@ export function Tile({
 }
 
 /**
- * The picture an app goes by: its cover image, or, where it has none, a tile
- * in its colour with a glyph. It fills the box its `sx` gives it.
+ * The picture an app goes by: a tile in its colour, with its cover image
+ * framed on it or, where it has none, a glyph. It fills the box its `sx` gives it.
  */
 export default function AppArt({
   app,
   glyph,
+  picture,
   children,
   sx,
 }: {
   app: Pick<AppEntry, "slug" | "about">;
   glyph: number;
+  /** Whether the cover image is shown; a tile too small for one shows the glyph alone. */
+  picture: boolean;
   children?: ReactNode;
   sx?: SxProps<Theme>;
 }) {
-  const cover = useCover(app.slug, app.about.cover);
+  const cover = useCover(app.slug, picture ? app.about.cover : null);
   return (
     <Tile color={tileColor(app)} image={cover} glyph={glyph} sx={sx}>
       {children}
