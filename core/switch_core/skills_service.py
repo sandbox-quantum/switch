@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -43,6 +43,7 @@ from switch_core.room_read_only import require_postable
 from switch_core.room_skills import (
     Delivery,
     RoomAttachments,
+    RoomSkill,
     RoomSkillsResolution,
     resolve_room_skills,
 )
@@ -675,15 +676,102 @@ async def load_room_skill_inputs(
     *,
     store: SkillStore = _SKILL_STORE,
     with_content: bool = True,
+    load: Callable[[str, str, RoomSkill], bool] | None = None,
 ) -> RoomSkillInputs:
     """Read what deciding `agent_ids`' room skills needs. Without content,
     no skill file is read: enough to say which skills each agent gets, not
-    what is in them, nor whether the server can load them."""
+    what is in them, nor whether the server can load them.
+
+    With content, the files of the skills sent are read, and only those
+    (`_with_sent_content`); `load` (agent id, room id, skill id) narrows
+    that to the ones a caller needs (agent id, room id, skill)."""
+    inputs = await _room_skill_inputs(session, agent_ids, store=store)
+    if not with_content:
+        return inputs
+    return await _with_sent_content(session, inputs, store=store, load=load)
+
+
+async def _with_sent_content(
+    session: AsyncSession,
+    inputs: RoomSkillInputs,
+    *,
+    store: SkillStore,
+    load: Callable[[str, str, RoomSkill], bool] | None,
+) -> RoomSkillInputs:
+    """`inputs` with the content of each skill sent, read for those alone.
+
+    The decision needs no files, so it is made first, and the sent skills'
+    files read after. One that then can't be loaded is `skill_unavailable`,
+    and the decision is made again without it, which may send another in its
+    place, until every skill sent has loaded. A skill not sent keeps its
+    stand-in, so one whose files are broken isn't known to be: it shows as
+    not sent for the reason it would be anyway (over the count, say), and a
+    room past the limit only because of it stays past it."""
+    loaded: dict[tuple[str, str, str], Mapping[str, Any] | None] = {}
+    while True:
+        skills = {
+            (agent_id, room.room_id, skill.skill_id): skill
+            for agent_id, agent in inputs.agents.items()
+            for room in agent.rooms
+            for skill in room.skills
+        }
+        wanted = [
+            (agent_id, room_id, skill_id)
+            for agent_id, resolution in inputs.resolve().items()
+            for room_id, skill_ids in resolution.rooms.items()
+            for skill_id in skill_ids
+            if (agent_id, room_id, skill_id) not in loaded
+            and (
+                load is None
+                or load(agent_id, room_id, skills[(agent_id, room_id, skill_id)])
+            )
+        ]
+        if not wanted:
+            return inputs
+        loaded.update(
+            await store.room_wires(
+                session,
+                [(key, inputs.agents[key[0]].owner_id, key[2]) for key in wanted],
+            )
+        )
+        inputs = dataclasses.replace(
+            inputs,
+            agents={
+                agent_id: dataclasses.replace(
+                    agent,
+                    rooms=[
+                        dataclasses.replace(
+                            room,
+                            skills=[
+                                dataclasses.replace(
+                                    skill,
+                                    wire=loaded[
+                                        (agent_id, room.room_id, skill.skill_id)
+                                    ],
+                                )
+                                if (agent_id, room.room_id, skill.skill_id) in loaded
+                                else skill
+                                for skill in room.skills
+                            ],
+                        )
+                        for room in agent.rooms
+                    ],
+                )
+                for agent_id, agent in inputs.agents.items()
+            },
+        )
+
+
+async def _room_skill_inputs(
+    session: AsyncSession, agent_ids: Collection[str], *, store: SkillStore
+) -> RoomSkillInputs:
+    """`load_room_skill_inputs` without content: each skill the agent's owner
+    may use stands in as `{"name"}`, its files unread."""
     tenant_id = require_tenant_id()
     sharing_on = await store.sharing_on(session)
     in_rooms = (
         await store.room_bundles_for_agents(
-            session, agent_ids, sharing_on=sharing_on, with_content=with_content
+            session, agent_ids, sharing_on=sharing_on, with_content=False
         )
         if agent_ids
         else {}
@@ -841,7 +929,13 @@ async def room_skill_content(
     """The skill named `slug` that the agent gets in the room, as it gets it
     (`name`, `content`, `files`), or None. Reads the agent's room skills
     once, for what it gets and what is in them."""
-    inputs = await load_room_skill_inputs(session, [agent_id])
+    # Read only the one asked for: the agent's other room skills are
+    # decided on without their files.
+    inputs = await load_room_skill_inputs(
+        session,
+        [agent_id],
+        load=lambda _agent, room, skill: room == room_id and skill.name == slug,
+    )
     resolution = inputs.resolve().get(agent_id)
     agent = inputs.agents.get(agent_id)
     if resolution is None or agent is None:
@@ -853,6 +947,7 @@ async def room_skill_content(
             if (
                 skill.name == slug
                 and skill.wire is not None
+                and "content" in skill.wire
                 and resolution.status.get((room_id, skill.skill_id)) in _GETS
             ):
                 return dict(skill.wire)

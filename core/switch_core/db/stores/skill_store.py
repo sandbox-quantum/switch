@@ -2091,6 +2091,47 @@ class SkillStore:
                 )
         return result
 
+    async def room_wires(
+        self,
+        session: AsyncSession,
+        wanted: Sequence[tuple[_K, str | None, str]],
+    ) -> dict[_K, dict[str, Any] | None]:
+        """Each ``(key, receiving owner, skill id)`` with the skill as an agent
+        of that owner receives it (`bundle_wire`), reading only those skills'
+        files: for the room skills decided to be sent. None for one the server
+        can't load (logged where it was read), or that no longer exists."""
+        if not wanted:
+            return {}
+        tenant_id = require_tenant_id()
+        skills = {
+            skill.id: skill
+            for skill in (
+                await session.execute(
+                    select(Skill).where(
+                        Skill.tenant_id == tenant_id,
+                        Skill.id.in_(list({skill_id for _, _, skill_id in wanted})),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        }
+        bundles = dict(
+            await self._bundles_as_delivered(
+                session,
+                [
+                    (key, owner_id, skills[skill_id])
+                    for key, owner_id, skill_id in wanted
+                    if skill_id in skills
+                ],
+                skip_invalid=True,
+            )
+        )
+        return {
+            key: bundle_wire(bundles[key]) if key in bundles else None
+            for key, _, _ in wanted
+        }
+
     async def list_skill_agents(
         self, session: AsyncSession, skill_id: str
     ) -> list[Agent]:
