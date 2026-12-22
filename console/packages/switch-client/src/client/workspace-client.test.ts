@@ -84,7 +84,7 @@ describe('WorkspaceClient URL encoding', () => {
     const since = new Date('2026-01-01T00:00:00.000Z');
     const until = new Date('2026-01-02T00:00:00.000Z');
     await workspace.usage('../other_tenant/custom_route', since, until);
-    await workspace.budgets('../tenant');
+    await workspace.budgets('../../api/internal/secrets');
     await workspace.createBudget('../tenant', {
       agent_id: null,
       metric: 'messages',
@@ -100,7 +100,7 @@ describe('WorkspaceClient URL encoding', () => {
 
     expect(calls.map((c) => c.path)).toEqual([
       '/tenants/..%2Fother_tenant%2Fcustom_route/usage?since=2026-01-01T00%3A00%3A00.000Z&until=2026-01-02T00%3A00%3A00.000Z',
-      '/tenants/..%2Ftenant/budgets',
+      '/tenants/..%2F..%2Fapi%2Finternal%2Fsecrets/budgets',
       '/tenants/..%2Ftenant/budgets',
       '/tenants/..%2Ftenant/budgets/..%2Fbudget',
       '/tenants/..%2Ftenant/budgets/..%2Fbudget',
