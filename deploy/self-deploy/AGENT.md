@@ -265,10 +265,13 @@ For **each** image (core, gateway, controller, box, squid, pause, alpine), in th
 2. **Copy its signature.** Our images are signed with a signature stored beside the image as an OCI *referrer*.
    `cosign copy` and a plain `crane copy` of the image don't carry it. List the image's referrers, and copy each one
    by its own digest into the same repository.
-3. **Verify the copy**, always, pinned to our release workflow's identity. If it fails, stop: don't install.
+3. **Verify the copy**, always, pinned to our release workflow's identity. If it fails **for any reason**, stop:
+   don't install. That includes a signature that couldn't be read (a login or network error): here, unlike in the
+   self-check, an image you couldn't verify is never installed. Fix the login, then copy and verify again.
 
 ```sh
 mkdir -p work
+export DOCKER_CONFIG="$(mktemp -d)"   # a throwaway login, kept out of the person's own credential store
 REGISTRY=<account>.dkr.ecr.<region>.amazonaws.com
 DST="$REGISTRY/switch-<name>/core"
 aws ecr get-login-password --region <region> | crane auth login "$REGISTRY" -u AWS --password-stdin
@@ -286,7 +289,7 @@ cosign verify --certificate-identity "<release.json signing.identity>" \
   --certificate-oidc-issuer "<release.json signing.issuer>" "$DST@<its sha256 digest>"
 ```
 
-`pause` and `alpine` aren't signed by us; for them, step 1 only.
+`pause` and `alpine` aren't signed by us; for them, step 1 only. When every image is done: `rm -rf "$DOCKER_CONFIG"; unset DOCKER_CONFIG`.
 
 `release.json`'s `signing` says who signed our images: `{"identity": …, "issuer": …}` for every image, or one such
 pair per image (`{"box": {"identity": …, "issuer": …}, "core": {…}}`). An identity starting `^` is a pattern
