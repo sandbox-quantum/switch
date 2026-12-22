@@ -309,6 +309,10 @@ EXCLUDED_TABLES: dict[str, str] = {
     ),
     "hosted_operator_reports": "The hosted box operator's report about itself.",
     "hosted_pool_boxes": "Warm-pool boxes that belong to no one yet.",
+    "hosted_selfcheck_reports": (
+        "The box cluster's latest self-check: global and operational, fixed "
+        "check names and states, nothing of a person or workspace."
+    ),
     "identity_sessions": (
         "Sign-in sessions at the identity provider, holding encrypted refresh "
         "tokens: credentials, and per person rather than per organization."

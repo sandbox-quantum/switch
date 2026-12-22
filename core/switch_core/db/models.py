@@ -839,6 +839,22 @@ class HostedOperatorReport(Base):
     rollout_generation_image: Mapped[str | None] = mapped_column(Text)
 
 
+class HostedSelfcheckReport(Base):
+    """The box cluster's latest self-check, as its hourly job posted it
+    (`gateway/cluster_dashboard.py`), for the cluster dashboard. One row
+    (`id = "cluster"`), replaced by each report: fixed check names, states and
+    short reasons of fixed words only. Global, as the box cluster is."""
+
+    __tablename__ = "hosted_selfcheck_reports"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    ran_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    results: Mapped[list] = mapped_column(JSONB, nullable=False)
+
+
 class CloudMachine(Base):
     """One user's Switch Cloud machine: a box serves one workspace, a v1 VM
     may serve several.

@@ -2719,6 +2719,15 @@
         ]
       }
     },
+    "/hosted-selfcheck/report": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
     "/invitations/accept": {
       "POST": {
         "has_request_body": true,
@@ -3200,6 +3209,22 @@
           {
             "in": "path",
             "name": "user_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/org/{org_id}/cluster": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
             "required": true
           }
         ],
@@ -7069,5 +7094,5 @@
       }
     }
   },
-  "route_count": 481
+  "route_count": 483
 }

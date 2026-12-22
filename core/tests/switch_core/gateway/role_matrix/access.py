@@ -74,6 +74,14 @@ def org_admin(ok: Expected = OK, refused: int = 403) -> dict[Persona, Expected]:
     return _rule(frozenset({Persona.ORG_ADMIN}), ok, refused)
 
 
+def org_admin_or_operator(
+    ok: Expected = OK, refused: int = 403
+) -> dict[Persona, Expected]:
+    """The organization's admin, or the deployment operator: a private
+    cluster's dashboard, which is the server's, not the organization's."""
+    return _rule(frozenset({Persona.ORG_ADMIN, Persona.OPERATOR}), ok, refused)
+
+
 def operator(ok: Expected = OK, refused: int = 403) -> dict[Persona, Expected]:
     return _rule(frozenset({Persona.OPERATOR}), ok, refused)
 

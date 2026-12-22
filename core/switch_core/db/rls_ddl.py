@@ -222,7 +222,8 @@ ORGANIZATION_POLICY_NAME = "organization_isolation"
 # `box_update_targets` is the box image updates Core has seen (digest,
 # urgency, when published), for the whole deployment: no person, no workspace.
 # `hosted_operator_reports` is the box operator's last word about itself (its
-# template revision and what it can do), one row for the whole deployment.
+# template revision and what it can do), one row for the whole deployment, and
+# `hosted_selfcheck_reports` the box cluster's latest self-check, one row too.
 #
 # `server_settings` holds what the operator turns on or off for the whole
 # server while it runs, such as auto-route (`switch-auto-route`): one row per
@@ -237,6 +238,7 @@ GLOBAL_TABLES = frozenset(
         "box_update_targets",
         "hosted_migrations",
         "hosted_operator_reports",
+        "hosted_selfcheck_reports",
         "hosted_pool_boxes",
         "users",
         "oidc_identities",

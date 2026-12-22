@@ -245,6 +245,9 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     # Its threat-list hits, on a bearer of their own (`threat_factory`): the
     # owner suspended and the box stopped, every hit audited.
     ("POST", "/hosted-network/threat"),
+    # A private cluster's self-check, on its own bearer (`selfcheck_session`):
+    # fixed check names and states, into the global `hosted_selfcheck_reports`.
+    ("POST", "/hosted-selfcheck/report"),
 }
 
 

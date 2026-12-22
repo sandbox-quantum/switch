@@ -5,7 +5,12 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from switch_core.feature_flags import ECOSYSTEM_SHOW_OWNERS, HOSTED_AWAKE_BUDGETS
+from switch_core.config import SwitchConfig
+from switch_core.feature_flags import (
+    ECOSYSTEM_SHOW_OWNERS,
+    HOSTED_AWAKE_BUDGETS,
+    PRIVATE_CLUSTER,
+)
 from switch_core.gateway.auth import get_authenticated_user_id
 from switch_core.gateway.dependencies import get_config
 from switch_core.gateway.feature_flags import router
@@ -54,3 +59,14 @@ def test_there_is_no_way_to_change_a_flag() -> None:
         404,
         405,
     )
+
+
+def test_c3_1_private_cluster_is_sent_on_and_off_from_config() -> None:
+    """The dashboard reads `private_cluster` here: on where the deployment's
+    `FEATURE_FLAGS_ENABLED` names it, off (and still listed) otherwise."""
+    for enabled in (True, False):
+        flags = SwitchConfig.model_construct(
+            feature_flags_enabled=PRIVATE_CLUSTER if enabled else ""
+        ).feature_flags
+        response = _client(flags).get("/feature-flags")
+        assert {"key": PRIVATE_CLUSTER, "enabled": enabled} in response.json()["flags"]
