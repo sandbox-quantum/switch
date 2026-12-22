@@ -680,12 +680,15 @@ export default function SkillDetailPage() {
                   />
                 </Stack>
                 <TextField
-                  label="When should an agent use this skill?"
+                  label="Description"
                   value={description}
                   disabled={saving}
                   onChange={(e) => handleDescriptionChange(e.target.value)}
                   error={Boolean(descriptionError)}
-                  helperText={descriptionError ?? "Synced with frontmatter description (max 1024 chars)."}
+                  helperText={
+                    descriptionError ??
+                    "This is the only text an agent reads to decide whether to use this skill, so say when it should be used. Synced with frontmatter description (max 1024 chars)."
+                  }
                   required
                   fullWidth
                 />

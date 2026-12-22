@@ -513,10 +513,17 @@ describe("attaching from the skill page", () => {
     openSkill();
     const attachBtn = await screen.findByRole("button", { name: /Attach to agents/ });
     expect(screen.getByText("None of your agents have this skill yet.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        /This is the only text an agent reads to decide whether to use this skill, so say when it should be used\./,
+      ),
+    ).toBeTruthy();
     fireEvent.click(attachBtn);
 
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Yours. Changes you save reach these agents automatically.")).toBeTruthy();
+    expect(
+      within(dialog).getByText("Agents you pick get this skill, and every change you save after that."),
+    ).toBeTruthy();
     expect(within(dialog).queryByRole("status")).toBeNull();
 
     const input = within(dialog).getByRole<HTMLInputElement>("combobox", { name: "Add agents" });
@@ -532,6 +539,18 @@ describe("attaching from the skill page", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/agents/a-old/skills/s1")).toBe(true));
     await screen.findByText(
       "Attached to Ops helper. Ops helper gets it once Switch Console on Studio Mac is updated.",
+    );
+
+    cleanup();
+    answer({
+      "GET /skills/s1": [200, skill({ has_scripts: true })],
+      "GET /management/agents": [200, []],
+    });
+    openSkill();
+    fireEvent.click(await screen.findByRole("button", { name: /Attach to agents/ }));
+    const scriptsDialog = await screen.findByRole("dialog");
+    expect(scriptsDialog.textContent).toContain(
+      "Includes scripts. Agents you pick get this skill, and every change you save after that.",
     );
   });
 
@@ -827,7 +846,7 @@ describe("sticky save bar on own skill", () => {
     openSkill();
     const titleInput = await screen.findByRole<HTMLInputElement>("textbox", { name: /^Title/ });
     const descInput = screen.getByRole<HTMLInputElement>("textbox", {
-      name: /^When should an agent use this skill/,
+      name: /^Description/,
     });
 
     fireEvent.change(titleInput, { target: { value: "Updated" } });
@@ -948,7 +967,7 @@ describe("sticky save bar on own skill", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Attach to agents/ }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/includes scripts/)).toBeTruthy();
-    expect(within(dialog).getByText(/Updates reach these agents automatically\./)).toBeTruthy();
+    expect(within(dialog).getByText(/Agents you pick get each update automatically\./)).toBeTruthy();
   });
 
   it("caps the SKILL.md editor to a fixed 14-row scrollable box in both own-skill and read-only views", async () => {
