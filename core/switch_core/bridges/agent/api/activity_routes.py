@@ -124,6 +124,9 @@ class ActivityReport(BaseModel):
     # On a tool call: the name of the tool the agent called ("Bash",
     # "mcp__switch__post_message"). Hosts that predate it do not send it.
     tool: str | None = Field(default=None, max_length=MAX_TITLE_CHARS)
+    # On a Switch posting tool call: the target room_id the agent passed.
+    # Hosts that predate it do not send it.
+    target_room_id: _Id | None = None
     # On the turn's own row: tokens written so far. Hosts that predate it do
     # not send it.
     output_tokens: int | None = Field(default=None, ge=0, le=MAX_TOKENS)
@@ -288,6 +291,7 @@ async def report_activity(
         error_kind=body.error_kind,
         description=body.description,
         tool=body.tool,
+        target_room_id=body.target_room_id,
         output_tokens=body.output_tokens,
         background=(
             [task.model_dump() for task in body.background]

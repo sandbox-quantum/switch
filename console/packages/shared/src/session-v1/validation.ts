@@ -52,6 +52,7 @@ const item = z.strictObject({
   delivery: z.enum(['steered', 'queued']).optional(),
   description: z.string().optional(),
   tool: z.string().optional(),
+  targetRoomId: z.string().optional(),
 });
 const option = z.strictObject({
   optionId: id,

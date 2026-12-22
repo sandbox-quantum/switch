@@ -104,6 +104,11 @@ export type ChatHost = {
    * tools are named in a call), null while unknown or when `slug` is null.
    */
   useConnectorName: (serverId: string, slug: string | null) => string | null;
+  /**
+   * Display name of a room from lists the viewer has already loaded (chats and
+   * rooms), or null when not loaded. Never fetches by id.
+   */
+  roomName?: (roomId: string) => string | null;
   useDarkMode: () => boolean;
   /** An agent's avatar colour, or null until it is known or when there is none. */
   useAgentAccent: (agent: ChatAgent | null, serverId: string) => string | null;

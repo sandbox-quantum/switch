@@ -196,6 +196,7 @@ from switch_core.text_limits import AGENT_NAME_MAX_CHARS, check_length
 from switch_core.transport import (
     TransportError,
 )
+from switch_core.transport.content import CROSS_ROOM_POST_KEY
 from switch_core.trust.attachments import check_attachments
 from switch_core.trust.client import (
     GuardrailBlockedError,
@@ -2372,14 +2373,17 @@ class AgentCore:
                 room, event_id, annotation, outcome
             )
         # The agent has replied, so clear any typing indicator raised when the
-        # inbound message arrived. The message itself is already delivered, so a
-        # failure here is degraded-but-functional, not a reason to fail the send.
-        try:
-            await self._set_typing(agent_id, room, False)
-        except Exception:
-            logger.warning(
-                "Failed to clear typing indicator for room %s", room_id, exc_info=True
-            )
+        # inbound message arrived — except on cross-room posts, where another
+        # session of the same agent may be actively working in `room`.
+        if not (extra_content and CROSS_ROOM_POST_KEY in extra_content):
+            try:
+                await self._set_typing(agent_id, room, False)
+            except Exception:
+                logger.warning(
+                    "Failed to clear typing indicator for room %s",
+                    room_id,
+                    exc_info=True,
+                )
         # A box start's first reply is timed from here (`agent_replies`).
         await agent_replied(agent_id, datetime.now(UTC))
         telemetry = getattr(self, "telemetry", None)
@@ -2401,6 +2405,8 @@ class AgentCore:
         files: list[tuple[bytes, str, str]],
         caption: str | None = None,
         thread_id: str | None = None,
+        *,
+        extra_content: dict[str, object] | None = None,
     ) -> dict[str, object]:
         """Store one or more files in Switch's media store and post them
         to a room as m.image / m.file events. `files` is a list of
@@ -2571,6 +2577,7 @@ class AgentCore:
                     # Held to the length limit on the agent's own caption,
                     # without the file notes Switch added under it.
                     authored=caption if index == 0 else None,
+                    extra_content=extra_content,
                 )
                 if event_id is None:
                     raise ValueError(f"Failed to send media message for '{filename}'")
@@ -2584,12 +2591,15 @@ class AgentCore:
                 notice_error = await self._post_trust_alert_notice(
                     room, posted[0]["event_id"], *caption_alert
                 )
-        try:
-            await self._set_typing(agent_id, room, False)
-        except Exception:
-            logger.warning(
-                "Failed to clear typing indicator for room %s", room_id, exc_info=True
-            )
+        if not (extra_content and CROSS_ROOM_POST_KEY in extra_content):
+            try:
+                await self._set_typing(agent_id, room, False)
+            except Exception:
+                logger.warning(
+                    "Failed to clear typing indicator for room %s",
+                    room_id,
+                    exc_info=True,
+                )
         telemetry = getattr(self, "telemetry", None)
         if telemetry is not None and telemetry.enabled:
             await report_agent_reply(
@@ -2602,6 +2612,7 @@ class AgentCore:
             )
         result: dict[str, object] = {
             "event_id": posted[0]["event_id"],
+            "room_id": room.id,
             "mxc": posted[0]["mxc"],
             "attachments": posted,
         }
@@ -2684,6 +2695,7 @@ class AgentCore:
         thread_id: str | None = None,
         target_roles: list[str] | None = None,
         *,
+        extra_content: dict[str, object] | None = None,
         client_txn_id: str | None = None,
         ui: UISpec | None = None,
     ) -> SendTargetedResult:
@@ -2823,7 +2835,9 @@ class AgentCore:
         mention_tokens += [f"@{name}" for name in target_names]
         mention_tokens += [f"@{role}" for role in roles]
         body = f"{' '.join(mention_tokens)} {content}"
-        extra_content = room_wide_mention_content() if room_wide else None
+        extra_content = dict(extra_content) if extra_content else None
+        if room_wide:
+            extra_content = {**(extra_content or {}), **room_wide_mention_content()}
         if room_row is not None and people_are_members(room_row):
             named = {
                 name: participant_by_name[name]

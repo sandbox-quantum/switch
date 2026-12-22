@@ -808,7 +808,9 @@ export type ParentChannel = {
    * Hear each Switch tool call the parent answered, with its result, before
    * the caller does. Returns the unsubscribe.
    */
-  onToolAnswered: (listener: (name: string, result: unknown) => void) => () => void;
+  onToolAnswered: (
+    listener: (name: string, result: unknown, args?: Record<string, unknown>) => void
+  ) => () => void;
   /** Say whether the session is busy, and why; `barrier` answers a `busyBarrier`. */
   busy: (state: BusyState, barrier: number | null) => void;
   /** Say a turn failed because the provider refused its sign-in. */
@@ -859,7 +861,9 @@ export function connectParent(port: ParentPort): ParentChannel {
   const sharedEarly: string[] = [];
   let serving = true;
   let nextAsk = 0;
-  const toolListeners = new Set<(name: string, result: unknown) => void>();
+  const toolListeners = new Set<
+    (name: string, result: unknown, args?: Record<string, unknown>) => void
+  >();
   const asks = new Map<
     number,
     {
@@ -966,7 +970,7 @@ export function connectParent(port: ParentPort): ParentChannel {
           if (ask.type === 'tool')
             for (const listener of toolListeners) {
               try {
-                listener(ask.name, value);
+                listener(ask.name, value, ask.arguments);
               } catch (error) {
                 console.error(`A tool-call listener failed: ${String(error)}`);
               }

@@ -35,6 +35,10 @@ from switch_core.bridges.agent.operations.callctx import (
     call_context,
     switch_url_of,
 )
+from switch_core.bridges.agent.operations.context import (
+    bound_rooms,
+    classify_posting_room,
+)
 from switch_core.bridges.agent.operations.workspace_invites import (
     InvitationLimitReached,
 )
@@ -59,6 +63,7 @@ from switch_core.observability.catalogue import (
 )
 from switch_core.observability.metrics import metrics
 from switch_core.room_service import MembershipFixed
+from switch_core.transport.content import cross_room_post_content
 from switch_core.trust.client import GuardrailBlockedError
 
 logger = logging.getLogger(__name__)
@@ -352,6 +357,65 @@ async def resolve_controller_caller(
     return holder, CallerSession(
         id=holder, host_id="", epoch="", room_id=room_id, placed_by_controller=True
     )
+
+
+async def media_cross_room_content(
+    *,
+    request: Request,
+    agent_id: str,
+    room_id: str,
+    protocol: AgentCore,
+    connection_id: str | None,
+    session_id: str | None,
+    host_id: str | None,
+    epoch: str | None,
+    caller_room_id: str | None,
+) -> dict[str, object] | None:
+    """Resolve the calling session on `/media` the same way `post_operation`
+    does, and return the cross-room marker when the upload is from outside
+    `room_id`. A stale or dead connection header must not refuse the upload:
+    if resolving the caller fails, post anyway without the marker."""
+    is_controller = isinstance(request.scope.get("controller"), ControllerPrincipal)
+    session_key: str | None
+    caller: CallerSession | None
+    if is_controller:
+        if caller_room_id is None:
+            # Controller agent on an older host with sessions in several rooms
+            # (unknown origin): don't mark every upload as cross-room.
+            return None
+        try:
+            session_key, caller = await resolve_controller_caller(
+                agent_id=agent_id, protocol=protocol, room_id=caller_room_id
+            )
+        except HTTPException:
+            return None
+    elif connection_id is not None or session_id is not None:
+        try:
+            session_key, caller = await resolve_caller(
+                agent_id=agent_id,
+                protocol=protocol,
+                factory=protocol.session_factory,
+                connection_id=connection_id,
+                session_id=session_id,
+                host_id=host_id,
+                epoch=epoch,
+            )
+        except HTTPException:
+            return None
+    else:
+        # No caller headers (direct REST or older Console): mark cross-room
+        # only when the agent has no live connection/session in this room.
+        await protocol.connections.refresh(agent_id)
+        if protocol.connections.live_in_room(agent_id, room_id):
+            return None
+        return cross_room_post_content(None)
+
+    with call_context(
+        CallContext(agent_id=agent_id, session_key=session_key, session=caller)
+    ):
+        connected = await bound_rooms(protocol)
+    target = classify_posting_room(room_id, connected)
+    return cross_room_post_content(target.origin_room_id) if target.cross_room else None
 
 
 router = APIRouter(prefix="/agents", tags=["operations"])

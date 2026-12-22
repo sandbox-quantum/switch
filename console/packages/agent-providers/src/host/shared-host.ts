@@ -228,9 +228,11 @@ export function sessionBusy(
 }
 
 /**
- * The Switch tools that put something the agent wrote in front of a room.
- * Each posts to the room the session is connected to (only `send_attachment`
- * can name another), so a refusal counts whichever room it was for.
+ * The Switch tools that put something the agent wrote in front of a room: a
+ * turn that called one of them has answered only if the post reached the room
+ * the turn came from. Each posts to the room the session is connected to
+ * unless the call names another (`room_id`); the result says which room it
+ * reached when the server reports it.
  */
 export const ROOM_POSTING_TOOLS = new Set([
   'post_message',
@@ -254,14 +256,17 @@ export function postFailure(name: string, result: unknown): string | null {
   return text || 'Switch refused the post.';
 }
 
-/** Whether a Switch tool result is a post that landed. */
-export function postedToRoom(name: string, result: unknown): boolean {
-  if (!ROOM_POSTING_TOOLS.has(name)) return false;
-  return (
-    typeof result === 'object' &&
-    result !== null &&
-    (result as { isError?: unknown }).isError !== true
-  );
+/**
+ * Whether a Switch tool result is a post that landed: null when it is not,
+ * else the room it reached when the result says (`roomId` absent when not).
+ */
+export function postedToRoom(name: string, result: unknown): { roomId?: string } | null {
+  if (!ROOM_POSTING_TOOLS.has(name)) return null;
+  if (typeof result !== 'object' || result === null) return null;
+  const landed = result as { isError?: unknown; structuredContent?: Record<string, unknown> };
+  if (landed.isError === true) return null;
+  const roomId = landed.structuredContent?.room_id;
+  return typeof roomId === 'string' && roomId ? { roomId } : {};
 }
 
 /**
@@ -305,12 +310,13 @@ export const READ_ONLY_SWITCH_TOOLS = new Set([
 ]);
 
 /**
- * Whether a Switch tool call did something in Switch: it succeeded, and the
- * tool is not one that only reads. Every call through this session's Switch
- * MCP server is a Switch tool, whatever it is called.
+ * Whether a Switch tool call did something in Switch other than posting to a
+ * room: it succeeded, and the tool is neither read-only nor one of
+ * `ROOM_POSTING_TOOLS` (which are tracked per-room by `postedToRoom` so a post
+ * to another room does not silence the asking room's fallback).
  */
 export function actedInSwitch(name: string, result: unknown): boolean {
-  if (READ_ONLY_SWITCH_TOOLS.has(name)) return false;
+  if (READ_ONLY_SWITCH_TOOLS.has(name) || ROOM_POSTING_TOOLS.has(name)) return false;
   return (
     typeof result === 'object' &&
     result !== null &&
@@ -566,13 +572,47 @@ export async function runSharedHost(
     );
     // Every Switch tool call the provider makes goes up this pipe, whatever
     // the provider calls the tool in its own transcript.
+    const SWITCH_POST_TOOLS = new Set(['post_message', 'send_targeted_message', 'send_attachment']);
+    const SWITCH_POST_TITLE =
+      /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])(post_message|send_targeted_message|send_attachment)(?:[\s:]|$)/;
+    const MAX_TARGET_ROOM_ID = 200;
+    const answeredTargetRooms = new Map<string, { roomId?: string; failed: boolean }[]>();
+    let connectedRoomId: string | undefined;
     const hosted = host;
     stopHearingTools =
-      parentChannel?.onToolAnswered((name, result) => {
-        if (postedToRoom(name, result)) hosted.agentPostedToRoom();
-        if (actedInSwitch(name, result)) hosted.agentActedInSwitch();
+      parentChannel?.onToolAnswered((name, result, args) => {
+        if (
+          name === 'connect_to_room' &&
+          typeof result === 'object' &&
+          result !== null &&
+          (result as { isError?: unknown }).isError !== true
+        ) {
+          const structured = (result as { structuredContent?: Record<string, unknown> })
+            .structuredContent;
+          const roomFromResult =
+            typeof structured?.room_id === 'string' && structured.room_id.trim()
+              ? structured.room_id.trim()
+              : typeof args?.room_id === 'string' && args.room_id.trim()
+                ? args.room_id.trim()
+                : undefined;
+          if (roomFromResult) connectedRoomId = roomFromResult;
+        }
+        const callRoomId =
+          typeof args?.room_id === 'string' && args.room_id.trim()
+            ? args.room_id.trim().slice(0, MAX_TARGET_ROOM_ID)
+            : undefined;
         const failure = postFailure(name, result);
-        if (failure !== null) hosted.agentPostFailed(failure);
+        if (SWITCH_POST_TOOLS.has(name)) {
+          const queue = answeredTargetRooms.get(name) ?? [];
+          queue.push({ roomId: callRoomId, failed: failure !== null });
+          answeredTargetRooms.set(name, queue);
+        }
+        const posted = postedToRoom(name, result);
+        if (posted) hosted.agentPostedToRoom(posted.roomId);
+        if (actedInSwitch(name, result)) hosted.agentActedInSwitch();
+        if (failure !== null) {
+          hosted.agentPostFailed(failure, callRoomId ?? connectedRoomId);
+        }
       }) ?? null;
 
     options.serviceNotices.attach((message) => host!.serviceFallback(message));
@@ -610,21 +650,74 @@ export async function runSharedHost(
     // then on rather than refused, and warned about, every two seconds.
     let refusesDescription = false;
     let refusesTool = false;
+    let refusesTargetRoom = false;
     let refusesTokenCount = false;
     let refusesBackground = false;
     const sendCompatible = async (item: Report): Promise<void> => {
       let report = item;
+      const clearOnSuccess =
+        report.kind === 'activity' &&
+        report.row.kind === 'turn' &&
+        report.row.status !== 'queued' &&
+        report.row.status !== 'running';
+      let matchedAnswer: {
+        queue: { roomId?: string; failed: boolean }[];
+        entry: { roomId?: string; failed: boolean };
+      } | null = null;
       if (
         report.kind === 'activity' &&
-        (refusesDescription || refusesTool || refusesTokenCount || refusesBackground)
+        report.row.kind === 'tool-activity' &&
+        (report.row.status === 'completed' || report.row.status === 'failed')
       ) {
-        const { description, tool, output_tokens, background, ...row } = report.row;
+        const bare =
+          SWITCH_POST_TITLE.exec(report.row.tool ?? '')?.[1] ??
+          SWITCH_POST_TITLE.exec(report.row.title)?.[1];
+        const queue = bare ? answeredTargetRooms.get(bare) : undefined;
+        if (queue && queue.length > 0) {
+          const rowRoomId = report.row.target_room_id;
+          const rowFailed = report.row.status === 'failed';
+          // Match terminal reports only: oldest answer for the row's target
+          // room (or oldest overall when the row carries no target), using
+          // outcome only as a tie-break when the row arrives failed. Peek now
+          // and splice only after `send(report)` succeeds so retries keep it.
+          let idx = -1;
+          if (rowRoomId !== undefined) {
+            if (rowFailed) idx = queue.findIndex((e) => e.roomId === rowRoomId && e.failed);
+            if (idx === -1) idx = queue.findIndex((e) => e.roomId === rowRoomId);
+          } else {
+            if (rowFailed) idx = queue.findIndex((e) => e.failed);
+            if (idx === -1) idx = 0;
+          }
+          if (idx !== -1) {
+            const entry = queue[idx]!;
+            matchedAnswer = { queue, entry };
+            const nextRow = {
+              ...report.row,
+              ...(entry.roomId && report.row.target_room_id === undefined
+                ? { target_room_id: entry.roomId }
+                : {}),
+              ...(entry.failed && report.row.status === 'completed' ? { status: 'failed' } : {}),
+            };
+            report = { kind: 'activity', row: nextRow };
+          }
+        }
+      }
+      if (
+        report.kind === 'activity' &&
+        (refusesDescription ||
+          refusesTool ||
+          refusesTargetRoom ||
+          refusesTokenCount ||
+          refusesBackground)
+      ) {
+        const { description, tool, target_room_id, output_tokens, background, ...row } = report.row;
         report = {
           kind: 'activity',
           row: {
             ...row,
             ...(description !== undefined && !refusesDescription ? { description } : {}),
             ...(tool !== undefined && !refusesTool ? { tool } : {}),
+            ...(target_room_id !== undefined && !refusesTargetRoom ? { target_room_id } : {}),
             ...(output_tokens !== undefined && !refusesTokenCount ? { output_tokens } : {}),
             ...(background !== undefined && !refusesBackground ? { background } : {}),
           },
@@ -633,6 +726,11 @@ export async function runSharedHost(
       for (;;) {
         try {
           await send(report);
+          if (matchedAnswer) {
+            const idx = matchedAnswer.queue.indexOf(matchedAnswer.entry);
+            if (idx !== -1) matchedAnswer.queue.splice(idx, 1);
+          }
+          if (clearOnSuccess) answeredTargetRooms.clear();
           return;
         } catch (error) {
           if (
@@ -657,6 +755,16 @@ export async function runSharedHost(
             const { delivery, ...row } = report.row;
             console.warn(
               `Switch refused how message ${row.item_id} was delivered, so platforms do not say it was ${delivery}: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (
+            report.row.target_room_id !== undefined &&
+            error.message.includes('target_room_id')
+          ) {
+            const { target_room_id: _targetRoomId, ...row } = report.row;
+            if (error.message.includes('extra_forbidden')) refusesTargetRoom = true;
+            console.warn(
+              `Switch refused the target room of ${row.item_id}, so cross-room post rows are omitted: ${error.message}`
             );
             report = { kind: 'activity', row };
           } else if (report.row.description !== undefined) {

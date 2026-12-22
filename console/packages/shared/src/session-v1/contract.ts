@@ -61,6 +61,12 @@ export type Item = {
    * "mcp__switch__post_message"). Absent where the provider does not say.
    */
   tool?: string;
+  /**
+   * For a Switch posting tool call: the target `room_id` passed by the agent
+   * (empty string: a failed cross-room call to a room the agent isn't in).
+   * Absent for in-room posts and every other tool call.
+   */
+  targetRoomId?: string;
 };
 /** Work the agent left running in the background: a subagent, a shell command. */
 export type BackgroundTask = {

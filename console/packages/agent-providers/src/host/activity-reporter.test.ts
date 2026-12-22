@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Item, Origin, ServerEvent } from '@switch-console/shared/session-v1';
 import { afterEach, expect, it } from 'vitest';
+import { ChatProjector } from '../session-v1/chat-projector';
 import { ActivityReporter, type Report } from './activity-reporter';
 
 const roots: string[] = [];
@@ -566,4 +567,201 @@ it("carries the turn's background work on its row", async () => {
   ]);
   const [plain] = rows(lines.reports(event(2, turn('running')), originOf, noUsage, noKind));
   expect(plain).not.toHaveProperty('background');
+});
+
+it('projects and reports target_room_id on cross-room Switch posting tools, and keeps it on completion', async () => {
+  const projector = new ChatProjector(
+    {
+      sessionId: 'sess',
+      epoch: 'epoch',
+      agentId: 'agent',
+      hostId: 'host',
+      provider: 'claude',
+      status: 'ready',
+      connectivity: 'online',
+      capabilities: {
+        input: 'queue',
+        approvals: false,
+        questions: false,
+        interrupt: true,
+        reset: false,
+        compact: false,
+        modelChange: false,
+        attachmentMimeTypes: [],
+      },
+      pendingRequestIds: [],
+    },
+    null
+  );
+  const lines = await reporter();
+  projector.bindTurn('turn', {
+    commandId: 'cmd-1',
+    origin: {
+      surface: 'console',
+      actorId: 'user-1',
+      roomId: origin.roomId,
+      threadId: null,
+      messageId: origin.messageId,
+    },
+  });
+  type ItemEvent = Extract<
+    Parameters<ChatProjector['ingest']>[0],
+    { type: 'item.started' | 'item.completed' }
+  >;
+  const project = (
+    providerEvent: Omit<ItemEvent, 'provider' | 'eventId' | 'createdAt'>,
+    seqStart: number
+  ) =>
+    projector
+      .ingest(
+        {
+          provider: 'claude',
+          eventId: `ev-${seqStart}`,
+          createdAt: '2026-12-21T00:00:00Z',
+          ...providerEvent,
+        } as ItemEvent,
+        1000 + seqStart * 1000
+      )
+      .flatMap((body, i) =>
+        lines.reports(event(seqStart + i, body as ServerEvent['body']), originOf, noUsage, noKind)
+      );
+
+  const started = rows(
+    project(
+      {
+        type: 'item.started',
+        sessionId: 'sess',
+        turnId: 'turn',
+        item: {
+          id: 'call-post',
+          type: 'mcp_tool_call',
+          status: 'in_progress',
+          title: 'mcp__switch__post_message',
+          tool: 'mcp__switch__post_message',
+          payload: { room_id: 'room-b', body: 'hi B' },
+        },
+      },
+      1
+    )
+  );
+  expect(started).toMatchObject([
+    {
+      kind: 'tool-activity',
+      item_id: '["turn","call-post"]',
+      text: '',
+      target_room_id: 'room-b',
+    },
+  ]);
+
+  const completed = rows(
+    project(
+      {
+        type: 'item.completed',
+        sessionId: 'sess',
+        turnId: 'turn',
+        item: {
+          id: 'call-post',
+          type: 'mcp_tool_call',
+          status: 'completed',
+          title: 'mcp__switch__post_message',
+          tool: 'mcp__switch__post_message',
+          text: '{"event_id":"e1","room_id":"room-b"}',
+        },
+      },
+      10
+    )
+  );
+  expect(completed).toMatchObject([
+    {
+      kind: 'tool-activity',
+      item_id: '["turn","call-post"]',
+      text: '',
+      target_room_id: 'room-b',
+    },
+  ]);
+
+  const targeted = rows(
+    project(
+      {
+        type: 'item.completed',
+        sessionId: 'sess',
+        turnId: 'turn',
+        item: {
+          id: 'call-targeted',
+          type: 'mcp_tool_call',
+          status: 'completed',
+          title: 'mcp__switch__send_targeted_message',
+          tool: 'mcp__switch__send_targeted_message',
+          payload: { input: { room_id: 'room-c', body: 'ping' } },
+        },
+      },
+      20
+    )
+  );
+  expect(targeted).toMatchObject([
+    { item_id: '["turn","call-targeted"]', target_room_id: 'room-c' },
+  ]);
+
+  const attachment = rows(
+    project(
+      {
+        type: 'item.completed',
+        sessionId: 'sess',
+        turnId: 'turn',
+        item: {
+          id: 'call-attach',
+          type: 'mcp_tool_call',
+          status: 'completed',
+          title: 'mcp__switch__send_attachment',
+          tool: 'mcp__switch__send_attachment',
+          payload: { room_id: 'room-d', path: 'notes.md' },
+        },
+      },
+      30
+    )
+  );
+  expect(attachment).toMatchObject([
+    { item_id: '["turn","call-attach"]', target_room_id: 'room-d' },
+  ]);
+
+  const inRoom = rows(
+    project(
+      {
+        type: 'item.completed',
+        sessionId: 'sess',
+        turnId: 'turn',
+        item: {
+          id: 'call-inroom',
+          type: 'mcp_tool_call',
+          status: 'completed',
+          title: 'mcp__switch__post_message',
+          tool: 'mcp__switch__post_message',
+          payload: { body: 'hi here' },
+        },
+      },
+      40
+    )
+  );
+  expect(inRoom[0]).not.toHaveProperty('target_room_id');
+
+  const nonSwitch = rows(
+    project(
+      {
+        type: 'item.completed',
+        sessionId: 'sess',
+        turnId: 'turn',
+        item: {
+          id: 'call-slack',
+          type: 'mcp_tool_call',
+          status: 'completed',
+          title: 'slack.post_message',
+          tool: 'slack.post_message',
+          toolName: 'post_message',
+          payload: { room_id: 'C123', body: 'hi slack' },
+        },
+      },
+      50
+    )
+  );
+  expect(nonSwitch[0]).not.toHaveProperty('target_room_id');
 });

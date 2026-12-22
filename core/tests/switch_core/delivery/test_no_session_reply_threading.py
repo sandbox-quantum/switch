@@ -96,6 +96,7 @@ def _fake_self(
         _sender_role=_sender_role,
         _mid_turn_delivery=lambda: "steer",
         _switch_notice=_no_notice,
+        _message_switch_notice=lambda *_a, **_kw: _no_notice(None),
         _is_available=_is_available,
         _reply_when_unavailable_here=_reply_when_unavailable_here,
         _triggered_by_auto_reply=AgentRecipient._triggered_by_auto_reply,
