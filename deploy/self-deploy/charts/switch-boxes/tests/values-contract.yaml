@@ -59,3 +59,5 @@ selfcheck:
   enabled: true
   # The workers' internal address, server_url's (the intake is refused on the boxes' public box.serverUrl).
   coreUrl: https://boxes-api.example.net
+  # The VPC ranges the job may reach on 443 (private subnets and the internal ALB subnets).
+  egressCidrs: ["10.40.64.0/19", "10.40.1.0/24"]

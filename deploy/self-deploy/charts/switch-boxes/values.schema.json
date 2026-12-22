@@ -900,6 +900,18 @@
               "memory": "192Mi"
             }
           }
+        },
+        "egressCidrs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$"
+          },
+          "maxItems": 16,
+          "description": "The VPC ranges the self-check job may reach on 443: Terraform's private_subnet_cidrs and internal_alb_subnet_cidrs.",
+          "x-when-to-change": "Never by hand: values_from_terraform.py fills it from Terraform's outputs.",
+          "x-after-install": "safe",
+          "default": []
         }
       }
     },

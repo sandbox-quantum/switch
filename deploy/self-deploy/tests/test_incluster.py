@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from pathlib import Path
 
 import pytest
 import selfcheck
-from conftest import NOW, SECRET_VALUE, World
+from conftest import NOW, SECRET_VALUE, World, settings
 from selfcheck import FAIL, PASS
 
 SPEC = json.loads(
@@ -49,26 +48,34 @@ def test_every_line_the_job_reports_is_a_fixed_check(
     assert set(names) == set(selfcheck.INCLUSTER_CHECKS)
 
 
-def test_the_job_never_calls_aws_and_only_reads(world: World, tmp_path: Path) -> None:
-    calls: list[list[str]] = []
+def test_the_job_only_reads_the_api_and_never_probes_enrolment(
+    world: World, tmp_path: Path
+) -> None:
+    """Security's must-fix: the boxes enrol at the public address, and the job's traffic stays in the VPC, so the job
+    has no enrolment probe and runs nothing but API reads."""
+    calls: list[str] = []
 
     def api(path: str) -> tuple[int, str]:
-        calls.append(["GET", path])
-        if path.endswith("/configmaps/switch-box-operator"):
-            config = {"server_url": "https://boxes-api.example.com"}
-            return 200, json.dumps({"data": {"config.json": json.dumps(config)}})
+        calls.append(path)
         return 404, ""
 
-    def local(argv: list[str]) -> selfcheck.Ran:
-        calls.append(argv)
-        return selfcheck.Ran(0, "enrol 422 switch\n", "")
+    run = selfcheck.in_cluster_runner(api)
+    report = selfcheck.check_incluster(in_cluster(tmp_path), run, lambda: NOW)
+    assert calls and not any("fieldSelector" in c for c in calls)
+    assert "boxes: box server answers enrolment" not in {r.name for r in report.results}
+    assert run(["python3", "-I", "-c", "print(1)"]).code == 127
+    assert (
+        run(["kubectl", "--context", "x", "exec", "deploy/y", "--", "python3"]).code
+        != 0
+    )
 
-    run = selfcheck.in_cluster_runner(api, local)
-    selfcheck.check_incluster(in_cluster(tmp_path), run, lambda: NOW)
-    assert calls and all(c[0] in ("GET", sys.executable) for c in calls)
-    assert not any("secrets?" in c[1] and "fieldSelector" in c[1] for c in calls)
-    probe = [c for c in calls if c[0] == sys.executable]
-    assert probe and probe[0][1:4] == ["-I", "-c", selfcheck.ENROL_PROBE_PY]
+
+def test_the_laptop_run_still_probes_enrolment(world: World, package: Path) -> None:
+    """The probe that would have caught today's P1 stays where it matters: install and update."""
+    report = selfcheck.check_all(
+        settings(package), world.run, lambda url: 200, lambda: NOW
+    )
+    assert "boxes: box server answers enrolment" in {r.name for r in report.results}
 
 
 def test_each_kubectl_read_the_checks_make_maps_to_an_api_path(
@@ -155,9 +162,7 @@ def test_the_job_reads_the_cluster_through_the_api_alone(
         raise AssertionError(path)
 
     world.spares_waiting = True
-    run = selfcheck.in_cluster_runner(
-        api, lambda argv: selfcheck.Ran(0, "enrol 422 switch\n", "")
-    )
+    run = selfcheck.in_cluster_runner(api)
     report = {
         r.name: r
         for r in selfcheck.check_incluster(
@@ -168,7 +173,6 @@ def test_the_job_reads_the_cluster_through_the_api_alone(
     assert report["boxes: claimed devices"].status == PASS
     assert "proxy logins" not in report["boxes: claimed devices"].words
     assert report["boxes: box operator"].status == PASS
-    assert report["boxes: box server answers enrolment"].status == PASS
 
 
 def test_the_posted_reasons_are_counts_and_fixed_words_only() -> None:
@@ -252,7 +256,7 @@ def test_every_result_the_job_posts_passes_the_intakes_contract(
 
 
 def test_the_list_file_is_sorted_and_is_what_the_job_reports(tmp_path: Path) -> None:
-    assert SPEC["checks"] == sorted(set(SPEC["checks"])) and len(SPEC["checks"]) == 19
+    assert SPEC["checks"] == sorted(set(SPEC["checks"])) and len(SPEC["checks"]) == 18
     assert set(selfcheck.INCLUSTER_CHECKS) == set(SPEC["checks"])
 
 

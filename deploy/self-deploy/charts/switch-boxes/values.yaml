@@ -151,6 +151,9 @@ selfcheck:
   coreUrl: ""
   # Spares wanted before the spare devices line passes.
   warm_pool_min: 1
+  # The VPC ranges the job may reach on 443 (the Kubernetes API's private endpoint and Core's internal address):
+  # Terraform's private_subnet_cidrs and internal_alb_subnet_cidrs. values_from_terraform.py fills it.
+  egressCidrs: []
   resources:
     requests: {cpu: 20m, memory: 64Mi}
     limits: {memory: 192Mi}

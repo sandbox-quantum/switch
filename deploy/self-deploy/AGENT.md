@@ -262,9 +262,11 @@ helm upgrade --install aws-load-balancer-controller aws-load-balancer-controller
   --set serviceAccount.name=aws-load-balancer-controller \
   --kubeconfig ./kubeconfig --kube-context switch-server --wait --timeout 10m
 
-# The node autoscaler, on the boxes cluster: it adds device machines as people start devices.
+# The node autoscaler, on the boxes cluster: it adds device machines as people start devices. Its Deployment must be
+# named cluster-autoscaler (fullnameOverride): the workers' cluster watch and the self-check look for that name.
 helm upgrade --install cluster-autoscaler cluster-autoscaler --repo <addons.cluster-autoscaler.repo> \
   --version <addons.cluster-autoscaler.version> -n kube-system \
+  --set fullnameOverride=cluster-autoscaler \
   --set autoDiscovery.clusterName=switch-<name>-boxes --set awsRegion=<region> \
   --set rbac.serviceAccount.name=cluster-autoscaler \
   --kubeconfig ./kubeconfig --kube-context switch-boxes --wait --timeout 10m
@@ -410,6 +412,9 @@ doesn't wait.
 **First, a registry login** for this account's copies, so the signatures line can read them (it never pushes):
 
 ```sh
+# Docker Desktop, OrbStack or Colima: keep talking to the same engine. Its address lives in the person's docker
+# config, which the throwaway one below doesn't have.
+export DOCKER_HOST="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}"
 export DOCKER_CONFIG="$(mktemp -d)"   # a throwaway login, kept out of the person's own credential store
 aws ecr get-login-password --region <region> | docker login --username AWS --password-stdin <account>.dkr.ecr.<region>.amazonaws.com
 ```
@@ -418,7 +423,7 @@ aws ecr get-login-password --region <region> | docker login --username AWS --pas
 
 ```sh
 ./selfcheck.sh all
-rm -rf "$DOCKER_CONFIG"; unset DOCKER_CONFIG
+rm -rf "$DOCKER_CONFIG"; unset DOCKER_CONFIG DOCKER_HOST
 ```
 
 Every line must PASS. A signatures WARN that says "couldn't read the signature" means no registry login, or the
@@ -432,8 +437,12 @@ deployment's route tables still reaches the internet, and the access entries, ro
 (INFO lines: tell the person, change nothing).
 
 The boxes chart also runs the boxes checks every hour from inside the cluster (CronJob `switch-selfcheck`, read-only)
-and sends the results to Switch, for the cluster dashboard. It's not a replacement for this run: it can't see the
-server cluster, the web address or the signatures.
+and sends the results to Switch, for the cluster dashboard. Its traffic stays inside the VPC. It's not a replacement
+for this run: it can't see the server cluster, the web address or the signatures, and it doesn't check that devices
+can enrol (that needs the public address, which only this run reaches).
+
+Tell the person: the cluster dashboard is for the whole server. One install is meant for one customer, and every
+organization's admins on it see the whole server's devices and cost, not only their own organization's.
 
 A FAIL line says what to do. Do what it says if it's a step in this file (run that step again), then run the check
 again. If it still fails, stop and tell the person. **Never put people on an install with a red line.**

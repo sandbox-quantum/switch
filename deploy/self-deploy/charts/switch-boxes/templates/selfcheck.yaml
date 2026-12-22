@@ -92,7 +92,7 @@ subjects:
   (list $ns.egressLists (list (list "apps" "deployments" (list "egress-lists"))))
   (list $ns.egressProxy (list (list "apps" "deployments" (list "squid"))))
   (list "kube-system" (list
-    (list "apps" "deployments" (list "cluster-autoscaler"))
+    (list "apps" "deployments" (list "cluster-autoscaler" "cluster-autoscaler-aws-cluster-autoscaler"))
     (list "apps" "daemonsets" (list "aws-node")))) }}
 {{- range $r := $reads }}
 ---
@@ -170,10 +170,18 @@ spec:
         key: switch/{{ $v.deployment }}/{{ $v.externalSecrets.keys.selfcheckToken }}
 {{- end }}
 {{- if $v.networkPolicies.enabled }}
+{{- if not $c.egressCidrs }}
+{{- fail "selfcheck.egressCidrs is empty: the job may reach 443 only inside the VPC (Terraform's private_subnet_cidrs and internal_alb_subnet_cidrs; values_from_terraform.py fills it)" }}
+{{- end }}
+{{- range $cidr := $c.egressCidrs }}
+{{- if not (regexMatch "^(10\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|192\\.168\\.)[0-9.]+/([89]|[12][0-9]|3[0-2])$" $cidr) }}
+{{- fail (printf "selfcheck.egressCidrs: %q isn't a private range of /8 or narrower: the job's traffic stays in the VPC" $cidr) }}
+{{- end }}
+{{- end }}
 ---
-# The job's only traffic: DNS, and out on 443 (the Kubernetes API, Core's address for the workers, and the box server
-# address it probes). Nothing comes in. NetworkPolicy can't name a host, so 443 isn't narrowed to those addresses;
-# every other port and all ingress are refused.
+# The job's only traffic: DNS to kube-dns, and 443 to the VPC's own ranges: the private subnets, where the Kubernetes
+# API's private endpoint is, and the internal load balancer's subnets, where Core's address for the workers is.
+# Nothing to the internet, and nothing comes in.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -198,7 +206,12 @@ spec:
       ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
-    - ports:
+    - to:
+        {{- range $cidr := $c.egressCidrs }}
+        - ipBlock:
+            cidr: {{ $cidr | quote }}
+        {{- end }}
+      ports:
         - {protocol: TCP, port: 443}
 {{- end }}
 ---
