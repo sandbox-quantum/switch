@@ -30,7 +30,7 @@ from switch_core.bridges.agent.agent_change_requests import (
     plugin_target,
     reopen_refusal,
 )
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     reset_call_context,
     set_call_context,

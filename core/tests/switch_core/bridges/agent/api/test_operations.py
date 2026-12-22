@@ -20,17 +20,17 @@ from switch_core.bridges.agent.api.operations import (
     call_operation,
     list_operations,
 )
+from switch_core.bridges.agent.callctx import (
+    CallContext,
+    current_call_context,
+    reset_call_context,
+    set_call_context,
+)
 from switch_core.bridges.agent.mcp import server as mcp_server
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations import get_operation, registry
 from switch_core.bridges.agent.operations.agent_management import (
     AGENT_MANAGEMENT_OPERATIONS,
-)
-from switch_core.bridges.agent.operations.callctx import (
-    CallContext,
-    current_call_context,
-    reset_call_context,
-    set_call_context,
 )
 from switch_core.bridges.agent.protocol.types import SendTargetedResult, SentMessage
 from switch_core.logging_context import current_log_context

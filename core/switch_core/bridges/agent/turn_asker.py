@@ -1,7 +1,9 @@
 """Who asked an agent to make an owner-only tool call.
 
-Shared by `invite_to_workspace` and the agent skill tools (`list_skills`,
-`save_skill`, `attach_skill`, `detach_skill`, `share_skill`, `unshare_skill`). Every message the agent's turns
+Shared by `invite_to_workspace`, the agent skill tools (`list_skills`,
+`save_skill`, `attach_skill`, `detach_skill`, `share_skill`, `unshare_skill`)
+and changing a room's settings (`acts_with_owner_rights`). Every message the
+agent's turns
 under way answer (`session_activity_items`; the calling session's, or every one
 in the calling room for an agent its controller runs) must be the owner's own.
 When that can't be told (no session or room named, no turn reported yet, or one
@@ -20,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.addressing import parse_policy
 from switch_core.agent_exposure import others_can_address
-from switch_core.bridges.agent.operations.context import caller_session
+from switch_core.bridges.agent.callctx import current_call_context
 from switch_core.db.models import (
     Agent,
     AgentSessionActivityItem,
@@ -33,6 +35,7 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.delivery.addressing import AddressingResolver
+from switch_core.room_policy import OWNER_ASKED_ACTIONS, RoomAction
 
 #: A turn still under way: the one a tool call is made from.
 _TURN_UNDER_WAY = ("queued", "running")
@@ -56,7 +59,8 @@ async def turn_asker(session: AsyncSession, agent: Agent, owner_id: str) -> str:
     "stale" (treated as unknown/fail-closed by callers, with wording tailored
     to a turn still in progress) rather than dropping that turn and judging by
     the remaining turns alone."""
-    caller = caller_session()
+    bound = current_call_context()
+    caller = bound.session if bound is not None else None
     if caller is None:
         return "unknown"
     rows = AgentSessionActivityItem
@@ -74,6 +78,7 @@ async def turn_asker(session: AsyncSession, agent: Agent, owner_id: str) -> str:
                 rows.session_id,
                 rows.turn_id,
                 rows.updated_at <= stale_cutoff,
+                rows.message_id,
             ).where(
                 rows.tenant_id == tenant_id,
                 rows.agent_id == agent.id,
@@ -83,9 +88,12 @@ async def turn_asker(session: AsyncSession, agent: Agent, owner_id: str) -> str:
             )
         )
     ).all()
-    if not turns:
+    # Each turn has to have been started by a message: the pool below mixes
+    # the messages of every turn, so one started by none would otherwise be
+    # judged by the messages of the others.
+    if not turns or any(message_id is None for _, _, _, message_id in turns):
         return "unknown"
-    if any(is_stale for _, _, is_stale in turns):
+    if any(is_stale for _, _, is_stale, _ in turns):
         return "stale"
     message_ids = set(
         await session.scalars(
@@ -93,7 +101,7 @@ async def turn_asker(session: AsyncSession, agent: Agent, owner_id: str) -> str:
                 rows.tenant_id == tenant_id,
                 rows.agent_id == agent.id,
                 tuple_(rows.session_id, rows.turn_id).in_(
-                    [(session_id, turn_id) for session_id, turn_id, _ in turns]
+                    [(session_id, turn_id) for session_id, turn_id, _, _ in turns]
                 ),
                 rows.kind.in_(("turn", "user-message")),
                 rows.message_id.is_not(None),
@@ -151,3 +159,21 @@ async def open_agent_it_answers(
         if other.id != agent.id and await others_can_address(session, other):
             return str(other.name)
     return None
+
+
+async def acts_with_owner_rights(
+    session: AsyncSession, agent: Agent, owner_id: str | None, action: RoomAction
+) -> bool:
+    """Whether `agent` may use its owner's rights to do `action` to a room in
+    this call: nobody but its owner and their agents may address it, or they
+    may, `action` is one an owner's own request is enough for
+    (`room_policy.OWNER_ASKED_ACTIONS`), and this call's request is its
+    owner's alone (`turn_asker`).
+
+    `owner_id` is who the agent acts for; an agent nobody owns has no owner
+    to have asked."""
+    if not await others_can_address(session, agent):
+        return True
+    if owner_id is None or action not in OWNER_ASKED_ACTIONS:
+        return False
+    return await turn_asker(session, agent, owner_id) == "owner"

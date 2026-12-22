@@ -34,12 +34,12 @@ from starlette.datastructures import Headers
 
 from switch_core.bridges.agent.api import handlers as agent_handlers
 from switch_core.bridges.agent.auth import ControllerPrincipal
-from switch_core.bridges.agent.operations import definitions
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     CallerSession,
     call_context,
 )
+from switch_core.bridges.agent.operations import definitions
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.protocol.agent_connections import (
     OWN_EVENTS,
