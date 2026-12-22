@@ -169,7 +169,6 @@ _AFTER_SEVENTEENTH = (
     "3b7e1c9a5d24",  # cloud_machines box rollback and no-room retries
     "44f12dc6c6a7",  # collaboration_bridges.adapter_state
     "52f9cd717c8f",  # the index for the turns running in a room
-    "6c2a9e4f1b37",  # service_grants.withheld_permissions
 )
 _TARGET_ROOM_ID = "c8f1a2b4d903"
 _TARGET_ROOM_ID_PARENT = "3b7e1c9a5d24"
@@ -182,6 +181,7 @@ _AFTER_NINETEENTH = (
     "f6a1b4c7d508",  # session_activity_items context and compactions
     "d7a4c1e86b52",  # how an app is shown: its steps, colour and cover
     "e1b5d2f97a63",  # an app's look kept by the workspace, and its setup
+    "6c2a9e4f1b37",  # service_grants.withheld_permissions
 )
 _HEAD = _AFTER_NINETEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

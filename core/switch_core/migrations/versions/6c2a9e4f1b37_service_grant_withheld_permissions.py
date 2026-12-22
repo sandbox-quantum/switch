@@ -11,7 +11,7 @@ agent can say why it cannot reach them and who fixes it.
 Expand only: a release from before this revision never reads the column.
 
 Revision ID: 6c2a9e4f1b37
-Revises: 52f9cd717c8f
+Revises: e1b5d2f97a63
 Create Date: 2026-12-21 12:00:00.000000
 
 """
@@ -23,7 +23,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "6c2a9e4f1b37"
-down_revision: str | Sequence[str] | None = "52f9cd717c8f"
+down_revision: str | Sequence[str] | None = "e1b5d2f97a63"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True
