@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import (
@@ -2071,3 +2072,131 @@ async def test_read_skill_reads_owners_unattached_library_skill_only(
         assert attached["attached"] is True
         bob_main = await read_skill(name="bobs-public")
         assert "# Bob Public" in bob_main["content"]
+
+
+def _dbapi_error(sqlstate: str) -> DBAPIError:
+    class _FakePgError(Exception):
+        pass
+
+    orig = _FakePgError(f"simulated sqlstate {sqlstate}")
+    orig.sqlstate = sqlstate  # type: ignore[attr-defined]
+    return DBAPIError("UPDATE skills", {}, orig)
+
+
+@pytest.mark.parametrize("tool_name", ["share_skill", "unshare_skill"])
+@pytest.mark.parametrize("sqlstate", ["23505", "40P01", "40001"])
+async def test_share_and_unshare_translate_concurrent_write_dbapi_errors(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    sqlstate: str,
+) -> None:
+    alice, alice_bot, _alice_peer = await _seed_owner_agents(
+        session_factory, owner_name=f"s-race-{tool_name}-{sqlstate}"
+    )
+    async with session_factory() as session:
+        await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="race-skill",
+                title="Race Skill",
+                description="Race test",
+                owner_id=alice.id,
+                read_visibility="public" if tool_name == "unshare_skill" else "private",
+            ),
+            content="---\nname: race-skill\ndescription: Race test\n---\n# Race\n",
+            files={},
+        )
+        await session.commit()
+
+    async def _raise_conflict(*_args: Any, **_kwargs: Any) -> Any:
+        raise _dbapi_error(sqlstate)
+
+    service_fn = (
+        "share_skill_for_user"
+        if tool_name == "share_skill"
+        else "unshare_skill_for_user"
+    )
+    monkeypatch.setattr(skill_ops, service_fn, _raise_conflict)
+
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
+    notifier = RecordingNotifier()
+    set_skills_change_notifier(notifier)
+    try:
+        with call_context(
+            CallContext(agent_id=alice_bot.id, session_key=None, session=None)
+        ):
+            tool = share_skill if tool_name == "share_skill" else unshare_skill
+            with pytest.raises(
+                ValueError,
+                match=r"Skill 'race-skill' changed concurrently; try again\.",
+            ):
+                await tool(name="race-skill")
+    finally:
+        set_skills_change_notifier(None)
+
+    assert notifier.changed == []
+    assert notifier.nudged == []
+    async with session_factory() as session:
+        audit_rows = (
+            (
+                await session.execute(
+                    select(AuditEvent).where(
+                        AuditEvent.action.in_(
+                            [
+                                AuditAction.SKILL_SHARED_BY_AGENT.value,
+                                AuditAction.SKILL_UNSHARED_BY_AGENT.value,
+                            ]
+                        )
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert audit_rows == []
+
+
+@pytest.mark.parametrize("tool_name", ["share_skill", "unshare_skill"])
+async def test_share_and_unshare_reraise_non_concurrent_dbapi_errors(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+) -> None:
+    alice, alice_bot, _alice_peer = await _seed_owner_agents(
+        session_factory, owner_name=f"s-other-err-{tool_name}"
+    )
+    async with session_factory() as session:
+        await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="other-db-err",
+                title="Other DB Err",
+                description="Non-concurrent error test",
+                owner_id=alice.id,
+                read_visibility="public" if tool_name == "unshare_skill" else "private",
+            ),
+            content="---\nname: other-db-err\ndescription: Non-concurrent error test\n---\n# Err\n",
+            files={},
+        )
+        await session.commit()
+
+    async def _raise_other(*_args: Any, **_kwargs: Any) -> Any:
+        raise _dbapi_error("57014")
+
+    service_fn = (
+        "share_skill_for_user"
+        if tool_name == "share_skill"
+        else "unshare_skill_for_user"
+    )
+    monkeypatch.setattr(skill_ops, service_fn, _raise_other)
+
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
+    with call_context(
+        CallContext(agent_id=alice_bot.id, session_key=None, session=None)
+    ):
+        tool = share_skill if tool_name == "share_skill" else unshare_skill
+        with pytest.raises(DBAPIError):
+            await tool(name="other-db-err")

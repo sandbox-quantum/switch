@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.agent_exposure import others_can_address
@@ -29,7 +29,7 @@ from switch_core.bridges.agent.operations.turn_asker import (
     turn_asker,
 )
 from switch_core.db.audit import AuditAction, record_audit_event
-from switch_core.db.integrity import is_unique_violation
+from switch_core.db.integrity import is_concurrent_write_error, is_unique_violation
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -851,13 +851,10 @@ async def save_skill(
                 f"{slug!r} is a copy your owner keeps of a skill someone else "
                 "stopped sharing, and it can't be changed. Save under another name."
             )
-        existing_attached_ids: list[str] = []
         if existing is not None:
             existing = await _SKILL_STORE.get(session, existing.id, for_update=True)
             if existing is None:
                 raise ValueError(f"Skill {slug!r} changed concurrently; try again.")
-            attached_now = await _SKILL_STORE.list_skill_agents(session, existing.id)
-            existing_attached_ids = [a.id for a in attached_now]
         try:
             existing_bundle = (
                 await _SKILL_STORE.get_bundle(session, existing.id)
@@ -919,7 +916,7 @@ async def save_skill(
             else (slug if title is not None else (existing_title or slug))
         )
 
-        affected_agent_ids: list[str] = list(existing_attached_ids)
+        affected_agent_ids: list[str] = []
         other_agents_updated = 0
         other_members_agents_updated = 0
         revisions: dict[str, int] = {}
@@ -1410,51 +1407,61 @@ async def share_skill(name: str) -> dict[str, Any]:
         )
 
         try:
-            outcome = await share_skill_for_user(
+            try:
+                outcome = await share_skill_for_user(
+                    session,
+                    user_id=owner_id,
+                    skill_id=own_skill.id,
+                    telemetry=protocol.telemetry,
+                    store=_SKILL_STORE,
+                )
+            except SkillSharingDisabledError as exc:
+                raise ValueError(str(exc)) from exc
+            except SkillNotOwnedError as exc:
+                raise ValueError(
+                    f"Skill {slug!r} not found in your owner's Library."
+                ) from exc
+            except KeptCopyNotEditableError as exc:
+                raise ValueError(str(exc)) from exc
+            except SkillFilesMissingError as exc:
+                raise RuntimeError(
+                    f"Some of skill {slug!r}'s files are unavailable in storage. "
+                    "Ask your operator to run switch-skill-storage verify."
+                ) from exc
+            except SkillBlobStorageUnavailableError as exc:
+                raise RuntimeError(
+                    "Skill storage is temporarily unavailable. Please try again."
+                ) from exc
+
+            if not outcome.changed:
+                raise ValueError(
+                    f"Skill {slug!r} is already shared with the workspace."
+                )
+
+            bundle = outcome.bundle
+            rejoined_count = outcome.rejoined_count
+            await record_audit_event(
                 session,
-                user_id=owner_id,
-                skill_id=own_skill.id,
-                telemetry=protocol.telemetry,
-                store=_SKILL_STORE,
+                tenant_id=tenant_id,
+                actor_user_id=None,
+                action=AuditAction.SKILL_SHARED_BY_AGENT,
+                target_type="skill",
+                target_id=bundle.skill.id,
+                details={
+                    "actor_agent_id": caller.id,
+                    "actor_agent_name": caller.display_name or caller.name,
+                    "slug": bundle.skill.slug,
+                    "rejoined_agent_count": rejoined_count,
+                },
             )
-        except SkillSharingDisabledError as exc:
-            raise ValueError(str(exc)) from exc
-        except SkillNotOwnedError as exc:
-            raise ValueError(
-                f"Skill {slug!r} not found in your owner's Library."
-            ) from exc
-        except KeptCopyNotEditableError as exc:
-            raise ValueError(str(exc)) from exc
-        except SkillFilesMissingError as exc:
-            raise RuntimeError(
-                f"Some of skill {slug!r}'s files are unavailable in storage. "
-                "Ask your operator to run switch-skill-storage verify."
-            ) from exc
-        except SkillBlobStorageUnavailableError as exc:
-            raise RuntimeError(
-                "Skill storage is temporarily unavailable. Please try again."
-            ) from exc
-
-        if not outcome.changed:
-            raise ValueError(f"Skill {slug!r} is already shared with the workspace.")
-
-        bundle = outcome.bundle
-        rejoined_count = outcome.rejoined_count
-        await record_audit_event(
-            session,
-            tenant_id=tenant_id,
-            actor_user_id=None,
-            action=AuditAction.SKILL_SHARED_BY_AGENT,
-            target_type="skill",
-            target_id=bundle.skill.id,
-            details={
-                "actor_agent_id": caller.id,
-                "actor_agent_name": caller.display_name or caller.name,
-                "slug": bundle.skill.slug,
-                "rejoined_agent_count": rejoined_count,
-            },
-        )
-        await session.commit()
+            await session.commit()
+        except DBAPIError as exc:
+            await session.rollback()
+            if is_concurrent_write_error(exc):
+                raise ValueError(
+                    f"Skill {slug!r} changed concurrently; try again."
+                ) from exc
+            raise
         if outcome.revisions:
             nudge_after_commit(outcome.revisions)
 
@@ -1520,49 +1527,57 @@ async def unshare_skill(name: str) -> dict[str, Any]:
         )
 
         try:
-            outcome = await unshare_skill_for_user(
+            try:
+                outcome = await unshare_skill_for_user(
+                    session,
+                    user_id=owner_id,
+                    skill_id=own_skill.id,
+                    telemetry=protocol.telemetry,
+                    store=_SKILL_STORE,
+                )
+            except SkillNotOwnedError as exc:
+                raise ValueError(
+                    f"Skill {slug!r} not found in your owner's Library."
+                ) from exc
+            except KeptCopyNotEditableError as exc:
+                raise ValueError(KEPT_COPY_READ_ONLY_DETAIL) from exc
+            except SkillFilesMissingError as exc:
+                raise RuntimeError(
+                    f"Some of skill {slug!r}'s files are unavailable in storage. "
+                    "Ask your operator to run switch-skill-storage verify."
+                ) from exc
+            except SkillBlobStorageUnavailableError as exc:
+                raise RuntimeError(
+                    "Skill storage is temporarily unavailable. Please try again."
+                ) from exc
+
+            if not outcome.changed:
+                raise ValueError(f"Skill {slug!r} is already private.")
+
+            bundle = outcome.bundle
+            kept_copy_count = outcome.kept_copy_count
+            await record_audit_event(
                 session,
-                user_id=owner_id,
-                skill_id=own_skill.id,
-                telemetry=protocol.telemetry,
-                store=_SKILL_STORE,
+                tenant_id=tenant_id,
+                actor_user_id=None,
+                action=AuditAction.SKILL_UNSHARED_BY_AGENT,
+                target_type="skill",
+                target_id=bundle.skill.id,
+                details={
+                    "actor_agent_id": caller.id,
+                    "actor_agent_name": caller.display_name or caller.name,
+                    "slug": bundle.skill.slug,
+                    "kept_copy_count": kept_copy_count,
+                },
             )
-        except SkillNotOwnedError as exc:
-            raise ValueError(
-                f"Skill {slug!r} not found in your owner's Library."
-            ) from exc
-        except KeptCopyNotEditableError as exc:
-            raise ValueError(KEPT_COPY_READ_ONLY_DETAIL) from exc
-        except SkillFilesMissingError as exc:
-            raise RuntimeError(
-                f"Some of skill {slug!r}'s files are unavailable in storage. "
-                "Ask your operator to run switch-skill-storage verify."
-            ) from exc
-        except SkillBlobStorageUnavailableError as exc:
-            raise RuntimeError(
-                "Skill storage is temporarily unavailable. Please try again."
-            ) from exc
-
-        if not outcome.changed:
-            raise ValueError(f"Skill {slug!r} is already private.")
-
-        bundle = outcome.bundle
-        kept_copy_count = outcome.kept_copy_count
-        await record_audit_event(
-            session,
-            tenant_id=tenant_id,
-            actor_user_id=None,
-            action=AuditAction.SKILL_UNSHARED_BY_AGENT,
-            target_type="skill",
-            target_id=bundle.skill.id,
-            details={
-                "actor_agent_id": caller.id,
-                "actor_agent_name": caller.display_name or caller.name,
-                "slug": bundle.skill.slug,
-                "kept_copy_count": kept_copy_count,
-            },
-        )
-        await session.commit()
+            await session.commit()
+        except DBAPIError as exc:
+            await session.rollback()
+            if is_concurrent_write_error(exc):
+                raise ValueError(
+                    f"Skill {slug!r} changed concurrently; try again."
+                ) from exc
+            raise
         if outcome.revisions:
             nudge_after_commit(outcome.revisions)
 
