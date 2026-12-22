@@ -521,6 +521,22 @@ describe('skills by digest on disk', () => {
     ).toEqual([]);
   });
 
+  it('changes the index only with its config: a launch refused before the config commits leaves the old pair', async () => {
+    const input = await written('index', true);
+    const before = await readFile(join(input.root, SKILL_INDEX_FILE), 'utf8');
+    const config = await readFile(join(input.root, 'config.json'), 'utf8');
+    // Another identity: refused once the saved config is read, before it is replaced.
+    input.config.start.input.cwd = join(input.root, 'elsewhere');
+    input.config.execution!.skillIndex = {
+      skills: [{ name: 'other', digest: digest(2) }],
+      own: [0],
+    };
+    await expect(ensureSharedProcess(input)).rejects.toThrow('differs from the requested session');
+    expect(await readFile(join(input.root, SKILL_INDEX_FILE), 'utf8')).toBe(before);
+    expect(await readFile(join(input.root, 'config.json'), 'utf8')).toBe(config);
+    expect((await readdir(input.root)).filter((name) => name.includes('.json.'))).toEqual([]);
+  });
+
   it('drops a stale index when the config no longer names skills by digest', async () => {
     const input = await written('index', true);
     delete input.config.execution!.skillIndex;

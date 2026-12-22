@@ -43,10 +43,9 @@ export function splitSkillIndex(config: SharedHostConfig): {
 }
 
 /**
- * Writes or removes `skill-index.json` in `root`: before the `config.json` it
- * goes with is written, so a config never names skills its root lacks. A host
- * reading the new file with the config before it sees a newer set a moment
- * early, whose pieces are already there.
+ * Writes or removes `skill-index.json` in `root` at once. A writer that also
+ * writes the config beside it stages it instead (`stageSkillIndexFile`), so
+ * the two change together.
  */
 export async function writeSkillIndexFile(
   root: string,
@@ -61,6 +60,69 @@ export async function writeSkillIndexFile(
     return;
   }
   await write(path, JSON.stringify(skillIndexFileSchema.parse(skills)));
+}
+
+/** A `skill-index.json` written aside, put in place only once its config is. */
+export type StagedSkillIndex = {
+  /** Puts it in place (or removes the old one, for none): right after its config commits. */
+  commit(): Promise<void>;
+  /** Drops it, leaving what was there: its config didn't commit. */
+  abandon(): Promise<void>;
+};
+
+/**
+ * Prepares `skill-index.json` for `root` beside where it goes, so it and the
+ * `config.json` it goes with change together: `commit` once the config is in
+ * place, `abandon` when it never is, which leaves the old pair as it was.
+ */
+export async function stageSkillIndexFile(
+  root: string,
+  skills: SkillIndexFile | null,
+  write: (path: string, text: string) => Promise<void> = writeFileOnce
+): Promise<StagedSkillIndex> {
+  const path = join(root, SKILL_INDEX_FILE);
+  if (skills === null)
+    return {
+      commit: async () => {
+        await unlink(path).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+      },
+      abandon: async () => {},
+    };
+  const temporary = `${path}.${randomUUID()}`;
+  try {
+    await write(temporary, JSON.stringify(skillIndexFileSchema.parse(skills)));
+  } catch (error) {
+    await unlink(temporary).catch(() => {});
+    throw error;
+  }
+  let committed = false;
+  return {
+    commit: async () => {
+      if (committed) return;
+      try {
+        await rename(temporary, path);
+        committed = true;
+      } catch (error) {
+        await unlink(temporary).catch(() => {});
+        throw error;
+      }
+    },
+    abandon: async () => {
+      await unlink(temporary).catch(() => {});
+    },
+  };
+}
+
+async function writeFileOnce(path: string, text: string): Promise<void> {
+  const file = await open(path, 'wx', 0o600);
+  try {
+    await file.writeFile(text);
+    await file.sync();
+  } finally {
+    await file.close();
+  }
 }
 
 /**

@@ -123,10 +123,11 @@ export {
   SKILL_INDEX_FILE,
   skillIndexFileState,
   splitSkillIndex,
+  stageSkillIndexFile,
   withSkillIndexFile,
   writeSkillIndexFile,
 } from './host/skill-index-file';
-export type { SkillIndexFile } from './host/skill-index-file';
+export type { SkillIndexFile, StagedSkillIndex } from './host/skill-index-file';
 export { agentLaunchDefinitionSchema } from './host/server';
 export type { HostEndpoint, HostStartRequest } from './host/server';
 export { connectHost } from './host/launcher';
