@@ -1258,6 +1258,33 @@ describe('a skill that can’t be got holds back nothing else', () => {
     expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
   });
 
+  it('after a restart, retries with backoff and says so when the store can’t be checked', async () => {
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: delivery() });
+    runtime.observation('agent-1').alive = true;
+    let down = true;
+    const real = localPieceStore(storeDir());
+    runtime.skillStore = () => ({
+      ...real,
+      written: async () => lastWritten(),
+      present: async (refs) => {
+        if (down) throw new Error('The launcher did not list the agent’s skills (timed_out).');
+        return real.present(refs);
+      },
+    });
+    const restarted = delivery();
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: restarted });
+    expect(restarted.problemsOf('agent-1')).toEqual([{ code: 'write_failed', names: [] }]);
+    expect(store.agent('agent-1')?.failure).toBeNull();
+    // It waits, then checks again once the store answers.
+    const launches = runtime.launches('agent-1').length;
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: restarted });
+    expect(runtime.launches('agent-1')).toHaveLength(launches);
+    down = false;
+    clock += 30_000;
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: restarted });
+    expect(restarted.problemsOf('agent-1')).toEqual([]);
+  });
+
   it('forgets the retry of an agent removed from this machine', async () => {
     const skills = delivery();
     const withSkills = { ...deps(), skills };

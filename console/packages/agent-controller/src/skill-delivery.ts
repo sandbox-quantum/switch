@@ -191,8 +191,9 @@ export class SkillDelivery {
    * Whether the store holds every piece of the agent's assigned set, intact,
    * and its written config names each: false when one is missing (deleted, or
    * never got), so the agent is published again. Asked once per agent after
-   * this controller starts; a store that can't be asked counts as fine, and
-   * is asked again on the next publish.
+   * this controller starts. A store that can't be asked is treated as
+   * `deliver` treats it: the agent stays as it is, its status says so, and
+   * it is asked again after a wait.
    */
   async check(
     agentId: string,
@@ -216,6 +217,13 @@ export class SkillDelivery {
         agentId,
         error: error instanceof Error ? error.message : String(error),
       });
+      // Unchecked still: asked again once the wait is up.
+      const step = Math.min(
+        (this.retries.get(agentId)?.step ?? -1) + 1,
+        SKILL_RETRY_DELAYS_MS.length - 1
+      );
+      this.retries.set(agentId, { at: this.deps.now() + SKILL_RETRY_DELAYS_MS[step]!, step });
+      this.problems.set(agentId, [{ code: 'write_failed', names: [] }]);
       return true;
     }
   }
