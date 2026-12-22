@@ -61,6 +61,7 @@ from switch_core.plugins.notices import (
     create_plugin_notice_router,
     notice_signature,
 )
+from switch_core.plugins.packages import PluginPackages
 from switch_core.plugins.passes import verify_pass
 from switch_core.plugins.service import Plugins
 from switch_core.plugins.urls import installed_app_urls
@@ -444,6 +445,12 @@ def gateway(
     harness = build_harness(session_factory)
     service = _service(session_factory, [_declared(monkeypatch)])
     harness.gateway_app.state.plugins = service
+    harness.gateway_app.state.plugin_packages = PluginPackages(
+        plugins=service,
+        keyring=TEST_KEYRING,
+        apps_url=None,
+        max_bytes=1024 * 1024,
+    )
     harness.gateway_app.add_exception_handler(PluginError, plugin_error_response)
     harness.gateway_app.include_router(plugins_router, prefix="/plugins")
     yield harness, service
