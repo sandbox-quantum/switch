@@ -104,13 +104,16 @@ def _press(turn_id: str = "turn-1", message_ref: str = STATUS_POST):
     )
 
 
-def _target(room: str, running: str | None = "turn-1") -> StopTarget:
+def _target(
+    room: str, running: str | None = "turn-1", *, can_show: bool = True
+) -> StopTarget:
     return StopTarget(
         agent_id=AGENT,
         session_id=SESSION,
         room_id=room,
         thread_id="sw_asked",
         running_turn_id=running,
+        status_can_show=can_show,
     )
 
 
@@ -292,3 +295,26 @@ async def test_where_the_status_is_on_the_agents_posts_a_refusal_is_still_said(
     assert platform.told == [
         "The agent isn't connected to Switch right now, so it couldn't be told to stop."
     ]
+
+
+@pytest.mark.parametrize(
+    ("running", "said"),
+    [
+        ("turn-1", "asked the agent to stop"),
+        ("turn-2", "already finished that work"),
+    ],
+)
+async def test_where_the_status_cannot_be_redrawn_a_stop_is_still_said(
+    service, people, room, running, said
+):
+    """Slack holding updates back, or refusing to let the post be edited:
+    the status would not change, so without a note the button looks broken."""
+    registry = AgentConnectionRegistry()
+    _watching(registry)
+    bridge, platform = _bridge(
+        service, registry, _target(room, running, can_show=False), people.owner
+    )
+    platform.draws_status_on_posts = True
+    await bridge._handle_inbound_interaction(_press())
+    [note] = platform.told
+    assert said in note

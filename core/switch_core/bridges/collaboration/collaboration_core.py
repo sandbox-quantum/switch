@@ -214,6 +214,7 @@ from switch_core.session_activity.bridge_answers import ApprovalAnswers
 from switch_core.session_activity.listener import AgentSessionActivityListener
 from switch_core.session_activity.publisher import (
     AgentSessionActivityPublisher,
+    StopTarget,
 )
 from switch_core.session_activity.service import (
     AgentSessionActivityService,
@@ -5642,7 +5643,7 @@ class CollaborationCore:
             target.running_turn_id is None
             or target.running_turn_id != interaction.value
         ):
-            if not self._adapter.draws_status_on_posts:
+            if not self._status_shows_the_stop(target):
                 await tell(
                     "The agent had already finished that work, so nothing was stopped."
                 )
@@ -5704,12 +5705,20 @@ class CollaborationCore:
         )
         # Where the status sits on the agent's own posts, it shows the turn
         # stopping, and that is all a stop adds.
-        if self._adapter.draws_status_on_posts:
+        if self._status_shows_the_stop(target):
             return
         await tell(
             "Switch has asked the agent to stop its current work. The activity "
             "message will say when it has."
         )
+
+    def _status_shows_the_stop(self, target: StopTarget) -> bool:
+        """Whether the status the press was made on will show what it did, so
+        a private note would only repeat it. Not where the status is drawn
+        apart from the agent's posts, nor while it cannot be redrawn: the
+        platform holding updates back, or refusing to let that post be edited.
+        Then the person would see nothing change."""
+        return self._adapter.draws_status_on_posts and target.status_can_show
 
     async def _handle_card_press(self, interaction: InboundInteraction) -> None:
         """Someone pressed a button on an agent's card (`ui_spec`).
