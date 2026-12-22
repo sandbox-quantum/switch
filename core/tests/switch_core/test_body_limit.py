@@ -327,7 +327,14 @@ class _Protocol:
             agent_media_max_bytes=max_bytes,
             media_max_bytes_per_post=max_post_bytes,
         )
-        self.connections = SimpleNamespace(live_in_room=lambda _a, _r: True)
+
+        async def _refresh(_agent_id: str) -> None:
+            return None
+
+        self.connections = SimpleNamespace(
+            live_in_room=lambda _a, _r: True,
+            refresh=_refresh,
+        )
         self.sent: list[list[tuple[bytes, str, str]]] = []
 
     async def send_media(
