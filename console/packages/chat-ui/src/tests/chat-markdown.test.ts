@@ -4,8 +4,16 @@ import { describe, expect, it } from 'vitest';
 import { withChatHost } from '../testing';
 import { ChatMarkdown } from '../ui/chat-markdown';
 
-function render(markdown: string): string {
-  return renderToStaticMarkup(withChatHost(React.createElement(ChatMarkdown, null, markdown)));
+function render(markdown: string, props?: { breaks?: boolean }): string {
+  return renderToStaticMarkup(
+    withChatHost(
+      React.createElement(
+        ChatMarkdown,
+        (props ?? null) as React.ComponentProps<typeof ChatMarkdown> | null,
+        markdown
+      )
+    )
+  );
 }
 
 describe('ChatMarkdown', () => {
@@ -39,5 +47,47 @@ describe('ChatMarkdown', () => {
     const html = render('```ts\nconst a = 1;\n```');
     expect(html).toContain('data-slot="code-block"');
     expect(html).toContain('ts');
+  });
+
+  it('renders single line breaks as line breaks by default', () => {
+    const html = render('Old silent pond\nA frog jumps into the pond\nSplash! Silence again.');
+    expect(html.match(/<br\s*\/?>/g)).toHaveLength(2);
+    expect(html).toContain('Old silent pond');
+    expect(html).toContain('A frog jumps into the pond');
+    expect(html).toContain('Splash! Silence again.');
+  });
+
+  it('renders single line breaks between inline formatted runs', () => {
+    const html = render('**First line**\n**Second line**');
+    expect(html).toMatch(
+      /<strong[^>]*>First line<\/strong><br\s*\/?>\s*<strong[^>]*>Second line<\/strong>/
+    );
+  });
+
+  it('keeps exact whitespace inside a fenced code block without inserting <br>', () => {
+    const snippet = 'const a = 1;\n  const b = 2;\n\nconst c = 3;';
+    const html = render(`\`\`\`ts\n${snippet}\n\`\`\``);
+    expect(html).toContain('data-slot="code-block"');
+    expect(html).not.toContain('<br');
+    const code = html.match(/<code[^>]*>([\s\S]*?)<\/code>/)?.[1]?.replace(/<[^>]+>/g, '');
+    expect(code).toBe(snippet);
+  });
+
+  it('keeps blank-line paragraphs, lists, tables and headings unchanged', () => {
+    const html = render(
+      '# Heading\n\nFirst paragraph.\n\nSecond paragraph.\n\n- one\n- two\n\n| A | B |\n| - | - |\n| 1 | 2 |'
+    );
+    expect(html).toContain('<h1');
+    expect(html.match(/<p[\s>]/g)).toHaveLength(2);
+    expect(html.match(/<li[\s>]/g)).toHaveLength(2);
+    expect(html).toContain('<table');
+    expect(html).not.toContain('<br');
+  });
+
+  it('joins single-newline lines when breaks is false', () => {
+    const html = render('Wrapped line one\nwrapped line two', { breaks: false });
+    expect(html).not.toContain('<br');
+    expect(html).toContain('Wrapped line one');
+    expect(html).toContain('wrapped line two');
   });
 });

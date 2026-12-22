@@ -363,4 +363,35 @@ describe("the room's Resources tab", () => {
     expect(await screen.findByRole("button", { name: /Attach reference/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Link a room/ })).toBeTruthy();
   });
+
+  it("joins wrapped single-newline lines when showing a room document", async () => {
+    answerFetch({
+      ...QUIET,
+      "GET /rooms/r1": [200, roomJson()],
+      "GET /rooms/r1/references": [200, []],
+      "GET /rooms/r1/documents": [
+        200,
+        [
+          {
+            id: "doc1",
+            name: "Runbook",
+            description: "Wrapped prose",
+            content: "Wrapped line one\nwrapped line two",
+            read_visibility: "public",
+          },
+        ],
+      ],
+      "GET /rooms/r1/packages": [200, []],
+      "GET /rooms/r1/linked-rooms": [200, []],
+    });
+    renderTab("resources");
+
+    fireEvent.click(await screen.findByText("Runbook"));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => {
+      expect(dialog.textContent).toContain("Wrapped line one");
+      expect(dialog.textContent).toContain("wrapped line two");
+    });
+    expect(dialog.querySelector("br")).toBeNull();
+  });
 });
