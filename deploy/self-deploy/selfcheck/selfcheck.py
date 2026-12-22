@@ -290,6 +290,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "public_health_path": "/health",
     "release_file": "release.json",
+    "images_file": "work/images.json",
     # Where the box probes go: an allowed host, a refused one, and an AI provider a box may not call itself.
     "probe": {
         "allowed_host": "registry.npmjs.org",
@@ -1256,7 +1257,13 @@ def check_images(s: Settings, run: Runner, report: Report) -> None:
     """Every Switch pod runs an image pinned by digest, and the digest is the release's."""
     release_path = PACKAGE / s.config["release_file"]
     release = json.loads(release_path.read_text()) if release_path.is_file() else {}
-    allowed = {v for k, v in release.items() if isinstance(v, str) and DIGEST.match(v)}
+    copies = images_file(s)
+    # By digest: the images run from this account's copies (step 10b), whose digests are the release's.
+    allowed = {
+        v.rsplit("@", 1)[1]
+        for v in [*release.values(), *copies.values()]
+        if isinstance(v, str) and DIGEST.match(v)
+    }
     for side, namespaces in (
         ("server", [s.config["server"]["namespace"]]),
         ("boxes", sorted({ns for ns, _ in s.config["boxes"]["deployments"].values()})),
@@ -1274,7 +1281,7 @@ def check_images(s: Settings, run: Runner, report: Report) -> None:
                     image = str(container.get("image", ""))
                     if not DIGEST.match(image):
                         loose.add(image.rsplit("/", 1)[-1])
-                    elif allowed and image not in allowed:
+                    elif allowed and image.rsplit("@", 1)[1] not in allowed:
                         foreign.add(image.rsplit("/", 1)[-1][:40])
         if loose:
             report.add(
@@ -1311,6 +1318,12 @@ def check_images(s: Settings, run: Runner, report: Report) -> None:
         )
 
 
+def images_file(s: Settings) -> dict[str, str]:
+    """Step 10b's `work/images.json`: each image's copy in this account, by digest. Empty if it isn't there."""
+    path = Path(s.config["images_file"])
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
 def check_signatures(s: Settings, run: Runner, report: Report) -> None:
     """Each image in release.json is signed by our release workflow (`cosign verify`, the identity pinned)."""
     release_path = PACKAGE / s.config["release_file"]
@@ -1328,9 +1341,19 @@ def check_signatures(s: Settings, run: Runner, report: Report) -> None:
         )
         return
     bad = []
-    for key, image in sorted(release.items()):
-        if not (isinstance(image, str) and DIGEST.match(image)):
+    copies = images_file(s)
+    signed = ("core", "gateway", "controller", "box", "squid")
+    for key, original in sorted(release.items()):
+        if key not in signed or not (
+            isinstance(original, str) and DIGEST.match(original)
+        ):
             continue
+        # The copy in this account where there is one (what actually runs), else the release's own.
+        image = (
+            copies.get(key)
+            or copies.get("box-controller" if key == "controller" else key)
+            or original
+        )
         ran = run(
             [
                 "cosign",
