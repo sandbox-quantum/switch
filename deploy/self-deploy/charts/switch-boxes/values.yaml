@@ -227,7 +227,7 @@ nodeGate:
 # already has it.
 storageClass:
   create: true
-  # Empty uses the account's default EBS key.
+  # Empty uses the account's default EBS key. Only for a new class: an existing one keeps its own key.
   kmsKeyId: ""
 
 runtimeClass:
