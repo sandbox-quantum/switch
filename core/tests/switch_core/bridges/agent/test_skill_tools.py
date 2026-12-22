@@ -17,14 +17,14 @@ from switch_core.addressing import (
     owner_only_policy,
 )
 from switch_core.bridges.agent import commands as agent_commands
+from switch_core.bridges.agent.callctx import (
+    CallContext,
+    call_context,
+)
 from switch_core.bridges.agent.operations import skills as skill_ops
 from switch_core.bridges.agent.operations.agent_management import (
     disable_agent_management,
     enable_agent_management,
-)
-from switch_core.bridges.agent.operations.callctx import (
-    CallContext,
-    call_context,
 )
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.operations.skills import (

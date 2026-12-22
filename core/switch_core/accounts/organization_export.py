@@ -502,6 +502,8 @@ NOT_SECRET: dict[str, dict[str, str]] = {
     },
     "session_activity_items": {
         "output_tokens": "How many tokens the agent wrote in a turn: a count.",
+        "context_used_tokens": "How many model tokens a turn left in context.",
+        "context_window_tokens": "How many model tokens the context holds.",
     },
 }
 

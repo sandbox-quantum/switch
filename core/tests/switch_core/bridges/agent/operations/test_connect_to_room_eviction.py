@@ -19,12 +19,12 @@ from typing import Any
 
 import pytest
 
-from switch_core.bridges.agent.operations import definitions
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     reset_call_context,
     set_call_context,
 )
+from switch_core.bridges.agent.operations import definitions
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.protocol.agent_connections import (
     PROTOCOL_VERSION,

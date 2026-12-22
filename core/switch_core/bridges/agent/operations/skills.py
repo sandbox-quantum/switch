@@ -25,7 +25,7 @@ from switch_core.bridges.agent.operations.context import (
     require_connected_room,
 )
 from switch_core.bridges.agent.operations.registry import gated_operation, operation
-from switch_core.bridges.agent.operations.turn_asker import (
+from switch_core.bridges.agent.turn_asker import (
     open_agent_it_answers,
     turn_asker,
 )

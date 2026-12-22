@@ -21,12 +21,12 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.operations import definitions
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     CallerSession,
     call_context,
 )
+from switch_core.bridges.agent.operations import definitions
 from switch_core.bridges.agent.operations.context import (
     PostingRoom,
     bound_rooms,

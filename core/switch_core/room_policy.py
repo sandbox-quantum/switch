@@ -25,8 +25,10 @@ Four tiers, from narrowest to widest:
 An agent acts with its owner's rights: the surface builds the `RoomCaller`
 from the owner, never from the agent, so an agent of a room admin acts as a
 room admin. An agent that takes requests from people other than its owner gets
-the "in the room" tier at most: whoever may address it could otherwise change
-the room with its owner's rights.
+the "in the room" tier at most, except for changing the room's settings when
+the surface can tell the request is its owner's alone (`OWNER_ASKED_ACTIONS`):
+whoever may address it could otherwise change the room with its owner's
+rights.
 
 Two cross-cutting exceptions sit on top of the table:
 
@@ -228,8 +230,11 @@ class RoomCaller:
     (`RoomAdmin`), which only counts while they are in the room.
 
     `owner_rights` is False for an agent that takes requests from people
-    other than its owner: it then gets the "in the room" tier at most, even
-    when its owner owns the room, is a room admin, or is the operator.
+    other than its owner, unless the action is in `OWNER_ASKED_ACTIONS` and
+    this request is its owner's alone (`turn_asker.acts_with_owner_rights`):
+    it then gets the "in the room"
+    tier at most, even when its owner owns the room, is a room admin, or is
+    the operator.
     """
 
     principal: Principal
@@ -278,10 +283,25 @@ def _meets(caller: RoomCaller, room: RoomFacts, tier: Tier) -> bool:
 
 _ALLOWED = RoomDecision(True, None)
 
+#: What an agent that takes requests from people other than its owner may do
+#: with its owner's rights when the request is its owner's alone
+#: (`turn_asker.acts_with_owner_rights`). Only changing the room's settings:
+#: who asked is told from the messages that started the turn, which does not
+#: show what else the agent read, so removing people and the rest wait for a
+#: confirmation of their own.
+OWNER_ASKED_ACTIONS: frozenset[RoomAction] = frozenset({"configure"})
+
 _OPEN_AGENT_REFUSAL = (
     "This agent takes requests from people other than its owner, so it can't "
     "use its owner's rights to change this room. Ask the room's owner, or "
     "change it yourself."
+)
+
+_OPEN_AGENT_SETTINGS_REFUSAL = (
+    "This agent takes requests from people other than its owner, so it uses "
+    "its owner's rights to change this room only when its owner alone asked, "
+    "in a message of their own. Ask the owner to ask for it themselves, or to "
+    "change it in Switch."
 )
 
 
@@ -326,7 +346,12 @@ def decide(
         is_room_owner(caller.principal, room)
         or (tier is not Tier.OWNER and _is_room_admin(caller))
     ):
-        return RoomDecision(False, _OPEN_AGENT_REFUSAL)
+        return RoomDecision(
+            False,
+            _OPEN_AGENT_SETTINGS_REFUSAL
+            if action in OWNER_ASKED_ACTIONS
+            else _OPEN_AGENT_REFUSAL,
+        )
     return RoomDecision(False, _refusal(tier, action))
 
 

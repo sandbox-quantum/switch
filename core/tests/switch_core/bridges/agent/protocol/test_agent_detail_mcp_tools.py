@@ -14,14 +14,14 @@ from switch_core.addressing import (
     owner_only_policy,
 )
 from switch_core.agent_icon import InvalidIconUrl, generated_icon_url
-from switch_core.bridges.agent.operations import agent_management
-from switch_core.bridges.agent.operations import context as op_context
-from switch_core.bridges.agent.operations import definitions as ops
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     reset_call_context,
     set_call_context,
 )
+from switch_core.bridges.agent.operations import agent_management
+from switch_core.bridges.agent.operations import context as op_context
+from switch_core.bridges.agent.operations import definitions as ops
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.agent_detail import AgentProfileUpdate

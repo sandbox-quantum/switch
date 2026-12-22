@@ -177,13 +177,18 @@ _MAIN_NINETEENTH = (
     "c9e2f5a7d314"  # plug-ins hosted by Switch: files, versions, kept stores
 )
 _NINETEENTH_MERGE = "b3d6f1a8c420"
+_AFTER_NINETEENTH = (
+    "f6a1b4c7d508",  # session_activity_items context and compactions
+)
 # Ours on a branch of its own from `52f9cd717c8f` (room_user_skills), the
-# merge joining it with main's hosted plug-ins revision, and the twentieth
-# merge, joining that with the nineteenth: the head.
+# merge joining it with main's hosted plug-ins revision, the twentieth merge
+# joining that with the nineteenth, and the twenty-first, joining that with
+# the last above: the head.
 _ROOM_USER_SKILLS = "c4a7e2d9b815"
 _ROOM_SKILLS_MERGE = "cf05faad0ccd"
 _TWENTIETH_MERGE = "abad68c23610"
-_HEAD = _TWENTIETH_MERGE
+_TWENTY_FIRST_MERGE = "923ef0b01066"
+_HEAD = _TWENTY_FIRST_MERGE
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -428,10 +433,14 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # The twentieth merge last; our room_user_skills merge once, after both
-    # its parents; room_user_skills once, after its parent.
-    assert ran[-1] == _TWENTIETH_MERGE
+    # The twenty-first merge last; the twentieth once, after the nineteenth;
+    # our room_user_skills merge once, after both its parents; room_user_skills
+    # once, after its parent.
+    assert ran[-1] == _TWENTY_FIRST_MERGE
     ran = ran[:-1]
+    assert ran.count(_TWENTIETH_MERGE) == 1
+    assert ran.index(_TWENTIETH_MERGE) > ran.index(_NINETEENTH_MERGE)
+    ran = [r for r in ran if r != _TWENTIETH_MERGE]
     assert ran.count(_ROOM_SKILLS_MERGE) == 1
     assert ran.index(_ROOM_SKILLS_MERGE) > ran.index(_MAIN_NINETEENTH)
     ran = [r for r in ran if r != _ROOM_SKILLS_MERGE]
@@ -439,9 +448,11 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     if "52f9cd717c8f" in ran:
         assert ran.index(_ROOM_USER_SKILLS) > ran.index("52f9cd717c8f")
     ran = [r for r in ran if r != _ROOM_USER_SKILLS]
-    # Nineteenth merge last, with main's hosted-plugins revision once after
+    # Ours after the nineteenth merge last, then that merge, with main's hosted-plugins revision once after
     # 52f9cd717c8f, then eighteenth merge, with target_room_id once after its
     # parent, then ours after the seventeenth merge in order.
+    assert ran[-len(_AFTER_NINETEENTH) :] == list(_AFTER_NINETEENTH)
+    ran = ran[: -len(_AFTER_NINETEENTH)]
     assert ran[-1] == _NINETEENTH_MERGE
     ran = ran[:-1]
     assert ran.count(_MAIN_NINETEENTH) == 1
@@ -553,6 +564,12 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    twenty_first = script.get_revision(_TWENTY_FIRST_MERGE)
+    assert twenty_first is not None
+    assert set(twenty_first._all_down_revisions) == {
+        _AFTER_NINETEENTH[-1],
+        _TWENTIETH_MERGE,
+    }
     twentieth = script.get_revision(_TWENTIETH_MERGE)
     assert twentieth is not None
     assert set(twentieth._all_down_revisions) == {
@@ -1391,7 +1408,7 @@ async def test_a_database_at_target_room_id_upgrades_to_head_and_runs_mains_two_
         ran: list[str] = []
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade("head", ran))
-        assert ran[-1] == _TWENTIETH_MERGE
+        assert ran[-1] == _HEAD
         assert set(ran) == {
             "44f12dc6c6a7",
             "52f9cd717c8f",
@@ -1401,6 +1418,8 @@ async def test_a_database_at_target_room_id_upgrades_to_head_and_runs_mains_two_
             _ROOM_USER_SKILLS,
             _ROOM_SKILLS_MERGE,
             _TWENTIETH_MERGE,
+            *_AFTER_NINETEENTH,
+            _TWENTY_FIRST_MERGE,
         }
         assert await _version(engine) == [_HEAD]
         assert (

@@ -116,7 +116,7 @@ def turn_state(
         state = QUEUED_BEHIND
     if turn.status not in TURN_ENDED:
         if elapsed_seconds is not None and running_clock == "exact":
-            state = f"{state} {_format_duration(elapsed_seconds)}"
+            state = f"{state} {format_duration(elapsed_seconds)}"
         elif elapsed_seconds is not None and elapsed_seconds >= RUNNING_CLOCK_SECONDS:
             state = f"{state} {int(elapsed_seconds // RUNNING_CLOCK_SECONDS)}m"
     else:
@@ -145,14 +145,14 @@ def is_steered(item: Item) -> bool:
 def _worked_for(elapsed_seconds: float, items: list[Item], *, tool_detail: bool) -> str:
     """How long a turn ran, and how much of that was tool calls."""
     calls = sum(1 for item in items if is_tool_call(item))
-    worked = f"Worked for {_format_duration(elapsed_seconds)}."
+    worked = f"Worked for {format_duration(elapsed_seconds)}."
     if not calls or not tool_detail:
         return worked
     noun = "call" if calls == 1 else "calls"
     return f"{worked} {calls} tool {noun}."
 
 
-def _format_duration(elapsed_seconds: float) -> str:
+def format_duration(elapsed_seconds: float) -> str:
     """Minutes and seconds, dropping the minutes when there are none."""
     total = max(int(elapsed_seconds), 0)
     minutes, seconds = divmod(total, 60)

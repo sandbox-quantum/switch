@@ -20,16 +20,16 @@ from sqlalchemy import select, update
 from switch_core import template_runs
 from switch_core.agent_refusals import AgentRefused
 from switch_core.agent_templates import plan_template
+from switch_core.bridges.agent.callctx import (
+    CallContext,
+    reset_call_context,
+    set_call_context,
+)
 from switch_core.bridges.agent.operations import definitions
 from switch_core.bridges.agent.operations.agent_management import (
     WORKSPACE_NOT_ENABLED_MESSAGE,
     disable_agent_management,
     enable_agent_management,
-)
-from switch_core.bridges.agent.operations.callctx import (
-    CallContext,
-    reset_call_context,
-    set_call_context,
 )
 from switch_core.bridges.agent.operations.definitions import run_template
 from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_for

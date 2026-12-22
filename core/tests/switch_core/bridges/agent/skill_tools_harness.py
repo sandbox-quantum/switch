@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.operations.callctx import CallerSession
+from switch_core.bridges.agent.callctx import CallerSession
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.clients.admin_messages import PLATFORM_MARKER
 from switch_core.db.models import (
