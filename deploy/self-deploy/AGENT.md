@@ -435,6 +435,9 @@ The boxes chart also runs the boxes checks every hour from inside the cluster (C
 and sends the results to Switch, for the cluster dashboard. It's not a replacement for this run: it can't see the
 server cluster, the web address or the signatures.
 
+Tell the person: the cluster dashboard is for the whole server. One install is meant for one customer, and every
+organization's admins on it see the whole server's devices and cost, not only their own organization's.
+
 A FAIL line says what to do. Do what it says if it's a step in this file (run that step again), then run the check
 again. If it still fails, stop and tell the person. **Never put people on an install with a red line.**
 
