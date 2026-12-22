@@ -46,7 +46,14 @@ says STOP, you stop, tell the person what it said, and wait.
 - ask for, print, write down or paste a secret: a password, a key, a token, a client secret. The person puts the
   ones they hold into AWS themselves (step 8). If one appears in any output, stop and tell them to rotate it;
 - create an IAM user or an access key, or ask the person for long-lived keys;
-- switch off, skip or work around a failing check.
+- switch off, skip or work around a failing check;
+- remove or change anything you didn't create, in AWS or in a cluster.
+
+**Expect your organisation's own tooling.** Security tools (GuardDuty, a cloud scanner and the like) often enroll
+themselves in new networks and clusters: extra routes, VPC endpoints, security groups, EKS access entries. That's
+expected. The package leaves them alone, and the self-check lists them as INFO, never as a failure. Tell the person
+what's there; it's theirs to decide. One thing to say plainly: an access entry with `AmazonEKSAdminViewPolicy` or
+above can read every Secret in the cluster, Switch's keys and tokens included.
 
 ## Step 1. Log in to AWS (the person)
 
@@ -193,8 +200,8 @@ read -rs SECRET && printf %s "$SECRET" | aws secretsmanager put-secret-value --s
 Into a file of this install's own, so nothing else on the machine changes:
 
 ```sh
-aws eks update-kubeconfig --region <region> --name <name>-server --alias switch-server --kubeconfig ./kubeconfig
-aws eks update-kubeconfig --region <region> --name <name>-boxes  --alias switch-boxes  --kubeconfig ./kubeconfig
+aws eks update-kubeconfig --region <region> --name switch-<name>-server --alias switch-server --kubeconfig ./kubeconfig
+aws eks update-kubeconfig --region <region> --name switch-<name>-boxes  --alias switch-boxes  --kubeconfig ./kubeconfig
 ```
 
 **Private-only installs** (or no `api_public_cidrs`): the APIs are reached through the bastion Terraform made. Ask
@@ -210,40 +217,51 @@ aws ssm start-session --target <terraform output bastion_instance_id> \
 
 ## Step 10. The cluster add-ons
 
-Each is pinned to the version in `release.json` (`addons`). Install them in this order:
+Each is pinned to the chart version in `release.json` (`addons`): use exactly that version, never "latest". Their
+AWS rights come from Pod Identity roles Terraform already bound to these namespaces and service accounts
+(`terraform output -json addon_role_arns`, `external_secrets_role_arns`), so set no keys and no role annotations, and
+keep the service account names below.
 
 ```sh
 # External Secrets, on both clusters: it copies the generated secrets from AWS into each cluster.
-helm upgrade --install external-secrets external-secrets --repo <addons.external-secrets.repo> --version <addons.external-secrets.version> \
-  -n external-secrets --create-namespace --kubeconfig ./kubeconfig --kube-context switch-server --wait
-helm upgrade --install external-secrets external-secrets --repo <addons.external-secrets.repo> --version <addons.external-secrets.version> \
-  -n external-secrets --create-namespace --kubeconfig ./kubeconfig --kube-context switch-boxes --wait
+for ctx in switch-server switch-boxes; do
+  helm upgrade --install external-secrets external-secrets --repo <addons.external-secrets.repo> \
+    --version <addons.external-secrets.version> -n external-secrets --create-namespace \
+    --set serviceAccount.name=external-secrets --set installCRDs=true \
+    --kubeconfig ./kubeconfig --kube-context $ctx --wait --timeout 10m
+done
 
-# The AWS Load Balancer Controller, on the server cluster: it makes Switch's load balancers.
-helm upgrade --install aws-load-balancer-controller aws-load-balancer-controller --repo <addons.aws-load-balancer-controller.repo> \
-  --version <addons.aws-load-balancer-controller.version> -n kube-system --set clusterName=<name>-server \
-  --kubeconfig ./kubeconfig --kube-context switch-server --wait
+# The AWS Load Balancer Controller, on the server cluster: it makes Switch's two load balancers.
+helm upgrade --install aws-load-balancer-controller aws-load-balancer-controller \
+  --repo <addons.aws-load-balancer-controller.repo> --version <addons.aws-load-balancer-controller.version> \
+  -n kube-system --set clusterName=switch-<name>-server --set region=<region> \
+  --set serviceAccount.name=aws-load-balancer-controller \
+  --kubeconfig ./kubeconfig --kube-context switch-server --wait --timeout 10m
 
 # The node autoscaler, on the boxes cluster: it adds device machines as people start devices.
 helm upgrade --install cluster-autoscaler cluster-autoscaler --repo <addons.cluster-autoscaler.repo> \
-  --version <addons.cluster-autoscaler.version> -n kube-system --set autoDiscovery.clusterName=<name>-boxes \
-  --set awsRegion=<region> --kubeconfig ./kubeconfig --kube-context switch-boxes --wait
+  --version <addons.cluster-autoscaler.version> -n kube-system \
+  --set autoDiscovery.clusterName=switch-<name>-boxes --set awsRegion=<region> \
+  --set rbac.serviceAccount.name=cluster-autoscaler \
+  --kubeconfig ./kubeconfig --kube-context switch-boxes --wait --timeout 10m
 ```
 
-Their AWS rights come from Pod Identity roles Terraform already bound to their service accounts: set no keys.
+**Check:** each command ends `STATUS: deployed`. If one times out, run it again once; if it fails again, stop and ask.
 
 ## Step 11. Install Switch (the server chart)
 
-First write `values-from-terraform.yaml` from `terraform -chdir=terraform output -json`. Each output says which value
-it fills; copy the values, never anything from Secrets Manager:
+First write `values-from-terraform.yaml` from `terraform -chdir=terraform output -json`. Each output's description
+says which value it fills; copy the values, never anything from Secrets Manager:
 
 | Output | Value |
 |---|---|
 | `region` | `global.region` |
 | `server_url` | `ingress.host` (the host part) |
+| `boxes_api_host` | `ingress.internalHost` |
 | `certificate_arn` | `ingress.certificateArn` |
 | `secret_names` | `secrets.*` (the names, not values) |
-| `db_password_secret_arn` | `secrets.dbPasswordArn` |
+| `db_endpoint`, `db_owner_username` | `database.host`, `database.user` |
+| `db_master_secret_arn` | `secrets.dbPasswordArn` |
 
 ```sh
 helm upgrade --install switch-server ./charts/switch-server -n switch --create-namespace \
@@ -251,25 +269,39 @@ helm upgrade --install switch-server ./charts/switch-server -n switch --create-n
   --kubeconfig ./kubeconfig --kube-context switch-server --wait --timeout 15m
 ```
 
-It checks every image against our signature before it runs. **DNS outside Route 53:** once it's installed, show
-the person the public load balancer's address and ask them to point their web address at it (a CNAME):
+It checks every image against our signature before it runs. When it's installed, it prints its two load
+balancers' names (also: `kubectl --kubeconfig ./kubeconfig --context switch-server -n switch get ingress`): the
+public one, and the internal one whose name starts `internal-`.
 
-```sh
-kubectl --kubeconfig ./kubeconfig --context switch-server -n switch get ingress \
-  -o jsonpath='{range .items[*]}{.metadata.name}{"  "}{.status.loadBalancer.ingress[0].hostname}{"\n"}{end}'
+## Step 11b. Point the web addresses at the load balancers (a second, small apply)
+
+Write both names into `terraform/switch.tfvars`:
+
+```hcl
+public_alb_dns_name   = "<the public load balancer's name>"
+internal_alb_dns_name = "internal-<…>.elb.amazonaws.com"
 ```
+
+Then step 6's plan again. It must **only add** the DNS records for your web address and for the boxes' internal
+address (and change nothing else). Show it: **Approval 3c:** "Add these DNS records?" Then step 7's apply. **DNS
+outside Route 53:** Terraform can't add the public record; show the person the public load balancer's name and ask
+them to point their web address at it (a CNAME) at their DNS provider. The internal record is in Terraform's own
+private zone either way.
+
+**Check:** `./selfcheck.sh status` still passes, and `https://<their web address>` loads within 5 to 15 minutes.
 
 ## Step 12. Install the cloud devices part (the boxes chart)
 
-The boxes cluster reaches Switch through its **internal** load balancer (the hosted paths are never public). Read
-its address from the server chart's internal Ingress, the one whose name ends in `-internal`, in the command above.
-Write it, and the boxes outputs, into `values-from-terraform.yaml`:
+The boxes cluster reaches Switch only through the **internal** load balancer, at `boxes_api_host`; the hosted paths
+are never public. Add the boxes outputs to `values-from-terraform.yaml`:
 
-| From | Value |
+| Output | Value |
 |---|---|
-| the internal Ingress's address | `core.url` (`https://<address>`) |
+| `boxes_api_host` | `core.url` (`https://<boxes_api_host>`) |
+| `squid_cluster_ip` | `squid.clusterIP` |
 | `box_node_selector` | `boxes.nodeSelector` |
 | `box_node_toleration` | `boxes.tolerations` (one entry) |
+| `box_node_gate_taint` | `nodeGate.taint` |
 
 ```sh
 helm upgrade --install switch-boxes ./charts/switch-boxes -n switch-hosted --create-namespace \
@@ -287,34 +319,44 @@ A few spare devices start within minutes, so the first person doesn't wait.
 
 Every line must PASS. It covers Switch and its database, the web address, that the four hosted paths aren't public,
 each device part, the autoscaler, device machines, the sandbox runtime, that the network rules are really enforced,
-the safety policies, the lists, spare devices, that every image is pinned and signed, and the version.
+the safety policies, the lists, spare devices, that every image is pinned and signed, the version, that each of the
+deployment's route tables still reaches the internet, and the access entries, routes and VPC endpoints others added
+(INFO lines: tell the person, change nothing).
 
 A FAIL line says what to do. Do what it says if it's a step in this file (run that step again), then run the check
 again. If it still fails, stop and tell the person. **Never put people on an install with a red line.**
 
-## Step 14. First sign-in and first agent (the person, then you)
+## Step 14. First sign-in, and a test device (the person, then you)
 
-Ask the person to open `https://<their web address>`, sign in with their work login, then **New agent → Switch
-Cloud device**, pick a model, create it, and say "hello". When it answers:
+Ask the person to open `https://<their web address>` and sign in with their work login. Then, for the test, **a
+device of its own**: ask them to make an agent named `selfcheck` on a **new Switch Cloud device**, pick a model, and
+say "hello". When it answers:
 
-```sh
-./selfcheck.sh smoke
-```
-
-It runs inside their device and proves it can't reach the cloud metadata endpoint, the cluster, another device or the
-internet except through the web proxy, and that the proxy allows and refuses the right hosts.
-
-Then sleep and wake, timed. Ask the person to press **Stop** on the device (Settings → Devices) and run:
+**Ask first:** "The next check runs a short test inside that test device (and nowhere else). OK?" Then:
 
 ```sh
-./selfcheck.sh smoke --wait sleep
+./selfcheck.sh smoke --new
 ```
 
-Then ask them to send the agent a message, and run:
+`--new` picks the one device made in the last 30 minutes, and refuses if there are none or several: then ask the
+person which, and pass `--box <its namespace>` instead. It runs in the device's **agents** container, with the
+agents' own web-proxy login, and proves an agent can't reach the cloud metadata endpoint, the node's Pod Identity
+agent, the cluster, another device or the internet except through the proxy, and that the proxy allows and refuses
+the right hosts. It never looks inside anyone else's device.
+
+Then sleep and wake, timed. Ask the person to press **Stop** on the test device (Settings → Devices) and run:
 
 ```sh
-./selfcheck.sh smoke --wait wake
+./selfcheck.sh smoke --new --wait sleep
 ```
+
+Then ask them to send the `selfcheck` agent a message, and run:
+
+```sh
+./selfcheck.sh smoke --new --wait wake
+```
+
+Finally, ask the person to delete the `selfcheck` agent and its device in Switch.
 
 **Approval 4:** everything passed. Tell the person the install is done, and that the setup login no longer needs its
 wide rights: day-two work (updates, health checks) needs much less, and their security team can narrow it.
@@ -368,5 +410,7 @@ remove it.
 | Self-check: "network rules enforced" FAILs | Box isolation isn't enforced | Don't put people on it. Step 7 again (the add-on setting is Terraform's), then step 13. If it persists, ask us |
 | Self-check: "node autoscaler" or a device part FAILs | A part didn't install | Step 10 or 12 again, then step 13 |
 | Self-check: "isolation" FAILs | A device can reach something it shouldn't | Don't put people on it. Step 12 again; if it persists, ask us |
+| Self-check: INFO "access entries / routes / VPC endpoints added by others" | Your organisation's tooling enrolled itself | Nothing to fix. Tell the person, including any "can read Switch's secrets" note; it's their call |
+| `smoke --new`: "0 devices" or "2 devices were made" | The test device is older than 30 minutes, or another was made meanwhile | Ask the person which is the `selfcheck` device, and use `--box <its namespace>` |
 | Teardown: "load balancers or disks … still there" | The clusters' own cloud parts haven't gone | Wait, and run `./teardown.sh` again |
 | Teardown: "left behind" lists something | Something with the install's tag survived | The person deletes each in the AWS console after checking its tag, or asks us |

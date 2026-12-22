@@ -10,6 +10,7 @@ import base64
 import json
 import sys
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ OTHER = "000000009999"
 REGION = "us-east-2"
 NAME = "test-switch"
 SECRET_VALUE = "never-printed-secret-value"
+NOW = 1_800_000_000.0
 DIGEST = "registry.example.com/switch/{}@sha256:" + "a" * 64
 
 
@@ -52,8 +54,8 @@ class World:
     region_status: str = "opt-in-not-required"
     contexts: dict[str, str] = field(
         default_factory=lambda: {
-            "switch-server": f"{NAME}-server",
-            "switch-boxes": f"{NAME}-boxes",
+            "switch-server": f"switch-{NAME}-server",
+            "switch-boxes": f"switch-{NAME}-boxes",
         }
     )
     context_account: str = ACCOUNT
@@ -76,7 +78,24 @@ class World:
     leftover_volumes: list[list[str]] = field(default_factory=lambda: [[]])
     destroy_actions: list[str] = field(default_factory=lambda: ["delete"])
     eks_clusters: list[str] = field(
-        default_factory=lambda: [f"{NAME}-server", f"{NAME}-boxes"]
+        default_factory=lambda: [f"switch-{NAME}-server", f"switch-{NAME}-boxes"]
+    )
+    access_entries: list[str] = field(default_factory=list)
+    route_tables: list[dict] = field(
+        default_factory=lambda: [
+            {
+                "RouteTableId": "rtb-1",
+                "VpcId": "vpc-1",
+                "Routes": [
+                    {"GatewayId": "local", "DestinationCidrBlock": "10.40.0.0/16"},
+                    {"DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-1"},
+                ],
+            }
+        ]
+    )
+    endpoints: list[dict] = field(default_factory=list)
+    device_age_s: dict[str, float] = field(
+        default_factory=lambda: {"agents-box-k1-mine": 120.0}
     )
     calls: list[list[str]] = field(default_factory=list)
 
@@ -243,6 +262,28 @@ class World:
             return self.ok({"Addresses": [], "Vpcs": []})
         if cmd == ["eks", "list-clusters"]:
             return self.ok({"clusters": self.eks_clusters})
+        if cmd == ["eks", "list-access-entries"]:
+            cluster = argv[argv.index("--cluster-name") + 1]
+            ours = [
+                f"arn:aws:iam::{ACCOUNT}:role/Admin",
+                f"arn:aws:iam::{ACCOUNT}:role/{cluster}-node",
+                f"arn:aws:iam::{ACCOUNT}:role/aws-service-role/eks.amazonaws.com/AWSServiceRoleForAmazonEKS",
+            ]
+            return self.ok({"accessEntries": ours + self.access_entries})
+        if cmd == ["eks", "list-associated-access-policies"]:
+            return self.ok(
+                {
+                    "associatedAccessPolicies": [
+                        {
+                            "policyArn": "arn:aws:eks::aws:cluster-access-policy/AmazonEKSAdminViewPolicy"
+                        }
+                    ]
+                }
+            )
+        if cmd == ["ec2", "describe-route-tables"]:
+            return self.ok({"RouteTables": self.route_tables})
+        if cmd == ["ec2", "describe-vpc-endpoints"]:
+            return self.ok({"VpcEndpoints": self.endpoints})
         if cmd == ["s3api", "head-bucket"]:
             return self.ok("")
         if cmd == ["resourcegroupstaggingapi", "get-resources"]:
@@ -294,6 +335,14 @@ class World:
     def _get(
         self, ns: str | None, what: str, name: str | None, rest: list[str]
     ) -> selfcheck.Ran:
+        if what == "namespace":
+            age = self.device_age_s.get(name or "")
+            if age is None:
+                return self.missing()
+            stamp = datetime.fromtimestamp(NOW - age, tz=UTC).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            return self.ok({"metadata": {"creationTimestamp": stamp}})
         if what == "--raw":
             return self.ok({"status": "ok"})
         if what == "deployments":
@@ -441,7 +490,7 @@ def package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A working folder as AGENT.md leaves it: switch.tfvars, a kubeconfig file and a release.json."""
     (tmp_path / "terraform").mkdir()
     (tmp_path / "terraform" / "switch.tfvars").write_text(
-        f'aws_account_id = "{ACCOUNT}"\nregion = "{REGION}"\ndeployment_name = "{NAME}"\ndomain_name = "switch.example.com"\n'
+        f'aws_account_id = "{ACCOUNT}"\nadmin_principal_arns = ["arn:aws:iam::{ACCOUNT}:role/Admin"]\nregion = "{REGION}"\ndeployment_name = "{NAME}"\ndomain_name = "switch.example.com"\n'
         "deletion_protection = false\nbox_node_count = { min = 1, desired = 2, max = 10 }\n"
     )
     (tmp_path / "terraform" / "backend.hcl").write_text(

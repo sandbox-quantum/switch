@@ -9,7 +9,8 @@ set must say what it does, its default, its valid values, when to change it, and
 - a chart value (a schema property with no `properties` of its own): `description`, `default`, `x-when-to-change`,
   and `x-after-install`, one of `safe`, `restart` (applies on the next rollout) or `never` (set it before install;
   changing it means a new deployment). Valid values come from its `type`, `enum`, `pattern`, `minimum`, `maximum`.
-- a Terraform variable: a `description` with a `Change when:` sentence and ending `After install: safe|restart|never.`
+- a Terraform variable: a `description` that says when to change it in its own words, and ends
+  `After install: safe|restart|never.`
   A variable with no `default` is a question the person answers. Valid values come from its `type` and its
   `validation` blocks' `error_message`.
 
@@ -164,20 +165,17 @@ def terraform_parameters(text: str) -> list[Parameter]:
             json.loads(m)
             for m in re.findall(r'error_message\s*=\s*("(?:[^"\\]|\\.)*")', body)
         ]
-        when_match = re.search(
-            r"Change when:\s*(.+?)(?:\s*After install:|$)", description, re.S
-        )
         after_match = re.search(
             r"After install:\s*(safe|restart|never)\.?\s*$", description
         )
         problems = []
         if not description:
             problems.append("no description")
-        if not when_match:
-            problems.append("no `Change when:` sentence")
         if not after_match:
             problems.append("no `After install: safe|restart|never.` ending")
-        what = re.split(r"\s*Change when:", description)[0].strip()
+        what = re.sub(
+            r"\s*After install:\s*(safe|restart|never)\.?\s*$", "", description
+        ).strip()
         found.append(
             Parameter(
                 "terraform",
@@ -187,7 +185,7 @@ def terraform_parameters(text: str) -> list[Parameter]:
                 if default is None
                 else f"`{default}`",
                 "; ".join([kind, *rules]) if rules else kind,
-                when_match.group(1).strip() if when_match else "",
+                "(in the description)",
                 after_match.group(1) if after_match else "",
                 problems,
             )

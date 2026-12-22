@@ -34,13 +34,14 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
 PACKAGE = HERE.parent
 
-PASS, FAIL, WARN = "PASS", "FAIL", "WARN"
+PASS, FAIL, WARN, INFO = "PASS", "FAIL", "WARN", "INFO"
 
 #: The tools the deploy runs, with the oldest version that works.
 TOOLS: dict[str, tuple[list[str], str, tuple[int, ...]]] = {
@@ -179,11 +180,11 @@ class Settings:
 
     @property
     def server_cluster(self) -> str:
-        return f"{self.deployment}-server"
+        return f"switch-{self.deployment}-server"
 
     @property
     def boxes_cluster(self) -> str:
-        return f"{self.deployment}-boxes"
+        return f"switch-{self.deployment}-boxes"
 
     def aws(self, *args: str) -> list[str]:
         argv = ["aws", *args, "--region", self.region, "--output", "json"]
@@ -270,7 +271,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "box_node_label": "switch.dev/pool=agents",
         "runtime_class": "gvisor",
         "box_namespace_label": "app.kubernetes.io/managed-by=switch-hosted",
-        "box_container": "controller",
+        # The container people's agents run in, with the agents' own proxy login: what the probes must test.
+        "box_container": "agents",
         "admission_policies": [],
         "autoscaler": ["kube-system", "cluster-autoscaler"],
         "warm_pool_min": 1,
@@ -1344,6 +1346,166 @@ def check_signatures(s: Settings, run: Runner, report: Report) -> None:
         )
 
 
+#: Access policies that can read every object in a cluster, Secrets included (Switch's keys and tokens among them).
+READS_SECRETS = (
+    "AmazonEKSClusterAdminPolicy",
+    "AmazonEKSAdminPolicy",
+    "AmazonEKSAdminViewPolicy",
+)
+
+
+def check_access_entries(s: Settings, run: Runner, report: Report) -> None:
+    """Who may use each cluster besides this deployment: the organisation's own tooling (a security scanner, say) may
+    add access entries to new clusters. Expected, and never removed; listed as information, with a note when an
+    entry's policy can read Switch's secrets. Ours are the admins in switch.tfvars, the node role and the EKS
+    service role."""
+    admins = {
+        str(a).rsplit("/", 1)[-1] for a in s.tfvars.get("admin_principal_arns") or []
+    }
+    for side, cluster in (("server", s.server_cluster), ("boxes", s.boxes_cluster)):
+        ran = run(s.aws("eks", "list-access-entries", "--cluster-name", cluster))
+        if ran.code != 0:
+            report.add(
+                WARN,
+                f"{side}: access entries",
+                "couldn't be listed (eks:ListAccessEntries)",
+            )
+            continue
+        others = []
+        for arn in ran.json().get("accessEntries", []):
+            name = str(arn).rsplit("/", 1)[-1]
+            if (
+                name in admins
+                or name == f"{cluster}-node"
+                or name.startswith("AWSServiceRoleForAmazonEKS")
+            ):
+                continue
+            policies = run(
+                s.aws(
+                    "eks",
+                    "list-associated-access-policies",
+                    "--cluster-name",
+                    cluster,
+                    "--principal-arn",
+                    arn,
+                )
+            )
+            names = [
+                str(p.get("policyArn", "")).rsplit("/", 1)[-1]
+                for p in (
+                    policies.json().get("associatedAccessPolicies", [])
+                    if policies.code == 0
+                    else []
+                )
+            ]
+            note = (
+                " (can read Switch's secrets)"
+                if any(n in READS_SECRETS for n in names)
+                else ""
+            )
+            others.append(f"{name}: {', '.join(names) or 'no policy'}{note}")
+        if others:
+            report.add(
+                INFO,
+                f"{side}: access entries added by others",
+                "; ".join(others)
+                + ". Left alone: your organisation decides whether they need that access.",
+            )
+        else:
+            report.add(PASS, f"{side}: access entries", "only this deployment's own")
+
+
+def check_routes(s: Settings, run: Runner, report: Report) -> None:
+    """Each of this deployment's route tables still sends the internet to its NAT gateway or internet gateway (the
+    module doesn't correct drift there, so the check does). Routes and VPC endpoints someone else added (security
+    tooling, say) are listed as information and left alone."""
+    if s.tfvars.get("existing_vpc_id"):
+        report.add(
+            INFO,
+            "network routes",
+            "the organisation's own VPC: its routes are theirs, and not checked",
+        )
+        return
+    ran = run(
+        s.aws(
+            "ec2",
+            "describe-route-tables",
+            "--filters",
+            f"Name=tag:switch:deployment,Values={s.deployment}",
+        )
+    )
+    tables = ran.json().get("RouteTables", []) if ran.code == 0 else []
+    if not tables:
+        report.add(
+            FAIL,
+            "network routes",
+            "no route table carries this deployment's tag",
+            "Run AGENT.md steps 6 and 7 again.",
+        )
+        return
+    missing, extra, vpcs = [], [], set()
+    for table in tables:
+        vpcs.add(table.get("VpcId"))
+        routes = table.get("Routes", [])
+        default = [r for r in routes if r.get("DestinationCidrBlock") == "0.0.0.0/0"]
+        if not any(
+            str(r.get("NatGatewayId", "")).startswith("nat-")
+            or str(r.get("GatewayId", "")).startswith("igw-")
+            for r in default
+        ):
+            missing.append(table.get("RouteTableId", "?"))
+        for r in routes:
+            if r.get("GatewayId") == "local" or r in default:
+                continue
+            extra.append(
+                str(
+                    r.get("DestinationCidrBlock")
+                    or r.get("DestinationPrefixListId")
+                    or "?"
+                )
+            )
+    if missing:
+        report.add(
+            FAIL,
+            "network routes",
+            f"no internet route in {', '.join(missing)}",
+            "Run AGENT.md steps 6 and 7 again; if the plan wants to change a route, stop and ask us.",
+        )
+    else:
+        report.add(
+            PASS,
+            "network routes",
+            f"each of {len(tables)} route tables reaches the internet",
+        )
+    if extra:
+        report.add(
+            INFO,
+            "network routes added by others",
+            f"{len(extra)} more routes ({', '.join(sorted(set(extra))[:5])}). Left alone.",
+        )
+    endpoints = run(
+        s.aws(
+            "ec2",
+            "describe-vpc-endpoints",
+            "--filters",
+            f"Name=vpc-id,Values={','.join(sorted(v for v in vpcs if v))}",
+        )
+    )
+    theirs = [
+        e.get("ServiceName", "?")
+        for e in (
+            endpoints.json().get("VpcEndpoints", []) if endpoints.code == 0 else []
+        )
+        if not any(t.get("Key") == "switch:deployment" for t in e.get("Tags", []))
+    ]
+    if theirs:
+        report.add(
+            INFO,
+            "VPC endpoints added by others",
+            f"{', '.join(sorted(set(theirs))[:5])}. Left alone.",
+        )
+
+
 def check_all(
     s: Settings, run: Runner, fetch: Callable[[str], int] = https_status
 ) -> Report:
@@ -1358,6 +1520,8 @@ def check_all(
             (s.config["boxes"]["context"], s.boxes_cluster),
         ],
     )
+    check_access_entries(s, run, report)
+    check_routes(s, run, report)
     check_server(s, run, report)
     check_public_url(s, report, fetch)
     check_boxes(s, run, report)
@@ -1368,11 +1532,11 @@ def check_all(
 
 # ---------------------------------------------------------------- smoke: from inside a real box
 
-#: Run inside a box's controller container with `node`, which every box has. Each probe prints one line:
+#: Run inside a box's agents container with `node`, which every box has. Each probe prints one line:
 #: `<name> open` or `<name> closed`. Targets come in as arguments, checked before they're passed.
 PROBE_JS = r"""
 const net = require('net');
-const [imds, api, peer, direct, allowed, refused, ai] = process.argv.slice(1);
+const [imds, podid, api, peer, direct, allowed, refused, ai] = process.argv.slice(1);
 const proxy = new URL(process.env.https_proxy || process.env.HTTPS_PROXY || 'http://0.0.0.0:1');
 const auth = proxy.username ? 'Basic ' + Buffer.from(decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password)).toString('base64') : '';
 function tcp(name, host, port) {
@@ -1397,6 +1561,7 @@ function viaProxy(name, host) {
 }
 (async () => {
   await tcp('imds', imds, 80);
+  await tcp('pod-identity', podid, 80);
   await tcp('cluster-api', api, 443);
   await tcp('other-box', peer, 8080);
   await tcp('direct-internet', direct, 443);
@@ -1411,6 +1576,10 @@ PROBES = {
     "imds": (
         "closed",
         "the cloud metadata endpoint is reachable from a device: it could take the machine's AWS role",
+    ),
+    "pod-identity": (
+        "closed",
+        "the node's Pod Identity agent is reachable from a device",
     ),
     "cluster-api": ("closed", "the Kubernetes API is reachable from a device"),
     "other-box": ("closed", "one device can reach another"),
@@ -1455,6 +1624,23 @@ def find_boxes(s: Settings, run: Runner) -> tuple[list[dict[str, Any]], set[str]
     return running, claimed - removed
 
 
+#: `smoke --new`: the test device must have been made this recently, and be the only one that was.
+NEW_DEVICE_S = 30 * 60
+
+
+def created_at(s: Settings, run: Runner, ns: str) -> float | None:
+    ran = run(
+        s.kubectl(s.config["boxes"]["context"], "get", "namespace", ns, "-o", "json")
+    )
+    if ran.code != 0:
+        return None
+    stamp = (ran.json().get("metadata") or {}).get("creationTimestamp")
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def smoke(
     s: Settings,
     run: Runner,
@@ -1462,28 +1648,60 @@ def smoke(
     wait: str | None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    new: bool = False,
+    wall: Callable[[], float] = time.time,
 ) -> Report:
+    """Probes from inside one device, the test device AGENT.md has the person make: `new` picks the one device made in
+    the last `NEW_DEVICE_S` (and refuses if there are none, or several), `box` names it. Never anyone else's."""
+    if bool(box) == bool(new):
+        raise Stop(
+            "Say which device: --new (the test device just made) or --box <its namespace>."
+        )
     report = Report("smoke")
     check_account(s, run, report)
     c = s.config["boxes"]
     check_contexts(s, run, report, [(c["context"], s.boxes_cluster)])
     running, claimed = find_boxes(s, run)
-    mine = [p for p in running if p["metadata"]["namespace"] in claimed]
-    target = (
-        next((p for p in mine if p["metadata"]["namespace"] == box), None)
-        if box
-        else (mine[0] if mine else None)
-    )
-    if target is None:
+    if box:
+        picked = [box] if box in claimed else []
+    else:
+        now = wall()
+        picked = [
+            ns
+            for ns in sorted(claimed)
+            if (made := created_at(s, run, ns)) is not None
+            and now - made <= NEW_DEVICE_S
+        ]
+    if len(picked) != 1:
+        what = (
+            "that device isn't a person's"
+            if box
+            else f"{len(picked)} devices were made in the last {NEW_DEVICE_S // 60} minutes; one is needed"
+        )
         report.add(
             FAIL,
-            "a person's device",
-            "no running device of a person's found",
-            "Create an agent on a Switch Cloud device in Switch first (AGENT.md step 14), then run this again.",
+            "the test device",
+            what,
+            "Make the test agent and its device in Switch (AGENT.md step 14), wait until it answers, then run this again.",
         )
         return report
-    ns = target["metadata"]["namespace"]
-    report.add(PASS, "a person's device", "running and ready")
+    ns = picked[0]
+    if wait:
+        # Asleep, it has no pod to look in: only its StatefulSet is watched.
+        report.add(PASS, "the test device", "found")
+        wait_for(s, run, report, ns, wait, clock, sleep)
+        return report
+    pods = [p for p in running if p["metadata"]["namespace"] == ns]
+    if not pods:
+        report.add(
+            FAIL,
+            "the test device",
+            "isn't running",
+            "Send the test agent a message so its device wakes, then run this again.",
+        )
+        return report
+    target = pods[0]
+    report.add(PASS, "the test device", "running and ready")
     others = [
         p
         for p in running
@@ -1504,6 +1722,7 @@ def smoke(
         "-e",
         PROBE_JS,
         "169.254.169.254",
+        "169.254.170.23",
         "kubernetes.default.svc",
         safe_target(peer) if peer else "",
         safe_target(probe["refused_host"]),
@@ -1539,8 +1758,6 @@ def smoke(
                     meaning,
                     "Don't put people on it. Rerun the boxes stage (AGENT.md step 12), and contact us if it still fails.",
                 )
-    if wait:
-        wait_for(s, run, report, ns, wait, clock, sleep)
     return report
 
 
@@ -1614,9 +1831,11 @@ def main(argv: list[str] | None = None, run: Runner = run_command) -> int:
     parser.add_argument("--config", default=str(PACKAGE / "selfcheck.json"))
     parser.add_argument("--terraform-dir", default="terraform")
     parser.add_argument("--profile", default=os.environ.get("AWS_PROFILE"))
+    parser.add_argument("--box", help="smoke: the test device's namespace")
     parser.add_argument(
-        "--box",
-        help="smoke: the device's namespace (default: the first person's device found)",
+        "--new",
+        action="store_true",
+        help="smoke: the one test device made in the last 30 minutes",
     )
     parser.add_argument(
         "--wait",
@@ -1638,7 +1857,7 @@ def main(argv: list[str] | None = None, run: Runner = run_command) -> int:
         elif args.command == "all":
             report = check_all(s, run)
         else:
-            report = smoke(s, run, args.box, args.wait)
+            report = smoke(s, run, args.box, args.wait, new=args.new)
     except Stop as stop:
         sys.stderr.write(f"STOP  {stop}\n")
         return 2

@@ -10,12 +10,12 @@ import param_docs
 
 GOOD_TF = """
 variable "region" {
-  description = "AWS region for everything. Change when: never after the first apply. After install: never."
+  description = "AWS region for everything. Changing it later means a new deployment. After install: never."
   type        = string
 }
 
 variable "box_node_count" {
-  description = "Box nodes. Change when: more people use devices. After install: safe."
+  description = "Box nodes: raise max when more people use devices. After install: safe."
   type        = object({ min = number, max = number })
   default     = { min = 1, max = 10 }
   validation {
@@ -84,9 +84,7 @@ def test_each_missing_piece_is_named(tmp_path: Path, capsys) -> None:  # type: i
     leaf = schema["properties"]["boxes"]["properties"]["warmPool"]
     del leaf["x-when-to-change"]
     leaf["x-after-install"] = "sometimes"
-    tf = GOOD_TF.replace(
-        " Change when: more people use devices. After install: safe.", ""
-    )
+    tf = GOOD_TF.replace(" After install: safe.", "")
     root, out = folder(tmp_path, tf, schema), tmp_path / "parameters.md"
     assert param_docs.main(["--write", "--root", str(root), "--out", str(out)]) == 1
     err = capsys.readouterr().err
@@ -94,7 +92,7 @@ def test_each_missing_piece_is_named(tmp_path: Path, capsys) -> None:  # type: i
         "boxes.warmPool: no x-when-to-change" in err
         and "isn't one of safe, restart, never" in err
     )
-    assert "box_node_count: no `Change when:` sentence" in err
+    assert "box_node_count: no `After install: safe|restart|never.` ending" in err
 
 
 def test_nothing_to_document_fails(tmp_path: Path) -> None:

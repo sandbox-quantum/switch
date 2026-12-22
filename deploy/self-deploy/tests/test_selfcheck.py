@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import selfcheck
-from conftest import ACCOUNT, NAME, OTHER, SECRET_VALUE, World, settings
+from conftest import ACCOUNT, NAME, NOW, OTHER, SECRET_VALUE, World, settings
 from selfcheck import FAIL, PASS, WARN
 
 
@@ -56,7 +56,7 @@ def test_a_context_for_another_account_or_cluster_stops(
         all_checks(world, package)
     world.context_account = ACCOUNT
     world.contexts["switch-boxes"] = "somebody-elses"
-    with pytest.raises(selfcheck.Stop, match="not test-switch-boxes"):
+    with pytest.raises(selfcheck.Stop, match="not switch-test-switch-boxes"):
         all_checks(world, package)
 
 
@@ -239,13 +239,29 @@ def test_no_list_value_is_ever_printed(world: World, package: Path) -> None:
 # ---- smoke
 
 
-def test_smoke_proves_isolation_from_inside_a_persons_device(
+def smoke(world: World, package: Path, wait: str | None = None, **kw):  # type: ignore[no-untyped-def]
+    now = [0.0]
+    args = {
+        "new": True,
+        "wall": lambda: NOW,
+        "clock": lambda: now[0],
+        "sleep": lambda s: now.__setitem__(0, now[0] + s),
+    }
+    args.update(kw)
+    box = args.pop("box", None)
+    return selfcheck.smoke(settings(package), world.run, box, wait, **args)
+
+
+def test_smoke_proves_isolation_from_inside_the_new_test_device(
     world: World, package: Path
 ) -> None:
-    report = selfcheck.smoke(settings(package), world.run, None, None)
-    assert not report.failed
+    report = smoke(world, package)
+    assert not report.failed, report.results
     exec_call = next(a for a in world.calls if "exec" in a)
     assert exec_call[exec_call.index("-n") + 1] == "agents-box-k1-mine"
+    assert (
+        exec_call[exec_call.index("-c") + 1] == "agents"
+    )  # the agents' container and proxy, never the controller's
 
 
 @pytest.mark.parametrize("name", list(selfcheck.PROBES))
@@ -256,34 +272,53 @@ def test_each_isolation_gap_fails_by_name(
     world.probe_out = world.probe_out.replace(
         f"{name} {want}", f"{name} {'open' if want == 'closed' else 'closed'}"
     )
-    assert (
-        by_name(selfcheck.smoke(settings(package), world.run, None, None))[
-            f"isolation: {name}"
-        ].status
-        == FAIL
-    )
+    assert by_name(smoke(world, package))[f"isolation: {name}"].status == FAIL
 
 
 def test_without_a_second_device_the_device_to_device_probe_is_a_warning(
     world: World, package: Path
 ) -> None:
     world.probe_out = world.probe_out.replace("other-box closed", "other-box skipped")
-    assert (
-        by_name(selfcheck.smoke(settings(package), world.run, None, None))[
-            "isolation: other-box"
-        ].status
-        == WARN
+    assert by_name(smoke(world, package))["isolation: other-box"].status == WARN
+
+
+def test_smoke_must_be_told_which_device(world: World, package: Path) -> None:
+    with pytest.raises(selfcheck.Stop, match="Say which device"):
+        selfcheck.smoke(settings(package), world.run, None, None)
+    assert world.calls == []
+
+
+def test_an_older_device_is_never_picked(world: World, package: Path) -> None:
+    world.device_age_s = {"agents-box-k1-mine": 3 * 3600.0}
+    result = by_name(smoke(world, package))["the test device"]
+    assert result.status == FAIL and "0 devices" in result.words
+    assert not any("exec" in a for a in world.calls)
+
+
+def test_two_new_devices_are_refused(
+    world: World, package: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.device_age_s = {"agents-box-k1-mine": 60.0, "agents-box-k1-pool0": 60.0}
+    real = selfcheck.box_namespaces
+    monkeypatch.setattr(
+        selfcheck,
+        "box_namespaces",
+        lambda s, run: (set(), {"agents-box-k1-mine", "agents-box-k1-pool0"}, set()),
     )
+    result = by_name(smoke(world, package))["the test device"]
+    assert result.status == FAIL and "2 devices" in result.words
+    assert not any("exec" in a for a in world.calls)
+    del real
 
 
-def test_no_persons_device_yet_fails_with_what_to_do(
+def test_a_named_device_that_isnt_a_persons_is_refused(
     world: World, package: Path
 ) -> None:
-    world.person_box = False
-    result = by_name(selfcheck.smoke(settings(package), world.run, None, None))[
-        "a person's device"
+    result = by_name(smoke(world, package, new=False, box="agents-box-k1-pool0"))[
+        "the test device"
     ]
-    assert result.status == FAIL and "Create an agent" in result.fix
+    assert result.status == FAIL
+    assert not any("exec" in a for a in world.calls)
 
 
 def test_a_probe_target_that_isnt_a_host_stops(world: World, package: Path) -> None:
@@ -291,34 +326,64 @@ def test_a_probe_target_that_isnt_a_host_stops(world: World, package: Path) -> N
         json.dumps({"probe": {"refused_host": "example.com; rm -rf /"}})
     )
     with pytest.raises(selfcheck.Stop, match="Not a host name"):
-        selfcheck.smoke(settings(package), world.run, None, None)
+        smoke(world, package)
 
 
 def test_sleep_and_wake_are_timed(world: World, package: Path) -> None:
     world.sts_replicas = [1, 1, 0]
-    now = [0.0]
-    report = selfcheck.smoke(
-        settings(package),
-        world.run,
-        None,
-        "sleep",
-        clock=lambda: now[0],
-        sleep=lambda s: now.__setitem__(0, now[0] + s),
-    )
+    report = smoke(world, package, "sleep")
     assert (
         by_name(report)["device sleeps"].status == PASS
         and by_name(report)["device sleeps"].words == "in 10 s"
     )
+    assert not any("exec" in a for a in world.calls)  # asleep, nothing runs inside it
     world.sts_replicas = [0]
-    report = selfcheck.smoke(
-        settings(package),
-        world.run,
-        None,
-        "wake",
-        clock=lambda: now[0],
-        sleep=lambda s: now.__setitem__(0, now[0] + s),
+    assert by_name(smoke(world, package, "wake"))["device wakes"].status == FAIL
+
+
+# ---- what the organisation's own tooling adds
+
+
+def test_access_entries_added_by_others_are_information_with_a_secrets_note(
+    world: World, package: Path
+) -> None:
+    world.access_entries = [f"arn:aws:iam::{ACCOUNT}:role/ScannerRole"]
+    report = all_checks(world, package)
+    result = by_name(report)["server: access entries added by others"]
+    assert (
+        result.status == selfcheck.INFO
+        and "ScannerRole" in result.words
+        and "can read Switch's secrets" in result.words
     )
-    assert by_name(report)["device wakes"].status == FAIL
+    assert not report.failed
+
+
+def test_only_our_own_access_entries_pass(world: World, package: Path) -> None:
+    assert by_name(all_checks(world, package))["boxes: access entries"].status == PASS
+
+
+def test_a_route_table_without_its_internet_route_fails(
+    world: World, package: Path
+) -> None:
+    world.route_tables[0]["Routes"] = [
+        r for r in world.route_tables[0]["Routes"] if r.get("GatewayId") == "local"
+    ]
+    assert by_name(all_checks(world, package))["network routes"].status == FAIL
+
+
+def test_routes_and_endpoints_added_by_others_are_information(
+    world: World, package: Path
+) -> None:
+    world.route_tables[0]["Routes"].append(
+        {"DestinationPrefixListId": "pl-123", "VpcEndpointId": "vpce-1"}
+    )
+    world.endpoints = [
+        {"ServiceName": "com.amazonaws.us-east-2.guardduty-data", "Tags": []}
+    ]
+    report = by_name(all_checks(world, package))
+    assert report["network routes"].status == PASS
+    assert report["network routes added by others"].status == selfcheck.INFO
+    assert report["VPC endpoints added by others"].status == selfcheck.INFO
 
 
 # ---- status and the command line

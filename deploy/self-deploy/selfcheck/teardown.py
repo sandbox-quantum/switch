@@ -72,7 +72,7 @@ def tagged(s: Settings, run: Runner) -> list[str]:
             "iam",
             "list-roles",
             "--query",
-            f"Roles[?starts_with(RoleName, '{s.deployment}-')].[RoleName,Arn]",
+            f"Roles[?starts_with(RoleName, 'switch-{s.deployment}-')].[RoleName,Arn]",
         )
     )
     for name, arn in (roles.json() or []) if roles.code == 0 else []:
@@ -373,7 +373,7 @@ def teardown(
         WARN,
         "records bucket",
         "kept on purpose (it holds no secret)",
-        f"To remove it too: terraform -chdir={s.terraform_dir}/bootstrap destroy -var region={s.region} -var deployment_name={s.deployment}",
+        f"To remove it too: terraform -chdir={s.terraform_dir}/bootstrap destroy -var aws_account_id=<the account> -var region={s.region} -var deployment_name={s.deployment}",
     )
     return report
 
