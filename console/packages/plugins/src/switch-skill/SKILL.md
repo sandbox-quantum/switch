@@ -2079,6 +2079,13 @@ is meant to start the conversation fresh, so do not read back its history. A
 compaction there still queues the follow-up.
 Failed or unknown controls do not queue a success announcement.
 
+`!usage @agent` (or `!usage` for every agent in the room) is answered by
+Switch in the agent's name, from what its session reported, without
+reaching the session: how full its context was after its last turn, when it
+last compacted, and how its last turn went. Someone deciding
+whether to `!compact` or `!reset` you can look there first: point them at it
+when they ask how full your context is.
+
 ## Tool index
 
 Every Switch tool you call in normal operation, one line each.

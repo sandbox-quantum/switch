@@ -1003,6 +1003,10 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
     switch (message.type) {
       case 'system':
+        if (message.subtype === 'compact_boundary') {
+          this.compacted(session, message.compact_metadata);
+          return;
+        }
         if (message.subtype === 'init') {
           if (message.session_id !== session.nativeSessionId) {
             session.nativeSessionId = message.session_id;
@@ -1253,6 +1257,34 @@ export class ClaudeAdapter implements ProviderAdapter {
       type: 'turn.progress',
       turnId: turn.turnId,
       outputTokens: turn.outputTokensDone + turn.outputTokensStreaming,
+    });
+  }
+
+  /**
+   * A compaction Claude Code ran on its own inside a turn, when the context
+   * neared its limit, shown as a compaction item. The one Console asks for
+   * runs outside any turn, and `compactSession` reports it.
+   */
+  private compacted(
+    session: SessionState,
+    metadata: { trigger: 'manual' | 'auto'; pre_tokens: number; post_tokens?: number }
+  ): void {
+    const turn = session.turn;
+    if (!turn) return;
+    this.emit(session, {
+      type: 'item.completed',
+      turnId: turn.turnId,
+      item: {
+        id: randomUUID(),
+        type: 'context_compaction',
+        status: 'completed',
+        title: 'Context compaction',
+        compaction: {
+          trigger: metadata.trigger,
+          tokensBefore: metadata.pre_tokens,
+          tokensAfter: metadata.post_tokens ?? null,
+        },
+      },
     });
   }
 

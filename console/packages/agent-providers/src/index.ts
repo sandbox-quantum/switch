@@ -33,6 +33,8 @@ export { ClaudeAdapter, createClaudeAdapter } from './claude/claude-adapter';
 export type {
   ApprovalDecision,
   ApprovalOption,
+  Compaction,
+  ContextFill,
   ItemStatus,
   ItemType,
   ProviderItem,

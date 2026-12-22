@@ -177,7 +177,10 @@ _MAIN_NINETEENTH = (
     "c9e2f5a7d314"  # plug-ins hosted by Switch: files, versions, kept stores
 )
 _NINETEENTH_MERGE = "b3d6f1a8c420"
-_HEAD = _NINETEENTH_MERGE
+_AFTER_NINETEENTH = (
+    "f6a1b4c7d508",  # session_activity_items context and compactions
+)
+_HEAD = _AFTER_NINETEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -422,9 +425,11 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # Nineteenth merge last, with main's hosted-plugins revision once after
+    # Ours after the nineteenth merge last, then that merge, with main's hosted-plugins revision once after
     # 52f9cd717c8f, then eighteenth merge, with target_room_id once after its
     # parent, then ours after the seventeenth merge in order.
+    assert ran[-len(_AFTER_NINETEENTH) :] == list(_AFTER_NINETEENTH)
+    ran = ran[: -len(_AFTER_NINETEENTH)]
     assert ran[-1] == _NINETEENTH_MERGE
     ran = ran[:-1]
     assert ran.count(_MAIN_NINETEENTH) == 1
@@ -1358,13 +1363,14 @@ async def test_a_database_at_target_room_id_upgrades_to_head_and_runs_mains_two_
         ran: list[str] = []
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade("head", ran))
-        assert ran[-1] == _NINETEENTH_MERGE
+        assert ran[-1] == _HEAD
         assert set(ran) == {
             "44f12dc6c6a7",
             "52f9cd717c8f",
             _EIGHTEENTH_MERGE,
             _MAIN_NINETEENTH,
             _NINETEENTH_MERGE,
+            *_AFTER_NINETEENTH,
         }
         assert await _version(engine) == [_HEAD]
         assert (

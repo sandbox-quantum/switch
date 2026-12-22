@@ -21,6 +21,7 @@ import type {
   ApprovalDecision,
   ProviderItem,
   ProviderRuntimeEvent,
+  ContextFill,
   TokenUsage,
   UserInputAnswers,
   UserInputQuestion,
@@ -184,6 +185,8 @@ interface State {
   thought: { id: string; agentMessageId: string | undefined; text: string } | null;
   /** The running turn's spend, from the agent's answer to its prompt. */
   usage: TokenUsage[];
+  /** How full the context is, from the agent's latest `usage_update`; unset until one arrives. */
+  contextFill?: ContextFill;
   /** The model the session's models list says is selected, for an agent with no `model` option. */
   currentModelId: string | undefined;
   stopping: boolean;
@@ -938,6 +941,10 @@ export class AcpAdapter implements ProviderAdapter {
     return prompt;
   }
 
+  async contextUsage(id: string): Promise<ContextFill | null> {
+    return this.require(id).contextFill ?? null;
+  }
+
   async canCompact(id: string): Promise<boolean> {
     this.require(id);
     return this.hooks.compaction !== undefined;
@@ -1269,6 +1276,14 @@ export class AcpAdapter implements ProviderAdapter {
       this.applyConfigOptions(state, update.configOptions);
       return;
     }
+    if (update.sessionUpdate === 'usage_update') {
+      if (typeof update.used === 'number' && update.used >= 0)
+        state.contextFill = {
+          usedTokens: update.used,
+          windowTokens: typeof update.size === 'number' && update.size > 0 ? update.size : null,
+        };
+      return;
+    }
     const compaction = this.hooks.compaction?.progress(update);
     if (compaction) {
       this.compactionProgress(state, compaction);
@@ -1391,6 +1406,9 @@ export class AcpAdapter implements ProviderAdapter {
       ...item,
       status: progress.status,
       ...(progress.status === 'failed' ? { text: progress.message } : {}),
+      ...(progress.status === 'completed'
+        ? { compaction: { trigger: 'auto', tokensBefore: null, tokensAfter: null } }
+        : {}),
     };
     state.items.set(item.id, done);
     this.emit(state, { type: 'item.completed', turnId, item: done });
