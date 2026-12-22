@@ -1646,6 +1646,7 @@ class SkillStore:
         *,
         sharing_on: bool,
         skip_invalid: bool = True,
+        order: dict[str, list[str]] | None = None,
     ) -> dict[str, list[SkillBundle]]:
         """Batch-load Library skill bundles attached to any of ``agent_ids``.
 
@@ -1661,7 +1662,8 @@ class SkillStore:
         When ``skip_invalid`` is True (the default, used by controller
         assignments and ``read_skill``), an unreadable or non-text skill is
         logged and skipped so one bad skill cannot stall other skills or other
-        agents on the same controller.
+        agents on the same controller. ``order`` collects, by agent, every
+        attached slug, skipped or not, in the order delivered.
         """
         if not agent_ids:
             return {}
@@ -1680,11 +1682,15 @@ class SkillStore:
         )
         if not sharing_on:
             stmt = stmt.where(_usable_with_sharing_off())
-        rows = await session.execute(stmt)
+        attached = (await session.execute(stmt)).all()
+        if order is not None:
+            # Every attached slug, skipped or not, in the order delivered.
+            for agent_id, _owner_id, skill in attached:
+                order.setdefault(agent_id, []).append(skill.slug)
         grouped: dict[str, list[SkillBundle]] = {}
         for agent_id, bundle in await self._bundles_as_delivered(
             session,
-            [(agent_id, owner_id, skill) for agent_id, owner_id, skill in rows.all()],
+            [(agent_id, owner_id, skill) for agent_id, owner_id, skill in attached],
             skip_invalid=skip_invalid,
         ):
             grouped.setdefault(agent_id, []).append(bundle)
@@ -2194,6 +2200,35 @@ class SkillStore:
             .group_by(SkillFile.skill_id)
         )
         return {row[0]: int(row[1]) for row in result.all()}
+
+    async def attached_bytes_by_agent(
+        self, session: AsyncSession, agent_ids: list[str], *, sharing_on: bool
+    ) -> dict[str, int]:
+        """Per agent, stored bytes of every file of every Library skill
+        attached to it (with ``sharing_on`` False, only those its owner may
+        use with sharing off, as `list_agent_skills`), not capped at the skill
+        limit, in one statement; an agent with none attached is left out."""
+        if not agent_ids:
+            return {}
+        tenant_id = require_tenant_id()
+        stmt = (
+            select(agent_skills.c.agent_id, func.sum(SkillFile.size_bytes))
+            .join(Skill, Skill.id == agent_skills.c.skill_id)
+            .join(SkillFile, SkillFile.skill_id == Skill.id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id.in_(agent_ids),
+                Skill.tenant_id == tenant_id,
+                SkillFile.tenant_id == tenant_id,
+            )
+            .group_by(agent_skills.c.agent_id)
+        )
+        if not sharing_on:
+            stmt = stmt.join(Agent, Agent.id == agent_skills.c.agent_id).where(
+                Agent.tenant_id == tenant_id, _usable_with_sharing_off()
+            )
+        result = await session.execute(stmt)
+        return {str(agent_id): int(total or 0) for agent_id, total in result.all()}
 
     async def main_contents(
         self, session: AsyncSession, skill_ids: list[str]

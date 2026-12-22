@@ -24,6 +24,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import type { AgentRoomSkills, SkillSummary } from "@switch-console/switch-client/contracts/skills";
+import { skillDeliveryLine, skillDeliveryNote } from "@switch-console/chat-ui/model/skill-delivery";
 import { useAuth } from "../../data/AuthContext";
 import { skillsClient } from "../../data/clients";
 import { MONO_SX } from "../../theme/format";
@@ -59,6 +60,8 @@ interface ManagedAgentSkillsInfo {
   controller_kind?: string | null;
   controller_state?: string | null;
   controller_supports_skills?: boolean;
+  /** What the agent's device says of its skills as a whole; absent from older servers. */
+  skills_note?: string | null;
 }
 
 interface Props {
@@ -238,6 +241,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
     fromAgent: { name: agentName || "the agent", path: location.pathname + location.search },
   };
   const detachQuestion = detachKept ? detachKeptQuestion(detachKept) : null;
+  const deliveryNote = skillDeliveryNote(managedAgent?.skills_note, "device");
 
   return (
     <Stack spacing={2} id="skills">
@@ -287,6 +291,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
           </Alert>
         )
       )}
+      {!loading && deliveryNote && <Alert severity="warning">{deliveryNote}</Alert>}
 
       {loading ? (
         <Box sx={{ py: 2 }}>
@@ -388,6 +393,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
               {attachedList.map((skill) => {
                 const kept = skill.kept ?? null;
                 const own = canEdit(skill);
+                const delivery = skillDeliveryLine(skill, "device");
                 return (
                   <Stack
                     key={skill.id}
@@ -447,6 +453,21 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
                           sx={{ color: kept ? "inherit" : "text.secondary", display: "block" }}
                         >
                           {skill.description}
+                        </Typography>
+                      )}
+                      {delivery && (
+                        <Typography
+                          variant="caption"
+                          data-skill-delivery={skill.status}
+                          // A warning's tint, so a skill that didn't load stands out.
+                          sx={{
+                            color: kept ? "inherit" : "warning.dark",
+                            '[data-mui-color-scheme="dark"] &': kept ? {} : { color: "warning.light" },
+                            display: "block",
+                            mt: 0.25,
+                          }}
+                        >
+                          {delivery}
                         </Typography>
                       )}
                     </MuiLink>

@@ -378,12 +378,13 @@ function splitMode(input: {
   const link = new LauncherLink({
     address: input.address,
     now: Date.now,
-    // Fixed events with ids and numbers only.
+    // Fixed events with ids, numbers and checked feature names only.
     log: (event, fields) => {
       if (event === 'launcher_connected') {
         input.log.info('The launcher connected', fields);
         input.onConnected();
-      } else input.log.warn(`Launcher: ${event}`, fields);
+      } else if (event === 'launcher_features') input.log.info('The launcher’s features', fields);
+      else input.log.warn(`Launcher: ${event}`, fields);
     },
   });
   return {

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readdir, readFile, rm } from 'node:fs/promises';
+import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -46,6 +46,7 @@ import {
   type SessionRequest,
   SessionUnavailableError,
 } from './session-channel';
+import { writeSessionOwner } from './session-owner';
 import {
   localRoomWaits,
   localSessionStarts,
@@ -63,6 +64,8 @@ import {
   servicesChanged,
 } from './session-services';
 import { readSharedCredentials, sharedConfigSchema, type SharedHostConfig } from './shared-config';
+import { withSkillIndexFile } from './skill-index-file';
+import { SKILL_PIECES_DIR, skillRefsFor, stageSessionPieces } from './skill-pieces';
 import { untilReady } from './start-limiter';
 import { readTakenOver, recordTakenOver } from './taken-over';
 import { awaitWatchChange, onConfigReplaced, readWatchFlags } from './watch-flags';
@@ -250,6 +253,8 @@ function sessionFrom(template: SharedHostConfig, sessionId: string): SharedHostC
   delete config.start.input.resume;
   delete config.grant;
   delete config.rooms;
+  // A session takes its room's skills by digest when it starts (`forRoom`).
+  delete config.execution?.skillIndex;
   return config;
 }
 
@@ -322,8 +327,10 @@ export async function supersededSessions(
     const root = join(base, name);
     let config: SharedHostConfig;
     try {
-      config = sharedConfigSchema.parse(
-        JSON.parse(await readFile(join(root, 'config.json'), 'utf8'))
+      // With its skills beside it, as it was written (`skill-index-file.ts`).
+      config = await withSkillIndexFile(
+        root,
+        sharedConfigSchema.parse(JSON.parse(await readFile(join(root, 'config.json'), 'utf8')))
       );
     } catch (error) {
       if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) continue;
@@ -393,9 +400,10 @@ export async function stopSupersededSessions(
  * its own there, and `template` itself otherwise.
  */
 export function forRoom(template: SharedHostConfig, roomId: string | null): SharedHostConfig {
+  const withSkills = withRoomSkills(template, roomId);
   const room = roomId === null ? undefined : template.rooms?.[roomId];
-  if (!room) return template;
-  const next = structuredClone(template);
+  if (!room) return withSkills;
+  const next = withSkills === template ? structuredClone(template) : withSkills;
   if (room.model) next.start.input.model = structuredClone(room.model);
   else delete next.start.input.model;
   if (room.agentName) next.start.input.agentName = room.agentName;
@@ -410,6 +418,20 @@ export function forRoom(template: SharedHostConfig, roomId: string | null): Shar
     if (room.instructions === undefined) delete next.execution.instructions;
     else next.execution.instructions = room.instructions;
   }
+  return next;
+}
+
+/**
+ * `template` with the skills a session in `roomId` runs with named by digest
+ * (`skillRefs`), in place of the agent's whole index. `template` itself when
+ * its skills are inline or it has none.
+ */
+function withRoomSkills(template: SharedHostConfig, roomId: string | null): SharedHostConfig {
+  const index = template.execution?.skillIndex;
+  if (!index) return template;
+  const next = structuredClone(template);
+  next.execution!.skillRefs = skillRefsFor(index, roomId);
+  delete next.execution!.skillIndex;
   return next;
 }
 
@@ -452,6 +474,9 @@ export function withDefinitionOf(
     next.execution.skill = template.execution.skill;
     if (template.execution.skills === undefined) delete next.execution.skills;
     else next.execution.skills = structuredClone(template.execution.skills);
+    if (template.execution.skillRefs === undefined) delete next.execution.skillRefs;
+    else next.execution.skillRefs = structuredClone(template.execution.skillRefs);
+    delete next.execution.skillIndex;
     next.execution.codexConfig = template.execution.codexConfig;
     if (template.execution.defaultCodexSandbox === undefined)
       delete next.execution.defaultCodexSandbox;
@@ -493,10 +518,13 @@ export function otherIdentity(config: SharedHostConfig, template: SharedHostConf
 }
 
 /** The config saved at a session root; null when the session has not written one. */
-async function sessionConfigAt(sessionRoot: string): Promise<SharedHostConfig | null> {
+export async function sessionConfigAt(sessionRoot: string): Promise<SharedHostConfig | null> {
   try {
-    return sharedConfigSchema.parse(
-      JSON.parse(await readFile(join(sessionRoot, 'config.json'), 'utf8'))
+    // With its skills beside it, as it was written: compared with one built
+    // from the template, which carries them (`skill-index-file.ts`).
+    return await withSkillIndexFile(
+      sessionRoot,
+      sharedConfigSchema.parse(JSON.parse(await readFile(join(sessionRoot, 'config.json'), 'utf8')))
     );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -1108,6 +1136,24 @@ export async function runAgentHost(
         stopped: STOPPED_WAITING_FOR_A_SESSION_MESSAGE,
         reset: RESET_WHILE_WAITING_MESSAGE,
       };
+  /**
+   * Starts or reattaches a session, its skills first copied into its own
+   * folder from the agent's pieces when its config names them by digest
+   * (`execution.skillRefs`).
+   */
+  const ensureSession = async (
+    input: Parameters<typeof ensureSharedProcess>[0]
+  ): ReturnType<typeof ensureSharedProcess> => {
+    const refs = input.config.execution?.skillRefs;
+    if (refs) {
+      const missing = await stageSessionPieces(join(root, SKILL_PIECES_DIR), input.root, refs);
+      if (missing.length > 0)
+        console.warn(
+          `Session ${input.config.session.sessionId} starts without skills its agent's pieces lack or that are damaged: ${missing.join(', ')}.`
+        );
+    }
+    return ensureSharedProcess(input);
+  };
   const ownerPath = join(root, 'shared-owner.lock');
   const owner = { pid: process.pid, token: randomUUID() };
   // Outlasting: a Console restarting starts this while the one it replaces
@@ -1199,6 +1245,17 @@ export async function runAgentHost(
     const credentials = await readSharedCredentials(template);
     const assignments = await AgentHostAssignments.open(root, bx !== null);
     assignmentsOpened = assignments;
+    // Sessions from before owner markers get theirs, from this host's own
+    // config, so removing the agent finds them without reading their configs.
+    for (const saved of assignments.sessions()) {
+      const sessionRoot = sharedSessionRoot(saved.session.sessionId);
+      if (!(await stat(sessionRoot).catch(() => null))?.isDirectory()) continue;
+      await writeSessionOwner(sessionRoot, template).catch((error: unknown) =>
+        console.warn(
+          `Could not write session ${saved.session.sessionId}'s owner marker: ${String(error)}`
+        )
+      );
+    }
     // At start, before anything reads it (box mode): what was delivered or let
     // go since the last compaction, held message text included, leaves the disk.
     if (bx)
@@ -1523,8 +1580,11 @@ export async function runAgentHost(
     const sessionConfig = async (sessionId: string): Promise<SharedHostConfig | null> => {
       let saved: SharedHostConfig;
       try {
-        saved = sharedConfigSchema.parse(
-          JSON.parse(await readFile(join(sharedSessionRoot(sessionId), 'config.json'), 'utf8'))
+        saved = await withSkillIndexFile(
+          sharedSessionRoot(sessionId),
+          sharedConfigSchema.parse(
+            JSON.parse(await readFile(join(sharedSessionRoot(sessionId), 'config.json'), 'utf8'))
+          )
         );
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT')
@@ -1737,8 +1797,9 @@ export async function runAgentHost(
     let templateReplaced = true;
     /** The watcher's template as it stands now, which admitting a room reads too. */
     const currentTemplate = async (): Promise<SharedHostConfig> => {
-      latestTemplate = sharedConfigSchema.parse(
-        JSON.parse(await readFile(join(root, 'config.json'), 'utf8'))
+      latestTemplate = await withSkillIndexFile(
+        root,
+        sharedConfigSchema.parse(JSON.parse(await readFile(join(root, 'config.json'), 'utf8')))
       );
       return latestTemplate;
     };
@@ -1805,7 +1866,7 @@ export async function runAgentHost(
       console.warn(
         `Session ${sessionId} is being reset with other services granted to its agent than it started with; restarting its host first so the new conversation has them.`
       );
-      await ensureSharedProcess({
+      await ensureSession({
         root: sessionRoot,
         config: reachableBy(withDefinitionOf(saved, current, roomOf(saved)), connectionId),
         resuming: true,
@@ -1847,7 +1908,7 @@ export async function runAgentHost(
       if (!now.enabled || !now.spawn || (await stopped(config.session.sessionId))) return;
       const sessionRoot = sharedSessionRoot(config.session.sessionId);
       const start = async () =>
-        ensureSharedProcess({
+        ensureSession({
           root: sessionRoot,
           config: reachableBy(
             withDefinitionOf(config, await currentTemplate(), roomOf(config)),
@@ -1922,7 +1983,7 @@ export async function runAgentHost(
           }
           let started = false;
           try {
-            await ensureSharedProcess({
+            await ensureSession({
               root: sessionRoot,
               config: reachableBy(
                 withDefinitionOf(config, await currentTemplate(), roomOf(config)),
@@ -2693,7 +2754,7 @@ export async function runAgentHost(
       if (placed) {
         const owner = await sessionConfig(placed);
         // The template as last read: every message passes here, and only a
-        // replaced config.json (`onConfigReplaced`) changes the identity
+        // replaced config.json or skill index (`onConfigReplaced`) changes the identity
         // compared. Reading the file each time races that replace on Windows.
         const current = latestTemplate;
         if (owner && otherIdentity(owner, current)) await retire(owner, current);
@@ -2710,7 +2771,10 @@ export async function runAgentHost(
       }
       if (!spawning) return false;
       const config = await assignments.assign(
-        sharedConfigSchema.parse(JSON.parse(await readFile(join(root, 'config.json'), 'utf8'))),
+        await withSkillIndexFile(
+          root,
+          sharedConfigSchema.parse(JSON.parse(await readFile(join(root, 'config.json'), 'utf8')))
+        ),
         event
       );
       await placements.place(config.session.sessionId, event.roomId);
@@ -3217,7 +3281,7 @@ export async function runAgentHost(
         );
         if (servicesNow !== null) restartedFor.set(sessionRoot, servicesNow);
         try {
-          await ensureSharedProcess({
+          await ensureSession({
             root: sessionRoot,
             config: reachableBy(withDefinitionOf(saved, current, roomOf(saved)), connectionId),
             resuming: true,

@@ -419,6 +419,12 @@ async def connect_to_room(
     if not key:
         raise ValueError("MCP session has no session id; cannot connect to room")
 
+    # When the agent last used the room, which ranks its rooms by recent use
+    # (skills from its most recently used rooms win past a cap).
+    async with protocol.session_factory() as session:
+        await protocol.room_store.touch_agent_connected(session, room.id, agent_id)
+        await session.commit()
+
     # A controller-backed agent's sessions are placed by its controller, which
     # tracks the room locally and names it on later calls: connecting checks
     # membership (above) and returns the room's context, and claims nothing.

@@ -49,6 +49,15 @@ from switch_core.management.sealed_logins import PublicKey
 from switch_core.process_lease import ProcessLeases
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
 from switch_core.sealed_envelope import key_id
+from switch_core.skill_delivery import (
+    build_skill_index,
+    definition_skills,
+    definition_skills_bytes,
+    device_skill_problems,
+    is_unavailable,
+    skill_list_note,
+)
+from switch_core.skill_delivery import skill_pieces as _skill_pieces
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, get_skill_limits
 from switch_core.skill_validation import (
     merge_assignment_skills as _merge_assignment_skills,
@@ -89,6 +98,9 @@ BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
 # A Kiro browser sign-in takes `params.kiro`, the account to sign in with.
 KIRO_CHOICE_FEATURE = "provider.login.kiro_choice"
 ISOLATED_SKILLS_FEATURE = "skills.isolated"
+# It takes skills as pieces: an index of names and digests in its assignment,
+# each piece downloaded by digest (`skill_delivery`), instead of inline bodies.
+SKILL_PIECES_FEATURE = "skills.pieces"
 # It takes box model logins (`providers/box_model_logins.py`).
 MODEL_LOGINS_FEATURE = "provider.model_logins"
 # It runs Antigravity on a Vertex AI login, its own or the box's, through its
@@ -912,6 +924,7 @@ def assignment_entry(
     workspace_archived: bool,
     room_settings: dict[str, dict[str, Any]],
     attached_skills: list[dict[str, Any]] | None = None,
+    skill_pieces: bool = False,
 ) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
     `display_name` and `icon_url` read from its own row.
@@ -928,11 +941,35 @@ def assignment_entry(
 
     `room_settings` are what the agent runs with in particular rooms
     (`room_settings.py`), by room id, sent only when there are any: a
-    controller from before them drops the field unread."""
+    controller from before them drops the field unread.
+
+    With `skill_pieces` (a controller that reports `skills.pieces`), the
+    agent's skills go as `skill_index`, names and digests only, always present
+    even when empty; the controller downloads each piece it lacks. Otherwise
+    they go inline as `skills`, as before. An attached skill whose stored
+    files couldn't be read or rendered (`unavailable_skill`) keeps its place
+    under the skill limit, and is named in the index only."""
     definition = row.definition
     effective_skills = _merge_assignment_skills(
         list(definition.get("skills") or []), attached_skills
     )
+    skills_field: dict[str, Any]
+    if skill_pieces:
+        # A skill whose stored files can't be read now stays named, by a
+        # digest no piece has: the controller keeps the version it has and
+        # says the skill failed, rather than publishing the agent without it.
+        skills_field = {
+            "skill_index": build_skill_index(
+                _skill_pieces(effective_skills),
+                unavailable=[
+                    str(s["name"]) for s in effective_skills if is_unavailable(s)
+                ],
+            )
+        }
+    else:
+        # An older controller drops a skill it can't be sent, as before.
+        inline = [s for s in effective_skills if not is_unavailable(s)]
+        skills_field = {"skills": inline} if inline else {}
     stopped = workspace_archived or agent.suspended_at is not None
     return {
         "agent_id": row.agent_id,
@@ -947,7 +984,7 @@ def assignment_entry(
             "model": definition.get("model"),
             "advanced_config": definition.get("advanced_config", {}),
             "instructions": definition.get("instructions", ""),
-            **({"skills": effective_skills} if effective_skills else {}),
+            **skills_field,
             "auto_mode": definition.get("auto_mode", False),
             "auto_approve": definition.get("auto_approve", False),
             "directory": definition.get("directory"),
@@ -1190,6 +1227,15 @@ def supports_isolated_skills(controller: AgentController | None) -> bool:
     )
 
 
+def supports_skill_pieces(controller: AgentController | None) -> bool:
+    """Whether the controller takes an agent's skills as an index of pieces it
+    downloads by digest (`skill_delivery.build_skill_index`), rather than
+    inline bodies in its assignment."""
+    return controller is not None and SKILL_PIECES_FEATURE in (
+        controller.features or []
+    )
+
+
 def public_key_view(controller: AgentController) -> dict[str, str] | None:
     """The key the owner's client seals this machine's provider logins to,
     with the id a sealed login names it by; null for one that has none."""
@@ -1229,10 +1275,26 @@ def managed_agent_view(
     controller: AgentController | None,
     controller_state: str | None,
     template: dict[str, Any] | None,
+    *,
+    inline_skills_bytes: int = 0,
 ) -> dict[str, Any]:
     """`template` is the template that created the agent, as its install
     records it ({id, key, revision}), or None for one no template run the
-    server vouches for created."""
+    server vouches for created. `inline_skills_bytes` is what its skills take
+    inline, for a controller that takes them only that way."""
+    status = agent_status_from(controller, agent.id)
+    built_in = definition_skills(row.definition)
+    skills_note = (
+        skill_list_note(
+            status,
+            device_skill_problems(status),
+            built_in={str(s["name"]) for s in built_in},
+            takes_pieces=supports_skill_pieces(controller),
+            inline_bytes=inline_skills_bytes + definition_skills_bytes(built_in),
+        )
+        if supports_isolated_skills(controller)
+        else None
+    )
     return {
         "agent_id": agent.id,
         "name": agent.name,
@@ -1247,7 +1309,10 @@ def managed_agent_view(
         "desired_state": row.desired_state,
         "revision": row.revision,
         "definition": stored_definition(row.definition),
-        "status": agent_status_from(controller, agent.id),
+        "status": status,
+        # What its device says of its skills as a whole
+        # (`skill_delivery.SkillDeviceNote`), or null.
+        "skills_note": skills_note,
         "template": template,
         "created_at": wire_time(row.created_at),
         "updated_at": wire_time(row.updated_at),

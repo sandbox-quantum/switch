@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ControllerApiError } from './api';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { RestState } from './box/rest';
+import { NEWER_CONFIG_DETAIL } from './config-problems';
 import { type LogFields, type Logger, silentLogger } from './log';
 import { withInstallBinDirs } from './login-path';
 import { BOX_PROVIDERS, offeredOnBox, providersFor } from './providers';
@@ -26,6 +27,7 @@ import {
   statusReportSchema,
 } from './schemas';
 import { type GivenLogin, SealedLogins } from './sealed-logins';
+import { localPieceStore } from './skill-delivery';
 import {
   awakeSessions,
   loginRejected,
@@ -143,6 +145,35 @@ describe('mapAgentProcess', () => {
     });
     expect(map(observed({ alive: true, health: health('taken-over') }))).toMatchObject({
       process: 'stopping',
+    });
+  });
+
+  it('reports an agent left running under a config only a newer Switch reads as running, and why', () => {
+    const left = row({
+      failure: { revision: entry().revision, reason: 'internal', detail: NEWER_CONFIG_DETAIL },
+    });
+    expect(map(observed({ alive: true, health: health('connected') }), left)).toMatchObject({
+      process: 'running',
+      reason: 'internal',
+      detail: NEWER_CONFIG_DETAIL,
+    });
+  });
+
+  it('reports an agent running on its last settings, its new ones too large, as running and why', () => {
+    const tooLarge = row({
+      failure: { revision: entry().revision, reason: 'config_too_large', detail: 'Too large.' },
+    });
+    expect(map(observed({ alive: true, health: health('connected') }), tooLarge)).toEqual({
+      process: 'running',
+      attached: true,
+      since: '2026-01-01T11:30:00Z',
+      reason: 'config_too_large',
+      detail: 'Too large.',
+    });
+    // Down, it is failed, as any agent that couldn't start.
+    expect(map(observed({ alive: false }), tooLarge)).toMatchObject({
+      process: 'failed',
+      reason: 'config_too_large',
     });
   });
 
@@ -2461,6 +2492,7 @@ describe('StatusCollector', () => {
     expect(await features(true)).toEqual([
       'provider.login.browser',
       'skills.isolated',
+      'skills.pieces',
       'provider.login.kiro_choice',
       'controller.restart',
     ]);
@@ -2468,6 +2500,7 @@ describe('StatusCollector', () => {
     expect(await features(false)).toEqual([
       'provider.login.browser',
       'skills.isolated',
+      'skills.pieces',
       'provider.login.kiro_choice',
       'controller.unsupervised',
     ]);
@@ -2523,6 +2556,7 @@ describe('StatusCollector', () => {
       features: [
         'provider.login.browser',
         'skills.isolated',
+        'skills.pieces',
         'provider.login.kiro_choice',
         'controller.unsupervised',
       ],
@@ -2581,6 +2615,112 @@ describe('StatusCollector', () => {
       since: new Date(clock).toISOString(),
     });
     expect(statusFingerprint(third)).not.toBe(statusFingerprint(resolved));
+  });
+
+  it('reports skills that didn’t reach an agent, and what is largest in a config too large to write', async () => {
+    const runtime = new FakeRuntime();
+    const providers = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: false,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    const collector = new StatusCollector({
+      box: false,
+      store,
+      runtime,
+      providers,
+      tools: async () => [],
+      attached: () => true,
+      skillsProblems: () => [
+        { code: 'fetch_failed', names: ['runbook'], previous: true },
+        { code: 'fetch_failed', names: ['checklist'] },
+      ],
+      configTooLarge: () => 'rooms',
+      dataDir: dir,
+      workspacesDir: join(dir, 'workspaces'),
+      context: () => ({ dataDir: dir, workspaces: join(dir, 'workspaces'), policy: null }),
+      deviceId: 'd'.repeat(64),
+      version: '0.1.0',
+      updatedBy: 'self',
+      supervised: false,
+      deliversSecrets: false,
+      now: () => NOW,
+    });
+    const assignment = { revision: 7, agents: [entry()] };
+    store.recordFailure(
+      'agent-1',
+      { revision: entry().revision, reason: 'config_too_large', detail: 'Too large.' },
+      '2026-01-01T11:00:00Z'
+    );
+    // Its skill index beside its config doesn't read: it runs without its skills.
+    runtime.agents.set('agent-1', observed({ skillIndex: 'damaged' }));
+    const report = await collector.collect(assignment);
+    expect(statusReportSchema.safeParse({ ...report, seq: 1 }).success).toBe(true);
+    expect(report.agents[0]).toMatchObject({
+      reason: 'config_too_large',
+      config_too_large_part: 'rooms',
+      skills_problem: [
+        { code: 'fetch_failed', names: ['runbook'], previous: true },
+        { code: 'fetch_failed', names: ['checklist'] },
+        { code: 'unreadable', names: [] },
+      ],
+    });
+  });
+
+  it('says an agent with skills runs without them when its index is missing, from disk alone', async () => {
+    const runtime = new FakeRuntime();
+    runtime.skillStore = () => localPieceStore(join(dir, 'pieces'));
+    const providers = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: false,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    // A controller that has just started: it knows nothing it wrote.
+    const collector = new StatusCollector({
+      box: false,
+      store,
+      runtime,
+      providers,
+      tools: async () => [],
+      attached: () => true,
+      dataDir: dir,
+      workspacesDir: join(dir, 'workspaces'),
+      context: () => ({ dataDir: dir, workspaces: join(dir, 'workspaces'), policy: null }),
+      deviceId: 'd'.repeat(64),
+      version: '0.1.0',
+      updatedBy: 'self',
+      supervised: false,
+      deliversSecrets: false,
+      now: () => NOW,
+    });
+    const withSkills = entry({
+      definition: {
+        ...entry().definition,
+        skill_index: { skills: [{ name: 'runbook', digest: 'a'.repeat(64), bytes: 9 }], own: [0] },
+      },
+    });
+    store.recordApplied('agent-1', withSkills.revision, '2026-01-01T11:00:00Z');
+    runtime.agents.set(
+      'agent-1',
+      observed({ alive: true, health: health('connected'), skillIndex: 'missing' })
+    );
+    const problems = async (assigned: AgentAssignment) =>
+      (await collector.collect({ revision: 7, agents: [assigned] })).agents[0]!.skills_problem;
+    expect(await problems(withSkills)).toEqual([{ code: 'unreadable', names: [] }]);
+    // With no skills assigned, no index is what it should have.
+    expect(await problems(entry())).toBeUndefined();
   });
 
   it('in box mode, builds a report the protocol accepts, with what only a box reports', async () => {
@@ -2644,6 +2784,7 @@ describe('StatusCollector', () => {
       features: [
         'provider.login.browser',
         'skills.isolated',
+        'skills.pieces',
         'provider.login.kiro_choice',
         'provider.model_logins',
         'provider.antigravity_vertex',

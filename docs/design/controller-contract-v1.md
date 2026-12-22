@@ -537,6 +537,7 @@ The personal agent relays that reason to the user as is.
 | `definition_invalid` | status | The definition can't be applied, and `detail` says why |
 | `repo_clone_failed` | status | Clone or worktree failed |
 | `crash_loop` | status | 5 restarts in 10 minutes, stopped retrying |
+| `config_too_large` | status | The agent's config would be larger than its host reads (1 MiB); not written, the agent runs as it was |
 | `out_of_memory` | status | Killed by the memory limit |
 | `disk_full` / `capacity_exceeded` | status, placement | No disk / no session slots |
 | `controller_offline` | placement | Target is not `online`, or its last status is stale |

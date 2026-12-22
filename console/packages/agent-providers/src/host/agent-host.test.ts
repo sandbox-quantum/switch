@@ -2,7 +2,7 @@ import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type * as fsPromises from 'node:fs/promises';
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as runtime from '@sandboxaq/switch-agent-runtime';
@@ -20,6 +20,7 @@ import {
   runAgentHost,
   AgentHostAssignments,
   definitionChanged,
+  sessionConfigAt,
   supersededSessions,
   withDefinitionOf,
 } from './agent-host';
@@ -37,6 +38,12 @@ import {
 import { createSessionSecretsDir, sessionSecretsDir } from './session-secret-files';
 import type * as sessionServices from './session-services';
 import { sharedConfigSchema } from './shared-config';
+import {
+  SKILL_INDEX_FILE,
+  splitSkillIndex,
+  withSkillIndexFile,
+  writeSkillIndexFile,
+} from './skill-index-file';
 import { clearTakenOver, recordTakenOver } from './taken-over';
 import { SESSION_STARTING_MESSAGE, WatcherControl } from './watcher-tools';
 
@@ -1617,6 +1624,73 @@ it('starts the session serving a room again when its host has gone, instead of a
     { type: 'room', handoff: { messageId: 'message-2' } },
   ]);
   expect((await AgentHostAssignments.open(root)).sessions()).toHaveLength(1);
+});
+
+it("runs a session with its agent's skills and its room's, named by digest and never the index", () => {
+  const root = '/state';
+  const template = watchable(root);
+  const digest = (n: number) => String(n).repeat(64);
+  template.execution!.skillIndex = {
+    skills: [
+      { name: 'runbook', digest: digest(1) },
+      { name: 'deploy', digest: digest(2) },
+      { name: 'runbook', digest: digest(3) },
+    ],
+    own: [0],
+    rooms: { 'room-ops': [1, 2] },
+  };
+  const saved = watchable(root);
+  saved.session = { ...saved.session, agentId: template.session.agentId, sessionId: 's' };
+  saved.start.input.sessionId = 's';
+
+  const inRoom = withDefinitionOf(saved, template, 'room-ops');
+  const elsewhere = withDefinitionOf(saved, template, 'room-other');
+
+  // The agent's own first; a room skill of a name already taken is left out.
+  expect(inRoom.execution!.skillRefs).toEqual([
+    { name: 'runbook', digest: digest(1) },
+    { name: 'deploy', digest: digest(2) },
+  ]);
+  expect(elsewhere.execution!.skillRefs).toEqual([{ name: 'runbook', digest: digest(1) }]);
+  expect(inRoom.execution).not.toHaveProperty('skillIndex');
+  expect(inRoom.execution).not.toHaveProperty('skills');
+  expect(definitionChanged(inRoom, template, 'room-ops')).toBe(false);
+  // Only the session whose room's list changed has a new definition.
+  template.execution!.skillIndex.rooms!['room-ops'] = [1];
+  expect(definitionChanged(inRoom, template, 'room-ops')).toBe(false);
+  template.execution!.skillIndex.skills[1] = { name: 'deploy', digest: digest(4) };
+  expect(definitionChanged(inRoom, template, 'room-ops')).toBe(true);
+  expect(definitionChanged(elsewhere, template, 'room-other')).toBe(false);
+});
+
+it('keeps a saved session whose skills live beside its config in step with its template', async () => {
+  const sessions = await mkdtemp(join(tmpdir(), 'saved-skills-'));
+  try {
+    const template = watchable('/state');
+    const digest = (n: number) => String(n).repeat(64);
+    template.execution!.skillIndex = {
+      skills: [{ name: 'runbook', digest: digest(1) }],
+      own: [0],
+    };
+    const fresh = watchable('/state');
+    fresh.session = { ...fresh.session, agentId: template.session.agentId, sessionId: 's' };
+    fresh.start.input.sessionId = 's';
+    const config = withDefinitionOf(fresh, template, null);
+    const root = join(sessions, 's');
+    await mkdir(root, { recursive: true });
+    // As `launch` writes it: the config, and its skills beside it.
+    const { config: onDisk, skills } = splitSkillIndex(config);
+    await writeSkillIndexFile(root, skills);
+    await writeFile(join(root, 'config.json'), JSON.stringify(onDisk));
+    // Written with its skills beside it and read back the same: nothing to redo.
+    const saved = await sessionConfigAt(root);
+    expect(definitionChanged(saved!, template, null)).toBe(false);
+    // A skill that did change is still seen.
+    template.execution!.skillIndex.skills[0] = { name: 'runbook', digest: digest(2) };
+    expect(definitionChanged(saved!, template, null)).toBe(true);
+  } finally {
+    await rm(sessions, { recursive: true, force: true });
+  }
 });
 
 it("runs a session in a room where its agent has settings of its own under that room's definition", () => {
@@ -3545,4 +3619,97 @@ describe('room for sessions on this machine', () => {
     );
     expect(vi.mocked(ensureSharedProcess)).toHaveBeenCalledTimes(1);
   });
+});
+
+it('restarts idle sessions written by the real launch only when their skills really change', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-sync-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const digest = (n: number) => String(n).repeat(64);
+  const index = (d: number) => ({
+    skills: [
+      { name: 'runbook', digest: digest(d) },
+      { name: 'room-only', digest: digest(7) },
+    ],
+    own: [0],
+    rooms: { room: [1] },
+  });
+  await writeSkillIndexFile(root, { index: index(1) });
+  const template = await withSkillIndexFile(root, config);
+  const actual = await vi.importActual<typeof import('./launch')>('./launch');
+  const hosts = sessionHosts();
+  hosts.supervision.stop = async () => {};
+  const a = await existing(root, config);
+  const b = await existing(root, config);
+  // Each session as the real launch writes it under the template: its skills beside its config.
+  for (const [s, room] of [
+    [a, 'room'],
+    [b, null],
+  ] as const) {
+    const saved = sharedConfigSchema.parse(
+      JSON.parse(await readFile(join(s.sessionRoot, 'config.json'), 'utf8'))
+    );
+    await rm(join(s.sessionRoot, 'config.json'));
+    await actual.ensureSharedProcess({
+      root: s.sessionRoot,
+      config: withDefinitionOf(saved, template, room),
+      resuming: false,
+      watcher: false,
+      restart: false,
+      supervision: hosts.supervision,
+      startSource: null,
+    });
+    await startedWith(s.sessionRoot, '[]');
+  }
+  await assignTo(root, config, 1, 'room', a.sessionId);
+  await assignTo(root, config, 2, 'elsewhere', b.sessionId);
+  grantsNow.shape = '[]';
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await hosts.start(a.sessionRoot);
+  await hosts.start(b.sessionRoot);
+  hosts.busy(a.sessionRoot, false);
+  hosts.busy(b.sessionRoot, false);
+  const restarted: string[] = [];
+  vi.mocked(ensureSharedProcess).mockImplementation(async (input) => {
+    restarted.push(input.root);
+    return actual.ensureSharedProcess(input);
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 600));
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    template,
+    abort.signal,
+    hosts.supervision,
+    new WatcherControl(),
+    openSwitchStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    // About 30 definition checks with nothing changed: nothing restarts.
+    await settle();
+    expect(restarted).toEqual([]);
+    // A skill edited: each session is redone once, then left alone.
+    await writeSkillIndexFile(root, { index: index(2) });
+    await writeFile(join(root, 'config.json.next'), JSON.stringify(config));
+    await replaceFile(join(root, 'config.json.next'), join(root, 'config.json'));
+    await settle();
+    const once = restarted.length;
+    expect(new Set(restarted)).toEqual(new Set([a.sessionRoot, b.sessionRoot]));
+    await settle();
+    expect(restarted).toHaveLength(once);
+    // Something at a session's index path that can't be written: no temp files pile up.
+    await rm(join(a.sessionRoot, SKILL_INDEX_FILE));
+    await mkdir(join(a.sessionRoot, SKILL_INDEX_FILE));
+    await settle();
+    const leftovers = (await readdir(a.sessionRoot)).filter((name) =>
+      name.startsWith(`${SKILL_INDEX_FILE}.`)
+    );
+    expect(leftovers).toEqual([]);
+  } finally {
+    abort.abort();
+    await run;
+    grantsNow.shape = null;
+  }
 });

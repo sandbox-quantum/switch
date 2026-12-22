@@ -105,6 +105,31 @@ export {
   writeSkillBundle,
 } from './host/managed-skills';
 export type { ManagedSkill } from './host/managed-skills';
+export {
+  isPieceDigest,
+  pieceDigest,
+  pieceOf,
+  pieceSize,
+  prunePieces,
+  readPiece,
+  SKILL_PIECE_MAX_BYTES,
+  SKILL_PIECES_DIR,
+  skillIndexSchema,
+  skillOfPiece,
+  verifiedPieces,
+  writePiece,
+} from './host/skill-pieces';
+export type { SkillIndex, SkillPiece, SkillRef } from './host/skill-pieces';
+export {
+  readSkillIndexFile,
+  SKILL_INDEX_FILE,
+  skillIndexFileState,
+  splitSkillIndex,
+  stageSkillIndexFile,
+  withSkillIndexFile,
+  writeSkillIndexFile,
+} from './host/skill-index-file';
+export type { SkillIndexFile, StagedSkillIndex } from './host/skill-index-file';
 export { agentLaunchDefinitionSchema } from './host/server';
 export type { HostEndpoint, HostStartRequest } from './host/server';
 export { connectHost } from './host/launcher';
@@ -119,6 +144,7 @@ export {
   sessionsBaseIn,
   sharedSessionRoot,
 } from './host/launch';
+export { SESSION_OWNER_FILE, writeSessionOwner } from './host/session-owner';
 export type { Supervision } from './host/launch';
 export { commandLineNames, killProcessTree, processCommandLine } from './host/process-fence';
 export { execProvider, findOnPath, spawnProvider, stopProvider } from './provider-process';
@@ -190,7 +216,7 @@ export {
   REFUSED_CLOSE_TIMEOUT_MS,
 } from './host/hub-stream';
 export { clearTakenOver, readTakenOver, type TakenOver } from './host/taken-over';
-export { parseUntrustedJson, readUntrusted } from './host/untrusted-file';
+export { FileTooLargeError, parseUntrustedJson, readUntrusted } from './host/untrusted-file';
 export {
   bundleIdentity,
   recordWatcherHealth,

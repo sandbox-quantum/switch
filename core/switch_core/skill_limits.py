@@ -13,6 +13,19 @@ from dataclasses import dataclass
 # ASGI request body cap (`BodyLimit`).
 SKILL_IMPORT_BODY_OVERHEAD_BYTES = 1 * 1024 * 1024
 
+# What one skill can be on its way to a device: the largest piece (`SKILL.md`
+# plus its files, raw bytes) one download and one split-box launcher order
+# carry. Pinned equal to the agent-providers constant by
+# `console/packages/agent-providers/src/host/skill-pieces.fixture.json`.
+SKILL_PIECE_MAX_BYTES = 1 * 1024 * 1024
+# What rendering adds to `SKILL.md` on the way out (`render_skill_markdown`'s
+# name and description), on top of the stored frontmatter.
+SKILL_RENDER_OVERHEAD_BYTES = 8 * 1024
+# Count ceilings that keep an agent's skill index small inside its `config.json`
+# and a piece's file list small inside one launcher order.
+SKILL_INDEX_MAX_SKILLS_PER_AGENT = 64
+SKILL_PIECE_MAX_EXTRA_FILES = 64
+
 
 @dataclass(frozen=True, slots=True)
 class SkillLimits:
@@ -81,6 +94,33 @@ class SkillLimits:
             raise ValueError(
                 f"SKILL_MAX_TOTAL_BYTES ({self.max_total_bytes}) must be smaller than "
                 f"REQUEST_MAX_BYTES ({request_max_bytes}) so JSON create/PATCH requests fit."
+            )
+        self._validate_transport_ceilings()
+
+    def _validate_transport_ceilings(self) -> None:
+        """Refuse limits a skill can't travel to a device with: one skill is
+        one piece, which must fit one download and one launcher order."""
+        largest_piece = (
+            self.max_total_bytes
+            + self.max_frontmatter_bytes
+            + SKILL_RENDER_OVERHEAD_BYTES
+        )
+        if largest_piece > SKILL_PIECE_MAX_BYTES:
+            raise ValueError(
+                f"SKILL_MAX_TOTAL_BYTES ({self.max_total_bytes}) is too large to send "
+                f"to a device: with its header, one skill must stay within "
+                f"{SKILL_PIECE_MAX_BYTES} bytes, so SKILL_MAX_TOTAL_BYTES can be at most "
+                f"{SKILL_PIECE_MAX_BYTES - self.max_frontmatter_bytes - SKILL_RENDER_OVERHEAD_BYTES}."
+            )
+        if self.max_skills_per_agent > SKILL_INDEX_MAX_SKILLS_PER_AGENT:
+            raise ValueError(
+                f"SKILL_MAX_PER_AGENT ({self.max_skills_per_agent}) must not exceed "
+                f"{SKILL_INDEX_MAX_SKILLS_PER_AGENT}, the most an agent's skill index carries."
+            )
+        if self.max_extra_files > SKILL_PIECE_MAX_EXTRA_FILES:
+            raise ValueError(
+                f"SKILL_MAX_EXTRA_FILES ({self.max_extra_files}) must not exceed "
+                f"{SKILL_PIECE_MAX_EXTRA_FILES}, the most one skill carries to a device."
             )
 
     def as_dict(self) -> dict[str, int]:

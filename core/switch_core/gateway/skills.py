@@ -60,6 +60,14 @@ from switch_core.room_skill_notices import (
     skill_deleted_notice,
 )
 from switch_core.skill_access import can_edit_skill, can_read_skill, can_view_skill
+from switch_core.skill_delivery import (
+    SkillDeliveryStatus,
+    SkillDeviceCode,
+    definition_skills,
+    device_skill_problems,
+    resolve_own_skills,
+    skill_list_statuses,
+)
 from switch_core.skill_import import (
     ImportedSkillBundle,
     SkillImportError,
@@ -218,6 +226,12 @@ class SkillSummary(BaseModel):
     source_kind: str | None = None
     imported_at: str | None = None
     delivery_warning: str | None = None
+    # On an agent's skills list, for an agent a controller runs: whether the
+    # skill reached the agent's device (`skill_delivery.SkillDeliveryStatus`)
+    # and why not (`SkillDeviceCode`). Null elsewhere. What the device says of
+    # the agent's skills as a whole is the managed agent's `skills_note`.
+    status: SkillDeliveryStatus | None = None
+    device_code: SkillDeviceCode | None = None
     created_at: str
     updated_at: str
 
@@ -2315,7 +2329,69 @@ async def list_agent_skills(
     skills = await store.list_agent_skills(
         session, agent_id, sharing_on=await store.sharing_on(session)
     )
-    return await _summaries_for(session, store, skills, user)
+    summaries = await _summaries_for(session, store, skills, user)
+    if not summaries:
+        return summaries
+    statuses = await _device_statuses(session, agent_id, skills)
+    if statuses is None:
+        return summaries
+    return [
+        summary.model_copy(
+            update={
+                "status": statuses[summary.slug][0],
+                "device_code": statuses[summary.slug][1],
+            }
+        )
+        for summary in summaries
+    ]
+
+
+async def _device_statuses(
+    session: AsyncSession, agent_id: str, skills: Sequence[Skill]
+) -> dict[str, tuple[SkillDeliveryStatus, SkillDeviceCode | None]] | None:
+    """Whether each of the agent's listed skills reached its device, from the
+    definition and its controller's last status report. None for an agent no
+    controller runs, or one whose controller takes no Library skills
+    (`delivery_warning` covers it). What the device says of the agent's skills
+    as a whole is the agent's `skills_note`, where its status is served."""
+    tenant_id = require_tenant_id()
+    row = (
+        await session.execute(
+            select(AgentDefinition, AgentController)
+            .outerjoin(
+                AgentController,
+                (AgentController.id == AgentDefinition.controller_id)
+                & (AgentController.tenant_id == AgentDefinition.tenant_id),
+            )
+            .where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.agent_id == agent_id,
+            )
+        )
+    ).first()
+    if row is None:
+        return None
+    definition, controller = row
+    if controller is None or _ISOLATED_SKILLS_FEATURE not in (
+        controller.features or []
+    ):
+        return None
+    own = resolve_own_skills(
+        definition_skills(definition.definition),
+        [{"name": s.slug} for s in skills],
+        log=False,
+    )
+    reported = (controller.status or {}).get("agents")
+    entry = next(
+        (
+            each
+            for each in (reported if isinstance(reported, list) else [])
+            if isinstance(each, dict) and each.get("agent_id") == agent_id
+        ),
+        None,
+    )
+    problems = device_skill_problems(entry)
+    return skill_list_statuses([s.slug for s in skills], own, problems)
 
 
 @router.post(

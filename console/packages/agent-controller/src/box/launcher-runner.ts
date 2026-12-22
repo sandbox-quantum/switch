@@ -2,15 +2,24 @@ import {
   loginVariables,
   PROVIDER_RUNTIMES,
   type SharedHostConfig,
+  skillIndexSchema,
   watcherHealthFileSchema,
 } from '@switch-console/agent-providers';
 import { z } from 'zod';
+import { LaunchOutcomeUnknown } from '../errors';
 import type { HostTickets } from '../host-tickets';
 import type { AgentObservation, AgentRunner, LaunchOptions, RelayCredentials } from '../runtime';
+import type { PieceStore } from '../skill-delivery';
 import { isOpenCodeGatewayAuth } from './gateway-logins';
 import { keptLoginVariables } from './kept-logins';
 import type { LauncherLink } from './launcher-link';
-import type { HostFailure, ReplyCode } from './launcher-protocol';
+import {
+  encodeLine,
+  type HostFailure,
+  LAUNCHER_ORDER_LINE_MAX,
+  type ReplyCode,
+  launcherTakesPieces,
+} from './launcher-protocol';
 import type { OwnerMarkers } from './owner-marker';
 
 /**
@@ -102,6 +111,20 @@ export function credentialsCrossing(
     .sort();
 }
 
+const CONFIG_PROBLEMS = ['too_large', 'newer', 'damaged'] as const;
+const SKILL_INDEX_STATES = ['present', 'missing', 'damaged'] as const;
+
+/** `{[key]: value}` when `value` is one of `codes`, nothing otherwise. */
+function known<const T extends readonly string[], K extends string>(
+  codes: T,
+  value: string | null | undefined,
+  key: K
+): { [P in K]?: T[number] } {
+  return value && (codes as readonly string[]).includes(value)
+    ? ({ [key]: value } as { [P in K]?: T[number] })
+    : {};
+}
+
 /** What the controller takes from an `observe` reply: these fields and nothing else. */
 const observationSchema = z
   .object({
@@ -110,6 +133,9 @@ const observationSchema = z
     // Any string is read, but only a known code is believed; anything else is `other`.
     failure: z.string().max(64).nullable(),
     outdated: z.boolean(),
+    // Codes from a newer launcher this controller doesn't know read as absent.
+    configProblem: z.string().max(32).nullable().optional(),
+    skillIndex: z.string().max(32).nullable().optional(),
   })
   .strict();
 /**
@@ -153,7 +179,7 @@ export class LauncherRunner implements AgentRunner {
 
   constructor(
     private readonly deps: {
-      link: Pick<LauncherLink, 'order'>;
+      link: Pick<LauncherLink, 'order'> & Partial<Pick<LauncherLink, 'launcherFeatures'>>;
       tickets: HostTickets;
       markers: Pick<OwnerMarkers, 'markerForLaunch'>;
       /** The agent's relay credentials, as the controller issued them. */
@@ -162,6 +188,57 @@ export class LauncherRunner implements AgentRunner {
     }
   ) {
     this.nextLaunch = (deps.now ?? Date.now)();
+  }
+
+  /**
+   * The agent's skill pieces on the agents' volume, written by the launcher:
+   * each order awaited, so a piece is there before the launch that names it.
+   * An order not done (refused, or not answered in time) throws.
+   */
+  pieceStore(agentId: string): PieceStore {
+    const done = (what: string, reply: { ok: boolean; code?: string }) => {
+      if (!reply.ok) throw new Error(`The launcher did not ${what} (${reply.code ?? 'failed'}).`);
+    };
+    return {
+      present: async (refs) => {
+        const reply = await this.deps.link.order({
+          kind: 'skills-present',
+          agentId,
+          refs: refs.map(({ name, digest }) => ({ name, digest })),
+        });
+        done('list the agent’s skills', reply);
+        return new Set(reply.present ?? []);
+      },
+      write: async (piece) => {
+        const order = {
+          kind: 'skill-piece' as const,
+          agentId,
+          name: piece.name,
+          digest: piece.digest,
+          files: [...piece.files].map(([path, data]) => ({ path, bytes: data.toString('base64') })),
+        };
+        // Measured as it goes on the line: one piece always fits, and one that
+        // doesn't is never sent.
+        if (Buffer.byteLength(encodeLine({ ...order, id: 0 })) > LAUNCHER_ORDER_LINE_MAX)
+          throw new Error(`The skill ${piece.name} is too large for a launcher order.`);
+        done(`write the skill ${piece.name}`, await this.deps.link.order(order));
+      },
+      prune: async (keep) => {
+        done(
+          'tidy the agent’s skills',
+          await this.deps.link.order({ kind: 'skills-prune', agentId, keep: [...keep] })
+        );
+      },
+      written: async () => {
+        const reply = await this.deps.link.order({ kind: 'skills-index', agentId });
+        done('say which skills the agent’s config names', reply);
+        if (reply.index === undefined) return null;
+        const index = skillIndexSchema.safeParse(reply.index);
+        if (!index.success)
+          throw new Error('The launcher answered with an index of another shape.');
+        return index.data;
+      },
+    };
   }
 
   /** The launch the agent's current host was started as, or null. */
@@ -212,6 +289,10 @@ export class LauncherRunner implements AgentRunner {
       clearTakenOver: options.clearTakenOver,
     });
     if (this.pending.get(agentId) === launchId) this.pending.delete(agentId);
+    // Not answered: the launcher may still finish it. Its outcome is unknown,
+    // not failed: the next launch, with a newer id, waits for it and lands.
+    if (!reply.ok && (reply.code === 'timed_out' || reply.code === 'launcher_lost'))
+      throw new LaunchOutcomeUnknown(reply.code);
     if (!reply.ok) {
       this.deps.tickets.forget(agentId);
       throw new Error(`The launcher did not start the agent host (${reply.code ?? 'failed'}).`);
@@ -234,7 +315,13 @@ export class LauncherRunner implements AgentRunner {
   }
 
   async observe(agentId: string): Promise<AgentObservation> {
-    const reply = await this.deps.link.order({ kind: 'observe', agentId });
+    // What is wrong with its config and skill index, from a launcher that can say.
+    const extras = launcherTakesPieces(this.deps.link.launcherFeatures);
+    const reply = await this.deps.link.order({
+      kind: 'observe',
+      agentId,
+      ...(extras ? { extras: true as const } : {}),
+    });
     const none = (failure: string): AgentObservation => ({
       alive: false,
       configured: null,
@@ -243,6 +330,7 @@ export class LauncherRunner implements AgentRunner {
       failure,
       takenOver: null,
       outdated: false,
+      unobserved: true,
     });
     // Not answered (the launcher lost or slow): said by its fixed code.
     if (!reply.ok) return none(failureLine(reply.code ?? 'failed'));
@@ -258,6 +346,8 @@ export class LauncherRunner implements AgentRunner {
       failure: seen.data.failure === null ? null : failureLine(seen.data.failure),
       takenOver: null,
       outdated: seen.data.outdated,
+      ...known(CONFIG_PROBLEMS, seen.data.configProblem, 'configProblem'),
+      ...known(SKILL_INDEX_STATES, seen.data.skillIndex, 'skillIndex'),
     };
   }
 
