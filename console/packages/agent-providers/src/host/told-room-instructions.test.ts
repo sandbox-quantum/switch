@@ -7,6 +7,8 @@ import {
   recordToldRoomInstructions,
   roomInstructionsNote,
   roomInstructionsUnreadNote,
+  roomSkillsNote,
+  roomSkillsText,
 } from './told-room-instructions';
 
 const roots: string[] = [];
@@ -43,10 +45,37 @@ describe('roomInstructionsNote', () => {
 it('keeps what each room was told across a restart, and starts empty', async () => {
   const root = await mkdtemp(join(tmpdir(), 'told-room-'));
   roots.push(root);
-  expect(await readToldRoomInstructions(root)).toEqual({});
-  await recordToldRoomInstructions(root, { 'room-1': 'Sign every reply.', 'room-2': '' });
-  expect(await readToldRoomInstructions(root)).toEqual({
-    'room-1': 'Sign every reply.',
-    'room-2': '',
+  expect(await readToldRoomInstructions(root)).toEqual({ rooms: {}, skills: {} });
+  const told = {
+    rooms: { 'room-1': 'Sign every reply.', 'room-2': '' },
+    skills: { 'room-1': '- dow: Say what day it is.' },
+  };
+  await recordToldRoomInstructions(root, told);
+  expect(await readToldRoomInstructions(root)).toEqual(told);
+});
+
+describe('roomSkillsNote', () => {
+  it('lists the skills the agent gets, never one it has its own of, and tells it to read one', () => {
+    const text = roomSkillsText([
+      { name: 'thanks', description: 'A haiku\nof thanks.' },
+      { name: 'dow', description: 'Say what day it is.' },
+      { name: 'mine', description: 'Theirs.', yours_instead: true },
+    ]);
+    expect(text).toBe('- dow: Say what day it is.\n- thanks: A haiku of thanks.');
+    const note = roomSkillsNote('room-1', text, undefined)!;
+    expect(note).toContain('Room room-1 has skills for you');
+    expect(note).toContain('read_skill');
+    expect(note).toContain(`BEGIN ROOM SKILLS\n${text}\nEND ROOM SKILLS`);
+  });
+
+  it('says nothing again until the list changes, then tells the change or that none are left', () => {
+    expect(roomSkillsNote('room-1', '- dow: x', '- dow: x')).toBeNull();
+    expect(roomSkillsNote('room-1', '', undefined)).toBeNull();
+    expect(roomSkillsNote('room-1', '- thanks: y', '- dow: x')).toContain(
+      "Room room-1's skills changed"
+    );
+    expect(roomSkillsNote('room-1', '', '- dow: x')).toContain(
+      'Room room-1 no longer has skills for you'
+    );
   });
 });

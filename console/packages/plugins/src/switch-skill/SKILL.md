@@ -168,6 +168,12 @@ does, and there is no polling tool to call.
   and asks you to call `connect_to_room` for that room before replying; do
   that rather than answering as if the room had none.
 
+  Likewise, the first message you get from a room with skills for you is
+  preceded by them, between `BEGIN ROOM SKILLS` / `END ROOM SKILLS` markers
+  (`[Switch] Room <room> has skills for you…`), one `- name: description`
+  line each, and so is the next message after the list changes. When one
+  fits what you are asked there, read it with `read_skill` and follow it.
+
   A person's message can reach you without naming you. Each room has one **routing mode**, which
   decides what happens to a person's message that tags nobody:
 
@@ -1211,7 +1217,9 @@ two.
 A room can carry Library skills, where Switch offers them: every agent in the
 room whose owner may use a skill gets it in its session there, and only
 there. `connect_to_room` and `get_room_detail` list the ones you get under
-`skills` (`name`, `description`); read one with `read_skill`, which looks at
+`skills` (`name`, `description`), and your session is told them with your
+first message from the room and again when they change (`BEGIN ROOM
+SKILLS`); read one with `read_skill`, which looks at
 your own skills first and then the connected room's. One marked
 `yours_instead: true` has the name of a skill of your own, and yours is the
 one you use. A private skill on a room reaches only its owner's agents and is

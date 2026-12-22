@@ -73,6 +73,9 @@ import {
   recordToldRoomInstructions,
   roomInstructionsNote,
   roomInstructionsUnreadNote,
+  roomSkillsNote,
+  roomSkillsText,
+  type ToldRooms,
 } from './told-room-instructions';
 import { startVendorClis } from './vendor-cli';
 import {
@@ -157,7 +160,20 @@ export type SharedHostBox = {
 };
 
 /** How long a session sits idle before its host parks, unless the environment says otherwise. */
-const roomInstructionsAnswerSchema = z.object({ instructions: z.string() });
+const roomInstructionsAnswerSchema = z.object({
+  instructions: z.string(),
+  /** The room's skills for this agent; null where the server has skills off or predates them. */
+  skills: z
+    .array(
+      z.object({
+        name: z.string(),
+        description: z.string(),
+        yours_instead: z.boolean().optional(),
+      })
+    )
+    .nullable()
+    .optional(),
+});
 
 const PARK_AFTER_MS = 24 * 60 * 60 * 1000;
 
@@ -902,28 +918,38 @@ export async function runSharedHost(
      */
     const contextSeen = new Set<string>();
     // ── Telling a conversation the instructions of the rooms it is in ─────
-    let toldRooms = await readToldRoomInstructions(options.root);
-    const roomInstructionsTold = async (rooms: Record<string, string>): Promise<void> => {
-      toldRooms = rooms;
-      await recordToldRoomInstructions(options.root, rooms);
+    let toldRooms: ToldRooms = await readToldRoomInstructions(options.root);
+    const roomInstructionsTold = async (told: ToldRooms): Promise<void> => {
+      toldRooms = told;
+      await recordToldRoomInstructions(options.root, told);
     };
     /**
-     * What to tell the conversation about a room's instructions before its
-     * message, and the instructions to record as told once the message runs
+     * What to tell the conversation about a room's instructions and skills
+     * before its message, and what to record as told once the message runs
      * (null when they could not be read, so the next message tries again).
+     * Skills are told as instructions are: with the first message from the
+     * room, and again after the list changes.
      */
     const roomInstructionsFor = async (
       roomId: string
-    ): Promise<{ note: string | null; instructions: string | null }> => {
-      if (!parentChannel || !options.roomConnection) return { note: null, instructions: null };
-      if (!startedHere()) toldRooms = {};
+    ): Promise<{ note: string | null; instructions: string | null; skills: string | null }> => {
+      if (!parentChannel || !options.roomConnection)
+        return { note: null, instructions: null, skills: null };
+      if (!startedHere()) toldRooms = { rooms: {}, skills: {} };
       try {
-        const { instructions } = roomInstructionsAnswerSchema.parse(
+        const answer = roomInstructionsAnswerSchema.parse(
           await parentChannel.ask({ type: 'room-instructions', roomId })
         );
+        // Where the server has skills off (or predates them) nothing is said of them.
+        const skills = answer.skills == null ? null : roomSkillsText(answer.skills);
+        const notes = [
+          roomInstructionsNote(roomId, answer.instructions, toldRooms.rooms[roomId]),
+          skills === null ? null : roomSkillsNote(roomId, skills, toldRooms.skills[roomId]),
+        ].filter((note) => note !== null);
         return {
-          note: roomInstructionsNote(roomId, instructions, toldRooms[roomId]),
-          instructions,
+          note: notes.length ? notes.join('\n\n') : null,
+          instructions: answer.instructions,
+          skills,
         };
       } catch (error) {
         executionSignal.throwIfAborted();
@@ -931,7 +957,11 @@ export async function runSharedHost(
         console.warn(
           `Could not read room ${roomId}'s instructions for session ${options.session.sessionId} (${reason}); the session is told to read them itself.`
         );
-        return { note: roomInstructionsUnreadNote(roomId, reason), instructions: null };
+        return {
+          note: roomInstructionsUnreadNote(roomId, reason),
+          instructions: null,
+          skills: null,
+        };
       }
     };
     /**
@@ -1110,7 +1140,7 @@ export async function runSharedHost(
       // and has been told no room's.
       if (command.body.type === 'session.reset' && status?.status === 'applied') {
         await instructionsTold();
-        await roomInstructionsTold({});
+        await roomInstructionsTold({ rooms: {}, skills: {} });
       }
       return status ?? 'The host did not record the command.';
     };
@@ -1171,7 +1201,13 @@ export async function runSharedHost(
         if (typeof outcome !== 'string' && outcome.status !== 'rejected') {
           if (instructionsNote !== null) await instructionsTold();
           if (room.instructions !== null)
-            await roomInstructionsTold({ ...toldRooms, [event.roomId]: room.instructions });
+            await roomInstructionsTold({
+              rooms: { ...toldRooms.rooms, [event.roomId]: room.instructions },
+              skills:
+                room.skills === null
+                  ? toldRooms.skills
+                  : { ...toldRooms.skills, [event.roomId]: room.skills },
+            });
         } else secretNotes.unshift(...told);
         await inbox.acknowledge(event);
       }

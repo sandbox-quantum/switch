@@ -5,7 +5,14 @@ import { replaceOwner } from './ownership-lock';
 
 const FILE = 'room-instructions.json';
 
-const recordSchema = z.strictObject({ rooms: z.record(z.string(), z.string()) });
+const recordSchema = z.strictObject({
+  rooms: z.record(z.string(), z.string()),
+  /** The room skills told, per room, as `roomSkillsText` writes them; absent from an older record. */
+  skills: z.record(z.string(), z.string()).optional(),
+});
+
+/** What a conversation has been told of its rooms: their instructions and their skills. */
+export type ToldRooms = { rooms: Record<string, string>; skills: Record<string, string> };
 
 /**
  * The room instructions a session's conversation has been told, per room, as
@@ -18,20 +25,59 @@ const recordSchema = z.strictObject({ rooms: z.record(z.string(), z.string()) })
  * room, and again with the next one after they change. This record is how it
  * knows, across restarts of its host; a fresh conversation starts it empty.
  */
-export async function readToldRoomInstructions(root: string): Promise<Record<string, string>> {
+export async function readToldRoomInstructions(root: string): Promise<ToldRooms> {
   try {
-    return recordSchema.parse(JSON.parse(await readFile(join(root, FILE), 'utf8'))).rooms;
+    const record = recordSchema.parse(JSON.parse(await readFile(join(root, FILE), 'utf8')));
+    return { rooms: record.rooms, skills: record.skills ?? {} };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { rooms: {}, skills: {} };
     throw error;
   }
 }
 
-export async function recordToldRoomInstructions(
-  root: string,
-  rooms: Record<string, string>
-): Promise<void> {
-  await replaceOwner(join(root, FILE), { rooms });
+export async function recordToldRoomInstructions(root: string, told: ToldRooms): Promise<void> {
+  await replaceOwner(join(root, FILE), { rooms: told.rooms, skills: told.skills });
+}
+
+/** A room skill as `connect_to_room` lists it for the calling agent. */
+export type RoomSkillEntry = { name: string; description: string; yours_instead?: boolean };
+
+/**
+ * The room's skills this agent gets, one line each, as it is told them; ''
+ * for none. One it has its own skill of that name for (`yours_instead`) is
+ * left out: its own is the one it uses.
+ */
+export function roomSkillsText(skills: readonly RoomSkillEntry[]): string {
+  return skills
+    .filter((skill) => !skill.yours_instead)
+    .map((skill) => `- ${skill.name}: ${skill.description.replace(/\s+/g, ' ').trim()}`)
+    .sort()
+    .join('\n');
+}
+
+/**
+ * What a conversation is told about a room's skills before a message from
+ * it, or null when it already has them. `told` is what it was told for this
+ * room before, undefined if nothing.
+ */
+export function roomSkillsNote(
+  roomId: string,
+  text: string,
+  told: string | undefined
+): string | null {
+  if (told === text) return null;
+  if (text === '') {
+    if (told === undefined) return null;
+    return `[Switch] Room ${roomId} no longer has skills for you. The ones you were told of for it earlier no longer apply.`;
+  }
+  return (
+    (told === undefined
+      ? `[Switch] Room ${roomId} has skills for you. When one fits what you are asked there, read it with read_skill (by its name) and follow it:\n`
+      : `[Switch] Room ${roomId}'s skills changed. These are the ones you have there now; read one with read_skill (by its name) when it fits:\n`) +
+    'BEGIN ROOM SKILLS\n' +
+    `${text}\n` +
+    'END ROOM SKILLS'
+  );
 }
 
 /**
@@ -60,12 +106,14 @@ export function roomInstructionsNote(
 }
 
 /**
- * The note for a room whose instructions could not be read: the agent is told
- * so, and how to read them itself, rather than answering as if there were none.
+ * The note for a room whose instructions and skills could not be read: the
+ * agent is told so, and how to read them itself, rather than answering as if
+ * there were none.
  */
 export function roomInstructionsUnreadNote(roomId: string, reason: string): string {
   return (
     `[Switch] Room ${roomId}'s instructions could not be read for you (${reason}). ` +
-    `Before you reply, call connect_to_room with room_id ${roomId} and include_general_instructions false, and follow the instructions it returns.`
+    `Before you reply, call connect_to_room with room_id ${roomId} and include_general_instructions false, and follow the instructions it returns. ` +
+    `Its skills could not be listed for you either: read any of the skills it lists that fits with read_skill.`
   );
 }

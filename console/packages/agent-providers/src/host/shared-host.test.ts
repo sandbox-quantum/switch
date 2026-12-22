@@ -135,6 +135,8 @@ function fakeParent() {
   // The controller's answer to a host asking for a room's instructions: the
   // text, or an Error to refuse with.
   const roomInstructions: { value: string | Error } = { value: '' };
+  // The room's skills for the agent, as connect_to_room lists them; null where skills are off.
+  const roomSkills: { value: unknown[] | null } = { value: null };
   const port = Object.assign(new EventEmitter(), {
     connected: true,
     send: (message: unknown) => {
@@ -146,7 +148,12 @@ function fakeParent() {
             'message',
             value instanceof Error
               ? { kind: 'answer', id: sentMessage.id, ok: false, error: value.message }
-              : { kind: 'answer', id: sentMessage.id, ok: true, value: { instructions: value } }
+              : {
+                  kind: 'answer',
+                  id: sentMessage.id,
+                  ok: true,
+                  value: { instructions: value, skills: roomSkills.value },
+                }
           )
         );
       }
@@ -163,7 +170,7 @@ function fakeParent() {
     port.emit('message', { kind: 'request', id, request });
     return reply;
   };
-  return { port, sent, ask, roomInstructions };
+  return { port, sent, ask, roomInstructions, roomSkills };
 }
 
 type Harness = {
@@ -869,6 +876,46 @@ it('tells a running conversation once that its instructions changed, across rest
     expect(await answer(again, 4, 'still?')).not.toContain('instructions were changed');
   } finally {
     expect(await again.stop()).toBeNull();
+  }
+}, 30_000);
+
+it('tells a conversation a room’s skills with its first message there, and again when they change', async () => {
+  const answer = async (host: Harness, sequence: number, body: string): Promise<string> => {
+    const before = host.turns.length;
+    expect(
+      await host.parent.ask({ type: 'room', handoff: roomMessage(sequence, body) })
+    ).toMatchObject({ ok: true });
+    await until(() => expect(host.turns).toHaveLength(before + 1));
+    const turn = host.turns.at(-1)!;
+    host.emit({ type: 'turn.completed', turnId: turn.turnId, outcome: 'completed', usage: [] });
+    return turn.text;
+  };
+
+  const host = await start({ rooms: true });
+  try {
+    // A room with skills and no instructions of its own.
+    host.parent.roomSkills.value = [{ name: 'dow', description: 'Say what day it is.' }];
+    const first = await answer(host, 1, 'what time is it?');
+    expect(first).toMatch(
+      /^\[Switch\] Room room has skills for you\.[\s\S]*read_skill[\s\S]*BEGIN ROOM SKILLS\n- dow: Say what day it is\.\nEND ROOM SKILLS\n\n\[Switch\] A Person addressed you/
+    );
+    expect(first).not.toContain('ROOM INSTRUCTIONS');
+    expect(await answer(host, 2, 'and now?')).not.toContain('ROOM SKILLS');
+
+    // One attached: the list is told again.
+    host.parent.roomSkills.value = [
+      { name: 'dow', description: 'Say what day it is.' },
+      { name: 'thanks', description: 'A haiku of thanks.' },
+    ];
+    expect(await answer(host, 3, 'thank you')).toContain(
+      "[Switch] Room room's skills changed. These are the ones you have there now; read one with read_skill (by its name) when it fits:\nBEGIN ROOM SKILLS\n- dow: Say what day it is.\n- thanks: A haiku of thanks.\nEND ROOM SKILLS"
+    );
+
+    // Skills off on the server: nothing is said of them.
+    host.parent.roomSkills.value = null;
+    expect(await answer(host, 4, 'still?')).not.toContain('skills');
+  } finally {
+    expect(await host.stop()).toBeNull();
   }
 }, 30_000);
 

@@ -511,6 +511,7 @@ it('reads the instructions of the room a session attends, without moving it', as
 
   await expect(answer(session, { type: 'room-instructions', roomId: 'room' })).resolves.toEqual({
     instructions: 'Sign every reply.',
+    skills: null,
   });
   expect(calls.connect.mock.calls).toEqual([
     ['session', 'connect_to_room', { room_id: 'room', include_general_instructions: false }],
@@ -522,6 +523,18 @@ it('reads the instructions of the room a session attends, without moving it', as
   });
   await expect(answer(session, { type: 'room-instructions', roomId: 'room' })).resolves.toEqual({
     instructions: '',
+    skills: null,
+  });
+
+  // The room's skills for the agent come with them, as connect_to_room lists them.
+  const skills = [{ name: 'dow', description: 'Say what day it is.' }];
+  calls.connect.mockResolvedValue({
+    content: [{ type: 'text', text: '{}' }],
+    structuredContent: { instructions: '', skills },
+  });
+  await expect(answer(session, { type: 'room-instructions', roomId: 'room' })).resolves.toEqual({
+    instructions: '',
+    skills,
   });
 
   calls.connect.mockResolvedValue({
@@ -536,7 +549,7 @@ it('reads the instructions of the room a session attends, without moving it', as
   await expect(answer(session, { type: 'room-instructions', roomId: 'room' })).rejects.toThrow(
     'no longer attends room room (it attends elsewhere)'
   );
-  expect(calls.connect).toHaveBeenCalledTimes(3);
+  expect(calls.connect).toHaveBeenCalledTimes(4);
   expect(placements.roomOf('session')).toBe('elsewhere');
 });
 
