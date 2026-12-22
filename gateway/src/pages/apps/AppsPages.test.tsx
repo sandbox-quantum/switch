@@ -24,7 +24,9 @@ function makePlugin(overrides: Partial<Plugin> = {}): Plugin {
     hosted: false,
     liveVersion: null,
     previewUrlTemplate: null,
-    about: { howItWorks: ["Describe the page you want", "An agent builds it"], color: "pink", hasCover: false },
+    about: { howItWorks: ["Describe the page you want", "An agent builds it"], color: "pink", cover: null },
+    setup: [],
+    needsSetup: 0,
     madeBy: null,
     canManage: false,
     createdAt: "2026-01-01T00:00:00Z",
@@ -36,7 +38,9 @@ const DRAFT: PluginDraft = {
   slug: "release-notes",
   name: "Release notes",
   description: null,
-  about: { howItWorks: [], color: null, hasCover: false },
+  about: { howItWorks: [], color: null, cover: null },
+  setup: [],
+  needsSetup: 0,
   madeBy: { kind: "user", id: "u1", name: "Ada" },
   versions: 1,
   latest: {
@@ -58,7 +62,6 @@ function renderAt(path: string) {
       <Routes>
         <Route path="/apps" element={<AppsPage />} />
         <Route path="/apps/:slug" element={<AppPage />} />
-        <Route path="/apps/:slug/:tab" element={<AppPage />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -109,7 +112,7 @@ describe("the Apps pages", () => {
       "GET /plugins": [200, { plugins: [] }],
       "GET /plugins/release-notes/versions": [200, { versions: [DRAFT.latest], liveVersion: null }],
     });
-    renderAt("/apps/release-notes/versions");
+    renderAt("/apps/release-notes?tab=versions");
 
     expect(await screen.findByRole("button", { name: "Upload a version" })).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Delete" })).toBeTruthy();
@@ -122,7 +125,7 @@ describe("the Apps pages", () => {
       "GET /plugins/drafts": [200, { drafts: [] }],
       "GET /plugins": [200, { plugins: [makePlugin({ urls: ["javascript:alert(document.domain)"], canManage: true })] }],
     });
-    renderAt("/apps/playground/advanced");
+    renderAt("/apps/playground?tab=advanced");
 
     expect(await screen.findByText("javascript:alert(document.domain)")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "javascript:alert(document.domain)" })).toBeNull();

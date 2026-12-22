@@ -1,27 +1,37 @@
-import {
-  Alert,
-  Box,
-  Button,
-  Chip,
-  CircularProgress,
-  Link,
-  Stack,
-  Tab,
-  Tabs,
-  TextField,
-  Typography,
-} from "@mui/material";
-import { ChevronLeft, ExternalLink } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
-import { Link as RouterLink, useNavigate, useParams } from "react-router";
-import type { InstalledPlugin, Plugin, PluginVersion } from "@switch-console/switch-client/contracts/plugins";
+import { Alert, Box, CircularProgress, Link } from "@mui/material";
+import { ChevronLeft, ExternalLink, Upload } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Link as RouterLink, useNavigate, useParams, useSearchParams } from "react-router";
+import type {
+  InstalledPlugin,
+  PluginManifest,
+  PluginSetup,
+  PluginVersion,
+} from "@switch-console/switch-client/contracts/plugins";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { useAuth } from "../../data/AuthContext";
 import { pluginsClient } from "../../data/clients";
-import AppArt from "./AppArt";
+import { useAgents } from "../../data/hooks";
+import AppArt, { TILES } from "./AppArt";
 import { UploadVersionDialog, UploadedDialog, VersionsPanel, goLiveQuestion } from "./AppVersions";
-import { EditDialog, Line, SecretDialog, describe, safeHttpUrl } from "./appDialogs";
-import { type AppEntry, madeByLabel, useApps } from "./appModel";
+import { EditDialog, SecretDialog, describe, safeHttpUrl } from "./appDialogs";
+import {
+  AppButton,
+  Banner,
+  FIELD_HINT_SX,
+  FIELD_INPUT_SX,
+  FIELD_LABEL_SX,
+  INK,
+  INK_2,
+  INK_3,
+  LINE,
+  PAGE_SX,
+  PageTitle,
+  SectionTitle,
+  StateChip,
+  WASH,
+} from "./appLook";
+import { type AppEntry, TILE_COLORS, type TileColor, madeByLabel, tileColor, useApps } from "./appModel";
 
 type TabKey = "about" | "versions" | "settings" | "advanced";
 
@@ -35,34 +45,29 @@ const TAB_LABELS: Record<TabKey, string> = {
 /** The tabs `app` has for the signed-in person: About for everyone, the rest for whoever manages it. */
 function tabsOf(app: AppEntry): TabKey[] {
   const hosted = app.draft !== null || app.plugin?.hosted === true;
+  const declared = app.plugin?.declared === true;
   const tabs: TabKey[] = ["about"];
   if (app.canManage && hosted) tabs.push("versions");
-  if (app.canManage && app.plugin !== null) tabs.push("settings");
+  if (app.canManage && !declared) tabs.push("settings");
   if (app.plugin !== null || app.canManage) tabs.push("advanced");
   return tabs;
 }
 
 /**
  * One app: what it is (About) and, for a workspace admin or whoever made it,
- * its versions, its name and description, and the details its builders need.
+ * its versions, how it is shown and set up, and the details its builders need.
  */
 export default function AppPage() {
-  const { slug = "", tab } = useParams();
+  const { slug = "" } = useParams();
+  // The tab is in the query, not the path: under `/apps/`, a longer path is a hosted app's own address.
+  const tab = useSearchParams()[0].get("tab");
   const { data: apps, error, loading, refetch } = useApps();
   const app = apps?.find((entry) => entry.slug === slug) ?? null;
 
   return (
-    <Box>
-      <Button
-        component={RouterLink}
-        to="/apps"
-        size="small"
-        startIcon={<ChevronLeft size={16} />}
-        sx={{ mb: 2, color: "text.secondary" }}
-      >
-        Apps
-      </Button>
-      {loading && <CircularProgress size={24} />}
+    <Box sx={PAGE_SX}>
+      <Crumb />
+      {loading && !apps && <CircularProgress size={24} />}
       {error && <Alert severity="error">Could not read the workspace's apps: {error}</Alert>}
       {apps && app === null && (
         <Alert severity="info">
@@ -75,164 +80,243 @@ export default function AppPage() {
   );
 }
 
-function AppView({ app, tab, onChanged }: { app: AppEntry; tab: string | undefined; onChanged: () => void }) {
-  const navigate = useNavigate();
+/** The way back to the list of apps, above a page's title. */
+export function Crumb() {
+  return (
+    <Box
+      component={RouterLink}
+      to="/apps"
+      sx={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "6px",
+        fontSize: 14,
+        color: INK_2,
+        mb: "18px",
+        textDecoration: "none",
+        "&:hover": { color: INK },
+      }}
+    >
+      <ChevronLeft size={14} />
+      Apps
+    </Box>
+  );
+}
+
+function AppView({ app, tab, onChanged }: { app: AppEntry; tab: string | null; onChanged: () => void }) {
   const tabs = tabsOf(app);
   const current = tabs.find((key) => key === tab) ?? "about";
   const { plugin } = app;
   const open = plugin && plugin.urls.length > 0 ? safeHttpUrl(plugin.urls[0]) : null;
   const by = madeByLabel(app);
+  const hasDraft =
+    app.draft !== null || (plugin?.hosted === true && plugin.liveVersion === null);
 
   return (
-    <Box>
-      <Stack direction="row" spacing={3} sx={{ alignItems: "center", flexWrap: "wrap", rowGap: 2, mb: 3 }}>
-        <AppArt app={app} glyph={40} sx={{ width: 148, height: 104, borderRadius: 3, flexShrink: 0 }} />
-        <Box sx={{ flex: "1 1 260px", minWidth: 0 }}>
-          <Typography variant="h4" sx={{ overflowWrap: "anywhere" }}>
-            {app.name}
-          </Typography>
-          <Stack
-            direction="row"
-            spacing={1}
-            sx={{ alignItems: "center", flexWrap: "wrap", rowGap: 0.5, mt: 1, color: "text.secondary" }}
+    <Box sx={PAGE_SX}>
+      <Box sx={{ display: "flex", gap: 3, alignItems: "center", mb: "26px", flexWrap: "wrap" }}>
+        <AppArt app={app} glyph={44} sx={{ width: 148, height: 106, flex: "none" }} />
+        <Box sx={{ flex: 1, minWidth: 260 }}>
+          <PageTitle size={36}>{app.name}</PageTitle>
+          <Box
+            sx={{
+              display: "flex",
+              gap: 1,
+              alignItems: "center",
+              flexWrap: "wrap",
+              mt: "10px",
+              fontSize: 13.5,
+              color: INK_3,
+            }}
           >
-            {plugin ? (
-              <Chip size="small" color="success" label="Live" />
-            ) : (
-              <Chip size="small" variant="outlined" label="Draft · not live yet" />
+            {plugin ? <StateChip tone="live">Live</StateChip> : <StateChip tone="draft">Draft · not live yet</StateChip>}
+            {app.needsSetup > 0 && <StateChip tone="need">Needs setup</StateChip>}
+            <span>
+              {!plugin
+                ? "Not live yet"
+                : plugin.hosted && plugin.liveVersion !== null
+                  ? `v${plugin.liveVersion}`
+                  : "Live"}
+            </span>
+            {by && (
+              <>
+                <span>·</span>
+                <span>By {by}</span>
+              </>
             )}
-            {plugin?.hosted && plugin.liveVersion !== null && (
-              <Typography variant="body2">Version {plugin.liveVersion}</Typography>
-            )}
-            {by && <Typography variant="body2">· By {by}</Typography>}
-          </Stack>
+          </Box>
         </Box>
         {open && (
-          <Button
-            component="a"
-            href={open}
-            target="_blank"
-            rel="noreferrer"
-            variant="contained"
-            startIcon={<ExternalLink size={18} />}
-          >
+          <AppButton component="a" href={open} target="_blank" rel="noreferrer" tone="primary" icon={<ExternalLink />}>
             Open app
-          </Button>
+          </AppButton>
         )}
-      </Stack>
-      <Tabs
-        value={current}
-        onChange={(_event, next: TabKey) => navigate(next === "about" ? `/apps/${app.slug}` : `/apps/${app.slug}/${next}`)}
-        sx={{ borderBottom: 1, borderColor: "divider", mb: 3 }}
-      >
+      </Box>
+      <Box role="tablist" sx={{ display: "flex", gap: "26px", borderBottom: `1px solid ${LINE}`, mb: "26px" }}>
         {tabs.map((key) => (
-          <Tab key={key} value={key} label={TAB_LABELS[key]} />
+          <Box
+            key={key}
+            component={RouterLink}
+            role="tab"
+            aria-selected={key === current}
+            to={key === "about" ? `/apps/${app.slug}` : `/apps/${app.slug}?tab=${key}`}
+            sx={{
+              padding: "10px 0 11px",
+              fontWeight: 500,
+              fontSize: 15,
+              textDecoration: "none",
+              color: key === current ? INK : INK_3,
+              borderBottom: "2px solid",
+              borderColor: key === current ? INK : "transparent",
+              mb: "-1px",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+            }}
+          >
+            {TAB_LABELS[key]}
+            {key === "versions" && hasDraft && (
+              <StateChip tone="draft" small>
+                Draft
+              </StateChip>
+            )}
+            {key === "settings" && app.needsSetup > 0 && (
+              <StateChip tone="need" small>
+                {app.needsSetup} to fill
+              </StateChip>
+            )}
+          </Box>
         ))}
-      </Tabs>
-      {current === "about" && <AboutTab app={app} />}
+      </Box>
+      {current === "about" && <AboutTab app={app} canSetUp={tabs.includes("settings")} />}
       {current === "versions" && <VersionsTab app={app} onChanged={onChanged} />}
-      {current === "settings" && plugin && <SettingsTab plugin={plugin} onChanged={onChanged} />}
+      {current === "settings" && <SettingsTab key={app.slug} app={app} onChanged={onChanged} />}
       {current === "advanced" && <AdvancedTab app={app} onChanged={onChanged} />}
+    </Box>
+  );
+}
+
+function Facts({ children }: { children: ReactNode }) {
+  return (
+    <Box
+      component="dl"
+      sx={{
+        m: 0,
+        "& > div": { padding: "11px 0", borderTop: `1px solid ${LINE}` },
+        "& > div:first-of-type": { borderTop: 0, paddingTop: 0 },
+        "& dt": { fontSize: 12.5, color: INK_3 },
+        "& dd": { m: "2px 0 0", fontSize: 14.5, overflowWrap: "anywhere" },
+      }}
+    >
+      {children}
     </Box>
   );
 }
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <Box sx={{ py: 1.25, borderTop: 1, borderColor: "divider", "&:first-of-type": { borderTop: 0, pt: 0 } }}>
-      <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
-        {label}
-      </Typography>
-      <Box sx={{ overflowWrap: "anywhere" }}>{children}</Box>
-    </Box>
+    <div>
+      <dt>{label}</dt>
+      <dd>{children}</dd>
+    </div>
   );
 }
 
-function AboutTab({ app }: { app: AppEntry }) {
+function AboutTab({ app, canSetUp }: { app: AppEntry; canSetUp: boolean }) {
   const { plugin } = app;
   const by = madeByLabel(app);
   const steps = app.about.howItWorks;
+  const agents = plugin?.agents ?? [];
   return (
-    <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "minmax(0, 1fr) 300px" }, gap: 5, maxWidth: 1180 }}>
-      <Box sx={{ minWidth: 0 }}>
-        {!plugin && (
-          <Alert severity="info" sx={{ mb: 3 }}>
-            This app is a draft: only you and the workspace's admins see it. A workspace admin makes it live for
-            everyone.
-          </Alert>
-        )}
-        <Typography variant="h6" sx={{ mb: 1 }}>
-          About
-        </Typography>
-        <Typography sx={{ color: app.description ? "text.primary" : "text.secondary", maxWidth: "62ch" }}>
-          {app.description ?? "This app has no description yet."}
-        </Typography>
-        {steps.length > 0 && (
-          <>
-            <Typography variant="h6" sx={{ mt: 4, mb: 1.5 }}>
-              How it works
-            </Typography>
-            <Stack component="ol" spacing={1.5} sx={{ listStyle: "none", p: 0, m: 0, maxWidth: "62ch" }}>
-              {steps.map((step, index) => (
-                <Stack component="li" key={`${index}:${step}`} direction="row" spacing={1.75} sx={{ alignItems: "center" }}>
+    <Box>
+      {app.needsSetup > 0 && (
+        <Banner
+          tone="draft"
+          title={`${app.name} needs setup`}
+          actions={
+            canSetUp && (
+              <AppButton component={RouterLink} to={`/apps/${app.slug}?tab=settings`}>
+                Go to Settings
+              </AppButton>
+            )
+          }
+        >
+          {app.needsSetup} {app.needsSetup === 1 ? "thing" : "things"} to fill in before it can start new rooms.
+          {!canSetUp && " A workspace admin fills them in."}
+        </Banner>
+      )}
+      <Box
+        sx={{
+          display: "grid",
+          gridTemplateColumns: { xs: "1fr", lg: "minmax(0, 1fr) 300px" },
+          gap: "44px",
+          maxWidth: 1180,
+        }}
+      >
+        <Box sx={{ minWidth: 0 }}>
+          <SectionTitle sx={{ mb: "10px" }}>About</SectionTitle>
+          <Box
+            component="p"
+            sx={{ fontSize: 16.5, lineHeight: 1.55, color: INK_2, maxWidth: "62ch", m: "0 0 12px" }}
+          >
+            {app.description ?? "This app has no description yet."}
+          </Box>
+          {steps.length > 0 && (
+            <>
+              <SectionTitle sx={{ mt: "34px" }}>How it works</SectionTitle>
+              <Box
+                component="ol"
+                sx={{ listStyle: "none", m: "14px 0 0", p: 0, display: "grid", gap: "12px", maxWidth: "62ch" }}
+              >
+                {steps.map((step, index) => (
                   <Box
-                    aria-hidden
-                    sx={{
-                      flexShrink: 0,
-                      width: 30,
-                      height: 30,
-                      borderRadius: "50%",
-                      border: 1,
-                      borderColor: "divider",
-                      display: "grid",
-                      placeItems: "center",
-                      fontSize: 14,
-                      fontWeight: 600,
-                      color: "text.secondary",
-                    }}
+                    component="li"
+                    key={`${index}:${step}`}
+                    sx={{ display: "flex", gap: "14px", alignItems: "center", fontSize: 15.5, color: INK }}
                   >
-                    {index + 1}
+                    <Box
+                      aria-hidden
+                      sx={{
+                        flex: "none",
+                        width: 30,
+                        height: 30,
+                        borderRadius: "50%",
+                        border: `1px solid ${LINE}`,
+                        display: "grid",
+                        placeItems: "center",
+                        fontSize: 14,
+                        fontWeight: 600,
+                        color: INK_2,
+                      }}
+                    >
+                      {index + 1}
+                    </Box>
+                    {step}
                   </Box>
-                  <Typography>{step}</Typography>
-                </Stack>
-              ))}
-            </Stack>
-          </>
-        )}
-      </Box>
-      <Box component="aside">
-        {by && (
-          <Fact label="Made by">
-            <Typography variant="body2">{by}</Typography>
-          </Fact>
-        )}
-        <Fact label="Live version">
-          <Typography variant="body2">
-            {!plugin
-              ? "None yet"
-              : plugin.hosted
-                ? plugin.liveVersion === null
-                  ? "None yet"
-                  : `Version ${plugin.liveVersion}`
-                : "Served by whoever built it"}
-          </Typography>
-        </Fact>
-        {plugin && (
-          <Fact label="Agents it brings into a room">
-            {plugin.agents.length === 0 ? (
-              <Typography variant="body2">None</Typography>
-            ) : (
-              plugin.agents.map((agent) => (
-                <Typography key={agent.key} variant="body2">
-                  {agent.key}{" "}
-                  <Typography component="span" variant="body2" sx={{ color: "text.secondary" }}>
-                    · {agent.description}
-                  </Typography>
-                </Typography>
-              ))
+                ))}
+              </Box>
+            </>
+          )}
+        </Box>
+        <Box component="aside">
+          <Facts>
+            {by && <Fact label="Made by">{by}</Fact>}
+            <Fact label="Live version">
+              {!plugin
+                ? "None yet · only you and the workspace's admins see it"
+                : plugin.hosted
+                  ? plugin.liveVersion === null
+                    ? "None yet"
+                    : `v${plugin.liveVersion}`
+                  : "Served by whoever built it"}
+            </Fact>
+            {plugin && (
+              <Fact label="Agents it brings into a room">
+                {agents.length === 0 ? "None" : agents.map((agent) => agent.key).join(", ")}
+              </Fact>
             )}
-          </Fact>
-        )}
+          </Facts>
+        </Box>
       </Box>
     </Box>
   );
@@ -257,13 +341,7 @@ function VersionsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
   if (goingLive) question.current = goLiveQuestion(app.name, goingLive.version.version, goingLive.liveVersion);
 
   return (
-    <Box sx={{ maxWidth: 1080 }}>
-      {!admin && (
-        <Alert severity="info" sx={{ mb: 2 }}>
-          You can upload versions and try them. Making one live changes what everyone in the workspace gets, so a
-          workspace admin does that: ask one when a version is ready.
-        </Alert>
-      )}
+    <Box>
       <VersionsPanel
         slug={app.slug}
         name={app.name}
@@ -314,30 +392,119 @@ function VersionsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
   );
 }
 
-function SettingsTab({ plugin, onChanged }: { plugin: Plugin; onChanged: () => void }) {
-  const [name, setName] = useState(plugin.name);
-  const [description, setDescription] = useState(plugin.description ?? "");
+/** The five tile colours to pick from, the chosen one ringed. */
+export function Swatches({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: TileColor;
+  disabled?: boolean;
+  onChange: (color: TileColor) => void;
+}) {
+  return (
+    <Box role="radiogroup" aria-label="Tile colour" sx={{ display: "flex", gap: "10px" }}>
+      {TILE_COLORS.map((color) => (
+        <Box
+          key={color}
+          component="button"
+          type="button"
+          role="radio"
+          aria-checked={color === value}
+          aria-label={color}
+          disabled={disabled}
+          onClick={() => onChange(color)}
+          sx={{
+            width: 44,
+            height: 32,
+            borderRadius: "9px",
+            border: "2px solid",
+            borderColor: color === value ? INK : "transparent",
+            bgcolor: TILES[color].background,
+            outline: "1px solid rgba(16,18,20,.08)",
+            cursor: "pointer",
+            p: 0,
+          }}
+        />
+      ))}
+    </Box>
+  );
+}
+
+/** The cover image's field: the picture as it is, and the buttons to give one or take it away. */
+export function CoverField({
+  thumb,
+  has,
+  busy,
+  onPick,
+  onRemove,
+}: {
+  thumb: ReactNode;
+  /** There is an image to replace or remove. */
+  has: boolean;
+  busy: boolean;
+  onPick: (file: File) => void;
+  onRemove: () => void;
+}) {
+  return (
+    <Box>
+      <Box component="span" sx={FIELD_LABEL_SX}>
+        Cover image
+      </Box>
+      <Box sx={{ display: "flex", gap: 2, alignItems: "flex-start", flexWrap: "wrap" }}>
+        <Box sx={{ width: 168, flex: "none" }}>{thumb}</Box>
+        <Box sx={{ flex: 1, minWidth: 220 }}>
+          <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+            <AppButton component="label" small icon={<Upload />} disabled={busy}>
+              {has ? "Replace image" : "Add an image"}
+              <input
+                hidden
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (file) onPick(file);
+                }}
+              />
+            </AppButton>
+            {has && (
+              <AppButton small tone="ghost" disabled={busy} onClick={onRemove}>
+                Remove
+              </AppButton>
+            )}
+          </Box>
+          <Box sx={FIELD_HINT_SX}>
+            Shown on the app's card on the Apps page. PNG, JPEG or WebP, at most 2 MB; 16:10 looks best. Without one,
+            the card shows the tile colour and icon.
+          </Box>
+        </Box>
+      </Box>
+    </Box>
+  );
+}
+
+function SettingsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void }) {
+  const [name, setName] = useState(app.name);
+  const [description, setDescription] = useState(app.description ?? "");
+  const [color, setColor] = useState<TileColor>(tileColor(app));
   const [busy, setBusy] = useState(false);
+  const [coverBusy, setCoverBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
-  if (plugin.declared)
-    return (
-      <Typography sx={{ color: "text.secondary" }}>
-        Switch's configuration installs this app in every workspace, so it is changed there, not here.
-      </Typography>
-    );
-
-  const unchanged = name.trim() === plugin.name && description.trim() === (plugin.description ?? "");
+  const unchanged =
+    name.trim() === app.name && description.trim() === (app.description ?? "") && color === tileColor(app);
 
   const save = async () => {
     setBusy(true);
     setError(null);
     setSaved(false);
     try {
-      await pluginsClient.changeDetails(plugin.slug, {
+      await pluginsClient.changeDetails(app.slug, {
         name: name.trim(),
         description: description.trim() || null,
+        color,
       });
       setSaved(true);
       onChanged();
@@ -347,33 +514,317 @@ function SettingsTab({ plugin, onChanged }: { plugin: Plugin; onChanged: () => v
     setBusy(false);
   };
 
+  const cover = async (work: () => Promise<void>) => {
+    setCoverBusy(true);
+    setError(null);
+    try {
+      await work();
+      onChanged();
+    } catch (failure) {
+      setError(describe(failure));
+    }
+    setCoverBusy(false);
+  };
+
   return (
-    <Stack spacing={2.5} sx={{ maxWidth: 560 }}>
-      <Typography variant="h6">About</Typography>
-      <TextField label="Name" value={name} onChange={(event) => setName(event.target.value)} fullWidth />
-      <TextField
-        label="Description"
-        helperText="Shown on the Apps page and on the app's own page."
-        value={description}
-        onChange={(event) => setDescription(event.target.value)}
-        multiline
-        minRows={2}
-        fullWidth
-      />
-      {plugin.hosted && (
-        <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          Each version brings its own name and description, so a change made here lasts until the next version is
-          made live. The cover image, the tile's colour and the steps of how it works come with the package too.
-        </Typography>
-      )}
-      {error && <Alert severity="error">{error}</Alert>}
-      {saved && unchanged && <Alert severity="success">Saved.</Alert>}
-      <Box>
-        <Button variant="contained" onClick={() => void save()} disabled={busy || unchanged || name.trim() === ""}>
-          {busy ? "Saving…" : "Save changes"}
-        </Button>
+    <Box>
+      <SectionTitle>About</SectionTitle>
+      <Box sx={{ maxWidth: 620, display: "grid", gap: "20px", mt: 2 }}>
+        <Box>
+          <Box component="label" htmlFor="app-name" sx={FIELD_LABEL_SX}>
+            Name
+          </Box>
+          <Box
+            component="input"
+            id="app-name"
+            type="text"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            sx={FIELD_INPUT_SX}
+          />
+        </Box>
+        <Box>
+          <Box component="label" htmlFor="app-description" sx={FIELD_LABEL_SX}>
+            Description
+          </Box>
+          <Box
+            component="textarea"
+            id="app-description"
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            sx={{ ...FIELD_INPUT_SX, minHeight: 84, resize: "vertical", display: "block" }}
+          />
+          <Box sx={FIELD_HINT_SX}>Shown on the Apps page and on the app's own page.</Box>
+        </Box>
+        <CoverField
+          thumb={
+            <AppArt
+              app={{ slug: app.slug, about: { ...app.about, color } }}
+              glyph={44}
+              sx={{ aspectRatio: "16 / 10", borderRadius: "12px" }}
+            />
+          }
+          has={app.about.cover !== null}
+          busy={coverBusy}
+          onPick={(file) => void cover(() => pluginsClient.setCover(app.slug, file))}
+          onRemove={() => void cover(() => pluginsClient.removeCover(app.slug))}
+        />
+        <Box>
+          <Box component="span" sx={FIELD_LABEL_SX}>
+            Tile colour
+          </Box>
+          <Swatches value={color} onChange={setColor} />
+          <Box sx={FIELD_HINT_SX}>Used behind the icon when the app has no cover image.</Box>
+        </Box>
+        {error && (
+          <Alert severity="error" sx={{ overflowWrap: "anywhere" }}>
+            {error}
+          </Alert>
+        )}
+        {saved && unchanged && <Alert severity="success">Saved.</Alert>}
+        <Box>
+          <AppButton tone="primary" onClick={() => void save()} disabled={busy || unchanged || name.trim() === ""}>
+            {busy ? "Saving…" : "Save changes"}
+          </AppButton>
+        </Box>
       </Box>
-    </Stack>
+      <SetupSection app={app} onChanged={onChanged} />
+    </Box>
+  );
+}
+
+const SETUP_KINDS: Record<PluginSetup["type"], string> = { agent: "Agent", choice: "Choice", text: "Text" };
+
+/** What the app asks the workspace to fill in, filled in here once for every new room. */
+function SetupSection({ app, onChanged }: { app: AppEntry; onChanged: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const agents = useAgents();
+  const names = (agents.data ?? []).map((agent) => agent.name).sort((a, b) => a.localeCompare(b));
+
+  const fill = async (key: string, value: string) => {
+    setError(null);
+    try {
+      await pluginsClient.fillSetup(app.slug, { [key]: value });
+      onChanged();
+    } catch (failure) {
+      setError(describe(failure));
+    }
+  };
+
+  return (
+    <Box sx={{ mt: "44px", pt: "32px", borderTop: `1px solid ${LINE}`, maxWidth: 760 }}>
+      <SectionTitle>
+        Setup
+        {app.needsSetup > 0 && <StateChip tone="need">{app.needsSetup} to fill</StateChip>}
+      </SectionTitle>
+      <Box component="p" sx={{ color: INK_2, maxWidth: "62ch", m: "6px 0 18px" }}>
+        What {app.name} needs to run. The app declares this list; you fill it in once for the workspace, and every new
+        room starts with it.
+      </Box>
+      {app.needsSetup > 0 && (
+        <Banner tone="draft" title={`${app.name} can't start new rooms yet`} maxWidth={760}>
+          Fill in what's marked below. Rooms that already exist keep working.
+        </Banner>
+      )}
+      {error && (
+        <Alert severity="error" sx={{ mb: 2, overflowWrap: "anywhere" }}>
+          {error}
+        </Alert>
+      )}
+      {app.setup.length === 0 ? (
+        <Box component="p" sx={{ color: INK_3, m: 0 }}>
+          This app needs nothing set up.
+        </Box>
+      ) : (
+        <Box sx={{ border: `1px solid ${LINE}`, borderRadius: "16px", bgcolor: "#fff" }}>
+          {app.setup.map((slot) => (
+            <Box
+              key={slot.key}
+              sx={{
+                display: "grid",
+                gridTemplateColumns: { xs: "1fr", md: "minmax(0, 1fr) minmax(0, 300px)" },
+                gap: 3,
+                padding: "18px",
+                borderTop: `1px solid ${LINE}`,
+                alignItems: "start",
+                "&:first-of-type": { borderTop: 0 },
+              }}
+            >
+              <Box>
+                <Box sx={{ fontWeight: 600 }}>
+                  {slot.label}
+                  {!slot.required && (
+                    <Box component="span" sx={{ fontSize: 12, fontWeight: 500, color: INK_3, ml: 1 }}>
+                      Optional
+                    </Box>
+                  )}
+                </Box>
+                <Box sx={{ fontSize: 13.5, color: INK_2, mt: "2px" }}>{slot.description}</Box>
+                <Box
+                  component="span"
+                  sx={{
+                    display: "inline-block",
+                    mt: 1,
+                    fontSize: 12,
+                    color: INK_3,
+                    border: `1px solid ${LINE}`,
+                    borderRadius: 999,
+                    padding: "1px 8px",
+                  }}
+                >
+                  {SETUP_KINDS[slot.type]}
+                </Box>
+              </Box>
+              <SetupControl slot={slot} agents={names} onFill={(value) => void fill(slot.key, value)} />
+            </Box>
+          ))}
+        </Box>
+      )}
+    </Box>
+  );
+}
+
+function SetupControl({
+  slot,
+  agents,
+  onFill,
+}: {
+  slot: PluginSetup;
+  agents: string[];
+  onFill: (value: string) => void;
+}) {
+  const [text, setText] = useState(slot.value);
+  useEffect(() => setText(slot.value), [slot.value]);
+  const empty = slot.required && slot.value === "";
+  const emptySx = empty ? { borderColor: "#e9a987", bgcolor: "#fff8f4", color: "#a2431a" } : {};
+
+  if (slot.type === "agent") {
+    // An agent the workspace no longer has stays listed, so the choice is not silently lost.
+    const options = slot.value && !agents.includes(slot.value) ? [slot.value, ...agents] : agents;
+    return (
+      <Box
+        component="select"
+        aria-label={slot.label}
+        value={slot.value}
+        onChange={(event) => onFill(event.target.value)}
+        sx={{ ...FIELD_INPUT_SX, padding: "9px 12px", ...emptySx }}
+      >
+        <option value="">Choose an agent…</option>
+        {options.map((name) => (
+          <option key={name} value={name}>
+            {name}
+          </option>
+        ))}
+      </Box>
+    );
+  }
+  if (slot.type === "choice")
+    return (
+      <Box sx={{ display: "flex", justifyContent: { xs: "flex-start", md: "flex-end" } }}>
+        <Box
+          role="radiogroup"
+          aria-label={slot.label}
+          sx={{ display: "inline-flex", bgcolor: WASH, borderRadius: "9px", padding: "3px", gap: "2px" }}
+        >
+          {slot.options.map((option) => (
+            <Box
+              key={option}
+              component="button"
+              type="button"
+              role="radio"
+              aria-checked={option === slot.value}
+              onClick={() => onFill(option)}
+              sx={{
+                border: 0,
+                padding: "5px 12px",
+                borderRadius: "7px",
+                font: "inherit",
+                fontSize: 13.5,
+                fontWeight: 500,
+                cursor: "pointer",
+                color: option === slot.value ? INK : INK_2,
+                bgcolor: option === slot.value ? "#fff" : "transparent",
+                boxShadow: option === slot.value ? "0 1px 2px rgba(16,18,20,.1)" : "none",
+              }}
+            >
+              {option}
+            </Box>
+          ))}
+        </Box>
+      </Box>
+    );
+  return (
+    <Box
+      component="input"
+      type="text"
+      aria-label={slot.label}
+      value={text}
+      placeholder={slot.placeholder ?? ""}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={() => {
+        if (text !== slot.value) onFill(text);
+      }}
+      sx={{ ...FIELD_INPUT_SX, padding: "9px 12px", ...emptySx }}
+    />
+  );
+}
+
+/** A folding section of the Advanced tab. */
+function Fold({ title, open, children }: { title: string; open?: boolean; children: ReactNode }) {
+  return (
+    <Box
+      component="details"
+      open={open}
+      sx={{
+        maxWidth: 620,
+        border: `1px solid ${LINE}`,
+        borderRadius: "16px",
+        bgcolor: "#fff",
+        "& + details": { mt: "12px" },
+        "& > summary": { padding: "14px 18px", fontWeight: 500, cursor: "pointer" },
+      }}
+    >
+      <summary>{title}</summary>
+      <Box sx={{ padding: "0 18px 18px", display: "grid", gap: "14px" }}>{children}</Box>
+    </Box>
+  );
+}
+
+function ManifestText({ slug }: { slug: string }) {
+  const [manifest, setManifest] = useState<PluginManifest | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let dropped = false;
+    pluginsClient
+      .manifest(slug)
+      .then((read) => {
+        if (!dropped) setManifest(read);
+      })
+      .catch((failure: unknown) => {
+        if (!dropped) setError(describe(failure));
+      });
+    return () => {
+      dropped = true;
+    };
+  }, [slug]);
+  if (error) return <Alert severity="error">Could not read the manifest: {error}</Alert>;
+  if (!manifest) return <CircularProgress size={20} />;
+  return (
+    <Box
+      component="pre"
+      sx={{
+        m: 0,
+        padding: "14px",
+        bgcolor: "#15181a",
+        color: "#dfe6e4",
+        borderRadius: "12px",
+        fontSize: 12.5,
+        overflow: "auto",
+        maxHeight: 420,
+      }}
+    >
+      {JSON.stringify(manifest, null, 2)}
+    </Box>
   );
 }
 
@@ -385,162 +836,133 @@ function AdvancedTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
   const [rotating, setRotating] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [secret, setSecret] = useState<InstalledPlugin | null>(null);
+  const [manifestKey, setManifestKey] = useState(0);
   const changeable = plugin !== null && !plugin.declared;
-  const settings = plugin ? Object.entries(plugin.settings) : [];
+  const ownStore = plugin?.store != null && !plugin.store.kept;
 
   const written = (installed: InstalledPlugin) => {
     if (installed.secret !== null) setSecret(installed);
+    setManifestKey((key) => key + 1);
     onChanged();
   };
 
   return (
-    <Box sx={{ maxWidth: 860 }}>
-      <Typography variant="body2" sx={{ color: "text.secondary", mb: 3 }}>
+    <Box>
+      <Box component="p" sx={{ color: INK_2, maxWidth: "62ch", m: "0 0 20px" }}>
         The details the people who build the app need.
-      </Typography>
-      <Stack spacing={0.75}>
-        <Line label="App id">
-          <Typography variant="body2" sx={{ fontFamily: "monospace" }}>
-            {app.slug}
-          </Typography>
-        </Line>
-        {!plugin && (
-          <Line label="Hosting">
-            <Typography variant="body2">Hosted by Switch, once a version is live</Typography>
-          </Line>
-        )}
-        {plugin && (
-          <>
-            <Line label="Hosting">
-              <Typography variant="body2">
-                {plugin.declared
-                  ? "Set in Switch's configuration"
-                  : plugin.hosted
-                    ? "Hosted by Switch"
-                    : "Served by whoever built it"}
-              </Typography>
-            </Line>
-            <Line label={plugin.hosted ? "Address" : "Screens"}>
-              {plugin.urls.length === 0 ? (
-                <Typography variant="body2">
-                  {plugin.hosted ? "None: Switch has no address set to serve apps at" : "None"}
-                </Typography>
-              ) : (
-                plugin.urls.map((url) => {
-                  const href = safeHttpUrl(url);
-                  return (
-                    <Typography key={url} variant="body2">
-                      {href ? (
-                        <Link href={href} target="_blank" rel="noreferrer">
-                          {url}
-                        </Link>
-                      ) : (
-                        url
-                      )}
-                    </Typography>
-                  );
-                })
-              )}
-            </Line>
-            <Line label="Store">
-              {plugin.store ? (
-                <>
-                  {plugin.store.kept || plugin.store.baseUrl === null ? (
-                    <Typography variant="body2">Items kept by Switch</Typography>
-                  ) : (
-                    <Typography variant="body2" sx={{ fontFamily: "monospace" }}>
-                      {plugin.store.baseUrl}
-                    </Typography>
-                  )}
-                  <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                    Keeps {plugin.store.itemTypes.map((type) => type.name).join(", ")}
-                  </Typography>
-                  {!plugin.store.kept && (
-                    <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                      Agents reach it through Switch
-                      {plugin.store.relayUrl ? `, which forwards to ${plugin.store.relayUrl}` : ""}
-                    </Typography>
-                  )}
-                </>
-              ) : (
-                <Typography variant="body2">None</Typography>
-              )}
-            </Line>
-            <Line label="Room kinds">
-              <Typography variant="body2">{plugin.roomKinds.join(", ") || "None"}</Typography>
-            </Line>
-            <Line label="Actions">
-              {plugin.actions.length === 0 ? (
-                <Typography variant="body2">None</Typography>
-              ) : (
-                plugin.actions.map((action) => (
-                  <Typography key={action.name} variant="body2">
-                    {action.title}{" "}
-                    <Typography component="span" variant="body2" sx={{ color: "text.secondary" }}>
-                      · {action.agentsMayRun ? "people and agents" : "people only"}
-                      {action.params.length > 0 &&
-                        ` · asks for ${action.params.map((p) => p.name.replace(/_/g, " ")).join(", ")}`}
-                    </Typography>
-                  </Typography>
-                ))
-              )}
-            </Line>
-            {settings.length > 0 && (
-              <Line label="Settings">
-                {settings.map(([key, value]) => (
-                  <Typography key={key} variant="body2" sx={{ fontFamily: "monospace" }}>
-                    {key}: {JSON.stringify(value)}
-                  </Typography>
-                ))}
-              </Line>
-            )}
-          </>
-        )}
-      </Stack>
-      {plugin?.declared && (
-        <Typography variant="body2" sx={{ color: "text.secondary", mt: 2 }}>
-          Switch's configuration installs this app in every workspace, so it is changed there, not here.
-        </Typography>
-      )}
-      {changeable && admin && (
-        <Stack direction="row" spacing={1} sx={{ mt: 3, flexWrap: "wrap", rowGap: 1 }}>
-          <Button variant="outlined" size="small" onClick={() => setEditing(true)}>
-            Edit the manifest
-          </Button>
-          {plugin.store && !plugin.store.kept && (
-            <Button variant="outlined" size="small" onClick={() => setRotating(true)}>
-              Make a new secret
-            </Button>
+      </Box>
+      <Fold title="Identity and address" open>
+        <Facts>
+          <Fact label="App id">
+            <Box component="span" className="mono" sx={{ fontSize: 13 }}>
+              {app.slug}
+            </Box>
+          </Fact>
+          <Fact label="Hosting">
+            {!plugin
+              ? "Hosted by Switch, once a version is live"
+              : plugin.declared
+                ? "Set in Switch's configuration"
+                : plugin.hosted
+                  ? "Hosted by Switch"
+                  : "Served by whoever built it"}
+          </Fact>
+          {plugin && (
+            <>
+              <Fact label="Address">
+                {plugin.urls.length === 0
+                  ? plugin.hosted
+                    ? "None: Switch has no address set to serve apps at"
+                    : "None"
+                  : plugin.urls.map((url) => {
+                      const href = safeHttpUrl(url);
+                      return (
+                        <Box key={url} className="mono" sx={{ fontSize: 13 }}>
+                          {href ? (
+                            <Link href={href} target="_blank" rel="noreferrer">
+                              {url}
+                            </Link>
+                          ) : (
+                            url
+                          )}
+                        </Box>
+                      );
+                    })}
+              </Fact>
+              <Fact label="Room kinds">
+                <Box component="span" className="mono" sx={{ fontSize: 13 }}>
+                  {plugin.roomKinds.join(", ") || "None"}
+                </Box>
+              </Fact>
+              <Fact label="What people start from it">
+                {plugin.actions.length === 0 ? "Nothing" : plugin.actions.map((action) => action.title).join(", ")}
+              </Fact>
+              <Fact label="Items">
+                {plugin.store
+                  ? `${plugin.store.kept || plugin.store.baseUrl === null ? "Kept by Switch" : plugin.store.baseUrl} · ${plugin.store.itemTypes.map((type) => type.name).join(", ")}`
+                  : "None"}
+              </Fact>
+            </>
           )}
-        </Stack>
+        </Facts>
+      </Fold>
+      {ownStore && changeable && admin && (
+        <Fold title="Secret">
+          <Box component="p" sx={{ color: INK_3, m: 0 }}>
+            The app's store uses this to talk to Switch. Making a new one stops the old one at once.
+          </Box>
+          <Box>
+            <AppButton small onClick={() => setRotating(true)}>
+              Make a new secret
+            </AppButton>
+          </Box>
+        </Fold>
+      )}
+      {plugin && app.canManage && (
+        <Fold title="Manifest (JSON)">
+          <ManifestText key={manifestKey} slug={app.slug} />
+          {changeable && admin && (
+            <Box>
+              <AppButton small onClick={() => setEditing(true)}>
+                Edit the manifest
+              </AppButton>
+            </Box>
+          )}
+        </Fold>
+      )}
+      {plugin?.declared && (
+        <Box component="p" sx={{ color: INK_3, mt: 2 }}>
+          Switch's configuration installs this app in every workspace, so it is changed there, not here.
+        </Box>
       )}
       {app.canManage && (plugin === null || changeable) && (
-        <Stack
-          direction="row"
-          spacing={2}
+        <Box
           sx={{
-            mt: 4,
-            p: 2,
-            border: 1,
-            borderColor: "error.light",
-            borderRadius: 2,
+            maxWidth: 620,
+            mt: "34px",
+            padding: "18px",
+            border: "1px solid #e7b9b5",
+            borderRadius: "16px",
+            display: "flex",
+            gap: 2,
             alignItems: "center",
             flexWrap: "wrap",
-            rowGap: 1,
           }}
         >
-          <Box sx={{ flex: "1 1 280px" }}>
-            <Typography variant="subtitle2">Remove {app.name}</Typography>
-            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          <Box sx={{ flex: 1, minWidth: 220 }}>
+            <Box component="b" sx={{ fontWeight: 600 }}>
+              Remove {app.name}
+            </Box>
+            <Box component="p" sx={{ m: "2px 0 0", fontSize: 13.5, color: INK_2 }}>
               {plugin
-                ? "Its rooms stay, but nobody can start new ones through it and its pages stop opening."
+                ? "Its rooms stay, but nobody can start new ones and its pages stop opening."
                 : "Every version uploaded for it is deleted."}
-            </Typography>
+            </Box>
           </Box>
-          <Button color="error" variant="outlined" onClick={() => setRemoving(true)}>
+          <AppButton tone="danger" onClick={() => setRemoving(true)}>
             Remove app
-          </Button>
-        </Stack>
+          </AppButton>
+        </Box>
       )}
       {editing && plugin && (
         <EditDialog

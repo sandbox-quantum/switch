@@ -283,7 +283,6 @@ export const ROUTES: readonly AppRoute[] = [
   page("/apps", plugins, <AppsPage />),
   page("/apps/new", plugins, <NewAppPage />),
   page("/apps/:slug", plugins, <AppPage />),
-  page("/apps/:slug/:tab", plugins, <AppPage />),
   redirect("/settings/plugins", "/apps"),
   // Usage & budget (pages/usage) is off until it is offered.
   redirect("/usage", "/settings"),

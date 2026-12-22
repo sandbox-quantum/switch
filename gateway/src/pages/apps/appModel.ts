@@ -4,6 +4,7 @@ import type {
   PluginAbout,
   PluginDraft,
   PluginPublisher,
+  PluginSetup,
 } from "@switch-console/switch-client/contracts/plugins";
 import { useAuth } from "../../data/AuthContext";
 import { pluginsClient } from "../../data/clients";
@@ -19,6 +20,9 @@ export interface AppEntry {
   name: string;
   description: string | null;
   about: PluginAbout;
+  /** What it asks the workspace to fill in, and how many required ones are still empty. */
+  setup: PluginSetup[];
+  needsSetup: number;
   madeBy: PluginPublisher | null;
   /** The signed-in person may rename it, remove it and work on its versions. */
   canManage: boolean;
@@ -35,6 +39,8 @@ export function appEntries(plugins: Plugin[], drafts: PluginDraft[]): AppEntry[]
         name: plugin.name,
         description: plugin.description,
         about: plugin.about,
+        setup: plugin.setup,
+        needsSetup: plugin.needsSetup,
         madeBy: plugin.madeBy,
         canManage: plugin.canManage,
         plugin,
@@ -49,6 +55,8 @@ export function appEntries(plugins: Plugin[], drafts: PluginDraft[]): AppEntry[]
           name: draft.name,
           description: draft.description,
           about: draft.about,
+          setup: draft.setup,
+          needsSetup: draft.needsSetup,
           madeBy: draft.madeBy,
           // The server lists a draft only to those who manage it.
           canManage: true,

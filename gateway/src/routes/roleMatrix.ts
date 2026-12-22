@@ -103,7 +103,6 @@ export const PAGES: readonly MatrixPage[] = [
   page("/apps", EVERYONE, "plugins"),
   page("/apps/new", EVERYONE, "plugins"),
   page("/apps/:slug", EVERYONE, "plugins"),
-  page("/apps/:slug/:tab", EVERYONE, "plugins"),
 
   page("/settings/general", EVERYONE),
   page("/settings/general/private-channel-rooms", ADMINS),

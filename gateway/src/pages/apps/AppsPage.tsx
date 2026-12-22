@@ -1,8 +1,8 @@
-import { Alert, Box, Button, ButtonBase, Chip, CircularProgress, Typography } from "@mui/material";
+import { Alert, Box, CircularProgress } from "@mui/material";
 import { Plus } from "lucide-react";
 import { Link as RouterLink } from "react-router";
-import PageHeader from "../../components/PageHeader";
 import AppArt from "./AppArt";
+import { AppButton, INK, INK_2, LINE, LINE_2, PAGE_SX, PageTitle, StateChip } from "./appLook";
 import { type AppEntry, useApps } from "./appModel";
 
 /**
@@ -14,31 +14,25 @@ import { type AppEntry, useApps } from "./appModel";
 export default function AppsPage() {
   const { data: apps, error, loading } = useApps();
   return (
-    <Box>
-      <PageHeader
-        title={
-          <Typography variant="h5" sx={{ mb: 3 }}>
-            Apps
-          </Typography>
-        }
-        actions={
-          <Button component={RouterLink} to="/apps/new" variant="contained" startIcon={<Plus size={18} />}>
-            New app
-          </Button>
-        }
-      />
+    <Box sx={PAGE_SX}>
+      <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2, mb: "30px" }}>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <PageTitle>Apps</PageTitle>
+        </Box>
+        <AppButton component={RouterLink} to="/apps/new" icon={<Plus />}>
+          New app
+        </AppButton>
+      </Box>
       {loading && <CircularProgress size={24} />}
       {error && <Alert severity="error">Could not read the workspace's apps: {error}</Alert>}
       {apps && apps.length === 0 && (
-        <Typography sx={{ color: "text.secondary" }}>
-          There is no app in this workspace yet. Start one with New app.
-        </Typography>
+        <Box sx={{ color: INK_2 }}>There is no app in this workspace yet. Start one with New app.</Box>
       )}
       {apps && apps.length > 0 && (
         <Box
           sx={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))",
             gap: 3,
             maxWidth: 1240,
           }}
@@ -52,46 +46,57 @@ export default function AppsPage() {
   );
 }
 
+/** What an app's picture says about its state: a draft, or one that still needs setting up. */
+export function CardState({ app }: { app: AppEntry }) {
+  if (app.draft) return <StateChip tone="draft" onArt>Draft · not live yet</StateChip>;
+  if (app.needsSetup > 0) return <StateChip tone="need" onArt>Needs setup</StateChip>;
+  return null;
+}
+
+/** The card an app is shown as: its picture, its name and a line about it. */
+export const CARD_SX = {
+  border: `1px solid ${LINE}`,
+  borderRadius: "18px",
+  bgcolor: "#fff",
+  overflow: "hidden",
+  display: "flex",
+  flexDirection: "column",
+  textAlign: "left",
+  color: INK,
+} as const;
+
 function AppCard({ app }: { app: AppEntry }) {
   return (
-    <ButtonBase
+    <Box
       component={RouterLink}
       to={`/apps/${app.slug}`}
       sx={{
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "stretch",
-        justifyContent: "flex-start",
-        textAlign: "left",
-        border: "1px solid",
-        borderColor: "divider",
-        borderRadius: 3,
-        overflow: "hidden",
-        bgcolor: "background.paper",
-        transition: "box-shadow 0.15s ease",
-        "&:hover, &:focus-visible": { boxShadow: 3 },
+        ...CARD_SX,
+        textDecoration: "none",
+        transition: "transform .15s ease, box-shadow .15s ease, border-color .15s ease",
+        "&:hover": {
+          transform: "translateY(-3px)",
+          boxShadow: "0 14px 28px -18px rgba(16,18,20,.4)",
+          borderColor: LINE_2,
+        },
+        "&:focus-visible": { outline: "2px solid #1596d6", outlineOffset: "2px" },
+        "@media (prefers-reduced-motion: reduce)": { transition: "none" },
       }}
     >
-      <Box sx={{ position: "relative" }}>
-        <AppArt app={app} glyph={56} sx={{ aspectRatio: "16 / 10" }} />
-        {app.draft && (
-          <Chip
-            size="small"
-            label="Draft · not live yet"
-            sx={{ position: "absolute", top: 12, left: 12, bgcolor: "rgba(255,255,255,0.85)" }}
-          />
-        )}
-      </Box>
-      <Box sx={{ p: 2 }}>
-        <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+      <AppArt app={app} glyph={64} sx={{ aspectRatio: "16 / 10", borderRadius: 0 }}>
+        <CardState app={app} />
+      </AppArt>
+      <Box sx={{ padding: "16px 18px 18px", display: "flex", flexDirection: "column", gap: "4px", flex: 1 }}>
+        <Box component="h3" sx={{ m: 0, fontSize: 16.5, fontWeight: 600 }}>
           {app.name}
-        </Typography>
+        </Box>
         {app.description && (
-          <Typography
-            variant="body2"
+          <Box
+            component="p"
             sx={{
-              color: "text.secondary",
-              mt: 0.5,
+              m: 0,
+              fontSize: 13.5,
+              color: INK_2,
               display: "-webkit-box",
               WebkitLineClamp: 2,
               WebkitBoxOrient: "vertical",
@@ -99,9 +104,9 @@ function AppCard({ app }: { app: AppEntry }) {
             }}
           >
             {app.description}
-          </Typography>
+          </Box>
         )}
       </Box>
-    </ButtonBase>
+    </Box>
   );
 }

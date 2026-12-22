@@ -7286,6 +7286,11 @@ class Plugin(TenantScoped, Base):
     agents: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
+    # What the workspace fills in for it to run, each entry naming the
+    # setting in `settings` it fills.
+    setup: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
     about: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
@@ -7446,6 +7451,44 @@ class PluginVersion(TenantScoped, Base):
     published_by_name: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PluginLook(TenantScoped, Base):
+    """What a workspace chose for one of its plug-ins in place of what the
+    plug-in's manifest says: how it is shown where apps are listed (a name, a
+    description, the colour of its tile and a cover image, each optional), and
+    in `setup` the settings it filled in for the plug-in to run, by key.
+
+    Keyed by slug rather than by plug-in, as `plugin_versions` is, so one not
+    installed yet has it too, and it stays as versions come and go. `cover` is
+    "own" where the workspace gave an image, kept as the `plugin_files` row
+    `look:<slug>` at `cover_version`, "none" where it took the package's away,
+    and null where the package's shows.
+    """
+
+    __tablename__ = "plugin_looks"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "slug"),
+        CheckConstraint("cover IN ('own', 'none')", name="ck_plugin_looks_cover"),
+    )
+
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    color: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cover: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cover_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    setup: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
     )
 
 

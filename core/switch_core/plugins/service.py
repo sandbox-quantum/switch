@@ -37,7 +37,7 @@ from switch_core.plugins.apps_address import (
     kept_url,
     preview_url,
 )
-from switch_core.plugins.bundle import CheckedPlugin, PluginManifest
+from switch_core.plugins.bundle import CheckedPlugin, PluginManifest, setup_missing
 from switch_core.plugins.declared import SETTING
 from switch_core.plugins.manifest import PluginError
 from switch_core.rooms_yaml import PluginRun
@@ -412,6 +412,15 @@ class Plugins:
     ) -> RunnableAction:
         plugin = await self.get(session, slug)
         action = action_of(plugin, action_name)
+        missing = setup_missing(plugin.setup, plugin.settings)
+        if missing:
+            raise PluginError(
+                409,
+                "NEEDS_SETUP",
+                f"{plugin.name} needs setup before it can start new rooms: "
+                f"{', '.join(missing)}. A workspace admin fills it in under "
+                "Apps, in the app's Settings.",
+            )
         return RunnableAction(
             plugin_slug=plugin.slug,
             name=action["name"],
@@ -484,6 +493,15 @@ def manifest_json(plugin: Plugin) -> dict[str, Any]:
     if plugin.agents:
         out["agents"] = list(plugin.agents)
     out["settings"] = dict(plugin.settings)
+    if plugin.setup:
+        out["setup"] = [
+            {
+                key: value
+                for key, value in slot.items()
+                if value not in (None, [], False)
+            }
+            for slot in plugin.setup
+        ]
     if plugin.about:
         out["about"] = dict(plugin.about)
     return out

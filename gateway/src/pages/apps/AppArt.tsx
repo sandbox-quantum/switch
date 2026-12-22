@@ -1,24 +1,22 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import { LayoutGrid } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { pluginsClient } from "../../data/clients";
 import { type AppEntry, type TileColor, tileColor } from "./appModel";
 
-const TILES: Record<TileColor, { background: string; ink: string }> = {
-  pink: { background: "#F7CFD1", ink: "#8C4A50" },
-  green: { background: "#DDF5D3", ink: "#4B7A3C" },
-  blue: { background: "#D5E8F7", ink: "#3D6A8F" },
-  yellow: { background: "#F8E9BF", ink: "#86691C" },
-  lilac: { background: "#E4DAF7", ink: "#62499A" },
+export const TILES: Record<TileColor, { background: string; ink: string }> = {
+  pink: { background: "#f6cfd0", ink: "#8d3a3d" },
+  green: { background: "#dcf5d2", ink: "#3a7426" },
+  blue: { background: "#d1eef5", ink: "#1f6f82" },
+  yellow: { background: "#f7e9b8", ink: "#7c611a" },
+  lilac: { background: "#e2dcf7", ink: "#55469a" },
 };
 
 /** The app's cover image as an object URL, once read; null while it is not, or where it has none. */
-function useCover(app: Pick<AppEntry, "slug" | "about">): string | null {
+function useCover(slug: string, cover: string | null): string | null {
   const [url, setUrl] = useState<string | null>(null);
-  const { slug } = app;
-  const { hasCover } = app.about;
   useEffect(() => {
-    if (!hasCover) {
+    if (cover === null) {
       setUrl(null);
       return;
     }
@@ -39,8 +37,51 @@ function useCover(app: Pick<AppEntry, "slug" | "about">): string | null {
       dropped = true;
       if (made) URL.revokeObjectURL(made);
     };
-  }, [slug, hasCover]);
+  }, [slug, cover]);
   return url;
+}
+
+/** A tile in `color`, holding `image` where there is one and a glyph in its corner where there is not. */
+export function Tile({
+  color,
+  image,
+  glyph,
+  children,
+  sx,
+}: {
+  color: TileColor;
+  /** The address of the picture that covers the tile. */
+  image: string | null;
+  /** The glyph's size in pixels. */
+  glyph: number;
+  /** What sits on top of the picture, such as a state chip. */
+  children?: ReactNode;
+  sx?: SxProps<Theme>;
+}) {
+  const tile = TILES[color];
+  const inset = glyph >= 60 ? { right: 18, bottom: 14 } : { right: 12, bottom: 10 };
+  return (
+    <Box
+      sx={[
+        { position: "relative", overflow: "hidden", bgcolor: tile.background, color: tile.ink, borderRadius: "18px" },
+        ...(Array.isArray(sx) ? sx : [sx]),
+      ]}
+    >
+      {image ? (
+        <Box
+          component="img"
+          src={image}
+          alt=""
+          sx={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
+        />
+      ) : (
+        <Box aria-hidden sx={{ position: "absolute", opacity: 0.55, ...inset }}>
+          <LayoutGrid size={glyph} strokeWidth={1.25} />
+        </Box>
+      )}
+      {children && <Box sx={{ position: "absolute", left: 14, top: 14 }}>{children}</Box>}
+    </Box>
+  );
 }
 
 /**
@@ -50,38 +91,18 @@ function useCover(app: Pick<AppEntry, "slug" | "about">): string | null {
 export default function AppArt({
   app,
   glyph,
+  children,
   sx,
 }: {
   app: Pick<AppEntry, "slug" | "about">;
-  /** The glyph's size in pixels. */
   glyph: number;
+  children?: ReactNode;
   sx?: SxProps<Theme>;
 }) {
-  const cover = useCover(app);
-  const tile = TILES[tileColor(app)];
+  const cover = useCover(app.slug, app.about.cover);
   return (
-    <Box
-      aria-hidden
-      sx={{
-        position: "relative",
-        overflow: "hidden",
-        bgcolor: tile.background,
-        color: tile.ink,
-        display: "grid",
-        placeItems: "center",
-        ...sx,
-      }}
-    >
-      {cover ? (
-        <Box
-          component="img"
-          src={cover}
-          alt=""
-          sx={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
-        />
-      ) : (
-        <LayoutGrid size={glyph} strokeWidth={1.4} style={{ opacity: 0.6 }} />
-      )}
-    </Box>
+    <Tile color={tileColor(app)} image={cover} glyph={glyph} sx={sx}>
+      {children}
+    </Tile>
   );
 }

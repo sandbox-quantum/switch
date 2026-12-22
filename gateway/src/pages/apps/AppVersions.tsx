@@ -2,7 +2,6 @@ import {
   Alert,
   Box,
   Button,
-  Chip,
   CircularProgress,
   Dialog,
   DialogActions,
@@ -10,21 +9,18 @@ import {
   DialogContentText,
   DialogTitle,
   Stack,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableRow,
   TextField,
   Typography,
 } from "@mui/material";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { ExternalLink, Upload } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
 import type { PluginVersion } from "@switch-console/switch-client/contracts/plugins";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { pluginsClient } from "../../data/clients";
 import { TABULAR_SX, absoluteTitle, formatRelative, pluralize } from "../../theme/format";
 import { formatBytes } from "../resources/templateFormat";
 import { useLoad } from "../workspace/useLoad";
+import { AppButton, Banner, INK_3, LINE, StateChip } from "./appLook";
 
 function describe(cause: unknown): string {
   return cause instanceof Error && cause.message ? cause.message : "Something went wrong.";
@@ -226,16 +222,6 @@ export function UploadedDialog({
   );
 }
 
-const STATE_CHIPS: Record<VersionState, ReactNode> = {
-  live: <Chip size="small" color="success" label="Live" />,
-  draft: <Chip size="small" variant="outlined" label="Draft" />,
-  earlier: (
-    <Typography variant="body2" sx={{ color: "text.secondary" }}>
-      Earlier
-    </Typography>
-  ),
-};
-
 /**
  * The versions of an app Switch hosts, newest first, for an admin or whoever
  * made it: each one previewed at its own address, deleted, and, by an admin,
@@ -268,89 +254,136 @@ export function VersionsPanel({
   if (deleting) asked.current = deleting.version;
   const liveVersion = data?.liveVersion ?? null;
 
+  const draft = data?.versions.find((version) => versionState(version, liveVersion) === "draft") ?? null;
+
   return (
     <Box>
-      <Stack direction="row" spacing={2} sx={{ alignItems: "flex-start", mb: 1 }}>
-        <Box sx={{ flex: 1, minWidth: 0 }}>
-          <Typography variant="subtitle2">Versions</Typography>
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            Each upload is kept and never changes, and can be tried at its own address before it is live. Making a
-            version live changes what everyone in the workspace sees{canMakeLive ? "." : ", so a workspace admin does it."}
-          </Typography>
-        </Box>
-        <Button size="small" variant="outlined" onClick={onUpload} sx={{ flexShrink: 0 }}>
-          Upload a version
-        </Button>
-      </Stack>
-      {loading && <CircularProgress size={20} />}
-      {error && <Alert severity="error">Could not read the versions: {error}</Alert>}
-      {data && data.versions.length === 0 && (
-        <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          No version is uploaded yet.
-        </Typography>
+      {draft && (
+        <Banner
+          tone="draft"
+          title={`Version ${draft.version} is a draft`}
+          actions={
+            <>
+              {draft.previewUrl && (
+                <AppButton component="a" href={draft.previewUrl} target="_blank" rel="noreferrer" icon={<ExternalLink />}>
+                  Try it
+                </AppButton>
+              )}
+              {canMakeLive && (
+                <AppButton tone="primary" onClick={() => onMakeLive(draft, liveVersion)}>
+                  Make live
+                </AppButton>
+              )}
+            </>
+          }
+        >
+          Only you and the workspace's admins see it. Try it at its own address
+          {canMakeLive
+            ? ", then make it live for everyone in the workspace."
+            : "; a workspace admin makes it live for everyone in the workspace, so ask one when it is ready."}
+        </Banner>
       )}
-      {data && data.versions.length > 0 && (
-        <Box sx={{ overflowX: "auto" }}>
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>Version</TableCell>
-                <TableCell>Note</TableCell>
-                <TableCell>Published by</TableCell>
-                <TableCell>Size</TableCell>
-                <TableCell>State</TableCell>
-                <TableCell />
-              </TableRow>
-            </TableHead>
-            <TableBody>
+      <Box sx={{ border: `1px solid ${LINE}`, borderRadius: "16px", bgcolor: "#fff", maxWidth: 980, overflowX: "auto" }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: "12px", padding: "14px 18px", borderBottom: `1px solid ${LINE}` }}>
+          <Box component="h3" sx={{ flex: 1, m: 0, fontSize: 15, fontWeight: 600 }}>
+            Versions
+          </Box>
+          <AppButton small icon={<Upload />} onClick={onUpload}>
+            Upload a version
+          </AppButton>
+        </Box>
+        {loading && !data && (
+          <Box sx={{ padding: "14px 18px" }}>
+            <CircularProgress size={20} />
+          </Box>
+        )}
+        {error && (
+          <Alert severity="error" sx={{ m: 2 }}>
+            Could not read the versions: {error}
+          </Alert>
+        )}
+        {data && data.versions.length === 0 && (
+          <Box sx={{ padding: "14px 18px", color: INK_3, fontSize: 14.5 }}>No version is uploaded yet.</Box>
+        )}
+        {data && data.versions.length > 0 && (
+          <Box
+            component="table"
+            sx={{
+              width: "100%",
+              borderCollapse: "collapse",
+              "& th": {
+                textAlign: "left",
+                fontSize: 12.5,
+                fontWeight: 500,
+                color: INK_3,
+                padding: "10px 18px",
+                borderBottom: `1px solid ${LINE}`,
+              },
+              "& td": { padding: "12px 18px", borderTop: `1px solid ${LINE}`, fontSize: 14.5, verticalAlign: "middle" },
+              "& tbody tr:first-of-type td": { borderTop: 0 },
+            }}
+          >
+            <thead>
+              <tr>
+                <th>Version</th>
+                <th>Note</th>
+                <th>Published by</th>
+                <th>When</th>
+                <th />
+                <th />
+              </tr>
+            </thead>
+            <tbody>
               {data.versions.map((version) => {
                 const state = versionState(version, liveVersion);
                 return (
-                  <TableRow key={version.version}>
-                    <TableCell sx={{ ...TABULAR_SX, fontWeight: 600 }}>{version.version}</TableCell>
-                    <TableCell sx={{ overflowWrap: "anywhere", color: version.note ? undefined : "text.secondary" }}>
+                  <tr key={version.version}>
+                    <td>
+                      <Box component="b" sx={{ ...TABULAR_SX, fontWeight: 600 }}>
+                        v{version.version}
+                      </Box>
+                    </td>
+                    <Box component="td" sx={{ overflowWrap: "anywhere", color: version.note ? undefined : INK_3 }}>
                       {version.note || "No note"}
-                    </TableCell>
-                    <TableCell>
-                      <Typography variant="body2">{publisherLabel(version)}</Typography>
-                      <Typography
-                        variant="body2"
-                        sx={{ color: "text.secondary" }}
-                        title={absoluteTitle(version.createdAt)}
-                      >
-                        {formatRelative(version.createdAt)}
-                      </Typography>
-                    </TableCell>
-                    <TableCell sx={{ whiteSpace: "nowrap", color: "text.secondary" }}>
-                      {pluralize(version.files, "file")} · {formatBytes(version.bytes)}
-                    </TableCell>
-                    <TableCell>{STATE_CHIPS[state]}</TableCell>
-                    <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
-                      {version.previewUrl && (
-                        <Button size="small" component="a" href={version.previewUrl} target="_blank" rel="noreferrer">
-                          Preview
-                        </Button>
+                    </Box>
+                    <td>{publisherLabel(version)}</td>
+                    <Box
+                      component="td"
+                      sx={{ color: INK_3, whiteSpace: "nowrap" }}
+                      title={`${absoluteTitle(version.createdAt)} · ${pluralize(version.files, "file")} · ${formatBytes(version.bytes)}`}
+                    >
+                      {formatRelative(version.createdAt)}
+                    </Box>
+                    <td>
+                      {state === "live" && <StateChip tone="live">Live</StateChip>}
+                      {state === "draft" && <StateChip tone="draft">Draft</StateChip>}
+                    </td>
+                    <Box component="td" sx={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                      {version.previewUrl && state !== "live" && (
+                        <AppButton small tone="ghost" component="a" href={version.previewUrl} target="_blank" rel="noreferrer">
+                          Try it
+                        </AppButton>
                       )}
                       {state !== "live" && (
                         <>
                           {canMakeLive && (
-                            <Button size="small" onClick={() => onMakeLive(version, liveVersion)}>
+                            <AppButton small tone="ghost" onClick={() => onMakeLive(version, liveVersion)}>
                               {state === "draft" ? "Make live" : "Go back to this"}
-                            </Button>
+                            </AppButton>
                           )}
-                          <Button size="small" color="error" onClick={() => setDeleting(version)}>
+                          <AppButton small tone="ghost" sx={{ color: "#b3261e" }} onClick={() => setDeleting(version)}>
                             Delete
-                          </Button>
+                          </AppButton>
                         </>
                       )}
-                    </TableCell>
-                  </TableRow>
+                    </Box>
+                  </tr>
                 );
               })}
-            </TableBody>
-          </Table>
-        </Box>
-      )}
+            </tbody>
+          </Box>
+        )}
+      </Box>
       <ConfirmDialog
         open={deleting !== null}
         title={`Delete version ${asked.current ?? ""} of ${name}?`}

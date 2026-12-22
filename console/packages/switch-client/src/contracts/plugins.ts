@@ -70,16 +70,32 @@ export type PluginPublisher = z.infer<typeof pluginPublisherSchema>;
 
 /**
  * How a plug-in is shown where apps are listed: the steps of how it works,
- * the colour of its tile, and whether it has a cover image to read.
+ * the colour of its tile, and its cover image.
  */
 export const pluginAboutSchema = z.object({
   howItWorks: z.array(z.string()),
   color: z.string().nullable(),
-  hasCover: z.boolean(),
+  /** Names the cover image as it is now, changing when the image does; null where it has none. */
+  cover: z.string().nullable().default(null),
 });
 export type PluginAbout = z.infer<typeof pluginAboutSchema>;
 
-const NO_ABOUT: PluginAbout = { howItWorks: [], color: null, hasCover: false };
+const NO_ABOUT: PluginAbout = { howItWorks: [], color: null, cover: null };
+
+/** One thing a plug-in asks the workspace to fill in, and what it is filled with. */
+export const pluginSetupSchema = z.object({
+  key: z.string(),
+  type: z.enum(['agent', 'choice', 'text']),
+  label: z.string(),
+  description: z.string(),
+  required: z.boolean(),
+  /** What a choice is picked from. */
+  options: z.array(z.string()),
+  placeholder: z.string().nullable(),
+  /** Empty where it is not filled in. */
+  value: z.string(),
+});
+export type PluginSetup = z.infer<typeof pluginSetupSchema>;
 
 export const pluginSchema = z.object({
   pluginId: z.string(),
@@ -110,6 +126,10 @@ export const pluginSchema = z.object({
   previewUrlTemplate: z.string().nullable().default(null),
   /** Empty from a server that predates it. */
   about: pluginAboutSchema.default(NO_ABOUT),
+  /** What it asks the workspace to fill in. Empty from a server that predates it. */
+  setup: z.array(pluginSetupSchema).default([]),
+  /** How many required entries of `setup` are empty: while any is, its actions are refused. */
+  needsSetup: z.number().int().default(0),
   /** Who uploaded its first version; null for one installed from a manifest. */
   madeBy: pluginPublisherSchema.nullable().default(null),
   /**
@@ -155,6 +175,8 @@ export const pluginDraftSchema = z.object({
   name: z.string(),
   description: z.string().nullable().default(null),
   about: pluginAboutSchema.default(NO_ABOUT),
+  setup: z.array(pluginSetupSchema).default([]),
+  needsSetup: z.number().int().default(0),
   madeBy: pluginPublisherSchema.nullable().default(null),
   versions: z.number().int(),
   latest: pluginVersionSchema,
@@ -195,6 +217,16 @@ export type PluginManifest = {
   rooms?: { kinds: string[]; actions: unknown[] };
   agents?: { key: string; description: string; instructions: string }[];
   settings?: Record<string, unknown>;
+  /** What the workspace fills in, each entry naming the setting it fills by `key`. */
+  setup?: {
+    key: string;
+    type: 'agent' | 'choice' | 'text';
+    label: string;
+    description: string;
+    required?: boolean;
+    options?: string[];
+    placeholder?: string;
+  }[];
   /** `cover` is the path of an image under the package's `ui/` folder. */
   about?: { howItWorks?: string[]; color?: string; cover?: string };
 };

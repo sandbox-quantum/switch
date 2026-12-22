@@ -101,7 +101,6 @@ PAGE_PATHS: tuple[str, ...] = (
     "/apps",
     "/apps/new",
     "/apps/{slug}",
-    "/apps/{slug}/{tab}",
     "/settings/api-keys",
     "/settings/guardrails",
     "/settings/message-routing",

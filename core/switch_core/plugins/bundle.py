@@ -36,6 +36,11 @@ part after the name is optional:
 - `agents`: the agents it needs, each with the instructions it brings. An
   installer points each at an agent of the workspace in `settings`.
 - `settings`: the plug-in's own configuration, which Switch stores and shows.
+- `setup`: what the workspace fills in for the plug-in to run, each entry
+  naming the setting it fills by `key`, its `type` ("agent", "choice" with
+  `options`, or "text"), a `label` and a `description`. A `required` one left
+  empty holds the plug-in's actions back. The setting's value in `settings`
+  is what it starts as.
 - `about`: how it is shown to people where apps are listed: the steps of
   `howItWorks`, the `color` of its tile, and a `cover` image, a file of the
   hosted screens' package named by its path under `ui/`.
@@ -73,6 +78,10 @@ RELAY_PATH_MAX_CHARS = 200
 AGENTS_MAX = 20
 SETTINGS_MAX_BYTES = 16 * 1024
 HOW_IT_WORKS_MAX = 5
+SETUP_MAX = 12
+SETUP_OPTIONS_MAX = 10
+SETUP_VALUE_MAX_CHARS = 500
+SETUP_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}")
 HOW_IT_WORKS_STEP_MAX_CHARS = 120
 COVER_PATH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\.(?:png|jpe?g|webp)")
 # What `plugins.base_url` holds for a plug-in whose items Switch keeps: no
@@ -140,6 +149,19 @@ class AboutPart(BaseModel):
     cover: str | None = None
 
 
+class SetupPart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str
+    type: Literal["agent", "choice", "text"]
+    label: str
+    description: str
+    required: bool = False
+    # The values a choice is picked from.
+    options: list[str] = Field(default_factory=list)
+    placeholder: str | None = None
+
+
 class PluginManifest(BaseModel):
     """A plug-in as it is installed: by an admin through the gateway, or by
     the server's configuration (`SWITCH_PLUGINS`)."""
@@ -154,6 +176,7 @@ class PluginManifest(BaseModel):
     rooms: RoomsPart | None = None
     agents: list[AgentPart] = Field(default_factory=list)
     settings: dict[str, Any] = Field(default_factory=dict)
+    setup: list[SetupPart] = Field(default_factory=list)
     about: AboutPart | None = None
 
 
@@ -175,6 +198,7 @@ class CheckedPlugin:
     actions: list[dict[str, Any]]
     agents: list[dict[str, Any]]
     settings: dict[str, Any]
+    setup: list[dict[str, Any]]
     about: dict[str, Any]
     # Switch keeps its items (`base_url` is then `KEPT_STORE`), and serves
     # its screens (`urls` is then empty until the install says where).
@@ -200,6 +224,7 @@ class CheckedPlugin:
             "actions": self.actions,
             "agents": self.agents,
             "settings": self.settings,
+            "setup": self.setup,
             "about": self.about,
             "kept": self.kept,
             "hosted": self.hosted,
@@ -246,9 +271,85 @@ class Basics:
     room_kinds: list[str]
     agents: list[dict[str, Any]]
     settings: dict[str, Any]
+    setup: list[dict[str, Any]]
     about: dict[str, Any]
     kept: bool
     hosted: bool
+
+
+def setup_value_problem(slot: dict[str, Any], value: Any) -> str | None:
+    """Why `value` cannot fill `slot`, or None where it can. An empty text
+    empties it."""
+    label = slot["label"]
+    if not isinstance(value, str) or len(value) > SETUP_VALUE_MAX_CHARS:
+        return f"{label} is a text of at most {SETUP_VALUE_MAX_CHARS} characters."
+    if slot["type"] == "choice" and value and value not in slot["options"]:
+        return f"{label} is one of {', '.join(slot['options'])}."
+    return None
+
+
+def setup_missing(setup: list[dict[str, Any]], settings: dict[str, Any]) -> list[str]:
+    """The labels of the required entries of `setup` that `settings` leaves
+    empty."""
+    return [
+        slot["label"]
+        for slot in setup
+        if slot["required"] and not settings.get(slot["key"])
+    ]
+
+
+def _check_setup(
+    setup: list[SetupPart], settings: dict[str, Any]
+) -> list[dict[str, Any]]:
+    if len(setup) > SETUP_MAX:
+        raise invalid(f"A plug-in's `setup` has at most {SETUP_MAX} entries.")
+    require_unique([slot.key for slot in setup], "the setup key")
+    out: list[dict[str, Any]] = []
+    for slot in setup:
+        if not SETUP_KEY.fullmatch(slot.key):
+            raise invalid(
+                f"Setup key {slot.key!r} is not a setting's name: a letter, then "
+                "up to 39 letters, digits or underscores."
+            )
+        options = [
+            require_text(option, f"An option of {slot.key!r}", TITLE_MAX_CHARS)
+            for option in slot.options
+        ]
+        if slot.type == "choice" and not 2 <= len(options) <= SETUP_OPTIONS_MAX:
+            raise invalid(
+                f"The choice {slot.key!r} has 2 to {SETUP_OPTIONS_MAX} `options`."
+            )
+        if slot.type != "choice" and options:
+            raise invalid(f"Only a choice has `options`; {slot.key!r} is not one.")
+        checked = {
+            "key": slot.key,
+            "type": slot.type,
+            "label": require_text(
+                slot.label, f"The label of {slot.key!r}", TITLE_MAX_CHARS
+            ),
+            "description": require_text(
+                slot.description,
+                f"The description of {slot.key!r}",
+                DESCRIPTION_MAX_CHARS,
+            ),
+            "required": slot.required,
+            "options": options,
+            "placeholder": (
+                require_text(
+                    slot.placeholder,
+                    f"The placeholder of {slot.key!r}",
+                    TITLE_MAX_CHARS,
+                )
+                if slot.placeholder is not None
+                else None
+            ),
+        }
+        if slot.key in settings:
+            problem = setup_value_problem(checked, settings[slot.key])
+            if problem is not None:
+                raise invalid(f"`settings` starts {slot.key!r} wrong: {problem}")
+        out.append(checked)
+    return out
 
 
 def _check_about(about: AboutPart | None, hosted: bool) -> dict[str, Any]:
@@ -424,6 +525,7 @@ def check_basics(manifest: PluginManifest) -> Basics:
         room_kinds=_check_kinds(manifest.rooms),
         agents=_check_agents(manifest.agents),
         settings=manifest.settings,
+        setup=_check_setup(manifest.setup, manifest.settings),
         about=_check_about(
             manifest.about, manifest.screens is not None and manifest.screens.hosted
         ),
