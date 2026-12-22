@@ -1,7 +1,7 @@
 {{- if .Values.egress.enabled }}
 {{- $v := .Values }}
 {{- $s := $v.squid }}
-{{- $core := $v.operator.server_host }}
+{{- $core := trimPrefix "https://" ($v.box.serverUrl | default "") }}
 ---
 apiVersion: v1
 kind: ConfigMap

@@ -19,11 +19,13 @@ extra_images:
     - registry.example/hosted-agents-box@sha256:9999999999999999999999999999999999999999999999999999999999999999
 region: xx-example-1
 boxes_cluster_name: example-boxes
-server_url: https://switch-core.example.net
+server_url: https://boxes-api.example.net
+box:
+  serverUrl: https://switch-core.example.net
 pod_identity_roles:
   node-gate: arn:aws:iam::000000000000:role/example-node-gate
 operator:
-  server_host: switch-core.example.net
+  server_host: boxes-api.example.net
   server_cidrs: ["192.0.2.0/28"]
   zones: ["xx-example-1a"]
 squid:

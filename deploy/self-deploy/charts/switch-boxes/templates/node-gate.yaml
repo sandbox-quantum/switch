@@ -16,7 +16,7 @@ namespaces (agents-check-...-g1|px|rs) and to removing its own taint from a node
 {{- $config := dict
   "python_image" $python
   "alpine_image" (include "boxes.image" (list "extra_images.gate_alpine" $v.extra_images.gate_alpine))
-  "server_host" (required "operator.server_host is required" $v.operator.server_host)
+  "server_host" (trimPrefix "https://" (required "box.serverUrl is required" $v.box.serverUrl))
   "server_cidrs" $v.operator.server_cidrs
   "proxy_host" (required "squid.cluster_ip is required" $v.squid.cluster_ip)
   "proxy_namespace" $v.namespaces.egressProxy

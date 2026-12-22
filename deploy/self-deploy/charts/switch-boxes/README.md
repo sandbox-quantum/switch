@@ -64,7 +64,8 @@ gVisor class name are fixed to today's values in this cut: the controller's code
 `tools/values_from_terraform.py` writes the values from `terraform output -json`, `release.json`, where each image was
 copied (`images.json`, each digest checked equal to the release's) and the public CA bundle. It refuses a missing
 output, a box machine label or taint other than the controller's, and secret names outside one `switch/<d>/shared/`.
-Terraform outputs it reads: `region`, `boxes_cluster_name`, `box_node_selector`, `box_node_toleration`,
+Terraform outputs it reads: `server_url` (Core's public URL: what each box enrols against, through squid; never
+boxes-api, which serves only the workers' routes), `region`, `boxes_cluster_name`, `box_node_selector`, `box_node_toleration`,
 `boxes_api_host` (Core's box-facing host, also the operator's `server_host`), `internal_alb_subnet_cidrs` (the internal ALB's own subnets, 1 to 4 ranges of /24 or narrower, that this host
 resolves to), `availability_zones`, `squid_cluster_ip`, `secret_names`, and optionally `image_registry`,
 `pod_identity_roles`, `box_node_gate_taint`, `volume_kms_key_arn` (the boxes' disks on the deployment's KMS

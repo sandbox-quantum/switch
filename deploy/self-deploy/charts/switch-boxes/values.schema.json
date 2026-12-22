@@ -834,6 +834,18 @@
           "description": "KMS key for the disks; empty uses the account's default EBS key."
         }
       }
+    },
+    "box": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Each box.",
+      "properties": {
+        "serverUrl": {
+          "type": "string",
+          "pattern": "^(https://[a-z0-9.-]+)?$",
+          "description": "What each box's controller enrols against: Core's public URL (Terraform's server_url), through squid. Never boxes-api."
+        }
+      }
     }
   }
 }

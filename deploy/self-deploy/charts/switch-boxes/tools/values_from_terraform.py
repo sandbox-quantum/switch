@@ -69,6 +69,9 @@ def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
     if {k: toleration.get(k) for k in FIXED_TAINT} != FIXED_TAINT:
         raise Refused(f"box_node_toleration must match {FIXED_TAINT}, got {toleration}")
     host = output(outputs, "boxes_api_host")
+    box_url = output(outputs, "server_url")
+    if not re.fullmatch(r"https://[a-z0-9.-]{1,253}", box_url or "") or box_url == f"https://{host}":
+        raise Refused(f"server_url must be Core's public https URL, not boxes-api, got {box_url!r}")
     if not re.fullmatch(r"[a-z0-9.-]{1,253}", host or ""):
         raise Refused(f"boxes_api_host must be a host name, got {host!r}")
     secret_names = output(outputs, "secret_names")
@@ -94,6 +97,8 @@ def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
         "region": output(outputs, "region"),
         "boxes_cluster_name": output(outputs, "boxes_cluster_name"),
         "server_url": f"https://{host}",
+        # Each box enrols against Core's full API on its public name, through squid; never boxes-api.
+        "box": {"serverUrl": box_url},
         "image_registry": output(outputs, "image_registry", required=False) or "",
         "pod_identity_roles": output(outputs, "pod_identity_roles", required=False) or {},
         "deployment": deployments.pop(),
