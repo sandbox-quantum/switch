@@ -270,6 +270,7 @@ REFUSED = [
     ("externalSecrets.enabled", False, "externalSecrets"),
     ("switch.decision", {"enabled": True}, "decision service"),
     ("switch.switchCore.hostedMore", {"unknown": 1}, "hostedMore"),
+    ("switch.switchCore.hostedMore", {"awsAccountLast4": "123456789012"}, "awsAccountLast4 must be the account id's last 4 digits"),
 ]
 
 
@@ -493,6 +494,8 @@ def check_values_from_terraform(problems: list[str]) -> None:
         "internal_alb_subnet_ids": {
             "value": ["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"]
         },
+        "aws_account_last4": {"value": "9012"},
+        "account_alias": {"value": "acme-switch"},
     }
     release = {
         "release": "2027.01.0",
@@ -524,6 +527,8 @@ def check_values_from_terraform(problems: list[str]) -> None:
             )
             return
         code, out = render(json.loads(made.stdout))
+        if "HOSTED_AWS_ACCOUNT_LAST4" not in out or "123456789012" in out:
+            problems.append("values_from_terraform.py doesn't carry the account's last 4 digits (and only those)")
         if (
             "alb.ingress.kubernetes.io/subnets: subnet-0aaaaaaaaaaaaaaaa,subnet-0bbbbbbbbbbbbbbbb"
             not in named(out, "Ingress", "sd-internal")
@@ -559,6 +564,15 @@ def check_values_from_terraform(problems: list[str]) -> None:
             problems.append("values_from_terraform.py takes a sensitive output")
 
 
+def check_account_line(problems: list[str]) -> None:
+    """The cluster page's account line reaches switch-core as the alias and the last 4 digits, never more."""
+    code, out = render(changed("switch.switchCore.hostedMore", {"awsAccountAlias": "acme-switch", "awsAccountLast4": "0012"}))
+    core = named(out, "Deployment", "sd-switch-core") if code == 0 else ""
+    for name, value in (("HOSTED_AWS_ACCOUNT_ALIAS", "acme-switch"), ("HOSTED_AWS_ACCOUNT_LAST4", "0012")):
+        if not re.search(rf"- name: {name}\n\s+value: \"?{value}\"?\n", core):
+            problems.append(f"{name} doesn't reach switch-core")
+
+
 def check_selfcheck(problems: list[str]) -> None:
     """The self-check intake: off by default (no selfcheck_token in controller.json, which a Core without the intake
     refuses); on, controller.json carries it, read from shared/selfcheck-token. Its route is the box cluster's: on
@@ -581,6 +595,7 @@ def main() -> int:
     problems: list[str] = []
     check_example(problems)
     check_selfcheck(problems)
+    check_account_line(problems)
     check_settings(problems)
     check_values_from_terraform(problems)
     for path, value, message in REFUSED:

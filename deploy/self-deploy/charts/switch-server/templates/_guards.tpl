@@ -145,6 +145,14 @@ The self-deploy rules, checked before anything renders. Each failure says what t
 {{- if not .Values.externalSecrets.dbOwner.key -}}
 {{- fail "externalSecrets.dbOwner.key must name the RDS master's secret (Terraform's db_master_secret_arn)" -}}
 {{- end -}}
+{{- with .Values.switch.switchCore.hostedMore -}}
+{{- if and .awsAccountLast4 (not (regexMatch "^[0-9]{4}$" (toString .awsAccountLast4))) -}}
+{{- fail "switch.switchCore.hostedMore.awsAccountLast4 must be the account id's last 4 digits, never more (the full id never reaches Switch)" -}}
+{{- end -}}
+{{- if and .awsAccountAlias (not (regexMatch "^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?$" (toString .awsAccountAlias))) -}}
+{{- fail "switch.switchCore.hostedMore.awsAccountAlias must be an AWS account alias" -}}
+{{- end -}}
+{{- end -}}
 {{- with .Values.externalSecrets.keys.selfcheckToken -}}
 {{- if not (hasPrefix "shared/" .) -}}
 {{- fail "externalSecrets.keys.selfcheckToken must be under shared/: the boxes cluster's self-check presents it" -}}

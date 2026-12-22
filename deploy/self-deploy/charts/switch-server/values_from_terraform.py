@@ -80,6 +80,16 @@ def values(
         internal["annotations"] = {
             "alb.ingress.kubernetes.io/subnets": ",".join(subnets)
         }
+    # The cluster page's account line: the alias and the id's last 4 digits only, never the full id.
+    hosted_more: dict[str, str] = {}
+    last4 = tf.get("aws_account_last4", {}).get("value")
+    if last4 is not None:
+        if not (isinstance(last4, str) and len(last4) == 4 and last4.isdigit()):
+            raise SystemExit("terraform output 'aws_account_last4' must be 4 digits")
+        hosted_more["awsAccountLast4"] = last4
+    alias = tf.get("account_alias", {}).get("value")
+    if alias:
+        hosted_more["awsAccountAlias"] = alias
     keys: dict[str, str] = {}
     if selfcheck:
         # The cluster dashboard's self-check report: only with a Core that has the intake (it refuses an unknown
@@ -105,6 +115,7 @@ def values(
             "switchCore": {
                 "image": image(registry, deployment, "switch-core", release, "core"),
                 "gatewayPublicUrl": url,
+                **({"hostedMore": hosted_more} if hosted_more else {}),
             },
             "gateway": {
                 "image": image(registry, deployment, "gateway", release, "gateway")

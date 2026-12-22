@@ -371,6 +371,9 @@ switchCore:
   #   boxUpdateStopsPerSweep (20)          boxes an update puts to sleep a sweep
   #   boxUpdateDeadlineStopsPerSweep (50)  the same, past an update's deadline
   #   boxUpdateCriticalStopsPerSweep ()    the same, for a critical update
+  # and, for a self-deployed Switch's cluster page (never the full account id):
+  #   awsAccountAlias ()                   the AWS account's alias
+  #   awsAccountLast4 ()                   the AWS account id's last 4 digits
   hostedMore: {}
   # How much one person and one workspace may create. Each is a whole number
   # of at least 1; empty uses switch-core's default, given beside it. A

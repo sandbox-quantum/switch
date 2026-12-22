@@ -143,7 +143,9 @@ switch:
     hostedIdleStopMinutes: 120          # a box sleeps after this long idle (120)
     hostedDiskRetentionDays: 7          # a removed person's disks are kept this long (7)
     hostedBoxUpdate: {}                 # see the switch chart's values.yaml
-    hostedMore: {}                      # waitLimitMinutes, onboardingGraceHours and the update sweep's stops
+    # waitLimitMinutes, onboardingGraceHours and the update sweep's stops, and for the cluster page
+    # awsAccountAlias [terraform: account_alias] and awsAccountLast4 [terraform: aws_account_last4] (never the full id).
+    hostedMore: {}
 
   gateway:
     enabled: true

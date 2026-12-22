@@ -610,6 +610,20 @@
                   ],
                   "x-when-to-change": "The same, for a critical update.",
                   "x-after-install": "restart"
+                },
+                "awsAccountAlias": {
+                  "type": "string",
+                  "pattern": "^([a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?)?$",
+                  "description": "[terraform: account_alias] The AWS account's alias, for the cluster page. Empty: the page shows the last 4 digits alone.",
+                  "x-when-to-change": "From Terraform, on install.",
+                  "x-after-install": "restart"
+                },
+                "awsAccountLast4": {
+                  "type": "string",
+                  "pattern": "^([0-9]{4})?$",
+                  "description": "[terraform: aws_account_last4] The AWS account id's last 4 digits, for the cluster page. Never the full id.",
+                  "x-when-to-change": "From Terraform, on install.",
+                  "x-after-install": "restart"
                 }
               },
               "additionalProperties": false,
