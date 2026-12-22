@@ -147,7 +147,7 @@ from switch_core.events import (
 )
 from switch_core.platform_access import administers_on_record
 from switch_core.plugins.items import agent_item, agent_item_types, issue_pass
-from switch_core.plugins.relay import relay_url
+from switch_core.plugins.relay import kept_store_url, relay_url
 from switch_core.plugins.service import kind_refusal
 from switch_core.quotas import UNLIMITED, CreationQuotas, require_agent_room
 from switch_core.room_invites import (
@@ -4447,7 +4447,8 @@ class AgentCore:
         room, for an access the item's type lists, and the address to use it
         at: the plug-in's store through Switch's relay, at `switch_url`, the
         address the agent reached Switch at (`plugins/relay.py`). An agent
-        may be somewhere the store itself cannot be reached from."""
+        may be somewhere the store itself cannot be reached from. A store
+        Switch keeps is at that same address (`plugins/kept_store.py`)."""
         async with self._bound_session() as session:
             found = await _ROOM_ITEMS.get(session, item_id)
         if found is None:
@@ -4461,10 +4462,15 @@ class AgentCore:
             access=access,
             subject=agent_id,
             subject_kind="agent",
+            url=lambda plugin: (
+                kept_store_url(switch_url, plugin.id, self.config.https_hosts)
+                if plugin.kept
+                else relay_url(switch_url, plugin.id, self.config.https_hosts)
+            ),
         )
         return {
             "pass": issued.token,
-            "url": relay_url(switch_url, plugin.id, self.config.https_hosts),
+            "url": issued.url,
             "expires_at": issued.expires_at.isoformat(),
         }
 

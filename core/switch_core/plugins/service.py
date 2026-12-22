@@ -10,6 +10,11 @@ installs cannot both find a kind free.
 A plug-in with items shares a secret with Switch. Installing one, or giving a
 plug-in items it did not have, makes the secret and answers it, shown that
 once; changing a plug-in that already has a secret keeps it.
+
+A plug-in whose screens Switch hosts, or whose items Switch keeps, needs the
+apps address (`apps_address.py`): its screens' one URL is on it, worked out
+here as it is installed, and so is where people reach its items. With no apps
+address such a plug-in is refused.
 """
 
 from __future__ import annotations
@@ -20,10 +25,17 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from switch_core.db.models import require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.plugin_store import PluginStore
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.plugins.actions import check_manifest, template_text
+from switch_core.plugins.apps_address import SETTING as APPS_SETTING
+from switch_core.plugins.apps_address import (
+    apps_url_unset,
+    hosted_url,
+    preview_url,
+)
 from switch_core.plugins.bundle import CheckedPlugin, PluginManifest
 from switch_core.plugins.declared import SETTING
 from switch_core.plugins.manifest import PluginError
@@ -102,9 +114,11 @@ class Plugins:
         keyring: Keyring,
         declared: list[DeclaredPlugin],
         urls: InstalledAppUrls,
+        apps_url: str | None,
     ) -> None:
         self.session_factory = session_factory
         self._keyring = keyring
+        self._apps_url = apps_url
         self._declared: dict[str, tuple[CheckedPlugin, str | None]] = {}
         for declaration in declared:
             try:
@@ -113,6 +127,12 @@ class Plugins:
                 raise ValueError(
                     f"{SETTING}: plug-in {declaration.slug!r}: {error.message}"
                 ) from error
+            if checked.kept and apps_url is None:
+                raise ValueError(
+                    f"{SETTING}: plug-in {declaration.slug!r} has Switch keep "
+                    f"its items, which needs {APPS_SETTING}: the address, on a "
+                    "host that is not the dashboard's, people reach them at."
+                )
             self._declared[checked.slug] = (checked, declaration.secret)
         self._declared_kinds = {
             kind: checked.slug
@@ -124,6 +144,41 @@ class Plugins:
 
     def is_declared(self, slug: str) -> bool:
         return slug in self._declared
+
+    def preview_url_template(self, plugin: Plugin) -> str | None:
+        """Where a version of the hosted plug-in's screens is served, live or
+        not, with `{version}` for its number; None for a plug-in Switch does
+        not host, or with no apps address."""
+        if not plugin.hosted or self._apps_url is None:
+            return None
+        return preview_url(self._apps_url, plugin.tenant_id, plugin.slug, "{version}")
+
+    def version_preview_url(self, tenant_id: str, slug: str, version: int) -> str:
+        if self._apps_url is None:
+            raise apps_url_unset("A hosted plug-in")
+        return preview_url(self._apps_url, tenant_id, slug, version)
+
+    def _values(self, checked: CheckedPlugin, tenant_id: str) -> dict[str, Any]:
+        """The plug-in's columns in workspace `tenant_id`, the secret aside:
+        hosted screens are served at their one address on the apps host."""
+        values = checked.values()
+        if not checked.hosted and not checked.kept:
+            return values
+        if self._apps_url is None:
+            raise apps_url_unset(
+                f"Plug-in {checked.slug!r} has Switch "
+                + (
+                    "host its screens and keep its items"
+                    if checked.hosted and checked.kept
+                    else "host its screens"
+                    if checked.hosted
+                    else "keep its items"
+                )
+                + ", which"
+            )
+        if checked.hosted:
+            values["urls"] = [hosted_url(self._apps_url, tenant_id, checked.slug)]
+        return values
 
     def written(self) -> None:
         """A plug-in was installed, changed or removed and committed: the URLs
@@ -144,9 +199,8 @@ class Plugins:
             for checked, secret in self._declared.values():
                 await self._require_kinds_free(session, checked)
                 existing = await self._plugins.get_by_slug(session, checked.slug)
-                if existing is not None and self._as_declared(
-                    existing, checked, secret
-                ):
+                values = self._values(checked, tenant_id)
+                if existing is not None and self._as_declared(existing, values, secret):
                     continue
                 if existing is not None and existing.created_by is not None:
                     logger.warning(
@@ -162,7 +216,8 @@ class Plugins:
                     new_id=uuid.uuid4().hex,
                     slug=checked.slug,
                     values={
-                        **checked.values(),
+                        **values,
+                        "live_version": None,
                         "encrypted_secret": (
                             self._keyring.encrypt(secret)
                             if secret is not None
@@ -175,13 +230,11 @@ class Plugins:
         self.written()
 
     def _as_declared(
-        self, existing: Plugin, checked: CheckedPlugin, secret: str | None
+        self, existing: Plugin, values: dict[str, Any], secret: str | None
     ) -> bool:
-        """Whether `existing` already is the declaration, secret included, so
-        a start rewrites nothing."""
-        if any(
-            getattr(existing, key) != value for key, value in checked.values().items()
-        ):
+        """Whether `existing` already is the declaration (`values`, its
+        columns), secret included, so a start rewrites nothing."""
+        if any(getattr(existing, key) != value for key, value in values.items()):
             return False
         if existing.encrypted_secret is None or secret is None:
             return existing.encrypted_secret is None and secret is None
@@ -231,7 +284,10 @@ class Plugins:
             session,
             new_id=uuid.uuid4().hex,
             slug=checked.slug,
-            values={**checked.values(), "encrypted_secret": self._sealed(secret)},
+            values={
+                **self._values(checked, require_tenant_id()),
+                "encrypted_secret": self._sealed(secret),
+            },
             created_by=created_by,
         )
         return Installed(plugin=plugin, secret=secret)
@@ -246,7 +302,9 @@ class Plugins:
     ) -> Installed:
         """Change the plug-in to `manifest`. Its id stays, and so do its secret
         and the items it keeps; a plug-in given items it did not have gets a
-        secret, and one whose items are taken away loses its secret."""
+        secret, and one whose items are taken away loses its secret. Hosted
+        screens keep serving the version that is live; screens no longer
+        hosted have none."""
         if self.is_declared(slug):
             raise declared_plugin(slug)
         checked = check_manifest(manifest)
@@ -268,11 +326,17 @@ class Plugins:
         else:
             secret = new_secret()
             encrypted = self._sealed(secret)
+        values = {
+            **self._values(checked, require_tenant_id()),
+            "encrypted_secret": encrypted,
+        }
+        if not checked.hosted:
+            values["live_version"] = None
         plugin = await self._plugins.put(
             session,
             new_id=current.id,
             slug=slug,
-            values={**checked.values(), "encrypted_secret": encrypted},
+            values=values,
             created_by=changed_by,
         )
         return Installed(plugin=plugin, secret=secret)
@@ -296,7 +360,8 @@ class Plugins:
         return Installed(plugin=plugin, secret=secret)
 
     async def remove(self, session: AsyncSession, slug: str) -> None:
-        """Remove the plug-in, and with it every item it keeps in a room."""
+        """Remove the plug-in, and with it every item it keeps in a room, the
+        files Switch keeps for it and the versions of its package."""
         if self.is_declared(slug):
             raise declared_plugin(slug)
         await self._plugins.lock(session)
@@ -382,7 +447,9 @@ def manifest_json(plugin: Plugin) -> dict[str, Any]:
     out: dict[str, Any] = {"slug": plugin.slug, "name": plugin.name}
     if plugin.description is not None:
         out["description"] = plugin.description
-    if plugin.base_url is not None:
+    if plugin.kept:
+        out["items"] = {"store": "switch", "types": list(plugin.item_types)}
+    elif plugin.base_url is not None:
         items: dict[str, Any] = {
             "baseUrl": plugin.base_url,
             "types": list(plugin.item_types),
@@ -394,7 +461,9 @@ def manifest_json(plugin: Plugin) -> dict[str, Any]:
         if plugin.self_checked_paths:
             items["selfCheckedPaths"] = list(plugin.self_checked_paths)
         out["items"] = items
-    if plugin.urls:
+    if plugin.hosted:
+        out["screens"] = {"hosted": True}
+    elif plugin.urls:
         out["screens"] = {"urls": list(plugin.urls)}
     if plugin.room_kinds or plugin.actions:
         out["rooms"] = {

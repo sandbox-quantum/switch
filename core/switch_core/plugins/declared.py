@@ -52,6 +52,13 @@ class DeclaredPlugin(PluginManifest):
             raise ValueError(
                 f"{SETTING}: plug-in {self.slug!r}: {error.message}"
             ) from error
+        if self.screens is not None and self.screens.hosted:
+            raise ValueError(
+                f"{SETTING}: plug-in {self.slug!r} asks for hosted screens, "
+                "which a declared plug-in cannot have: a hosted plug-in's "
+                "package is uploaded in each workspace. Name the `urls` its "
+                "screens are served at, or install it from the dashboard."
+            )
         if self.items is None:
             if self.secret_env is not None:
                 raise ValueError(
