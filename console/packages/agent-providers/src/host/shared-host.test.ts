@@ -921,6 +921,36 @@ it('tells a conversation a room’s skills with its first message there, and aga
   }
 }, 30_000);
 
+it('never tells a conversation a room skill no longer applies once a skill of its name is the agent’s own', async () => {
+  const answer = async (host: Harness, sequence: number, body: string): Promise<string> => {
+    const before = host.turns.length;
+    expect(
+      await host.parent.ask({ type: 'room', handoff: roomMessage(sequence, body) })
+    ).toMatchObject({ ok: true });
+    await until(() => expect(host.turns).toHaveLength(before + 1));
+    const turn = host.turns.at(-1)!;
+    host.emit({ type: 'turn.completed', turnId: turn.turnId, outcome: 'completed', usage: [] });
+    return turn.text;
+  };
+
+  const host = await start({ rooms: true });
+  try {
+    host.parent.roomSkills.value = [{ name: 'dow', description: 'Say what day it is.' }];
+    expect(await answer(host, 1, 'what time is it?')).toContain('- dow: Say what day it is.');
+    // The same dow attached to the agent: its own wins, and the room's drops.
+    host.parent.roomSkills.value = [
+      { name: 'dow', description: 'Say what day it is.', yours_instead: true },
+    ];
+    const next = await answer(host, 2, 'and now?');
+    expect(next).not.toContain('no longer');
+    expect(next).toContain('dow is one of your own skills now');
+    // Nothing more until it changes again.
+    expect(await answer(host, 3, 'still?')).not.toContain('dow');
+  } finally {
+    expect(await host.stop()).toBeNull();
+  }
+}, 30_000);
+
 it('tells a conversation a room’s instructions with its first message there, and again when they change', async () => {
   const restart = async (host: Harness): Promise<Harness> => {
     expect(await host.stop()).toBeNull();

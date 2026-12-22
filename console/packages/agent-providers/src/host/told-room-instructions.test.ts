@@ -88,6 +88,41 @@ describe('roomSkillsNote', () => {
   });
 });
 
+describe('a room skill the agent now has its own of', () => {
+  it('is said to be its own, never to no longer apply, beside one that is gone or still listed', () => {
+    const told = '- dow: Say what day it is.\n- thanks: A haiku of thanks.';
+    const gone = roomSkillsNote(
+      'room-1',
+      roomSkillsText([{ name: 'dow', description: 'Say what day it is.', yours_instead: true }]),
+      told
+    )!;
+    expect(gone).toBe(
+      '[Switch] Room room-1 no longer has skills of its own for you: thanks no longer applies. dow is one of your own skills now: use it as your own.'
+    );
+    const listed = roomSkillsNote(
+      'room-1',
+      roomSkillsText([
+        { name: 'dow', description: 'Say what day it is.', yours_instead: true },
+        { name: 'thanks', description: 'A haiku of thanks.' },
+      ]),
+      told
+    )!;
+    expect(listed).toContain('dow is one of your own skills now');
+    // One it was never told of for the room isn't brought up.
+    expect(
+      roomSkillsNote(
+        'room-1',
+        roomSkillsText([
+          { name: 'mine', description: 'Theirs.', yours_instead: true },
+          { name: 'thanks', description: 'A haiku of thanks.' },
+        ]),
+        '- dow: Say what day it is.'
+      )
+    ).not.toContain('mine');
+    expect(listed).toContain('BEGIN ROOM SKILLS\n- thanks: A haiku of thanks.\nEND ROOM SKILLS');
+  });
+});
+
 describe('room skills already on disk', () => {
   it('are marked installed, and the note says to use them as the agent’s own', () => {
     const all = roomSkillsText(

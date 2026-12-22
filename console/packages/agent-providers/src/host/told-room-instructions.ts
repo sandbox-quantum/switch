@@ -68,6 +68,10 @@ export function roomSkillsText(
     text,
     listed: listed.length,
     installed: listed.filter((skill) => installed.has(skill.name)).length,
+    yoursInstead: skills
+      .filter((skill) => skill.yours_instead)
+      .map((skill) => skill.name)
+      .sort(),
   };
 }
 
@@ -76,7 +80,32 @@ export function roomSkillsText(
  * many are listed and how many of those are installed, counted from the
  * skills rather than read back from the lines a description could imitate.
  */
-export type RoomSkillsText = { text: string; listed: number; installed: number };
+export type RoomSkillsText = {
+  text: string;
+  listed: number;
+  installed: number;
+  /** The room's skills the agent has its own skill of that name for, which aren't listed. */
+  yoursInstead?: readonly string[];
+};
+
+/** The names a told list (`roomSkillsText`) named, one per line. */
+function toldNames(told: string): Set<string> {
+  return new Set(
+    told
+      .split('\n')
+      .map((line) => /^- ([a-z0-9][a-z0-9_-]*)/.exec(line)?.[1])
+      .filter((name): name is string => name !== undefined)
+  );
+}
+
+/** "dow is" or "dow and thanks are", for names the agent now has its own of. */
+function ownNowSentence(names: readonly string[]): string {
+  const list =
+    names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
+  return names.length === 1
+    ? `${list} is one of your own skills now: use it as your own.`
+    : `${list} are among your own skills now: use them as your own.`;
+}
 
 /**
  * What a conversation is told about a room's skills before a message from
@@ -90,9 +119,18 @@ export function roomSkillsNote(
 ): string | null {
   const { text, listed, installed } = skills;
   if (told === text) return null;
+  // A skill it was told of for the room that is now its own (its own of that
+  // name wins) is never said to no longer apply: it still has it.
+  const before = told === undefined ? new Set<string>() : toldNames(told);
+  const ownNow = (skills.yoursInstead ?? []).filter((name) => before.has(name));
+  const own = ownNow.length > 0 ? ` ${ownNowSentence(ownNow)}` : '';
   if (text === '') {
     if (told === undefined) return null;
-    return `[Switch] Room ${roomId} no longer has skills for you. The ones you were told of for it earlier no longer apply.`;
+    const gone = [...before].filter((name) => !ownNow.includes(name)).sort();
+    if (gone.length === 0) return `[Switch] Room ${roomId}'s skills changed.${own}`;
+    if (ownNow.length === 0)
+      return `[Switch] Room ${roomId} no longer has skills for you. The ones you were told of for it earlier no longer apply.`;
+    return `[Switch] Room ${roomId} no longer has skills of its own for you: ${gone.join(', ')} no longer ${gone.length === 1 ? 'applies' : 'apply'}.${own}`;
   }
   // On disk, a skill is used as the session's own; only the rest are read.
   const how =
@@ -104,7 +142,7 @@ export function roomSkillsNote(
   return (
     (told === undefined
       ? `[Switch] Room ${roomId} has skills for you. ${how}\n`
-      : `[Switch] Room ${roomId}'s skills changed. These are the ones you have there now. ${how}\n`) +
+      : `[Switch] Room ${roomId}'s skills changed. These are the ones you have there now. ${how}${own}\n`) +
     'BEGIN ROOM SKILLS\n' +
     `${text}\n` +
     'END ROOM SKILLS'
