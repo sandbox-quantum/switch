@@ -410,6 +410,9 @@ doesn't wait.
 **First, a registry login** for this account's copies, so the signatures line can read them (it never pushes):
 
 ```sh
+# Docker Desktop, OrbStack or Colima: keep talking to the same engine. Its address lives in the person's docker
+# config, which the throwaway one below doesn't have.
+export DOCKER_HOST="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}"
 export DOCKER_CONFIG="$(mktemp -d)"   # a throwaway login, kept out of the person's own credential store
 aws ecr get-login-password --region <region> | docker login --username AWS --password-stdin <account>.dkr.ecr.<region>.amazonaws.com
 ```
@@ -418,7 +421,7 @@ aws ecr get-login-password --region <region> | docker login --username AWS --pas
 
 ```sh
 ./selfcheck.sh all
-rm -rf "$DOCKER_CONFIG"; unset DOCKER_CONFIG
+rm -rf "$DOCKER_CONFIG"; unset DOCKER_CONFIG DOCKER_HOST
 ```
 
 Every line must PASS. A signatures WARN that says "couldn't read the signature" means no registry login, or the
