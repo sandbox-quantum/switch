@@ -151,7 +151,7 @@ def downgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint(
-            "agent_id", "room_id", name="uq_delivery_cursors_agent_room"
+            "tenant_id", "agent_id", "room_id", name="uq_delivery_cursors_agent_room"
         ),
     )
     op.create_index("ix_delivery_cursors_tenant_id", "delivery_cursors", ["tenant_id"])

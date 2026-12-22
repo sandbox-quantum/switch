@@ -439,7 +439,7 @@ class TestTheWriter:
         from unittest.mock import patch
 
         import sqlalchemy as sa
-        from sqlalchemy.dialects import postgresql
+        from sqlalchemy.dialects import postgresql, sqlite
 
         from switch_core.db.models import DeliveryCursor
         from switch_core.db.stores.delivery_cursor_store import (
@@ -505,6 +505,79 @@ class TestTheWriter:
             "client_id",
             "room_id",
         ]
+
+        downgraded_tables: dict[str, tuple[object, ...]] = {}
+
+        def capture_downgrade_table(name: str, *args: object, **kwargs: object) -> None:
+            downgraded_tables[name] = args
+
+        with (
+            patch.object(
+                migration.op, "create_table", side_effect=capture_downgrade_table
+            ),
+            patch.object(migration.op, "create_index"),
+            patch.object(migration.op, "drop_constraint"),
+            patch.object(migration.op, "drop_index"),
+            patch.object(migration.op, "drop_table"),
+            patch.object(migration.op, "execute"),
+        ):
+            migration.downgrade()
+
+        uq_constraints = [
+            arg
+            for arg in downgraded_tables["delivery_cursors"]
+            if isinstance(arg, sa.UniqueConstraint)
+        ]
+        assert len(uq_constraints) == 1
+        assert uq_constraints[0].name == "uq_delivery_cursors_agent_room"
+        assert list(uq_constraints[0]._pending_colargs) == [
+            "tenant_id",
+            "agent_id",
+            "room_id",
+        ]
+
+        downgraded_metadata = sa.MetaData()
+        sa.Table(
+            "tenants",
+            downgraded_metadata,
+            sa.Column("id", sa.Text(), primary_key=True),
+        )
+        sa.Table(
+            "agents",
+            downgraded_metadata,
+            sa.Column("tenant_id", sa.Text(), primary_key=True),
+            sa.Column("id", sa.Text(), primary_key=True),
+        )
+        sa.Table(
+            "rooms",
+            downgraded_metadata,
+            sa.Column("tenant_id", sa.Text(), primary_key=True),
+            sa.Column("id", sa.Text(), primary_key=True),
+        )
+        downgraded_table = sa.Table(
+            "delivery_cursors",
+            downgraded_metadata,
+            *downgraded_tables["delivery_cursors"],  # type: ignore[arg-type]
+        )
+        downgraded_ddl = str(
+            sa.schema.CreateTable(downgraded_table).compile(dialect=sqlite.dialect())
+        )
+        downgrade_conn = sqlite3.connect(":memory:")
+        downgrade_conn.execute(downgraded_ddl)
+        downgrade_conn.execute(
+            "INSERT INTO delivery_cursors (tenant_id, id, agent_id, room_id, last_seq) "
+            "VALUES ('tenant_a', 'cur_1', 'agent_1', 'room_1', 10)"
+        )
+        downgrade_conn.execute(
+            "INSERT INTO delivery_cursors (tenant_id, id, agent_id, room_id, last_seq) "
+            "VALUES ('tenant_b', 'cur_2', 'agent_1', 'room_1', 20)"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            downgrade_conn.execute(
+                "INSERT INTO delivery_cursors (tenant_id, id, agent_id, room_id, last_seq) "
+                "VALUES ('tenant_a', 'cur_3', 'agent_1', 'room_1', 30)"
+            )
+        downgrade_conn.close()
 
         conn = sqlite3.connect(":memory:")
         conn.create_function("GREATEST", 2, max)
