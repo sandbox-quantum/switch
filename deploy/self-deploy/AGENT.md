@@ -18,10 +18,10 @@ opens access (marked **Approval**), and run teardown themselves. Nothing is crea
 ## What the person says to start each job
 
 These are the exact words, and Switch's setup page shows the same ones (a test keeps the two the same). The person
-logs in first, in the terminal you'll use (step 1):
+logs in first, in the terminal you'll use (step 1; the page speaks to them, so it's `<your profile>`):
 
 ```sh
-aws sso login --profile <their profile>
+aws sso login --profile <your profile>
 ```
 
 Then they ask you, in one of these sentences:
