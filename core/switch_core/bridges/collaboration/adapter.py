@@ -1057,6 +1057,12 @@ class PlatformAdapter(ABC):
     #: (`set_adapter_state_persister`) before `start`.
     persists_adapter_state: ClassVar[bool] = False
 
+    #: Whether `withdraw` works on an adapter that was never started, built
+    #: from the bridge's stored record: a bridge removed while it runs
+    #: nowhere in the process removing it (crashed, or between restarts) is
+    #: then still withdrawn, through such a copy.
+    withdraws_unstarted: ClassVar[bool] = False
+
     #: Whether two running bridges with the same `claimed_workspace` is always
     #: a mistake on this platform, rather than a share someone may intend (one
     #: Slack workspace behind several tenants). Where every connection to one
@@ -1674,7 +1680,8 @@ class PlatformAdapter(ABC):
 
         Best effort: a removal is what someone asked for, and it goes ahead
         whatever this manages. Raise to say what was left behind; the caller
-        logs it.
+        logs it. An adapter that sets `withdraws_unstarted` is also called
+        on a copy that was never started, and never stopped after.
         """
         return None
 
