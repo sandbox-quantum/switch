@@ -1,0 +1,30 @@
+{
+  "release": "2027.01.0",
+  "core": "registry.example.com/switch/core@sha256:0000000000000000000000000000000000000000000000000000000000000001",
+  "gateway": "registry.example.com/switch/gateway@sha256:0000000000000000000000000000000000000000000000000000000000000002",
+  "controller": "registry.example.com/switch/controller@sha256:0000000000000000000000000000000000000000000000000000000000000003",
+  "box": "registry.example.com/switch/box@sha256:0000000000000000000000000000000000000000000000000000000000000004",
+  "squid": "registry.example.com/switch/squid@sha256:0000000000000000000000000000000000000000000000000000000000000005",
+  "min_core_for_operator": "2027.01.0",
+  "signing": {
+    "identity": "^https://github.com/example-org/example-repo/\\.github/workflows/release\\.yml@refs/heads/main$",
+    "issuer": "https://token.actions.githubusercontent.com"
+  },
+  "addons": {
+    "external-secrets": {
+      "repo": "https://charts.external-secrets.io",
+      "chart": "external-secrets",
+      "version": "2.15.0"
+    },
+    "aws-load-balancer-controller": {
+      "repo": "https://aws.github.io/eks-charts",
+      "chart": "aws-load-balancer-controller",
+      "version": "1.14.1"
+    },
+    "cluster-autoscaler": {
+      "repo": "https://kubernetes.github.io/autoscaler",
+      "chart": "cluster-autoscaler",
+      "version": "9.53.0"
+    }
+  }
+}

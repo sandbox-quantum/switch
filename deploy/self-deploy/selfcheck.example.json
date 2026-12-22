@@ -1,0 +1,7 @@
+{
+  "_comment": "Copy to selfcheck.json only to change what the self-check looks for. Every key is optional: what's left out keeps its default (selfcheck/selfcheck.py, DEFAULT_CONFIG).",
+  "boxes": {
+    "warm_pool_min": 2,
+    "admission_policies": []
+  }
+}
