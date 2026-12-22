@@ -485,11 +485,23 @@ async def test_a_page_open_at_another_address_is_told_where_to_connect_github(
         BASE + "/flows/web", headers={"Origin": "https://switch.internal.example"}
     )
     assert refused.status_code == 409
-    assert "Open Switch at https://switch.example.com" in refused.json()["detail"]
+    # GitHub returns to the App's own origin; both addresses are named, so the
+    # advice does not read as the address the person is already on.
+    assert refused.json()["detail"] == (
+        "You're on https://switch.internal.example; GitHub returns sign-ins to "
+        "https://switch.example.com. Open Switch at https://switch.example.com "
+        "and connect from there. If that brings you back here, ask whoever runs "
+        "Switch to have GitHub return sign-ins to https://switch.internal.example."
+    )
     allowed = await client.post(
         BASE + "/flows/web", headers={"Origin": "https://switch.example.com"}
     )
     assert allowed.status_code == 200, allowed.text
+    # Another port on the same host shares its cookies.
+    other_port = await client.post(
+        BASE + "/flows/web", headers={"Origin": "https://switch.example.com:8443"}
+    )
+    assert other_port.status_code == 200, other_port.text
 
 
 async def test_a_connection_through_a_replaced_app_tells_its_owner_to_reconnect(

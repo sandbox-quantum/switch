@@ -8,6 +8,15 @@ import {
   defaultRoutingFromJson,
   type DefaultRoutingJson,
 } from '@switch-console/chat-ui/client/decision-routing-wire';
+import {
+  zulipAccountBody,
+  zulipAccountCheckedFromJson,
+  zulipAgentBotsBody,
+  zulipBotBody,
+  zulipBotCheckedFromJson,
+  zulipServerBody,
+  zulipServerInfoFromJson,
+} from '@switch-console/chat-ui/client/zulip-setup-wire';
 import type {
   AgentSecret,
   AgentSecretDelivery,
@@ -24,6 +33,14 @@ import type {
   DefaultRouting,
 } from '@switch-console/chat-ui/contracts/decision-routing';
 import type { BrowserSignInOptions } from '@switch-console/chat-ui/contracts/machine-logins';
+import type {
+  ZulipAccount,
+  ZulipAccountChecked,
+  ZulipAccountToCheck,
+  ZulipBot,
+  ZulipBotChecked,
+  ZulipServerInfo,
+} from '@switch-console/chat-ui/contracts/switch-servers';
 import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
   type CloudUpdateOutcome,
@@ -2687,6 +2704,8 @@ type BridgeJson = {
   // bridge behaved before either existed.
   attention?: string | null;
   team_placement_supported?: boolean;
+  // Absent on a server predating it, which never said.
+  agent_bots_owner?: string | null;
   channel_ids_refused?: string | null;
   // Both absent on a server predating them, which could make a private
   // channel on every platform but Teams; see `RemoteBridge.privateChannels`.
@@ -2718,6 +2737,7 @@ function mapBridge(b: BridgeJson): RemoteBridge {
     directorySearchSupported: b.directory_search_supported ?? true,
     directorySearchHint: b.directory_search_hint ?? DEFAULT_DIRECTORY_SEARCH_HINT,
     attention: b.attention ?? null,
+    agentBotsOwner: b.agent_bots_owner ?? null,
     teamPlacementSupported: b.team_placement_supported ?? false,
     channelIdsRefused: b.channel_ids_refused ?? null,
     privateChannels: b.private_channels_supported ?? null,
@@ -2930,10 +2950,12 @@ export async function checkSlackTokens(
   server: SwitchServer,
   tokens: { botToken: string; appToken: string }
 ): Promise<SlackTokensChecked> {
-  const res = await ownAppCheck(server, '/collaborations/setup/slack/check', {
-    bot_token: tokens.botToken,
-    app_token: tokens.appToken,
-  });
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/slack/check',
+    { bot_token: tokens.botToken, app_token: tokens.appToken },
+    null
+  );
   const body = z
     .object({ workspace_id: z.string(), workspace_name: z.string(), bot_name: z.string() })
     .parse(await res.json());
@@ -2944,17 +2966,111 @@ export async function checkSlackTokens(
   };
 }
 
+/**
+ * What a server older than Zulip's guided setup is told. With its additional
+ * platforms on, such a server lists Zulip all the same, though it has none of
+ * the routes the guide asks.
+ */
+const ZULIP_SETUP_UNSUPPORTED =
+  'This Switch server is too old to connect Zulip. Ask whoever runs it to update it, then try again.';
+
+/**
+ * A Zulip organization as its server describes itself: its own address, its
+ * name and version, and whether Switch works with it. A refusal (the address
+ * does not answer, or is not a Zulip) is raised with the server's own sentence,
+ * and a server without the route says it is too old.
+ */
+export async function checkZulipServer(
+  server: SwitchServer,
+  serverUrl: string
+): Promise<ZulipServerInfo> {
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/server',
+    zulipServerBody(serverUrl),
+    ZULIP_SETUP_UNSUPPORTED
+  );
+  return zulipServerInfoFromJson(await res.json());
+}
+
+/**
+ * Whether a person's Zulip account, from their zuliprc, can make the Switch
+ * bot, the name Zulip gives the person, and how Switch will show progress in
+ * the organization. A refusal is raised with the server's own sentence. The
+ * key is not logged nor quoted in errors.
+ */
+export async function checkZulipAccount(
+  server: SwitchServer,
+  account: ZulipAccountToCheck
+): Promise<ZulipAccountChecked> {
+  // Asked only once the server check passed, so the route is there: a 404
+  // is the server's own sentence that it no longer offers Zulip.
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/account',
+    zulipAccountBody(account),
+    null
+  );
+  return zulipAccountCheckedFromJson(await res.json());
+}
+
+/**
+ * Whether a Zulip bot's email and key work, who owns the bot, and how Switch
+ * will show progress in its organization; with `bot.owner`, also whether that
+ * account can make the agents' bots, and its name. A refusal is raised with
+ * the server's own sentence, which says what is wrong with the bot or the
+ * account. The keys are not logged nor quoted in errors.
+ */
+export async function checkZulipBot(server: SwitchServer, bot: ZulipBot): Promise<ZulipBotChecked> {
+  // Asked only once the server check passed, so the route is there: a 404
+  // is the server's own sentence that it no longer offers Zulip.
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/check',
+    zulipBotBody(bot),
+    null
+  );
+  return zulipBotCheckedFromJson(await res.json());
+}
+
+/**
+ * A check the server makes with the platform itself, which can take several
+ * of the platform's calls, each with a time limit of its own on the server.
+ * It waits as long as a long call does, so a platform that does not answer
+ * gets the server's sentence rather than a timeout here. A refusal is raised
+ * with that sentence; `missing`, where given, is said instead when the server
+ * is older than the route. Only a 404 without a sentence of its own (FastAPI's
+ * bare "Not Found", or a proxy's page) means the route is missing: a current
+ * server answers its own 404s with a sentence, such as that it doesn't offer
+ * the platform.
+ */
 async function ownAppCheck(
   server: SwitchServer,
   path: string,
-  body: Record<string, string>
+  body: Record<string, string>,
+  missing: string | null
 ): Promise<Response> {
   try {
-    return await gatewayFetch(server, path, { authenticated: true, method: 'POST', body });
+    return await gatewayFetch(server, path, {
+      authenticated: true,
+      method: 'POST',
+      body,
+      long: true,
+    });
   } catch (error) {
+    if (missing !== null && isMissingRoute(error)) throw new Error(missing);
     if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
     throw error;
   }
+}
+
+/** Whether `cause` is the 404 of a route the server doesn't have. */
+function isMissingRoute(cause: unknown): boolean {
+  return (
+    cause instanceof GatewayError &&
+    cause.status === 404 &&
+    (cause.detail === undefined || cause.detail === 'Not Found')
+  );
 }
 
 export async function createBridge(
@@ -3011,6 +3127,28 @@ export async function updateBridge(
         ? { connection_config: params.connectionConfig }
         : {}),
     },
+  });
+  return mapBridge((await res.json()) as BridgeJson);
+}
+
+/**
+ * Name the account that makes a Zulip connection's agent bots, or with null
+ * turn agent bots off (admin-only `PATCH /collaborations/{id}`). The server
+ * signs in to Zulip as that account before saving, refusing a bot, a guest or
+ * a wrong key with a sentence of its own, then restarts the connection; it
+ * waits as long as a long call does, like the same check at setup. The key
+ * goes in the body alone: do not log it.
+ */
+export async function setZulipAgentBotsOwner(
+  server: SwitchServer,
+  bridgeId: string,
+  owner: ZulipAccount | null
+): Promise<RemoteBridge> {
+  const res = await gatewayFetch(server, `/collaborations/${encodeURIComponent(bridgeId)}`, {
+    authenticated: true,
+    method: 'PATCH',
+    body: zulipAgentBotsBody(owner),
+    long: true,
   });
   return mapBridge((await res.json()) as BridgeJson);
 }
@@ -5937,20 +6075,41 @@ export async function startGitHubConnection(
     ).json()
   );
   const url = new URL(value.url);
-  // Core names its public address, which on an older server whose dashboard
-  // has a host of its own is not where Console opens dashboard pages.
   if (
     !isHttpsOrLoopback(url) ||
-    ![server.url, server.dashboardUrl].some(
-      (own) => own !== null && new URL(own).origin === url.origin
-    ) ||
     url.pathname !== '/gateway/provider-connections/github/authorize' ||
     url.searchParams.get('state') !== value.id ||
     url.username ||
     url.password
   )
     throw new Error('The server returned an invalid GitHub authorization URL.');
+  // A GitHub App set up in a file keeps the address it was set up with, which
+  // can be neither of the server's.
+  if (!onServer(server, url)) throw signInsReturnElsewhere(server, url, 'GitHub');
   return value;
+}
+
+/**
+ * Whether Core's sign-in step at `url` is on this server. Core names its public
+ * address, which on an older server whose dashboard has a host of its own is
+ * not where Console opens dashboard pages, so either is accepted.
+ */
+function onServer(server: SwitchServer, url: URL): boolean {
+  return [server.url, server.dashboardUrl].some(
+    (own) => own !== null && new URL(own).origin === url.origin
+  );
+}
+
+/**
+ * A well-formed sign-in step on another address than Console reaches the
+ * server at: a setting for whoever runs Switch to change, not a broken link.
+ */
+function signInsReturnElsewhere(server: SwitchServer, url: URL, name: string): Error {
+  const here = new URL(server.url).origin;
+  return new Error(
+    `Console reaches this server at ${here}, but ${name} returns its sign-ins to ${url.origin}. ` +
+      `Ask whoever runs Switch to have ${name} return sign-ins to ${here}.`
+  );
 }
 export async function getGitHubFlow(server: SwitchServer, id: string) {
   return gitHubFlowSchema.parse(
@@ -6008,7 +6167,8 @@ const serviceFlows = (service: string) =>
  * host the vendor returns the browser to and whose cookie ties that return to
  * the browser. That is normally the server's own address; an older server that
  * still keeps its dashboard on a host of its own may name that host instead, so
- * either is accepted, over HTTPS.
+ * either is accepted, over HTTPS. A well-formed step on any other address is
+ * refused with a message naming both addresses and the service as `name`.
  *
  * `choices` are what the person picked before signing in (a vendor's site),
  * sent only where there are some: a server from before choices refuses a start
@@ -6024,7 +6184,8 @@ export async function startServiceConnection(
     completion_secret: string;
     choices: Record<string, string>;
     level: ConnectLevel | null;
-  }
+  },
+  name: string
 ): Promise<ServiceFlowStart> {
   if (!isHttpsOrLoopback(new URL(server.url)))
     throw new Error('Service connections require HTTPS, unless the server is on this computer.');
@@ -6049,9 +6210,6 @@ export async function startServiceConnection(
     !url.password &&
     (value.mode === 'core'
       ? isHttpsOrLoopback(url) &&
-        [server.url, server.dashboardUrl].some(
-          (own) => own !== null && new URL(own).origin === url.origin
-        ) &&
         url.pathname === `/gateway${serviceFlows(service)}/authorize` &&
         url.searchParams.get('state') === value.id &&
         (value.callback_url === null ||
@@ -6062,6 +6220,8 @@ export async function startServiceConnection(
           `http://127.0.0.1:${input.port}${SERVICE_CALLBACK_PATH}` &&
         value.callback_url === null);
   if (!valid) throw new Error('The server returned an invalid sign-in URL.');
+  if (value.mode === 'core' && !onServer(server, url))
+    throw signInsReturnElsewhere(server, url, name);
   return value;
 }
 
@@ -6393,7 +6553,14 @@ export type ManagementController = {
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
-  release: { wanted: string; running: string | null; current: boolean } | null;
+  release: {
+    wanted: string;
+    running: string | null;
+    current: boolean;
+    behind?: boolean | null;
+  } | null;
+  /** The release Switch would name it but doesn't, being on the other line; null otherwise, and from older servers. */
+  releaseWithheld: { reason: string; named: string; running: string } | null;
   /** The rest of its last status report; null before it has reported. */
   report: ControllerReport | null;
   /** When it enrolled; null from a server that does not say. */
@@ -6521,7 +6688,13 @@ type ManagementControllerJson = {
     disconnected_at: string | null;
     disconnect_reason: string | null;
   } | null;
-  release?: { wanted: string; running: string | null; current: boolean } | null;
+  release?: {
+    wanted: string;
+    running: string | null;
+    current: boolean;
+    behind?: boolean | null;
+  } | null;
+  release_withheld?: { reason: string; named: string; running: string } | null;
   created_at?: string;
 };
 
@@ -6629,6 +6802,29 @@ export async function issueEnrollmentCode(server: SwitchServer): Promise<string>
   return (await issueMachineEnrollment(server)).code;
 }
 
+/**
+ * The release the server names for the standard install on an SSH host
+ * (`GET /gateway/management/controller-release`): null when it names none
+ * (no release is configured there), and from a server without the route.
+ */
+export async function fetchControllerRelease(
+  server: SwitchServer
+): Promise<{ version: string; url: string; sha256: string } | null> {
+  let res: Response;
+  try {
+    res = await managementFetch(server, '/controller-release', { authenticated: true });
+  } catch (error) {
+    // An older server has no such route: it names no release for this.
+    if (error instanceof AgentManagementUnavailableError) return null;
+    if (error instanceof GatewayError && error.status === 404) return null;
+    throw error;
+  }
+  const json = (await res.json()) as {
+    controller_release?: { version: string; url: string; sha256: string } | null;
+  };
+  return json.controller_release ?? null;
+}
+
 /** The signed-in user's controllers (`GET /gateway/management/controllers`). */
 export async function fetchManagementControllers(
   server: SwitchServer
@@ -6670,6 +6866,7 @@ export async function fetchManagementControllers(
         }
       : null,
     release: json.release ?? null,
+    releaseWithheld: json.release_withheld ?? null,
     report: controllerReport(json.status),
     createdAt: json.created_at ?? null,
   }));

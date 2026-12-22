@@ -18,7 +18,8 @@ vi.mock('./servers-store', () => ({ getSessionCookie }));
 vi.mock('./auth', () => ({ refreshSession, reauthenticateManagedServer }));
 vi.mock('./console-identity', () => ({ consoleIdentityHeaders: async () => ({}) }));
 
-const { restartBridgeOnServer, updateBridgeOnServer } = await import('./update-bridge');
+const { restartBridgeOnServer, setZulipAgentBotsOwnerOnServer, updateBridgeOnServer } =
+  await import('./update-bridge');
 
 const SERVER = {
   id: 'srv-1',
@@ -93,6 +94,7 @@ describe('updateBridgeOnServer', () => {
         directorySearchSupported: true,
         directorySearchHint: 'Your name or handle',
         attention: null,
+        agentBotsOwner: null,
         teamPlacementSupported: false,
         channelIdsRefused: null,
         privateChannels: null,
@@ -248,6 +250,99 @@ describe('restartBridgeOnServer', () => {
     fetchMock.mockResolvedValue(response(403, { detail: 'Admin access required' }));
 
     await expect(restartBridgeOnServer(SERVER, 'bridge-1')).resolves.toEqual({
+      kind: 'forbidden',
+    });
+  });
+});
+
+describe('setZulipAgentBotsOwnerOnServer', () => {
+  /** Not a real key. */
+  const OWNER_KEY = 'not-a-real-owner-key';
+  const ZULIP = { ...UPDATED, bridge_type: 'zulip', display_name: 'Example Zulip' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    getSessionCookie.mockResolvedValue(validJwt());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("PATCHes the owner's email and key together into the connection's config", async () => {
+    fetchMock.mockResolvedValue(response(200, ZULIP));
+
+    await expect(
+      setZulipAgentBotsOwnerOnServer(SERVER, 'bridge-1', {
+        email: 'grace@zulip.example.com',
+        apiKey: OWNER_KEY,
+      })
+    ).resolves.toMatchObject({ kind: 'updated', bridge: { displayName: 'Example Zulip' } });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://switch.example.com/gateway/collaborations/bridge-1');
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body)).toEqual({
+      connection_config: { owner_email: 'grace@zulip.example.com', owner_api_key: OWNER_KEY },
+    });
+  });
+
+  it('re-keys the same owner by sending the email again with the new key', async () => {
+    fetchMock.mockResolvedValue(response(200, ZULIP));
+
+    await setZulipAgentBotsOwnerOnServer(SERVER, 'bridge-1', {
+      email: 'grace@zulip.example.com',
+      apiKey: 'not-a-real-new-key',
+    });
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      connection_config: {
+        owner_email: 'grace@zulip.example.com',
+        owner_api_key: 'not-a-real-new-key',
+      },
+    });
+  });
+
+  it('turns agent bots off by clearing both fields', async () => {
+    fetchMock.mockResolvedValue(response(200, ZULIP));
+
+    await setZulipAgentBotsOwnerOnServer(SERVER, 'bridge-1', null);
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      connection_config: { owner_email: null, owner_api_key: null },
+    });
+  });
+
+  it("waits as long as the same check at setup, so Zulip's slowness gets the server's sentence", async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      fetchMock.mockResolvedValue(response(200, ZULIP));
+      await setZulipAgentBotsOwnerOnServer(SERVER, 'bridge-1', null);
+      expect(timeoutSpy.mock.calls).toEqual([[120_000]]);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it("passes on the server's refusal of the account as its own sentence, without the key", async () => {
+    const refusal =
+      "Grace Hopper doesn't own the Switch bot and isn't an organization admin. Use the zuliprc of the person who owns the Switch bot, or of an organization admin.";
+    fetchMock.mockResolvedValue(response(400, { detail: refusal }));
+
+    const result = await setZulipAgentBotsOwnerOnServer(SERVER, 'bridge-1', {
+      email: 'grace@zulip.example.com',
+      apiKey: OWNER_KEY,
+    });
+
+    expect(result).toEqual({ kind: 'invalid', message: refusal });
+    expect(JSON.stringify(result)).not.toContain(OWNER_KEY);
+  });
+
+  it('reports a non-admin as forbidden', async () => {
+    fetchMock.mockResolvedValue(response(403, { detail: 'Admin access required' }));
+
+    await expect(setZulipAgentBotsOwnerOnServer(SERVER, 'bridge-1', null)).resolves.toEqual({
       kind: 'forbidden',
     });
   });

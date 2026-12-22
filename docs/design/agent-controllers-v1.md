@@ -106,8 +106,13 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
   - Body: a `StatusReport`.
   - Returns `{assignment_revision, report_within_s, controller_release, offered_providers}`: `offered_providers` is the providers the deployment's feature flags offer, and a box offers a flagged provider only once it names it.
     `controller_release` is `{version, url, sha256}`, the controller package the
-    deployment names (`CONTROLLER_RELEASE_*`), or null when it names none and for a
-    `console` controller, which updates with Switch Console.
+    deployment names (`CONTROLLER_RELEASE_*`), or null when it names none, for a
+    `console` controller, which updates with Switch Console, and across the release
+    line: when the controller's reported version and the named one are not both
+    stable (`x.y.z`) or both prerelease (`x.y.z-…`), or either doesn't parse
+    (`release_for` in `management/schemas.py`, `release_line` in `config.py`). Not behind a flag:
+    a development build ranks below the stable release it follows, so crossing the
+    line by version order installs older code.
   - An older `seq` is ignored, and the response is still 200.
 - `GET  /v1/management/controllers/{id}/operations?state=pending`
   - Expired leases are re-offered.
@@ -150,10 +155,20 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
     shows it open but the process holding it stopped or died), its last `status`, and
     `workspaces_dir`: the directory the controller makes
     agents' workspaces in, from that status (`machine.workspaces_dir`), null when it has not
-    reported one. `release` is `{wanted, running, current}`: the controller version the
-    deployment names, the one the controller last reported, and whether they are the
-    same; null when the deployment names none, and for a `console` controller. How the controller's move to it is going
-    is in its status's `update` (`{target, state, problem}`), when it reports one.
+    reported one. `release` is `{wanted, running, current, behind}`: the controller version the
+    deployment names, the one the controller last reported, whether they are the
+    same, and whether the controller is behind it (`true | false | null`: true only for a
+    self-updating controller on the same line whose version orders below the named one,
+    with semver precedence over the versions `CONTROLLER_RELEASE_VERSION` accepts;
+    null when either doesn't parse). `release` is null when the deployment names none,
+    for a `console` controller, and across the line, where `release_withheld`
+    (`{reason: "different_line", named, running}`, otherwise null) says why. How the controller's move to it is going
+    is in its status's `update` (`{target, state, problem}`), when it reports one. The
+    ordering and line vectors both implementations test against are in
+    `properties/contracts/controller-release-vectors.json`.
+- `GET    /gateway/management/controller-release` returns `{controller_release: {version, url, sha256} | null}`:
+  the release Switch Console installs on an SSH host it sets up the standard way. Null
+  unless a release is configured; an older server's 404 reads as null in Console. Same access as creating an enrollment code.
 - `PATCH  /gateway/management/controllers/{id}`
   - Body: `{name?, description?}`, at least one. Renames the machine and/or changes its
     description; `description: null` (or blank) clears it. Same limits as at enrollment;
@@ -357,7 +372,11 @@ exactly the answer a missing one does.
   - `install-service --separate-users` / `uninstall-service --separate-users`: as root,
     once, on Linux with systemd and polkit; see "Each agent as a Linux user of its own" below
   - `doctor`: what the machine lacks to run agents
-  - `update [--check]`: the newest release, from GitHub
+  - `update [--check]`: the newest stable release, from GitHub. Refused on a development build.
+  - `install-release --prefix --version --url --sha256`: installs that release into a new
+    npm prefix, checked as the updater checks, and prints its CLI. Switch Console's bootstrap
+    for the standard install on an SSH host.
+  - `start-guard`: run only by the guard unit a controller arms before switching releases.
 - **Data dir:** `SWITCH_CONTROLLER_DATA_DIR`, otherwise the OS default.
   - macOS: `~/Library/Application Support/Switch/agent-controller`
   - Linux: `$XDG_STATE_HOME/switch/agent-controller`, or `~/.local/state/switch/agent-controller`
@@ -387,6 +406,31 @@ exactly the answer a missing one does.
   - Machine: os, arch, disk, memory, sessions, and `workspaces_dir` (`~/.switch/agents/<server>`, absolute).
   - Providers: installed via a PATH lookup, auth via the bundle's `--probe`, cached for 10 min (a CLI not found, for a minute). `provider.recheck` reads the login shell's PATH again and forces a probe.
   - Agents: read from each running agent host's state and `supervisor/failure.json`, mapped to the contract's process states and reason codes, with `directory`, the working directory its agent host was configured with.
+- **Self-update** (`self-update.ts`, `start-guard.ts`; the README's "Updates" has the whole
+  of it): a self-updating controller follows `controller_release` once no session is
+  mid-turn, refusing an older version or one on the other line. Under the systemd user unit
+  `install-service` wrote, it arms a **start guard** before it switches: a store snapshot
+  (`VACUUM INTO`, checked), `pending-update.json` in the releases directory (attempt, target,
+  SHA-256, previous release, `NRestarts` and boot id), and `<unit>-start-guard.service`
+  (`Type=simple`, enabled, started with `--no-block`) running `start-guard` from the release
+  it leaves. The new release deletes the marker, then the snapshot, on its first status
+  answer. The guard reverts when the service fails, restarts three times beyond the
+  hand-over, or isn't confirmed within 120 s of the guard starting (monotonic): it stops the
+  service, re-reads the marker (a confirm may have landed), writes its decision into the
+  marker (`reverting: {store, problem, start}`) so a rerun after a kill or reboot carries
+  on, points `current` back, puts the snapshot back only when the new release raised the
+  store's schema (the old files kept in `store-before-revert-<attempt>/`), records the
+  attempt (held for a day; an hour for other failures; keyed by version and SHA-256), and
+  starts the service. The previous release reports `update {state: "failed", problem}`.
+- **Standard install on an SSH host** (Switch Console, `host-controller-service.ts`): with a
+  release named, Console runs its own bundle once
+  as a bootstrap for `install-release` into `server-<server id>/package-<version>`, then
+  `enroll` and `install-service` from the release. Records are in Console's
+  `host-controllers/standard.json`, apart from `state.json`, which older Consoles read. It
+  falls back to the Console-carried controller (`--updated-by-console`, `console-<server
+  id>`) with a reason: chosen ("Use this Console's controller", ticked by default in a
+  development build), `dev_build`, `no_release`, `no_systemd`, `no_npm`, `not_linux`,
+  `install_failed`, `installed_before`.
 - **Operations:** `agent.restart` restarts the agent host. `provider.recheck` forces a probe and reports.
 - **Provider logins given to the machine** (`sealed-logins.ts`, contract §5): `enroll` makes an
   X25519 keypair and sends the public half; a controller enrolled before registers it once

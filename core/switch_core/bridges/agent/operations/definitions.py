@@ -3189,6 +3189,8 @@ async def update_agent_detail(
             )
         except AgentExistsError as exc:
             raise ValueError(str(exc)) from exc
+    elif "display_name" in profile.columns:
+        await protocol.check_display_name(agent_id, profile.columns["display_name"])
     port = management_port()
     managed: dict[str, Any] | None = None
     held: dict[str, Any] | None = None

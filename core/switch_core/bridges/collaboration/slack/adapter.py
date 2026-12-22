@@ -2061,15 +2061,26 @@ class SlackAdapter(PlatformAdapter):
         thread_root_id: str | None,
     ) -> str:
         """The turn's plan as a message of the agent's, with nothing above it."""
+        remaining = self._rich_update_cooldown.remaining()
+        if remaining > 0:
+            raise RichContentThrottled(
+                retry_after=remaining, text="Waiting for Slack to allow updates."
+            )
         plan = self._status_plan(activity)
-        ref = await self.post_blocks(
-            channel_id,
-            agent_name,
-            plan.text,
-            plan.blocks,
-            thread_root_id,
-            reply_broadcast=False,
-        )
+        try:
+            ref = await self.post_blocks(
+                channel_id,
+                agent_name,
+                plan.text,
+                plan.blocks,
+                thread_root_id,
+                reply_broadcast=False,
+            )
+        except SlackApiError as error:
+            throttled = self._throttled(error, plan.text)
+            if throttled is not None:
+                raise throttled from error
+            raise
         self._remember_post_before_status(ref, None)
         return ref
 
@@ -2089,26 +2100,37 @@ class SlackAdapter(PlatformAdapter):
         """The post's own blocks, then the turn's plan as its own message
         draws it, stop control and all; or the post's own blocks alone. A post
         that is a status alone is redrawn whole, or deleted."""
-        before = await self._post_before_status(channel_id, message_ref)
-        if before is None:
-            if activity is None:
-                await self.remove_publication(channel_id, message_ref)
-                self._posts_before_status.pop(message_ref, None)
-            else:
-                plan = self._status_plan(activity)
-                await self._write_blocks(
-                    channel_id, message_ref, plan.text, plan.blocks, {}
-                )
-            return
-        text, blocks = before
-        if activity is not None:
-            # A post Slack holds as text alone shows it only while it has no
-            # blocks, so drawing beside it takes the text along.
-            body = blocks or [
-                {"type": "section", "text": {"type": "mrkdwn", "text": text[:3000]}}
-            ]
-            blocks = body + self._status_plan(activity).blocks
-        await self._write_blocks(channel_id, message_ref, text, blocks, {})
+        remaining = self._rich_update_cooldown.remaining()
+        if remaining > 0:
+            raise RichContentThrottled(
+                retry_after=remaining, text="Waiting for Slack to allow updates."
+            )
+        try:
+            before = await self._post_before_status(channel_id, message_ref)
+            if before is None:
+                if activity is None:
+                    await self.remove_publication(channel_id, message_ref)
+                    self._posts_before_status.pop(message_ref, None)
+                else:
+                    plan = self._status_plan(activity)
+                    await self._write_blocks(
+                        channel_id, message_ref, plan.text, plan.blocks, {}
+                    )
+                return
+            text, blocks = before
+            if activity is not None:
+                # A post Slack holds as text alone shows it only while it has no
+                # blocks, so drawing beside it takes the text along.
+                body = blocks or [
+                    {"type": "section", "text": {"type": "mrkdwn", "text": text[:3000]}}
+                ]
+                blocks = body + self._status_plan(activity).blocks
+            await self._write_blocks(channel_id, message_ref, text, blocks, {})
+        except SlackApiError as error:
+            throttled = self._throttled(error, "Waiting for Slack to allow updates.")
+            if throttled is not None:
+                raise throttled from error
+            raise
 
     async def _post_before_status(
         self, channel_id: str, message_ref: str
@@ -3750,15 +3772,13 @@ class SlackAdapter(PlatformAdapter):
         try:
             await self._web_client.chat_delete(channel=channel_id, ts=ts)
         except SlackApiError as error:
+            throttled = self._throttled(
+                error,
+                f"Waiting for Slack to allow {message_ref} to be deleted.",
+            )
+            if throttled is not None:
+                raise throttled from error
             refusal = error.response.get("error")
-            if refusal == "ratelimited":
-                # Separated from every other error because it is the one that
-                # says nothing about the card: the deletion is still owed, and
-                # Slack has named how long to wait before owing it again.
-                raise RichContentThrottled(
-                    retry_after=_retry_after_seconds(error),
-                    text=f"Waiting for Slack to allow {message_ref} to be deleted.",
-                ) from error
             if refusal != "message_not_found":
                 raise RemovalFailed(
                     f"Slack would not delete {message_ref}: {refusal}."
@@ -4494,7 +4514,9 @@ class SlackAdapter(PlatformAdapter):
             return
         await self._retire_agent_group(group_id, agent.name)
 
-    async def check_agent_identity_name(self, agent_id: str, new_name: str) -> None:
+    async def check_agent_identity_name(
+        self, agent_id: str, new_name: str, new_display_name: str | None
+    ) -> None:
         if not await self._agent_groups_ready("check a Slack handle"):
             return
         handle = self._usergroup_handle(new_name)

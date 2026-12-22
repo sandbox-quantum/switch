@@ -293,6 +293,7 @@ class TestTheWorkspaceList:
             "wanted": _RELEASE.version,
             "running": device["version"],
             "current": device["version"] == _RELEASE.version,
+            "behind": True,
         }
         assert device["connection"] is None
 
