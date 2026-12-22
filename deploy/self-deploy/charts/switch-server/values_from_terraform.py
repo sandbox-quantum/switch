@@ -64,6 +64,21 @@ def values(
         internal["securityGroupId"] = security_group
     else:
         internal["openToVpc"] = True
+    # The internal load balancer in its own subnets (Terraform's internal_alb_subnet_ids), so the box cluster's
+    # NetworkPolicies can name its addresses by those subnets' ranges.
+    subnets = tf.get("internal_alb_subnet_ids", {}).get("value")
+    if subnets:
+        if tf["internal_alb_subnet_ids"].get("sensitive"):
+            raise SystemExit(
+                "terraform output 'internal_alb_subnet_ids' is sensitive: switch-server never takes a secret"
+            )
+        if not all(isinstance(s, str) and s.startswith("subnet-") for s in subnets):
+            raise SystemExit(
+                "terraform output 'internal_alb_subnet_ids' isn't a list of subnet ids"
+            )
+        internal["annotations"] = {
+            "alb.ingress.kubernetes.io/subnets": ",".join(subnets)
+        }
     return {
         "release": release["release"],
         "deployment": deployment,

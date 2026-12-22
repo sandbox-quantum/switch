@@ -447,6 +447,9 @@ def check_values_from_terraform(problems: list[str]) -> None:
         "boxes_api_host": {"value": BOXES_API},
         "db_endpoint": {"value": {"host": DB_HOST, "port": 5432}},
         "db_owner_username": {"value": "switch_master"},
+        "internal_alb_subnet_ids": {
+            "value": ["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"]
+        },
     }
     release = {
         "release": "2027.01.0",
@@ -478,6 +481,13 @@ def check_values_from_terraform(problems: list[str]) -> None:
             )
             return
         code, out = render(json.loads(made.stdout))
+        if (
+            "alb.ingress.kubernetes.io/subnets: subnet-0aaaaaaaaaaaaaaaa,subnet-0bbbbbbbbbbbbbbbb"
+            not in named(out, "Ingress", "sd-internal")
+        ):
+            problems.append(
+                "the internal load balancer isn't put in Terraform's internal_alb_subnet_ids"
+            )
         if (
             code != 0
             or f"image: {registry}/switch-acme/switch-core@sha256:{'1' * 64}" not in out
