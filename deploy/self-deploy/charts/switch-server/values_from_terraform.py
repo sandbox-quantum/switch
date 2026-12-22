@@ -106,7 +106,9 @@ def values(
         # controller.json key), and only once Terraform has made the token.
         names = output(tf, "secret_names")
         if "shared/selfcheck-token" not in names:
-            raise SystemExit("--selfcheck: terraform's secret_names has no shared/selfcheck-token yet")
+            raise SystemExit(
+                "--selfcheck: terraform's secret_names has no shared/selfcheck-token yet"
+            )
         keys["selfcheckToken"] = "shared/selfcheck-token"
     return {
         "release": release["release"],

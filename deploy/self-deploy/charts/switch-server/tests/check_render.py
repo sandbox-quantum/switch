@@ -270,10 +270,26 @@ REFUSED = [
     ("externalSecrets.enabled", False, "externalSecrets"),
     ("switch.decision", {"enabled": True}, "decision service"),
     ("switch.switchCore.hostedMore", {"unknown": 1}, "hostedMore"),
-    ("switch.switchCore.hostedMore", {"awsAccountLast4": "123456789012"}, "awsAccountLast4 must be the account id's last 4 digits"),
-    ("switch.switchCore.hostedMore", {"alertTargetSet": "ops@example.com"}, "alertTargetSet must be true or false"),
-    ("switch.switchCore.hostedMore", {"boxUpdateMode": "nightly"}, "boxUpdateMode must be pinned or automatic"),
-    ("switch.switchCore.hostedMore", {"costDeploymentTag": "someone-else"}, "costDeploymentTag must be this install's deployment"),
+    (
+        "switch.switchCore.hostedMore",
+        {"awsAccountLast4": "123456789012"},
+        "awsAccountLast4 must be the account id's last 4 digits",
+    ),
+    (
+        "switch.switchCore.hostedMore",
+        {"alertTargetSet": "ops@example.com"},
+        "alertTargetSet must be true or false",
+    ),
+    (
+        "switch.switchCore.hostedMore",
+        {"boxUpdateMode": "nightly"},
+        "boxUpdateMode must be pinned or automatic",
+    ),
+    (
+        "switch.switchCore.hostedMore",
+        {"costDeploymentTag": "someone-else"},
+        "costDeploymentTag must be this install's deployment",
+    ),
 ]
 
 
@@ -335,11 +351,17 @@ def check_example(problems: list[str]) -> None:
     # QA K-2: the self-check's report, by name, so it can't drop out with a change to HOSTED.
     selfcheck = "/gateway/hosted-selfcheck"
     if selfcheck not in paths(inner):
-        problems.append("K-2: the internal load balancer doesn't route the self-check's report to switch-core")
+        problems.append(
+            "K-2: the internal load balancer doesn't route the self-check's report to switch-core"
+        )
     if selfcheck not in refused:
-        problems.append("K-2: the public load balancer doesn't answer the self-check's report with its fixed 404")
+        problems.append(
+            "K-2: the public load balancer doesn't answer the self-check's report with its fixed 404"
+        )
     if f"location ^~ {selfcheck} {{" not in nginx:
-        problems.append("K-2: the gateway's nginx doesn't refuse the self-check's report")
+        problems.append(
+            "K-2: the gateway's nginx doesn't refuse the self-check's report"
+        )
     if "/gateway/hosted-machines" in public + inner + nginx:
         problems.append(
             "/gateway/hosted-machines (people's own) is refused or moved off the public load balancer"
@@ -538,8 +560,22 @@ def check_values_from_terraform(problems: list[str]) -> None:
             )
             return
         code, out = render(json.loads(made.stdout))
-        if any(f"name: {n}" not in out for n in ("HOSTED_AWS_ACCOUNT_LAST4", "HOSTED_AWS_REGION", "HOSTED_ALERT_TARGET_SET", "HOSTED_BOX_UPDATE_MODE", "CLUSTER_COST_DEPLOYMENT_TAG")) or "123456789012" in out:
-            problems.append("values_from_terraform.py doesn't carry the account's last 4 digits (and only those)")
+        if (
+            any(
+                f"name: {n}" not in out
+                for n in (
+                    "HOSTED_AWS_ACCOUNT_LAST4",
+                    "HOSTED_AWS_REGION",
+                    "HOSTED_ALERT_TARGET_SET",
+                    "HOSTED_BOX_UPDATE_MODE",
+                    "CLUSTER_COST_DEPLOYMENT_TAG",
+                )
+            )
+            or "123456789012" in out
+        ):
+            problems.append(
+                "values_from_terraform.py doesn't carry the account's last 4 digits (and only those)"
+            )
         if (
             "alb.ingress.kubernetes.io/subnets: subnet-0aaaaaaaaaaaaaaaa,subnet-0bbbbbbbbbbbbbbbb"
             not in named(out, "Ingress", "sd-internal")
@@ -555,15 +591,28 @@ def check_values_from_terraform(problems: list[str]) -> None:
                 f"values_from_terraform.py's values don't render: {out.strip()[-300:]}"
             )
         # --selfcheck: refused until Terraform has made the token, then it turns on selfcheck_token.
-        if subprocess.run([*command, "--selfcheck"], capture_output=True, text=True, check=False).returncode == 0:
-            problems.append("values_from_terraform.py --selfcheck takes outputs with no shared/selfcheck-token")
-        tf["secret_names"] = {"value": {"shared/selfcheck-token": "switch/acme/shared/selfcheck-token"}}
+        if (
+            subprocess.run(
+                [*command, "--selfcheck"], capture_output=True, text=True, check=False
+            ).returncode
+            == 0
+        ):
+            problems.append(
+                "values_from_terraform.py --selfcheck takes outputs with no shared/selfcheck-token"
+            )
+        tf["secret_names"] = {
+            "value": {"shared/selfcheck-token": "switch/acme/shared/selfcheck-token"}
+        }
         (Path(tmp) / "tf.json").write_text(json.dumps(tf))
-        made = subprocess.run([*command, "--selfcheck"], capture_output=True, text=True, check=False)
-        if made.returncode != 0 or json.loads(made.stdout)["externalSecrets"].get("keys") != {
-            "selfcheckToken": "shared/selfcheck-token"
-        }:
-            problems.append(f"values_from_terraform.py --selfcheck doesn't set the token: {made.stderr.strip()[-200:]}")
+        made = subprocess.run(
+            [*command, "--selfcheck"], capture_output=True, text=True, check=False
+        )
+        if made.returncode != 0 or json.loads(made.stdout)["externalSecrets"].get(
+            "keys"
+        ) != {"selfcheckToken": "shared/selfcheck-token"}:
+            problems.append(
+                f"values_from_terraform.py --selfcheck doesn't set the token: {made.stderr.strip()[-200:]}"
+            )
         tf["region"]["sensitive"] = True
         (Path(tmp) / "tf.json").write_text(json.dumps(tf))
         if (
@@ -577,9 +626,28 @@ def check_values_from_terraform(problems: list[str]) -> None:
 
 def check_account_line(problems: list[str]) -> None:
     """The cluster page's account line reaches switch-core as the alias and the last 4 digits, never more."""
-    code, out = render(changed("switch.switchCore.hostedMore", {"awsAccountAlias": "acme-switch", "awsAccountLast4": "0012", "awsRegion": "us-east-2", "alertTargetSet": "true", "boxUpdateMode": "pinned", "costDeploymentTag": "acme"}))
+    code, out = render(
+        changed(
+            "switch.switchCore.hostedMore",
+            {
+                "awsAccountAlias": "acme-switch",
+                "awsAccountLast4": "0012",
+                "awsRegion": "us-east-2",
+                "alertTargetSet": "true",
+                "boxUpdateMode": "pinned",
+                "costDeploymentTag": "acme",
+            },
+        )
+    )
     core = named(out, "Deployment", "sd-switch-core") if code == 0 else ""
-    for name, value in (("HOSTED_AWS_ACCOUNT_ALIAS", "acme-switch"), ("HOSTED_AWS_ACCOUNT_LAST4", "0012"), ("HOSTED_AWS_REGION", "us-east-2"), ("HOSTED_ALERT_TARGET_SET", "true"), ("HOSTED_BOX_UPDATE_MODE", "pinned"), ("CLUSTER_COST_DEPLOYMENT_TAG", "acme")):
+    for name, value in (
+        ("HOSTED_AWS_ACCOUNT_ALIAS", "acme-switch"),
+        ("HOSTED_AWS_ACCOUNT_LAST4", "0012"),
+        ("HOSTED_AWS_REGION", "us-east-2"),
+        ("HOSTED_ALERT_TARGET_SET", "true"),
+        ("HOSTED_BOX_UPDATE_MODE", "pinned"),
+        ("CLUSTER_COST_DEPLOYMENT_TAG", "acme"),
+    ):
         if not re.search(rf"- name: {name}\n\s+value: \"?{value}\"?\n", core):
             problems.append(f"{name} doesn't reach switch-core")
 
@@ -588,15 +656,24 @@ def check_selfcheck(problems: list[str]) -> None:
     """The self-check intake: off by default (no selfcheck_token in controller.json, which a Core without the intake
     refuses); on, controller.json carries it, read from shared/selfcheck-token. Its route is the box cluster's: on
     the internal load balancer, refused on the public one (HOSTED, checked in check_example)."""
-    code, out = render(changed("externalSecrets.keys.selfcheckToken", "shared/selfcheck-token"))
+    code, out = render(
+        changed("externalSecrets.keys.selfcheckToken", "shared/selfcheck-token")
+    )
     if code != 0:
         problems.append(f"the self-check token doesn't render: {out.strip()[-300:]}")
         return
     controller = named(out, "ExternalSecret", "switch-hosted-controller")
-    if '"selfcheck_token": {{ .selfcheck_token | toJson }}' not in re.sub(r"\n\s*", " ", controller):
+    if '"selfcheck_token": {{ .selfcheck_token | toJson }}' not in re.sub(
+        r"\n\s*", " ", controller
+    ):
         problems.append("controller.json has no selfcheck_token with the self-check on")
-    if not re.search(r"secretKey: selfcheck_token\n\s+remoteRef:\n\s+key: switch/acme/shared/selfcheck-token\n", out):
-        problems.append("selfcheck_token isn't read from switch/acme/shared/selfcheck-token")
+    if not re.search(
+        r"secretKey: selfcheck_token\n\s+remoteRef:\n\s+key: switch/acme/shared/selfcheck-token\n",
+        out,
+    ):
+        problems.append(
+            "selfcheck_token isn't read from switch/acme/shared/selfcheck-token"
+        )
     code, out = render(copy.deepcopy(GOOD))
     if "selfcheck_token" in out:
         problems.append("selfcheck_token is in controller.json with the self-check off")

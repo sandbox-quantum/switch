@@ -55,7 +55,10 @@ WATCH_CALLS = {
     ("get", "metrics.k8s.io", "pods", "box-0"),
 }
 RESTART_CALLS = {("get", "", "pods", "box-0"), ("delete", "", "pods", "box-0")}
-LABELS = {"app.kubernetes.io/part-of": "switch-boxes", "switch.dev/rbac-from": "contract"}
+LABELS = {
+    "app.kubernetes.io/part-of": "switch-boxes",
+    "switch.dev/rbac-from": "contract",
+}
 
 
 def _fixed(name: str) -> bool:
@@ -74,11 +77,19 @@ def _key(call: dict[str, str]) -> tuple[str, str, str, str]:
 def rules(calls: list[dict[str, str]]) -> list[dict[str, Any]]:
     """RBAC rules granting exactly these calls: per group and resource, the verbs that name an object with their
     names, and the rest without."""
-    grouped: dict[tuple[str, str, bool], dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    grouped: dict[tuple[str, str, bool], dict[str, set[str]]] = defaultdict(
+        lambda: defaultdict(set)
+    )
     for call in calls:
         # A create names its object only on a subresource (the name is in the path: an eviction of box-0).
-        named = _fixed(call["name"]) and call["verb"] != "list" and (call["verb"] != "create" or call["subresource"])
-        grouped[(call["group"], _resource(call), named)][call["verb"]].add(call["name"] if named else "")
+        named = (
+            _fixed(call["name"])
+            and call["verb"] != "list"
+            and (call["verb"] != "create" or call["subresource"])
+        )
+        grouped[(call["group"], _resource(call), named)][call["verb"]].add(
+            call["name"] if named else ""
+        )
     out: list[dict[str, Any]] = []
     for (group, resource, named), verbs in sorted(grouped.items()):
         if named:
@@ -95,7 +106,9 @@ def rules(calls: list[dict[str, str]]) -> list[dict[str, Any]]:
                     }
                 )
         else:
-            out.append({"apiGroups": [group], "resources": [resource], "verbs": sorted(verbs)})
+            out.append(
+                {"apiGroups": [group], "resources": [resource], "verbs": sorted(verbs)}
+            )
     return out
 
 
@@ -107,16 +120,29 @@ def _meta(name: str, namespace: str | None = None) -> dict[str, Any]:
 
 
 def _role_pair(
-    kind: str, name: str, namespace: str | None, role_rules: list[dict[str, Any]], subjects: list[dict[str, Any]]
+    kind: str,
+    name: str,
+    namespace: str | None,
+    role_rules: list[dict[str, Any]],
+    subjects: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     binding = "RoleBinding" if kind == "Role" else "ClusterRoleBinding"
     return [
-        {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": kind, "metadata": _meta(name, namespace), "rules": role_rules},
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": kind,
+            "metadata": _meta(name, namespace),
+            "rules": role_rules,
+        },
         {
             "apiVersion": "rbac.authorization.k8s.io/v1",
             "kind": binding,
             "metadata": _meta(name, namespace),
-            "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": kind, "name": name},
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": kind,
+                "name": name,
+            },
             "subjects": subjects,
         },
     ]
@@ -136,16 +162,30 @@ def _subjects(account: str, contract: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def account_objects(account: str, calls: list[dict[str, str]], contract: dict[str, Any]) -> list[dict[str, Any]]:
+def account_objects(
+    account: str, calls: list[dict[str, str]], contract: dict[str, Any]
+) -> list[dict[str, Any]]:
     short = _short(account)
     subjects = _subjects(account, contract)
     objects: list[dict[str, Any]] = []
     if account == CONTROLLER:
         through_bindings = WATCH_CALLS | RESTART_CALLS
-        calls = [c for c in calls if not (c["namespace"] == BOX and not c["subresource"] and _key(c) in through_bindings)]
+        calls = [
+            c
+            for c in calls
+            if not (
+                c["namespace"] == BOX
+                and not c["subresource"]
+                and _key(c) in through_bindings
+            )
+        ]
     for namespace in sorted({c["namespace"] for c in calls} - {"", BOX}):
         objects += _role_pair(
-            "Role", f"{PREFIX}-{short}", namespace, rules([c for c in calls if c["namespace"] == namespace]), subjects
+            "Role",
+            f"{PREFIX}-{short}",
+            namespace,
+            rules([c for c in calls if c["namespace"] == namespace]),
+            subjects,
         )
     anywhere = [c for c in calls if c["namespace"] in ("", BOX)]
     wide_lists = [c for c in anywhere if c["verb"] == "list"]
@@ -161,7 +201,9 @@ def account_objects(account: str, calls: list[dict[str, str]], contract: dict[st
             }
         )
     if cluster_rules:
-        objects += _role_pair("ClusterRole", f"{PREFIX}-{short}", None, cluster_rules, subjects)
+        objects += _role_pair(
+            "ClusterRole", f"{PREFIX}-{short}", None, cluster_rules, subjects
+        )
     for resource in sorted({_resource(c) for c in wide_lists}):
         objects += _role_pair(
             "ClusterRole",
@@ -173,7 +215,9 @@ def account_objects(account: str, calls: list[dict[str, str]], contract: dict[st
     return objects
 
 
-def manifests(contract: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def manifests(
+    contract: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(the services' RBAC, the migration runners' RBAC)."""
     services: list[dict[str, Any]] = []
     controller = contract["calls"][CONTROLLER]
@@ -182,7 +226,9 @@ def manifests(contract: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict
         granted = [c for c in per_box if _key(c) in wanted]
         missing = wanted - {_key(c) for c in granted}
         if missing:
-            raise SystemExit(f"{role}: the contract no longer records {sorted(missing)}; update gen_rbac.py")
+            raise SystemExit(
+                f"{role}: the contract no longer records {sorted(missing)}; update gen_rbac.py"
+            )
         services.append(
             {
                 "apiVersion": "rbac.authorization.k8s.io/v1",
@@ -251,13 +297,18 @@ def render(contract: dict[str, Any]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--check", action="store_true", help="fail if templates/rbac.yaml is stale")
+    parser.add_argument(
+        "--check", action="store_true", help="fail if templates/rbac.yaml is stale"
+    )
     parser.add_argument("--contract", type=Path, default=CONTRACT)
     args = parser.parse_args()
     text = render(json.loads(args.contract.read_text()))
     if args.check:
         if not OUT.exists() or OUT.read_text() != text:
-            print(f"{OUT.relative_to(REPO)} is stale: run tools/gen_rbac.py", file=sys.stderr)
+            print(
+                f"{OUT.relative_to(REPO)} is stale: run tools/gen_rbac.py",
+                file=sys.stderr,
+            )
             return 1
         print("rbac.yaml matches the contract")
         return 0

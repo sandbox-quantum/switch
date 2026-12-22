@@ -37,7 +37,11 @@ class Refused(Exception):
 def output(outputs: dict, *names: str, required: bool = True):
     for name in names:
         if name in outputs:
-            return outputs[name]["value"] if isinstance(outputs[name], dict) and "value" in outputs[name] else outputs[name]
+            return (
+                outputs[name]["value"]
+                if isinstance(outputs[name], dict) and "value" in outputs[name]
+                else outputs[name]
+            )
     if required:
         raise Refused(f"Terraform output {' or '.join(names)} is missing")
     return None
@@ -54,45 +58,85 @@ def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
     if not ca.strip().startswith("-----BEGIN CERTIFICATE-----"):
         raise Refused("core-ca.pem must be a PEM certificate bundle")
     # Images: this account's copies, each the same digest as the release's.
-    names = {"controller": release.get("controller") or release.get("box-controller"), "box": release.get("box"),
-             "squid": release.get("squid")}
+    names = {
+        "controller": release.get("controller") or release.get("box-controller"),
+        "box": release.get("box"),
+        "squid": release.get("squid"),
+    }
     for key, original in names.items():
-        if digest_of(images.get(key, ""), f"images.json {key}") != digest_of(original or "", f"release.json {key}"):
+        if digest_of(images.get(key, ""), f"images.json {key}") != digest_of(
+            original or "", f"release.json {key}"
+        ):
             raise Refused(f"images.json {key} is not release.json's digest")
     digest_of(images.get("pause", ""), "images.json pause")
     selector = output(outputs, "box_node_selector")
     toleration = output(outputs, "box_node_toleration", "box_node_taint")
     # The box machines' labels must include the operator's (other labels, such as the node gate's level, are fine:
     # the chart still selects on switch.dev/pool=agents alone).
-    if not isinstance(selector, dict) or any(selector.get(k) != v for k, v in FIXED_SELECTOR.items()):
-        raise Refused(f"box_node_selector must include {FIXED_SELECTOR} (the operator schedules boxes there), got {selector}")
+    if not isinstance(selector, dict) or any(
+        selector.get(k) != v for k, v in FIXED_SELECTOR.items()
+    ):
+        raise Refused(
+            f"box_node_selector must include {FIXED_SELECTOR} (the operator schedules boxes there), got {selector}"
+        )
     if {k: toleration.get(k) for k in FIXED_TAINT} != FIXED_TAINT:
         raise Refused(f"box_node_toleration must match {FIXED_TAINT}, got {toleration}")
     host = output(outputs, "boxes_api_host")
     box_url = output(outputs, "server_url")
-    if not re.fullmatch(r"https://[a-z0-9.-]{1,253}", box_url or "") or box_url == f"https://{host}":
-        raise Refused(f"server_url must be Core's public https URL, not boxes-api, got {box_url!r}")
+    if (
+        not re.fullmatch(r"https://[a-z0-9.-]{1,253}", box_url or "")
+        or box_url == f"https://{host}"
+    ):
+        raise Refused(
+            f"server_url must be Core's public https URL, not boxes-api, got {box_url!r}"
+        )
     if not re.fullmatch(r"[a-z0-9.-]{1,253}", host or ""):
         raise Refused(f"boxes_api_host must be a host name, got {host!r}")
     secret_names = output(outputs, "secret_names")
-    deployments = {m.group(1) for n in secret_names.values() if (m := SECRET_NAME.match(n))}
+    deployments = {
+        m.group(1) for n in secret_names.values() if (m := SECRET_NAME.match(n))
+    }
     if len(deployments) != 1:
-        raise Refused(f"secret_names must name exactly one deployment under switch/<d>/shared/, found {sorted(deployments)}")
-    keys = {"controllerToken": "shared/controller-token", "provisionerToken": "shared/provisioner-token",
-            "reaperToken": "shared/reaper-token", "removerToken": "shared/remover-token"}
+        raise Refused(
+            f"secret_names must name exactly one deployment under switch/<d>/shared/, found {sorted(deployments)}"
+        )
+    keys = {
+        "controllerToken": "shared/controller-token",
+        "provisionerToken": "shared/provisioner-token",
+        "reaperToken": "shared/reaper-token",
+        "removerToken": "shared/remover-token",
+    }
     for value in keys.values():
         if value not in secret_names:
             raise Refused(f"secret_names has no {value}")
-    operator_token = "shared/operator-token" if "shared/operator-token" in secret_names else ""
+    operator_token = (
+        "shared/operator-token" if "shared/operator-token" in secret_names else ""
+    )
     # The node gate stays off until it has its own test on our squid: box machines started with its taint would then
     # never be untainted, and no box would ever start.
     if output(outputs, "box_node_gate_taint", required=False):
-        raise Refused("Terraform starts box machines tainted switch.dev/gate1=pending, but the node gate is off: "
-                      "drop the taint in Terraform for this run (never by hand)")
+        raise Refused(
+            "Terraform starts box machines tainted switch.dev/gate1=pending, but the node gate is off: "
+            "drop the taint in Terraform for this run (never by hand)"
+        )
     gate = False
     out = {
-        "release": {k: release.get(k, "") for k in ("release", "core", "gateway", "box", "squid", "min_core_for_operator")}
-        | {"controller": images["controller"], "box": images["box"], "squid": images["squid"]},
+        "release": {
+            k: release.get(k, "")
+            for k in (
+                "release",
+                "core",
+                "gateway",
+                "box",
+                "squid",
+                "min_core_for_operator",
+            )
+        }
+        | {
+            "controller": images["controller"],
+            "box": images["box"],
+            "squid": images["squid"],
+        },
         "extra_images": {"pause": images["pause"]},
         "region": output(outputs, "region"),
         "boxes_cluster_name": output(outputs, "boxes_cluster_name"),
@@ -100,13 +144,16 @@ def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
         # Each box enrols against Core's full API on its public name, through squid; never boxes-api.
         "box": {"serverUrl": box_url},
         "image_registry": output(outputs, "image_registry", required=False) or "",
-        "pod_identity_roles": output(outputs, "pod_identity_roles", required=False) or {},
+        "pod_identity_roles": output(outputs, "pod_identity_roles", required=False)
+        or {},
         "deployment": deployments.pop(),
         "externalSecrets": {"keys": keys | {"operatorToken": operator_token}},
         "coreCA": {"bundle": ca},
         "operator": {
             "server_host": host,
-            "server_cidrs": output(outputs, "internal_alb_subnet_cidrs", "boxes_api_cidrs"),
+            "server_cidrs": output(
+                outputs, "internal_alb_subnet_cidrs", "boxes_api_cidrs"
+            ),
             "zones": output(outputs, "box_zones", "availability_zones"),
         },
         "squid": {"cluster_ip": output(outputs, "squid_cluster_ip")},
@@ -119,9 +166,13 @@ def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
     # The boxes' disks on the deployment's own KMS key (Terraform v6.10+, which also lets the EBS CSI role use it).
     # Without the output: the account's default EBS key. A StorageClass's parameters never change once made, so this
     # must be the same on every upgrade.
-    kms = output(outputs, "volume_kms_key_arn", "gp3_storage_class_kms_key_arn", required=False)
+    kms = output(
+        outputs, "volume_kms_key_arn", "gp3_storage_class_kms_key_arn", required=False
+    )
     if kms:
-        if not re.fullmatch(r"arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}", kms):
+        if not re.fullmatch(
+            r"arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}", kms
+        ):
             raise Refused(f"volume_kms_key_arn must be a KMS key ARN, got {kms!r}")
         out["storageClass"] = {"kmsKeyId": kms}
     if isinstance(out["operator"]["server_cidrs"], str):
@@ -129,8 +180,10 @@ def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
     # The operator's own rule (server_endpoint.server_cidrs): 1 to 4 private ranges, each /24 or narrower.
     cidrs = out["operator"]["server_cidrs"]
     if not 1 <= len(cidrs) <= 4 or any(int(c.split("/")[1]) < 24 for c in cidrs):
-        raise Refused(f"server_cidrs must be 1 to 4 ranges of /24 or narrower (what boxes_api_host resolves to), got "
-                      f"{cidrs}: Terraform's internal_alb_subnet_cidrs (the internal ALB's own subnets)")
+        raise Refused(
+            f"server_cidrs must be 1 to 4 ranges of /24 or narrower (what boxes_api_host resolves to), got "
+            f"{cidrs}: Terraform's internal_alb_subnet_cidrs (the internal ALB's own subnets)"
+        )
     return out
 
 
