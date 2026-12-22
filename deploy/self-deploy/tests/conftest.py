@@ -85,6 +85,10 @@ class World:
         default_factory=lambda: [f"switch-{NAME}-server", f"switch-{NAME}-boxes"]
     )
     access_entries: list[str] = field(default_factory=list)
+    storage_class_exists: bool = True
+    pvc_bound: bool = True
+    pods_ready: bool = True
+    addon_netpol: str | None = "true"
     route_tables: list[dict] = field(
         default_factory=lambda: [
             {
@@ -264,6 +268,18 @@ class World:
             return self.ok([])
         if cmd in (["ec2", "describe-addresses"], ["ec2", "describe-vpcs"]):
             return self.ok({"Addresses": [], "Vpcs": []})
+        if cmd == ["eks", "describe-addon"]:
+            if self.addon_netpol is None:
+                return selfcheck.Ran(1, "", "AccessDenied")
+            return self.ok(
+                {
+                    "addon": {
+                        "configurationValues": json.dumps(
+                            {"enableNetworkPolicy": self.addon_netpol}
+                        )
+                    }
+                }
+            )
         if cmd == ["eks", "list-clusters"]:
             return self.ok({"clusters": self.eks_clusters})
         if cmd == ["eks", "list-access-entries"]:
@@ -383,6 +399,25 @@ class World:
                     ]
                 }
             )
+        if what == "storageclass":
+            return self.ok({}) if self.storage_class_exists else self.missing()
+        if what == "pvc":
+            phase = "Bound" if self.pvc_bound else "Pending"
+            return self.ok(
+                {
+                    "items": [
+                        {
+                            "metadata": {"namespace": f"agents-box-k1-pool{i}"},
+                            "status": {"phase": phase},
+                        }
+                        for i in range(self.pool_boxes)
+                    ]
+                }
+            )
+        if what == "configmap":
+            return self.ok(
+                {"data": {"config.json": json.dumps({"storage_class": "gp3"})}}
+            )
         if what == "runtimeclass":
             return self.ok({})
         if what == "daemonset":
@@ -390,8 +425,8 @@ class World:
             if self.netpol_agent:
                 containers.append(
                     {
-                        "name": "aws-network-policy-agent",
-                        "args": ["--enable-network-policy=true"],
+                        "name": "aws-eks-nodeagent",
+                        "command": ["/controller", "--enable-network-policy=true"],
                     }
                 )
             return self.ok({"spec": {"template": {"spec": {"containers": containers}}}})
@@ -449,7 +484,16 @@ class World:
                             "name": "box-0",
                             "namespace": f"agents-box-k1-pool{i}",
                         },
-                        "status": {"phase": "Running", "podIP": f"10.0.0.{i + 10}"},
+                        "status": {
+                            "phase": "Running" if self.pods_ready else "Pending",
+                            "podIP": f"10.0.0.{i + 10}",
+                            "conditions": [
+                                {
+                                    "type": "Ready",
+                                    "status": "True" if self.pods_ready else "False",
+                                }
+                            ],
+                        },
                     }
                     for i in range(self.pool_boxes)
                 ]
@@ -460,7 +504,11 @@ class World:
                                 "name": "box-0",
                                 "namespace": "agents-box-k1-mine",
                             },
-                            "status": {"phase": "Running", "podIP": "10.0.0.5"},
+                            "status": {
+                                "phase": "Running",
+                                "podIP": "10.0.0.5",
+                                "conditions": [{"type": "Ready", "status": "True"}],
+                            },
                         }
                     )
                 return self.ok({"items": pods})

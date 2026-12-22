@@ -92,13 +92,15 @@ DEPLOY_ACTIONS = [
     "acm:RequestCertificate",
 ]
 
-#: The four hosted paths: only ever on the internal load balancer.
+#: The box cluster's three routes: on the internal load balancer only. From the internet they end at the load
+#: balancer (a fixed 404, or nothing).
 HOSTED_PATHS = (
     "/gateway/hosted-controller",
     "/gateway/hosted-provisioner",
     "/gateway/hosted-network",
-    "/gateway/hosted-machines",
 )
+#: People's own cloud-machine routes: public by design. From the internet Core answers them, asking for a sign-in.
+PEOPLES_HOSTED_PATH = "/gateway/hosted-machines"
 
 DIGEST = re.compile(r"^[a-z0-9.\-/:]+@sha256:[0-9a-f]{64}$")
 HOSTNAME = re.compile(
@@ -287,6 +289,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         ],
         "autoscaler": ["kube-system", "cluster-autoscaler"],
         "warm_pool_min": 1,
+        "storage_class": "gp3",
     },
     "public_health_path": "/health",
     "release_file": "release.json",
@@ -913,12 +916,12 @@ def check_server(s: Settings, run: Runner, report: Report) -> None:
         )
     path = f"/api/v1/namespaces/{ns}/services/{c['core_service']}:{c['core_port']}/proxy{c['ready_path']}"
     ran = run(s.kubectl(ctx, "get", "--raw", path))
+    # The endpoint's contract: 200 with `status: ready` when ready, 503 (which kubectl reports as an error) when
+    # not. Both are required.
     healthy = False
     if ran.code == 0:
         try:
-            healthy = (
-                ran.json().get("status") == "ok" or ran.json().get("ready") is True
-            )
+            healthy = ran.json().get("status") in ("ready", "ok")
         except ValueError:
             healthy = False
     report.add(
@@ -957,7 +960,9 @@ def check_server(s: Settings, run: Runner, report: Report) -> None:
             continue
         for rule in (ingress.get("spec") or {}).get("rules") or []:
             for p in (rule.get("http") or {}).get("paths") or []:
-                if any(str(p.get("path", "")).startswith(h) for h in HOSTED_PATHS):
+                if any(
+                    str(p.get("path", "")).startswith(h) for h in HOSTED_PATHS
+                ) and not refused(p, annotations):
                     public.append(p.get("path"))
     if public:
         report.add(
@@ -970,8 +975,28 @@ def check_server(s: Settings, run: Runner, report: Report) -> None:
         report.add(
             PASS,
             "server: hosted paths private",
-            "the four hosted paths are on the internal load balancer only",
+            "the box cluster's routes reach Switch only on the internal load balancer",
         )
+
+
+def refused(path: dict[str, Any], annotations: dict[str, str]) -> bool:
+    """Whether an Ingress path only refuses: an ALB action (`use-annotation`) whose annotation is a fixed 4xx
+    response, so the request never reaches a service."""
+    service = ((path.get("backend") or {}).get("service")) or {}
+    if (service.get("port") or {}).get("name") != "use-annotation":
+        return False
+    try:
+        action = json.loads(
+            annotations.get(
+                f"alb.ingress.kubernetes.io/actions.{service.get('name')}", ""
+            )
+        )
+    except ValueError:
+        return False
+    config = action.get("fixedResponseConfig") or {}
+    return action.get("type") == "fixed-response" and str(
+        config.get("statusCode", "")
+    ).startswith("4")
 
 
 def check_public_url(s: Settings, report: Report, fetch: Callable[[str], int]) -> None:
@@ -1007,6 +1032,18 @@ def check_public_url(s: Settings, report: Report, fetch: Callable[[str], int]) -
             continue
         if answer not in (403, 404):
             reached.append(f"{path} ({answer})")
+    people: int | str
+    try:
+        people = fetch(f"https://{s.domain}{PEOPLES_HOSTED_PATH}")
+    except Exception as error:
+        people = type(error).__name__
+    report.add(
+        PASS if people in (401, 403) else WARN,
+        "server: people's cloud-machine routes",
+        f"{PEOPLES_HOSTED_PATH} answers {people} (Switch asking for a sign-in, as it should)"
+        if people in (401, 403)
+        else f"{PEOPLES_HOSTED_PATH} answers {people}, not a sign-in request",
+    )
     if reached:
         report.add(
             FAIL,
@@ -1156,12 +1193,46 @@ def check_boxes(s: Settings, run: Runner, report: Report) -> None:
             "present" if count is not None else "missing",
             "" if count is not None else "Install the boxes chart (AGENT.md step 12).",
         )
+    check_storage_class(s, run, report)
     check_warm_pool(s, run, report)
 
 
+#: The VPC CNI's network-policy agent, by the container names it has had.
+NETPOL_AGENTS = ("aws-eks-nodeagent", "aws-network-policy-agent")
+
+
 def check_network_policy(s: Settings, run: Runner, report: Report, ctx: str) -> None:
-    """The VPC CNI enforces NetworkPolicy only with its network-policy agent on. Off, every box rule is ignored
-    while everything looks healthy."""
+    """The VPC CNI enforces NetworkPolicy only with network policy on. Off, every box rule is ignored while everything
+    looks healthy. Read from the vpc-cni add-on's own configuration (`enableNetworkPolicy`, which Terraform sets),
+    and, where that can't be read, from the node agent's flag in aws-node."""
+    addon = run(
+        s.aws(
+            "eks",
+            "describe-addon",
+            "--cluster-name",
+            s.boxes_cluster,
+            "--addon-name",
+            "vpc-cni",
+        )
+    )
+    if addon.code == 0:
+        raw = (addon.json().get("addon") or {}).get("configurationValues") or "{}"
+        try:
+            values = json.loads(raw)
+        except ValueError:
+            values = {}
+        on = str(values.get("enableNetworkPolicy", "")).lower() == "true"
+        report.add(
+            PASS if on else FAIL,
+            "boxes: network rules enforced",
+            "the vpc-cni add-on has network policy on"
+            if on
+            else "the vpc-cni add-on has network policy off: box rules aren't enforced",
+            ""
+            if on
+            else "Set enableNetworkPolicy on the vpc-cni add-on (the Terraform module's default): AGENT.md steps 6 and 7. Don't put people on it until this passes.",
+        )
+        return
     ran = run(
         s.kubectl(
             ctx, "-n", "kube-system", "get", "daemonset", "aws-node", "-o", "json"
@@ -1171,26 +1242,24 @@ def check_network_policy(s: Settings, run: Runner, report: Report, ctx: str) -> 
         report.add(
             FAIL,
             "boxes: network rules enforced",
-            "the VPC CNI (aws-node) isn't there",
-            "The Terraform module installs it: check the vpc-cni add-on.",
+            "neither the vpc-cni add-on nor aws-node can be read",
+            "The Terraform module installs the vpc-cni add-on: check it in the EKS console.",
         )
         return
     spec = ran.json()["spec"]["template"]["spec"]
-    agent = [
-        c
-        for c in spec.get("containers", [])
-        if c.get("name") == "aws-network-policy-agent"
-    ]
-    args = " ".join(" ".join(c.get("args") or []) for c in agent)
-    enabled = bool(agent) and "--enable-network-policy=true" in args
+    agent = [c for c in spec.get("containers", []) if c.get("name") in NETPOL_AGENTS]
+    flags = " ".join(
+        " ".join([*(c.get("command") or []), *(c.get("args") or [])]) for c in agent
+    )
+    on = "--enable-network-policy=true" in flags
     report.add(
-        PASS if enabled else FAIL,
+        PASS if on else FAIL,
         "boxes: network rules enforced",
         "the network-policy agent is on"
-        if enabled
+        if on
         else "the network-policy agent is off: box rules aren't enforced",
         ""
-        if enabled
+        if on
         else "Set enableNetworkPolicy on the vpc-cni add-on (the Terraform module's default). Don't put people on it until this passes.",
     )
 
@@ -1222,34 +1291,99 @@ def box_namespaces(s: Settings, run: Runner) -> tuple[set[str], set[str], set[st
     return values("pool-map"), values("box-map"), values("box-removals")
 
 
+def pod_ready(pod: dict[str, Any]) -> bool:
+    status = pod.get("status") or {}
+    return status.get("phase") == "Running" and any(
+        c.get("type") == "Ready" and c.get("status") == "True"
+        for c in status.get("conditions") or []
+    )
+
+
 def check_warm_pool(s: Settings, run: Runner, report: Report) -> None:
+    """Spare devices are counted by what can be handed out now: each spare box's pod Ready, and every disk claim in
+    its namespace Bound. A StatefulSet whose pod is Pending is not a spare device."""
     c = s.config["boxes"]
     pool, claimed, removed = box_namespaces(s, run)
-    boxes = (
+    spares = pool - claimed - removed
+    pods = (
         items(
             run,
             s.kubectl(
-                c["context"],
-                "get",
-                "statefulsets",
-                "-A",
-                "-l",
-                "app=switch-box",
-                "-o",
-                "json",
+                c["context"], "get", "pods", "-A", "-l", "app=switch-box", "-o", "json"
             ),
         )
         or []
     )
-    spare = [b for b in boxes if b["metadata"]["namespace"] in pool - claimed - removed]
+    claims = items(run, s.kubectl(c["context"], "get", "pvc", "-A", "-o", "json")) or []
+    unbound = {
+        (pvc.get("metadata") or {}).get("namespace")
+        for pvc in claims
+        if ((pvc.get("status") or {}).get("phase")) != "Bound"
+    }
+    ready = {
+        p["metadata"]["namespace"]
+        for p in pods
+        if p["metadata"]["namespace"] in spares and pod_ready(p)
+    }
+    usable = ready - unbound
+    made = {
+        p["metadata"]["namespace"] for p in pods if p["metadata"]["namespace"] in spares
+    }
     want = int(c["warm_pool_min"])
+    waiting = len(made - usable)
+    words = f"{len(usable)} ready to hand out (at least {want} wanted)"
+    if waiting:
+        pending_disks = len((made - usable) & unbound)
+        words += f"; {waiting} not ready" + (
+            f", {pending_disks} with a disk not yet bound" if pending_disks else ""
+        )
     report.add(
-        PASS if len(spare) >= want else FAIL,
+        PASS if len(usable) >= want else FAIL,
         "boxes: spare devices",
-        f"{len(spare)} ready to hand out (at least {want} wanted)",
+        words,
         ""
-        if len(spare) >= want
-        else "The box operator makes them within a few minutes of install. If it stays at 0, check the box operator's logs.",
+        if len(usable) >= want
+        else "A disk not bound means its StorageClass is missing or can't provision (see the StorageClass line). Otherwise the box operator makes them within a few minutes of install; if it stays at 0, check its logs.",
+    )
+
+
+def check_storage_class(s: Settings, run: Runner, report: Report) -> None:
+    """The StorageClass the box template names (the box operator's `storage_class`) exists: without it no device's
+    disk can be made, and no device starts."""
+    c = s.config["boxes"]
+    name = c["storage_class"]
+    cm = run(
+        s.kubectl(
+            c["context"],
+            "-n",
+            c["home"],
+            "get",
+            "configmap",
+            "switch-box-operator",
+            "-o",
+            "json",
+        )
+    )
+    if cm.code == 0:
+        try:
+            name = (
+                json.loads((cm.json().get("data") or {}).get("config.json", "{}")).get(
+                    "storage_class"
+                )
+                or name
+            )
+        except ValueError:
+            pass
+    found = run(s.kubectl(c["context"], "get", "storageclass", name, "-o", "json"))
+    report.add(
+        PASS if found.code == 0 else FAIL,
+        "boxes: device disk StorageClass",
+        f"{name} exists"
+        if found.code == 0
+        else f"{name}, which the box template names, doesn't exist: no device can start",
+        ""
+        if found.code == 0
+        else "The boxes chart creates it; reinstall it (AGENT.md step 12), or ask us.",
     )
 
 
@@ -1324,23 +1458,29 @@ def images_file(s: Settings) -> dict[str, str]:
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
+def signer(signing: dict[str, Any], key: str) -> tuple[str, str] | None:
+    """The identity and issuer an image must be signed by: `signing` names one for every image
+    (`{"identity", "issuer"}`), or one per image (`{"box": {"identity", "issuer"}, ...}`). An identity starting `^`
+    is a regular expression."""
+    own = signing.get(key)
+    entry: dict[str, Any] = own if isinstance(own, dict) else signing
+    identity, issuer = entry.get("identity"), entry.get("issuer")
+    return (
+        (identity, issuer)
+        if isinstance(identity, str) and isinstance(issuer, str) and identity and issuer
+        else None
+    )
+
+
 def check_signatures(s: Settings, run: Runner, report: Report) -> None:
-    """Each image in release.json is signed by our release workflow (`cosign verify`, the identity pinned)."""
+    """Each of our images is signed by our release workflow (`cosign verify`, the identity pinned), checked on the
+    copy that runs in this account where there is one."""
     release_path = PACKAGE / s.config["release_file"]
     if not release_path.is_file():
         return
     release = json.loads(release_path.read_text())
     signing = release.get("signing") or {}
-    identity, issuer = signing.get("identity"), signing.get("issuer")
-    if not identity or not issuer:
-        report.add(
-            FAIL,
-            "signatures",
-            "release.json names no signing identity",
-            "Unpack the package again.",
-        )
-        return
-    bad = []
+    bad, unsigned = [], []
     copies = images_file(s)
     signed = ("core", "gateway", "controller", "box", "squid")
     for key, original in sorted(release.items()):
@@ -1348,17 +1488,26 @@ def check_signatures(s: Settings, run: Runner, report: Report) -> None:
             isinstance(original, str) and DIGEST.match(original)
         ):
             continue
-        # The copy in this account where there is one (what actually runs), else the release's own.
+        who = signer(signing, key)
+        if who is None:
+            unsigned.append(key)
+            continue
+        identity, issuer = who
         image = (
             copies.get(key)
             or copies.get("box-controller" if key == "controller" else key)
             or original
         )
+        flag = (
+            "--certificate-identity-regexp"
+            if identity.startswith("^")
+            else "--certificate-identity"
+        )
         ran = run(
             [
                 "cosign",
                 "verify",
-                "--certificate-identity",
+                flag,
                 identity,
                 "--certificate-oidc-issuer",
                 issuer,
@@ -1367,6 +1516,13 @@ def check_signatures(s: Settings, run: Runner, report: Report) -> None:
         )
         if ran.code != 0:
             bad.append(key)
+    if unsigned:
+        report.add(
+            FAIL,
+            "signatures",
+            f"release.json names no signing identity for: {', '.join(unsigned)}",
+            'release.json needs "signing": {"identity": ..., "issuer": ...}, for every image or per image. Unpack the package again.',
+        )
     if bad:
         report.add(
             FAIL,
@@ -1374,7 +1530,7 @@ def check_signatures(s: Settings, run: Runner, report: Report) -> None:
             f"not signed by the release workflow: {', '.join(bad)}",
             "Stop: don't install these images. Contact us.",
         )
-    else:
+    elif not unsigned:
         report.add(
             PASS, "signatures", "every release image is signed by the release workflow"
         )

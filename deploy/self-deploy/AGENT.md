@@ -288,6 +288,10 @@ cosign verify --certificate-identity "<release.json signing.identity>" \
 
 `pause` and `alpine` aren't signed by us; for them, step 1 only.
 
+`release.json`'s `signing` says who signed our images: `{"identity": …, "issuer": …}` for every image, or one such
+pair per image (`{"box": {"identity": …, "issuer": …}, "core": {…}}`). An identity starting `^` is a pattern
+(`cosign verify --certificate-identity-regexp`); otherwise it's exact (`--certificate-identity`).
+
 **If a copy fails** with a stream reset, "unknown blob" or a timeout, run the same command again: layers already
 uploaded aren't sent again. Up to 3 retries, then stop and tell the person which image.
 

@@ -7,7 +7,7 @@
   "squid": "registry.example.com/switch/squid@sha256:0000000000000000000000000000000000000000000000000000000000000005",
   "min_core_for_operator": "2027.01.0",
   "signing": {
-    "identity": "https://github.com/example-org/example-repo/.github/workflows/release.yml@refs/heads/main",
+    "identity": "^https://github.com/example-org/example-repo/\\.github/workflows/release\\.yml@refs/heads/main$",
     "issuer": "https://token.actions.githubusercontent.com"
   },
   "addons": {

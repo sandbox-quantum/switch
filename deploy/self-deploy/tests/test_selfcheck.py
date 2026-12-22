@@ -161,7 +161,35 @@ def test_qa_break_the_warm_pool_at_zero(world: World, package: Path) -> None:
     assert result.status == FAIL and result.words.startswith("0 ")
 
 
+def test_network_policy_is_read_from_the_vpc_cni_add_on(
+    world: World, package: Path
+) -> None:
+    world.netpol_agent = (
+        False  # the add-on's own config decides, whatever the agent is called
+    )
+    assert (
+        by_name(all_checks(world, package))["boxes: network rules enforced"].status
+        == PASS
+    )
+    world.addon_netpol = "false"
+    assert (
+        by_name(all_checks(world, package))["boxes: network rules enforced"].status
+        == FAIL
+    )
+
+
+def test_without_the_add_on_config_the_node_agents_flag_decides(
+    world: World, package: Path
+) -> None:
+    world.addon_netpol = None
+    assert (
+        by_name(all_checks(world, package))["boxes: network rules enforced"].status
+        == PASS
+    )
+
+
 def test_network_rules_not_enforced_fail(world: World, package: Path) -> None:
+    world.addon_netpol = None
     world.netpol_agent = False
     assert (
         by_name(all_checks(world, package))["boxes: network rules enforced"].status
@@ -401,3 +429,121 @@ def test_the_command_line_exits_2_on_a_stop_and_1_on_a_fail(
     world.netpol_agent = False
     assert selfcheck.main(["preflight"], run=world.run) in (0, 1)
     assert NAME in (package / "terraform" / "switch.tfvars").read_text()
+
+
+# ---- what platform-3's run on the dummy found
+
+
+def test_core_ready_is_the_endpoints_own_status(
+    world: World, package: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = world.run
+
+    def run(argv: list[str]) -> selfcheck.Ran:
+        if "--raw" in argv:
+            return selfcheck.Ran(
+                0,
+                json.dumps({"status": "ready", "checks": {"db": {"healthy": True}}}),
+                "",
+            )
+        return real(argv)
+
+    report = selfcheck.check_all(settings(package), run, healthy)
+    assert by_name(report)["server: Core ready (database, migrations)"].status == PASS
+
+
+def test_spare_devices_whose_pods_are_pending_are_not_counted(
+    world: World, package: Path
+) -> None:
+    """The false PASS on the dummy: two spare boxes' StatefulSets, their pods Pending on disks never bound."""
+    world.pods_ready = False
+    world.pvc_bound = False
+    result = by_name(all_checks(world, package))["boxes: spare devices"]
+    assert (
+        result.status == FAIL
+        and result.words.startswith("0 ready")
+        and "2 with a disk not yet bound" in result.words
+    )
+
+
+def test_a_ready_pod_with_an_unbound_disk_is_not_a_spare(
+    world: World, package: Path
+) -> None:
+    world.pvc_bound = False
+    assert by_name(all_checks(world, package))["boxes: spare devices"].status == FAIL
+
+
+def test_a_missing_storage_class_fails_by_name(world: World, package: Path) -> None:
+    world.storage_class_exists = False
+    result = by_name(all_checks(world, package))["boxes: device disk StorageClass"]
+    assert result.status == FAIL and "gp3" in result.words
+
+
+def test_a_fixed_404_rule_on_the_public_load_balancer_is_a_refusal(
+    world: World, package: Path
+) -> None:
+    public = world.ingresses[0]
+    public["metadata"]["annotations"]["alb.ingress.kubernetes.io/actions.refuse"] = (
+        json.dumps(
+            {
+                "type": "fixed-response",
+                "fixedResponseConfig": {
+                    "statusCode": "404",
+                    "contentType": "text/plain",
+                },
+            }
+        )
+    )
+    public["spec"]["rules"][0]["http"]["paths"] += [
+        {
+            "path": p,
+            "backend": {
+                "service": {"name": "refuse", "port": {"name": "use-annotation"}}
+            },
+        }
+        for p in selfcheck.HOSTED_PATHS
+    ]
+    assert (
+        by_name(all_checks(world, package))["server: hosted paths private"].status
+        == PASS
+    )
+
+
+def test_peoples_routes_answer_with_a_sign_in_and_the_box_routes_end_at_the_load_balancer(
+    world: World, package: Path
+) -> None:
+    def fetch(url: str) -> int:
+        return (
+            401
+            if "/gateway/hosted-machines" in url
+            else (404 if "/gateway/hosted-" in url else 200)
+        )
+
+    report = by_name(all_checks(world, package, fetch=fetch))
+    assert report["server: hosted paths from the internet"].status == PASS
+    assert report["server: people's cloud-machine routes"].status == PASS
+
+
+def test_a_signing_identity_per_image_and_as_a_pattern(
+    world: World, package: Path
+) -> None:
+    release = json.loads((package / "release.json").read_text())
+    release["signing"] = {
+        k: {
+            "identity": "^https://example.com/release@.*$",
+            "issuer": "https://issuer.example.com",
+        }
+        for k in ("core", "gateway", "controller", "box", "squid")
+    }
+    (package / "release.json").write_text(json.dumps(release))
+    report = all_checks(world, package)
+    assert by_name(report)["signatures"].status == PASS
+    verify = [a for a in world.calls if a[:2] == ["cosign", "verify"]]
+    assert verify and all("--certificate-identity-regexp" in a for a in verify)
+
+
+def test_a_spare_whose_pod_isnt_ready_is_not_counted_even_with_its_disk_bound(
+    world: World, package: Path
+) -> None:
+    world.pods_ready = False
+    assert by_name(all_checks(world, package))["boxes: spare devices"].status == FAIL
