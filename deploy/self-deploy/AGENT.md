@@ -89,8 +89,8 @@ Ask these, once, and write the answers into two files. Ask nothing else. Offer t
 | 5 | A new network (default) or an existing VPC? If existing: the VPC ID and at least two private subnets in different zones (and two public ones unless private only). | `switch.tfvars`: `existing_vpc_id`, `existing_private_subnet_ids`, `existing_public_subnet_ids` |
 | 6 | Reachable from the internet on HTTPS (default), or private only? If not private: the office or VPN address range that may reach the cluster APIs (never `0.0.0.0/0`); none is fine. | `switch.tfvars`: `private_only`, `api_public_cidrs` |
 | 7 | Size: small (about 50 people, default), medium (about 200) or large (about 500). See the presets below. | `switch.tfvars`: the preset's lines |
-| 8 | Sign-in: the issuer URL and client ID of the company's sign-in app (Okta, Microsoft Entra or Google). **Not the client secret.** | `values-customer.yaml`: `sso.issuer`, `sso.clientId` |
-| 9 | AI models: an Anthropic API key, or Amazon Bedrock? **Not the key itself.** | `values-customer.yaml`: `models.provider` (`anthropic` or `bedrock`) |
+| 8 | Sign-in: the issuer URL and client ID of the company's sign-in app (Okta, Microsoft Entra or Google). **Not the client secret.** Set in Switch after the first sign-in (step 14) in this release. | `values-customer.yaml`: `sso.issuer`, `sso.clientId` (a record, for now) |
+| 9 | AI models: an Anthropic API key, or Amazon Bedrock? **Not the key itself.** Chosen in Switch when agents are made. | `values-customer.yaml`: `models.provider` (a record, for now) |
 | 10 | The first admin's email address: they get admin rights on first sign-in. | `values-customer.yaml`: `admin.email` |
 | 11 | Which IAM role(s) may administer the clusters: the role they logged in with is usual. | `switch.tfvars`: `admin_principal_arns` |
 
@@ -252,13 +252,15 @@ helm upgrade --install cluster-autoscaler cluster-autoscaler --repo <addons.clus
 
 Every image runs from this account's own registry (ECR), copied **by digest** from the release, so what runs is
 exactly what was signed. Terraform made one repository per image under `switch-<name>/`. Using the digests in
-`release.json` (and its `extra_images`):
+`release.json`. **`pause` and `alpine`** aren't in this release's `release.json` yet: resolve each tag once with `crane
+digest` (`registry.k8s.io/pause:3.10`, `docker.io/library/alpine:3.21`), show the person both digests, and copy them
+by those digests too. (A later release lists them, pinned, so no tag is ever picked.)
 
 ```sh
 mkdir -p work
 REGISTRY=<account>.dkr.ecr.<region>.amazonaws.com
 aws ecr get-login-password --region <region> | crane auth login "$REGISTRY" -u AWS --password-stdin
-# For each image (core, gateway, controller, box, squid, pause): copy it, then confirm the digest didn't change.
+# For each image (core, gateway, controller, box, squid, pause, alpine): copy it, then confirm the digest didn't change.
 crane copy <release.json core> "$REGISTRY/switch-<name>/core:<release>"
 crane digest "$REGISTRY/switch-<name>/core:<release>"     # must print release.json's sha256 for core
 ```
@@ -365,7 +367,16 @@ again. If it still fails, stop and tell the person. **Never put people on an ins
 
 ## Step 14. First sign-in, and a test device (the person, then you)
 
-Ask the person to open `https://<their web address>` and sign in with their work login. Then, for the test, **a
+**First sign-in, as the generated admin.** The admin's password was generated inside AWS. The person reads it in
+**their own terminal**, never in this chat (you never read it):
+
+```sh
+aws secretsmanager get-secret-value --secret-id <secret_names["server/gateway-admin-password"]> --query SecretString --output text
+```
+
+Ask them to open `https://<their web address>` and sign in with the admin email (question 10) and that password.
+Then, in Switch's settings, they connect their company sign-in (question 8) and the AI models (question 9), if they
+want them now. Then, for the test, **a
 device of its own**: ask them to make an agent named `selfcheck` on a **new Switch Cloud device**, pick a model, and
 say "hello". When it answers:
 
