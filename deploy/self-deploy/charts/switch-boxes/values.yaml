@@ -76,6 +76,8 @@ externalSecrets:
     removerToken: shared/remover-token
     # Core's operator API bearer (Terraform v6.7+): the restart worker and the drain worker need it.
     operatorToken: shared/operator-token
+    # The hourly self-check's bearer for Core's intake, used for nothing else.
+    selfcheckToken: shared/selfcheck-token
 
 # Core's CA, public: the PEM bundle that signs the certificate on Core's box-facing (internal) address. With an ACM
 # certificate that's Amazon's root CAs. Both the services and the boxes trust only this for Core.
@@ -129,6 +131,20 @@ remover:
   enabled: true
   resources:
     requests: {cpu: 20m, memory: 96Mi}
+    limits: {memory: 192Mi}
+
+# ── The hourly self-check (CronJob switch-selfcheck, account switch-selfcheck) ──────────────────────────────────
+# Runs `selfcheck.py incluster` inside this cluster each hour and posts the boxes checks to Core, for the cluster
+# dashboard. Read-only: no exec, no AWS role, no Secret but the four lists.
+selfcheck:
+  enabled: true
+  schedule: "17 * * * *"
+  # Core's https address for the workers (its intake is a worker route). Empty: workers.coreUrl, else server_url.
+  coreUrl: ""
+  # Spares wanted before the spare devices line passes.
+  warm_pool_min: 1
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
     limits: {memory: 192Mi}
 
 # ── The drain worker (switch-drain-worker, account switch-drain) ───────────────────────────────────────────────

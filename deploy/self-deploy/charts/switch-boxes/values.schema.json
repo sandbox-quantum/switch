@@ -804,6 +804,14 @@
               "type": "string",
               "pattern": "^(shared/[a-z0-9-]+)?$",
               "description": "operatorToken"
+            },
+            "selfcheckToken": {
+              "type": "string",
+              "pattern": "^(shared/[a-z0-9-]+)?$",
+              "description": "selfcheckToken: the hourly self-check's bearer for Core's intake.",
+              "x-when-to-change": "Never, unless Terraform names the token differently.",
+              "x-after-install": "restart",
+              "default": "shared/selfcheck-token"
             }
           }
         }
@@ -817,6 +825,81 @@
         "bundle": {
           "type": "string",
           "description": "The PEM bundle that signs Core's box-facing certificate (Amazon's roots for an ACM certificate)."
+        }
+      }
+    },
+    "selfcheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The hourly in-cluster self-check, posting the boxes checks to Core for the cluster dashboard.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Run the hourly self-check.",
+          "x-when-to-change": "Turn it off only if you don't use the cluster dashboard.",
+          "x-after-install": "safe",
+          "default": true
+        },
+        "schedule": {
+          "type": "string",
+          "pattern": "^[0-9*/,-]+( [0-9*/,-]+){4}$",
+          "description": "When it runs (cron, five fields).",
+          "x-when-to-change": "When hourly at minute 17 clashes with something else.",
+          "x-after-install": "safe",
+          "default": "17 * * * *"
+        },
+        "coreUrl": {
+          "type": "string",
+          "pattern": "^(https://[a-z0-9.-]+(:[0-9]+)?)?$",
+          "description": "Core's https address for the workers. Empty: workers.coreUrl, else server_url.",
+          "x-when-to-change": "Only if Core's address for the workers isn't workers.coreUrl or server_url.",
+          "x-after-install": "safe",
+          "default": ""
+        },
+        "warm_pool_min": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Spares wanted before the spare devices line passes.",
+          "x-when-to-change": "When you keep more spares ready (match the operator's pool size).",
+          "x-after-install": "safe",
+          "default": 1
+        },
+        "resources": {
+          "type": "object",
+          "description": "Kubernetes resources for the container.",
+          "properties": {
+            "requests": {
+              "type": "object",
+              "description": "Requests.",
+              "x-when-to-change": "Rarely.",
+              "x-after-install": "safe",
+              "default": {
+                "cpu": "20m",
+                "memory": "64Mi"
+              }
+            },
+            "limits": {
+              "type": "object",
+              "description": "Limits.",
+              "x-when-to-change": "If the job is killed for memory.",
+              "x-after-install": "safe",
+              "default": {
+                "memory": "192Mi"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "x-when-to-change": "If the job is killed for memory (it reads every box pod once).",
+          "x-after-install": "safe",
+          "default": {
+            "requests": {
+              "cpu": "20m",
+              "memory": "64Mi"
+            },
+            "limits": {
+              "memory": "192Mi"
+            }
+          }
         }
       }
     }

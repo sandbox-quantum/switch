@@ -5,6 +5,8 @@
     selfcheck.py status      how far a deploy got, and the next step to run. It changes nothing.
     selfcheck.py all         after both charts are installed: every part of the server and boxes clusters.
     selfcheck.py smoke       from inside a real cloud device: isolation and the web proxy, then sleep and wake.
+    selfcheck.py incluster   the hourly job inside the boxes cluster: the boxes checks only, with the job's own
+                             read-only account, and `--post` to send the results to Core.
 
 Every command reads `switch.tfvars` (the answers to the questions) and uses only the kubeconfig file the deploy
 wrote, never the machine's default one. It stops before reading anything if the AWS login isn't for the account
@@ -31,10 +33,11 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -2441,6 +2444,195 @@ def wait_for(
 # ---------------------------------------------------------------- output
 
 
+# ---------------------------------------------------------------- incluster: the hourly job in the boxes cluster
+
+#: The only checks the hourly job reports, and the intake accepts, from `incluster-checks.json` (Core's intake reads the
+#: same file in its tests). The job asks only what the boxes cluster shows
+#: from inside: no AWS role, no server cluster, no public address, no signatures.
+INCLUSTER_FILE = HERE / "incluster-checks.json"
+INCLUSTER_SPEC: dict[str, Any] = (
+    json.loads(INCLUSTER_FILE.read_text()) if INCLUSTER_FILE.is_file() else {}
+)
+INCLUSTER_CHECKS: tuple[str, ...] = tuple(INCLUSTER_SPEC.get("checks") or ())
+#: A reported reason: counts and fixed words only.
+REASON_CHARS = re.compile(r"[^A-Za-z0-9 .,:;()/%+_'-]")
+REASON_MAX = 160
+INTAKE_PATH = "/gateway/hosted-selfcheck/report"
+#: The job's own Kubernetes API reads, with its projected token.
+SERVICE_ACCOUNT = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+#: kubectl's resource words, as API paths: (group/version prefix, plural, namespaced).
+KINDS: dict[str, tuple[str, str, bool]] = {
+    "deployment": ("apis/apps/v1", "deployments", True),
+    "deployments": ("apis/apps/v1", "deployments", True),
+    "daemonset": ("apis/apps/v1", "daemonsets", True),
+    "pods": ("api/v1", "pods", True),
+    "pvc": ("api/v1", "persistentvolumeclaims", True),
+    "configmap": ("api/v1", "configmaps", True),
+    "secret": ("api/v1", "secrets", True),
+    "nodes": ("api/v1", "nodes", False),
+    "runtimeclass": ("apis/node.k8s.io/v1", "runtimeclasses", False),
+    "storageclass": ("apis/storage.k8s.io/v1", "storageclasses", False),
+    "validatingadmissionpolicies": (
+        "apis/admissionregistration.k8s.io/v1",
+        "validatingadmissionpolicies",
+        False,
+    ),
+    "validatingadmissionpolicybindings": (
+        "apis/admissionregistration.k8s.io/v1",
+        "validatingadmissionpolicybindings",
+        False,
+    ),
+}
+
+
+def kubectl_to_path(argv: list[str]) -> str | None:
+    """The API path a `kubectl ... get` the checks make reads, or None if it isn't one of those. Only reads."""
+    rest = list(argv[1:])
+    for flag in ("--kubeconfig", "--context"):
+        if flag in rest:
+            i = rest.index(flag)
+            del rest[i : i + 2]
+    ns = None
+    if rest[:1] == ["-n"]:
+        ns, rest = rest[1], rest[2:]
+    if rest[:1] != ["get"] or len(rest) < 2 or rest[1] not in KINDS:
+        return None
+    prefix, plural, namespaced = KINDS[rest[1]]
+    name = rest[2] if len(rest) > 2 and not rest[2].startswith("-") else None
+    query = ""
+    if "-l" in rest:
+        query = "?labelSelector=" + urllib.parse.quote(rest[rest.index("-l") + 1])
+    if "-o" in rest and rest[rest.index("-o") + 1] != "json":
+        return None
+    where = f"namespaces/{ns}/" if namespaced and ns and "-A" not in rest else ""
+    return f"/{prefix}/{where}{plural}" + (f"/{name}" if name else "") + query
+
+
+def in_cluster_runner(
+    api: Callable[[str], tuple[int, str]],
+    local: Callable[[list[str]], Ran],
+) -> Runner:
+    """A Runner for the hourly job, which has python3 and no kubectl or aws: each `kubectl get` the checks make is
+    read from the API (`api(path) -> (status, body)`), the enrolment probe runs here, and anything else is refused
+    as not installed (so `aws` falls back as it does on a laptop without it)."""
+
+    def run(argv: list[str]) -> Ran:
+        if argv[:1] == ["kubectl"] and "exec" in argv and ENROL_PROBE_PY in argv:
+            return local([sys.executable, *argv[argv.index("--") + 2 :]])
+        if argv[:1] != ["kubectl"]:
+            return Ran(127, "", f"{argv[0]}: not used from inside the cluster")
+        path = kubectl_to_path(argv)
+        if path is None:
+            return Ran(1, "", "not read from inside the cluster")
+        status, body = api(path)
+        return Ran(0, body, "") if status == 200 else Ran(1, "", f"HTTP {status}")
+
+    run.skips_secrets = True  # type: ignore[attr-defined]
+    return run
+
+
+def kube_api(path: str) -> tuple[int, str]:
+    token = (SERVICE_ACCOUNT / "token").read_text().strip()
+    host = os.environ.get("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc")
+    port = os.environ.get("KUBERNETES_SERVICE_PORT", "443")
+    req = urllib.request.Request(
+        f"https://{host}:{port}{path}",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+    )
+    context = ssl.create_default_context(cafile=str(SERVICE_ACCOUNT / "ca.crt"))
+    try:
+        with urllib.request.urlopen(req, timeout=20, context=context) as resp:
+            return resp.status, resp.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, ""
+
+
+def in_cluster_settings(config_path: Path) -> Settings:
+    config = DEFAULT_CONFIG
+    if config_path.is_file():
+        config = merged(DEFAULT_CONFIG, json.loads(config_path.read_text()))
+    return Settings(
+        account_id="",
+        region="",
+        deployment="",
+        domain="",
+        profile=None,
+        kubeconfig=Path("/nonexistent"),
+        tfvars={},
+        config=config,
+        terraform_dir=Path("/nonexistent"),
+    )
+
+
+def check_incluster(
+    s: Settings, run: Runner, wall: Callable[[], float] = time.time
+) -> Report:
+    report = Report("incluster")
+    check_boxes(s, run, report, wall())
+    return report
+
+
+def payload(report: Report, ran_at: float) -> dict[str, Any]:
+    """What the job posts: the fixed checks only, each reason cut to counts and fixed words."""
+    results = []
+    for r in report.results:
+        if r.name not in INCLUSTER_CHECKS:
+            sys.stderr.write(f"not reported (not a fixed check): {r.name}\n")
+            continue
+        reason = REASON_CHARS.sub("", r.words)[:REASON_MAX].strip()
+        results.append({"check": r.name, "state": r.status.lower(), "reason": reason})
+    return {
+        "ran_at": datetime.fromtimestamp(ran_at, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "results": results[:200],
+    }
+
+
+def post_report(url: str, token_file: Path, ca_file: Path, body: dict[str, Any]) -> int:
+    data = json.dumps(body).encode()
+    if len(data) > 64 * 1024:
+        raise Stop("the report is over 64 KiB")
+    req = urllib.request.Request(
+        url.rstrip("/") + INTAKE_PATH,
+        data=data,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token_file.read_text().strip()}",
+            "Content-Type": "application/json",
+        },
+    )
+    context = ssl.create_default_context(cafile=str(ca_file))
+    try:
+        with urllib.request.urlopen(req, timeout=20, context=context) as resp:
+            return resp.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def incluster_main(args: argparse.Namespace, run: Runner | None) -> int:
+    if not INCLUSTER_CHECKS:
+        raise Stop(
+            f"{INCLUSTER_FILE.name} is missing or lists no checks: nothing could be reported"
+        )
+    s = in_cluster_settings(Path(args.config))
+    runner = run or in_cluster_runner(kube_api, run_command)
+    report = check_incluster(s, runner)
+    show(report, args.json)
+    if args.post:
+        token = Path(os.environ.get("SWITCH_SELFCHECK_TOKEN_FILE", ""))
+        ca = Path(os.environ.get("SWITCH_SELFCHECK_CORE_CA", ""))
+        if not (args.post.startswith("https://") and token.is_file() and ca.is_file()):
+            raise Stop(
+                "--post needs an https:// address, SWITCH_SELFCHECK_TOKEN_FILE and SWITCH_SELFCHECK_CORE_CA"
+            )
+        status = post_report(args.post, token, ca, payload(report, time.time()))
+        if not 200 <= status < 300:
+            sys.stderr.write(f"posting the report: HTTP {status}\n")
+            return 3
+        # Posted: the results, failures included, are Core's to show. The job itself failed only if it couldn't post.
+        return 0
+    return 1 if report.failed else 0
+
+
 def show(report: Report, as_json: bool, out: Any = sys.stdout) -> None:
     if as_json:
         json.dump(
@@ -2468,7 +2660,9 @@ def main(argv: list[str] | None = None, run: Runner = run_command) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("command", choices=["preflight", "status", "all", "smoke"])
+    parser.add_argument(
+        "command", choices=["preflight", "status", "all", "smoke", "incluster"]
+    )
     parser.add_argument("--tfvars", default="terraform/switch.tfvars")
     parser.add_argument("--kubeconfig", default="./kubeconfig")
     parser.add_argument("--config", default=str(PACKAGE / "selfcheck.json"))
@@ -2490,8 +2684,14 @@ def main(argv: list[str] | None = None, run: Runner = run_command) -> int:
         action="store_true",
         help="the results as JSON, fit to share with support",
     )
+    parser.add_argument(
+        "--post",
+        help="incluster: Core's address for the workers, to post the report to",
+    )
     args = parser.parse_args(argv)
     try:
+        if args.command == "incluster":
+            return incluster_main(args, None if run is run_command else run)
         s = load_settings(args)
         if args.command == "preflight":
             report = preflight(s, run)

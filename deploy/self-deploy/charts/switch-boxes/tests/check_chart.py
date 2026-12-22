@@ -41,7 +41,7 @@ PER_BOX_ROLES = ("switch-box-watch", "switch-operator-restart")
 CONTROLLER = "system:serviceaccount:switch-hosted:switch-hosted-controller"
 VERBS = {"POST": "create", "PUT": "update", "PATCH": "patch", "DELETE": "delete", "GET": "get"}
 OPERATIONS = {"POST": "CREATE", "PUT": "UPDATE", "PATCH": "UPDATE", "DELETE": "DELETE"}
-HAND_WRITTEN = {"switch-node-gate", "switch-node-gate-check"}  # unrecorded in the contract
+HAND_WRITTEN = {"switch-node-gate", "switch-node-gate-check", "switch-boxes-selfcheck"}  # unrecorded in the contract
 
 
 # ── the rendered chart ───────────────────────────────────────────────────────────────────────────────────────────
