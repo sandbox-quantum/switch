@@ -1194,6 +1194,12 @@ export async function reconcile(
         }
       : {}),
   });
+  // Retries due that this pass doesn't start wait for one that does.
+  if (skillsDue)
+    deps.skills!.planned(
+      skillsDue,
+      new Set(actions.filter((action) => action.kind === 'start').map((action) => action.agentId))
+    );
   for (const action of actions) {
     try {
       await executeAction(action, deps);

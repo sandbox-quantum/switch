@@ -139,6 +139,11 @@ export class SkillDelivery {
   private readonly previous = new Map<string, Set<string>>();
   /** Agents whose pieces were checked against their assignment since this controller started. */
   private readonly checked = new Set<string>();
+  /**
+   * Agents due a retry that the last reconcile didn't start (stopped,
+   * resting, failed, taken over): nothing to wake for until one does.
+   */
+  private readonly parked = new Set<string>();
 
   constructor(private readonly deps: SkillDeliveryDeps) {}
 
@@ -174,6 +179,25 @@ export class SkillDelivery {
         .filter(([, retry]) => now >= retry.at)
         .map(([agentId]) => agentId)
     );
+  }
+
+  /**
+   * What a reconcile did with the retries due (`retryDue`): one it started
+   * is live again, one it didn't is parked, so the controller doesn't wake
+   * to pull for it (`wakeDue`). The decision stays reconcile's own.
+   */
+  planned(due: ReadonlySet<string>, started: ReadonlySet<string>): void {
+    for (const agentId of due) {
+      if (started.has(agentId)) this.parked.delete(agentId);
+      else this.parked.add(agentId);
+    }
+  }
+
+  /** Agents due a retry that a reconcile would act on: what the controller wakes for. */
+  wakeDue(): Set<string> {
+    const due = this.retryDue();
+    for (const agentId of this.parked) due.delete(agentId);
+    return due;
   }
 
   /** Whether a retry of the agent's skills is waiting out its backoff. */
@@ -268,6 +292,7 @@ export class SkillDelivery {
     this.written.delete(agentId);
     this.previous.delete(agentId);
     this.checked.delete(agentId);
+    this.parked.delete(agentId);
   }
 
   /**

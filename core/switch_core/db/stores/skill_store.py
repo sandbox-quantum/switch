@@ -1807,9 +1807,10 @@ class SkillStore:
     async def attached_bytes_by_agent(
         self, session: AsyncSession, agent_ids: list[str], *, sharing_on: bool
     ) -> dict[str, int]:
-        """Per agent, stored bytes of every file of the Library skills
-        attached to it, as many as it is delivered (`list_agent_skills`), in
-        one statement; an agent with none attached is left out."""
+        """Per agent, stored bytes of every file of every Library skill
+        attached to it (with ``sharing_on`` False, only those its owner may
+        use with sharing off, as `list_agent_skills`), not capped at the skill
+        limit, in one statement; an agent with none attached is left out."""
         if not agent_ids:
             return {}
         tenant_id = require_tenant_id()

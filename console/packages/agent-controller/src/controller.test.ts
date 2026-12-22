@@ -1163,37 +1163,44 @@ describe('the release Switch names', () => {
     expect(installed).toEqual(['0.2.0']);
   });
 
-  it('tries a skill that couldn’t be got again once its backoff is over, without waiting for a resync', async () => {
-    // Only the status poll ticks, at a clock the test sets; the resync is a minute away.
+  /**
+   * A controller whose agent's one skill can't be got at first, with only the
+   * status poll ticking, at a clock the test sets (the resync is a minute
+   * away), and every assignment pull and piece download counted.
+   */
+  async function waitingOnASkill() {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    let clock = Date.now();
+    const at = { clock: Date.now(), failPulls: false };
     const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
     const asked: string[] = [];
+    let pulls = 0;
     const base = deps();
     const timing = { ...base.timing, streamIdleMs: 10 * 60_000 };
     runtime.skillStore = (agentId) => localPieceStore(join(dir, 'pieces', agentId));
-    core.setAssignment({
-      revision: 1,
-      agents: [
-        agent(1, {
-          definition: {
-            ...agent(1).definition,
-            skill_index: {
-              skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
-              own: [0],
-            },
+    const entry = (revision: number, desired_state: 'running' | 'stopped' = 'running') =>
+      agent(revision, {
+        desired_state,
+        definition: {
+          ...agent(revision).definition,
+          skill_index: {
+            skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+            own: [0],
           },
-        }),
-      ],
-    });
+        },
+      });
+    core.setAssignment({ revision: 1, agents: [entry(1)] });
     running = runController(
       {
         ...base,
         timing,
-        now: () => clock,
+        now: () => at.clock,
         fetch: (input, init) => {
           const url = String(input instanceof Request ? input.url : input);
           if (url.includes(`/skills/${piece.digest}`)) asked.push(url);
+          if (url.endsWith('/assignment')) {
+            pulls += 1;
+            if (at.failPulls) return Promise.reject(new TypeError('fetch failed'));
+          }
           return fetch(input, init);
         },
       },
@@ -1206,13 +1213,18 @@ describe('the release Switch names', () => {
     );
     // Polls until nothing it reports changes, so no reconcile comes from a status change.
     const poll = async (times: number) => {
-      for (let at = 0; at < times; at++) {
+      for (let tick = 0; tick < times; tick++) {
         vi.advanceTimersByTime(timing.statusPollMs);
         await delay(50);
       }
     };
     await poll(10);
     expect(asked).toHaveLength(1);
+    return { at, piece, asked, pulls: () => pulls, entry, poll };
+  }
+
+  it('tries a skill that couldn’t be got again once its backoff is over, without waiting for a resync', async () => {
+    const { at, piece, asked, poll } = await waitingOnASkill();
     core.skillPieces.set(piece.digest, {
       body: JSON.stringify({
         name: piece.name,
@@ -1220,7 +1232,7 @@ describe('the release Switch names', () => {
         files: [...piece.files].map(([path, data]) => ({ path, bytes: data.toString('base64') })),
       }),
     });
-    clock += 31_000;
+    at.clock += 31_000;
     await poll(10);
     expect(asked).toHaveLength(2);
     await waitFor(
@@ -1230,6 +1242,39 @@ describe('the release Switch names', () => {
       'the agent given the skill',
       3_000
     );
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('doesn’t wake to pull for a skill retry of an agent it wouldn’t start', async () => {
+    const { at, pulls, entry, poll } = await waitingOnASkill();
+    // Stopped since: its retry stays due, but no reconcile would start it.
+    core.setAssignment({ revision: 2, agents: [entry(2, 'stopped')] });
+    at.clock += 31_000;
+    await poll(10);
+    await waitFor(() => !runtime.observation('agent-1').alive, 'the agent stopped', 3_000);
+    const settled = pulls();
+    for (let round = 0; round < 6; round++) {
+      at.clock += 31_000;
+      await poll(5);
+    }
+    expect(pulls()).toBe(settled);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('doesn’t wake to pull for a skill retry while the last pull failed', async () => {
+    const { at, pulls, poll } = await waitingOnASkill();
+    at.failPulls = true;
+    at.clock += 31_000;
+    await poll(5);
+    // One try when the retry came due; it failed, so no more every 30 s.
+    const tried = pulls();
+    for (let round = 0; round < 6; round++) {
+      at.clock += 31_000;
+      await poll(5);
+    }
+    expect(pulls()).toBe(tried);
     stop.abort();
     expect(await running).toBe('stopped');
   });

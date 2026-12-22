@@ -832,6 +832,8 @@ export async function runController(
   };
 
   let syncQueued = false;
+  /** Whether the last assignment pull failed (Switch unreachable): a skill retry doesn't wake to pull then. */
+  let lastPullFailed = false;
   const sync = (why: string): Promise<void> => {
     if (syncQueued) return Promise.resolve();
     syncQueued = true;
@@ -839,12 +841,23 @@ export async function runController(
       syncQueued = false;
       if (stop.signal.aborted) return;
       try {
-        const pulled = await (boxed
-          ? client.assignment(etag).catch((error: unknown) => {
-              boxed.fetchFailed();
-              throw error;
-            })
-          : client.assignment(etag));
+        const pulled = await (
+          boxed
+            ? client.assignment(etag).catch((error: unknown) => {
+                boxed.fetchFailed();
+                throw error;
+              })
+            : client.assignment(etag)
+        ).then(
+          (answer) => {
+            lastPullFailed = false;
+            return answer;
+          },
+          (error: unknown) => {
+            lastPullFailed = true;
+            throw error;
+          }
+        );
         boxed?.pulled(assignment, pulled.kind === 'changed' ? pulled.assignment : null);
         if (pulled.kind === 'changed') {
           // Still refused for anything else, so it keeps every agent stopped,
@@ -1416,13 +1429,16 @@ export async function runController(
   /** When a skill retry last pulled the assignment: at most once per shortest backoff. */
   let skillsRetriedAt = -Infinity;
   const poll = setInterval(() => {
-    // A skill that couldn't be got is due again: its backoff is over, and the
-    // assignment is pulled afresh (a stored file may be readable again).
+    // A skill that couldn't be got is due again, for an agent reconcile
+    // would start: its backoff is over, and the assignment is pulled afresh
+    // (a stored file may be readable again). Not while the last pull failed:
+    // the stream's reconnect and the periodic resync pull then.
     if (
       !suspended &&
+      !lastPullFailed &&
       assignment !== null &&
       deps.now() - skillsRetriedAt >= SKILL_RETRY_DELAYS_MS[0]! &&
-      skills.retryDue().size > 0
+      skills.wakeDue().size > 0
     ) {
       skillsRetriedAt = deps.now();
       void sync('a skill is due another try');
