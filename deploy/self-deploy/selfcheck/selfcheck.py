@@ -1344,14 +1344,10 @@ def spare_problem(pod: dict[str, Any]) -> str | None:
 
 
 def proxy_logins(s: Settings, run: Runner) -> set[str] | None:
-    """The namespaces whose web proxy login is filled in. Prints only yes or no per namespace: the login itself never
-    leaves kubectl. None if it can't be read."""
-    name, key = PROXY_LOGIN
-    template = (
-        '{{range .items}}{{.metadata.namespace}} {{with .data}}{{if index . "'
-        + key
-        + '"}}yes{{else}}no{{end}}{{else}}no{{end}}{{"\\n"}}{{end}}'
-    )
+    """The namespaces whose web proxy login is filled in (it's made empty, and egress-lists writes it). Read as the
+    API server's own table (kubectl's default output, no `-o`, no `--sort-by`): each row carries the Secret's name and
+    how many keys it holds, never a value, so the logins never leave the API server. None if it can't be read."""
+    name, _key = PROXY_LOGIN
     ran = run(
         s.kubectl(
             s.config["boxes"]["context"],
@@ -1360,17 +1356,23 @@ def proxy_logins(s: Settings, run: Runner) -> set[str] | None:
             "-A",
             "--field-selector",
             f"metadata.name={name}",
-            "-o",
-            f"go-template={template}",
+            "--no-headers",
         )
     )
     if ran.code != 0:
         return None
-    return {
-        parts[0]
-        for parts in (line.split() for line in ran.out.splitlines())
-        if len(parts) == 2 and parts[1] == "yes"
-    }
+    found = set()
+    for line in ran.out.splitlines():
+        cells = line.split()
+        # NAMESPACE NAME TYPE DATA AGE
+        if (
+            len(cells) >= 4
+            and cells[1] == name
+            and cells[3].isdigit()
+            and int(cells[3]) > 0
+        ):
+            found.add(cells[0])
+    return found
 
 
 def check_warm_pool(s: Settings, run: Runner, report: Report) -> None:

@@ -581,18 +581,52 @@ def test_a_waiting_spare_that_cant_be_handed_out_is_named(
     assert result.status == FAIL and why in result.words
 
 
-def test_the_proxy_login_is_asked_for_as_yes_or_no_only(
-    world: World, package: Path
+TABLE = "{ns}   switch-proxy-login   Opaque   {data}   3h\n"
+
+
+@pytest.mark.parametrize(
+    ("rows", "present"),
+    [
+        # QA 1: made empty by the provisioner, nothing written yet.
+        ([("agents-box-k1-a", 0)], set()),
+        # QA 2: egress-lists wrote the login.
+        ([("agents-box-k1-a", 1)], {"agents-box-k1-a"}),
+        # Tech lead 4: egress-lists cleared it again.
+        ([("agents-box-k1-a", 0), ("agents-box-k1-b", 2)], {"agents-box-k1-b"}),
+    ],
+)
+def test_a_login_is_present_when_the_api_servers_table_counts_a_key(
+    package: Path, rows: list[tuple[str, int]], present: set[str]
 ) -> None:
-    all_checks(world, package)
-    asked = [a for a in world.calls if "--field-selector" in a]
-    assert asked and all(
-        a[-1].startswith("go-template=") and "yes" in a[-1] for a in asked
-    )
-    assert not any(
-        "secrets" in a and "-o" in a and a[a.index("-o") + 1] in ("json", "yaml")
-        for a in world.calls
-    )
+    out = "".join(TABLE.format(ns=ns, data=n) for ns, n in rows)
+    asked: list[list[str]] = []
+
+    def run(argv: list[str]) -> selfcheck.Ran:
+        asked.append(argv)
+        return selfcheck.Ran(0, out, "")
+
+    s = type(
+        "S",
+        (),
+        {
+            "config": {"boxes": {"context": "switch-boxes"}},
+            "kubectl": lambda self, *a: ["kubectl", *a],
+        },
+    )()
+    assert selfcheck.proxy_logins(s, run) == present  # type: ignore[arg-type]
+    # QA 3: the request asks for the table only: no -o (no object, so no value), no --sort-by (which would fetch them).
+    assert asked == [
+        [
+            "kubectl",
+            "switch-boxes",
+            "get",
+            "secrets",
+            "-A",
+            "--field-selector",
+            "metadata.name=switch-proxy-login",
+            "--no-headers",
+        ]
+    ]
 
 
 def test_a_registry_login_missing_is_a_warning_not_a_stop(
@@ -813,20 +847,33 @@ def test_with_no_claim_time_at_all_it_stays_a_warning(
     assert claimed(world, package).status == WARN
 
 
-def test_the_claim_clock_reads_no_secret_but_the_lists(
+def test_the_secrets_read_are_the_lists_and_the_proxy_login_yes_no_only(
     world: World, package: Path
 ) -> None:
+    """Every Secret read, by `secret` or `secrets`: the four lists by name, and one list of the proxy login Secrets
+    as the API server's table, which carries names and key counts and no value (the laptop's admin role; the hourly
+    job never makes it). Nothing else."""
     world.mine_status = IN_STARTER
     world.mine_nudged_ago = 180
-    claimed(world, package)
-    secrets_read = {
-        a[a.index("secret") + 1] for a in world.calls if "get" in a and "secret" in a
-    }
-    assert secrets_read <= {
+    all_checks(world, package)
+    reads = [a for a in world.calls if "get" in a and ("secret" in a or "secrets" in a)]
+    by_name_reads = {a[a.index("secret") + 1] for a in reads if "secret" in a}
+    lists = [a for a in reads if "secrets" in a]
+    assert by_name_reads <= {
         f"{base}{shard}"
         for base in ("box-map", "pool-map", "box-owners", "box-removals")
         for shard in ["", *(f"-{i}" for i in range(1, 16))]
     }
+    assert lists and all(
+        "metadata.name=switch-proxy-login" in a
+        and "-o" not in a
+        and "--sort-by" not in a
+        and "--raw" not in a
+        for a in lists
+    )
+    assert not any(
+        "--raw" in a and "/secrets" in a[a.index("--raw") + 1] for a in world.calls
+    )
 
 
 @pytest.mark.parametrize(

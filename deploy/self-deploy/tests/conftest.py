@@ -496,12 +496,12 @@ class World:
             return self.ok(
                 {"items": [{"spec": {"policyName": p}} for p in self.bindings]}
             )
-        if what == "secrets" and "go-template" in " ".join(rest):
+        if what == "secrets" and "--no-headers" in rest:
             if self.proxy_login is None:
                 return selfcheck.Ran(1, "", "forbidden")
             return self.ok(
                 "".join(
-                    f"{ns} {'yes' if self.proxy_login else 'no'}\n"
+                    f"{ns}   switch-proxy-login   Opaque   {1 if self.proxy_login else 0}   3h\n"
                     for ns in [
                         *(f"agents-box-k1-pool{i}" for i in range(self.pool_boxes)),
                         "agents-box-k1-mine",
