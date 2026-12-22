@@ -11,8 +11,12 @@ costs nothing), the account's whole cost, said as such; when neither can (no
 role, no permission, no network), `unavailable`, with no figure at all.
 
 A server that names no tag value is not a private cluster's, and never calls
-AWS: `unavailable`, `not_connected`. Kept for `CACHE_FOR`: Cost Explorer is
-charged per request, and the figures move daily.
+AWS: `unavailable`, `not_connected`. A reading is kept for `CACHE_FOR`: Cost
+Explorer is charged per request, and the figures move daily. An `unavailable`
+one is kept only `RETRY_UNAVAILABLE_AFTER`, so a throttle, a timeout or a read
+before Core's AWS credentials arrive doesn't hide the cost for hours. Each call
+has short timeouts and at most 2 attempts: it runs while every admin's view
+waits.
 
 Only totals in US dollars reach the dashboard, never a resource or service.
 """
@@ -28,6 +32,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
 import boto3  # type: ignore[import-untyped]
+from botocore.config import Config as BotoConfig  # type: ignore[import-untyped]
 from botocore.exceptions import (  # type: ignore[import-untyped]
     ClientError,
     NoCredentialsError,
@@ -38,6 +43,13 @@ logger = logging.getLogger(__name__)
 
 #: How long a reading is kept before Cost Explorer is asked again.
 CACHE_FOR = timedelta(hours=6)
+#: How long an `unavailable` reading is kept before Cost Explorer is asked again.
+RETRY_UNAVAILABLE_AFTER = timedelta(minutes=5)
+#: Cost Explorer calls: connect and read timeouts, and attempts in all.
+CE_TIMEOUT_S = 5
+CE_MAX_ATTEMPTS = 2
+#: How long a page waits for a Cost Explorer read before it's shown without.
+WAIT_FOR = timedelta(seconds=3)
 #: The tag the deployment's resources carry (its value is per deployment).
 DEPLOYMENT_TAG_KEY = "switch:deployment"
 #: Cost Explorer's one endpoint.
@@ -125,21 +137,42 @@ def read_cost(
 
 
 def _ce_client() -> Any:
-    return boto3.client("ce", region_name=CE_REGION)
+    return boto3.client(
+        "ce",
+        region_name=CE_REGION,
+        config=BotoConfig(
+            connect_timeout=CE_TIMEOUT_S,
+            read_timeout=CE_TIMEOUT_S,
+            retries={"total_max_attempts": CE_MAX_ATTEMPTS, "mode": "standard"},
+        ),
+    )
+
+
+def _kept_for(reading: CostReading) -> timedelta:
+    return RETRY_UNAVAILABLE_AFTER if reading.state == "unavailable" else CACHE_FOR
 
 
 class CostCache:
-    """The latest reading, kept for `CACHE_FOR`. One per process."""
+    """The latest reading, kept for `CACHE_FOR` (`RETRY_UNAVAILABLE_AFTER`
+    when unavailable). One per process.
+
+    One read at a time: callers share it, and wait at most `wait_for` for it.
+    Past that they're given the last reading (or `unavailable` before the
+    first), and the read carries on to be kept for the next caller, so a slow
+    Cost Explorer never holds up the page."""
 
     def __init__(
         self,
         client: Callable[[], Any] = _ce_client,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        wait_for: timedelta = WAIT_FOR,
     ) -> None:
         self._client = client
         self._now = now
+        self._wait_for = wait_for
         self._lock = threading.Lock()
         self._kept: tuple[str | None, CostReading] | None = None
+        self._refreshing: tuple[str | None, asyncio.Future[CostReading]] | None = None
 
     def forget(self) -> None:
         with self._lock:
@@ -153,9 +186,31 @@ class CostCache:
             kept is not None
             and kept[0] == tag_value
             and kept[1].updated_at is not None
-            and now - kept[1].updated_at < CACHE_FOR
+            and now - kept[1].updated_at < _kept_for(kept[1])
         ):
             return kept[1]
+        refreshing = self._refreshing
+        if refreshing is None or refreshing[0] != tag_value or refreshing[1].done():
+            refreshing = (
+                tag_value,
+                asyncio.ensure_future(self._refresh(tag_value, now)),
+            )
+            self._refreshing = refreshing
+        try:
+            return await asyncio.wait_for(
+                asyncio.shield(refreshing[1]), self._wait_for.total_seconds()
+            )
+        except TimeoutError:
+            logger.warning(
+                "Cluster cost: Cost Explorer hasn't answered in %ss; showing the "
+                "last reading meanwhile.",
+                self._wait_for.total_seconds(),
+            )
+            if kept is not None and kept[0] == tag_value:
+                return kept[1]
+            return CostReading("unavailable", None, None, None, "not_connected")
+
+    async def _refresh(self, tag_value: str | None, now: datetime) -> CostReading:
         reading = await asyncio.to_thread(self._read, tag_value, now)
         with self._lock:
             self._kept = (tag_value, reading)

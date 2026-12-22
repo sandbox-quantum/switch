@@ -8,9 +8,12 @@ data, K-1 the intake, K-5 the migration.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import secrets
+import threading
+import time
 import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -59,7 +62,7 @@ from switch_core.migrations.versions import (
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import tenant_scope
 from switch_core.visibility.alerts import Condition, OpenAlert, TargetType
-from switch_core.visibility.cluster_cost import CostCache
+from switch_core.visibility.cluster_cost import CostCache, _ce_client
 from switch_core.visibility.cluster_report import (
     ClusterNode,
     ClusterReport,
@@ -931,7 +934,9 @@ async def test_c10_1_a_server_naming_no_tag_never_calls_aws(dash) -> None:
     assert dash.ce.calls == []
 
 
-async def test_c10_1_no_aws_identity_is_not_connected_and_cached_6h() -> None:
+async def test_c10_1_unavailable_is_retried_after_5_minutes_ok_kept_6h() -> None:
+    """A failed read (no identity yet, a throttle) is asked again 5 minutes
+    later, not 6 hours; a good one is kept 6 hours."""
     ce = _FakeCe(refuse=NoCredentialsError())
     clock = [datetime(2026, 12, 10, tzinfo=UTC)]
     cache = CostCache(client=lambda: ce, now=lambda: clock[0])
@@ -942,12 +947,63 @@ async def test_c10_1_no_aws_identity_is_not_connected_and_cached_6h() -> None:
         None,
     )
     calls = len(ce.calls)
+    clock[0] += timedelta(minutes=4)
+    assert (await cache.reading("acme")).state == "unavailable"
+    assert len(ce.calls) == calls
+    ce.refuse = None
+    clock[0] += timedelta(minutes=2)
+    assert (await cache.reading("acme")).state == "ok"
+    calls = len(ce.calls)
     clock[0] += timedelta(hours=5)
-    await cache.reading("acme")
+    assert (await cache.reading("acme")).state == "ok"
     assert len(ce.calls) == calls
     clock[0] += timedelta(hours=2)
     await cache.reading("acme")
     assert len(ce.calls) > calls
+
+
+async def test_c10_1_a_slow_cost_read_never_holds_up_the_page(dash) -> None:
+    """Cost Explorer hangs: the page answers in about the cost wait, with
+    everything else in it, and the read, once done, shows on the next one."""
+    release = threading.Event()
+    slow = _FakeCe()
+    original = slow.get_cost_and_usage
+
+    def hang(**kwargs: Any) -> dict:
+        release.wait(10)
+        return original(**kwargs)
+
+    slow.get_cost_and_usage = hang  # type: ignore[method-assign]
+    dash.ce = slow
+    dash.cost = CostCache(client=lambda: dash.ce, wait_for=timedelta(seconds=0.2))
+    dash.config = _config(cluster_cost_deployment_tag="acme")
+    organization_id, tenant_id = await _org(
+        dash.factory, {"ada": ("admin", "org_admin")}
+    )
+    async with _client(dash.app, "ada", tenant_id) as client:
+        started = time.monotonic()
+        first = await client.get(f"/org/{organization_id}/cluster")
+        assert time.monotonic() - started < 3
+        assert first.status_code == 200
+        assert first.json()["cost"]["state"] == "unavailable"
+        assert first.json()["devices"]["ceiling"] == 50
+        # A second admin meanwhile isn't held up either, and starts no second read.
+        second = await client.get(f"/org/{organization_id}/cluster")
+        assert second.json()["cost"]["state"] == "unavailable"
+        release.set()
+        for _ in range(50):
+            await asyncio.sleep(0.05)
+            third = await client.get(f"/org/{organization_id}/cluster")
+            if third.json()["cost"]["state"] == "ok":
+                break
+        assert third.json()["cost"]["state"] == "ok"
+    assert slow.calls.count("usage") == 1
+
+
+def test_c10_1_cost_explorer_calls_time_out_in_5s_with_2_attempts() -> None:
+    config = _ce_client().meta.config
+    assert (config.connect_timeout, config.read_timeout) == (5, 5)
+    assert config.retries["total_max_attempts"] == 2
 
 
 # ── C14-2: no personal data ──

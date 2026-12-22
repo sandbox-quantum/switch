@@ -599,32 +599,44 @@ def forget_cluster_view() -> None:
     _kept_view = None
 
 
+# The kept view's cost until it's merged in: every answer carries the cost
+# cache's own reading, read outside the view lock.
+_COST_PENDING = Cost(
+    state="unavailable",
+    month_to_date_usd=None,
+    forecast_usd=None,
+    updated_at=None,
+    note="not_connected",
+)
+
+
 async def cluster_view(
     factory: async_sessionmaker[AsyncSession],
     config: SwitchConfig,
     cost_cache: CostCache,
 ) -> ClusterView:
     """The view, made at most once a minute: the same for every admin, since
-    it's the server's and not an organization's."""
+    it's the server's and not an organization's. Cost comes from its own
+    cache, outside the view's lock, so a slow AWS call never holds up the
+    rest of the page or anyone else's."""
     global _kept_view
     async with _view_lock:
         now = datetime.now(UTC)
         kept = _kept_view
-        if kept is not None and now - kept.generated_at < CACHE_FOR:
-            return kept
-        with no_tenant():
-            async with factory() as session:
-                facts = await _facts(session, now)
-        reading = await cost_cache.reading(config.cluster_cost_deployment_tag)
-        cost = Cost(
-            state=reading.state,
-            month_to_date_usd=reading.month_to_date_usd,
-            forecast_usd=reading.forecast_usd,
-            updated_at=reading.updated_at,
-            note=reading.note,
-        )
-        _kept_view = build_view(facts, config, cost, now)
-        return _kept_view
+        if kept is None or now - kept.generated_at >= CACHE_FOR:
+            with no_tenant():
+                async with factory() as session:
+                    facts = await _facts(session, now)
+            kept = _kept_view = build_view(facts, config, _COST_PENDING, now)
+    reading = await cost_cache.reading(config.cluster_cost_deployment_tag)
+    cost = Cost(
+        state=reading.state,
+        month_to_date_usd=reading.month_to_date_usd,
+        forecast_usd=reading.forecast_usd,
+        updated_at=reading.updated_at,
+        note=reading.note,
+    )
+    return kept.model_copy(update={"cost": cost})
 
 
 def get_cost_cache() -> CostCache:
