@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -52,6 +52,12 @@ it('keeps what each room was told across a restart, and starts empty', async () 
   };
   await recordToldRoomInstructions(root, told);
   expect(await readToldRoomInstructions(root)).toEqual(told);
+  // A record written before skills were told has no skills.
+  await writeFile(
+    join(root, 'room-instructions.json'),
+    JSON.stringify({ rooms: { 'room-1': 'x' } })
+  );
+  expect(await readToldRoomInstructions(root)).toEqual({ rooms: { 'room-1': 'x' }, skills: {} });
 });
 
 describe('roomSkillsNote', () => {
@@ -62,6 +68,7 @@ describe('roomSkillsNote', () => {
       { name: 'mine', description: 'Theirs.', yours_instead: true },
     ]);
     expect(text).toBe('- dow: Say what day it is.\n- thanks: A haiku of thanks.');
+    expect(roomSkillsText([{ name: 'bare', description: '  ' }])).toBe('- bare');
     const note = roomSkillsNote('room-1', text, undefined)!;
     expect(note).toContain('Room room-1 has skills for you');
     expect(note).toContain('read_skill');

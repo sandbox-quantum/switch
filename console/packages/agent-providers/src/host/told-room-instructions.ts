@@ -50,7 +50,10 @@ export type RoomSkillEntry = { name: string; description: string; yours_instead?
 export function roomSkillsText(skills: readonly RoomSkillEntry[]): string {
   return skills
     .filter((skill) => !skill.yours_instead)
-    .map((skill) => `- ${skill.name}: ${skill.description.replace(/\s+/g, ' ').trim()}`)
+    .map((skill) => {
+      const description = skill.description.replace(/\s+/g, ' ').trim();
+      return description ? `- ${skill.name}: ${description}` : `- ${skill.name}`;
+    })
     .sort()
     .join('\n');
 }
@@ -72,7 +75,7 @@ export function roomSkillsNote(
   }
   return (
     (told === undefined
-      ? `[Switch] Room ${roomId} has skills for you. When one fits what you are asked there, read it with read_skill (by its name) and follow it:\n`
+      ? `[Switch] Room ${roomId} has skills for you. When one fits what you are asked there, read it with read_skill (by its name) before replying, and follow it:\n`
       : `[Switch] Room ${roomId}'s skills changed. These are the ones you have there now; read one with read_skill (by its name) when it fits:\n`) +
     'BEGIN ROOM SKILLS\n' +
     `${text}\n` +
