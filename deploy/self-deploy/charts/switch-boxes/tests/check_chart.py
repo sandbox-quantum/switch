@@ -341,6 +341,12 @@ def check_samples(rbac: Rbac, policies: list[Policy], people: set[str], runners:
                 counts["bad-rbac"] += 1
             continue
         named = set(sample["policies"]) & shipped
+        # A partial policy of this chart's (a different name) refusing it with the contract rule's own message.
+        partial = {m for name, ms in refusals.items() if name not in sample["policies"] for m in ms
+                   if m.startswith(sample["message"])}
+        if not named and partial:
+            counts["bad-partial"] += 1
+            continue
         if not named:
             for p in sample["policies"]:
                 uncovered[p] += 1
@@ -356,7 +362,7 @@ def check_samples(rbac: Rbac, policies: list[Policy], people: set[str], runners:
             counts["bad-policy"] += 1
     report.append(
         f"samples: {counts['good']} good admitted; {counts['bad-rbac']} bad refused by RBAC, "
-        f"{counts['bad-policy']} by a shipped policy; {sum(uncovered.values())} bad not covered by this chart; "
+        f"{counts['bad-policy']} by a shipped policy, {counts['bad-partial']} by a partial one; {sum(uncovered.values())} bad not covered by this chart; "
         f"{counts['skipped']} migration-runner samples skipped (rendered without them)"
     )
     for name, n in sorted(uncovered.items()):

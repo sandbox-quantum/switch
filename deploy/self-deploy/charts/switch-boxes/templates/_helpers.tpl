@@ -83,3 +83,9 @@ annotations:
   switch.dev/pod-identity-role: {{ $role | quote }}
 {{- end }}
 {{- end }}
+
+{{/* The hosted controller image: release.json's `controller`, or `box-controller`. */}}
+{{- define "boxes.controllerImage" -}}
+{{- $r := .Values.release -}}
+{{- include "boxes.image" (list "release.controller" (default (index $r "box-controller") $r.controller)) -}}
+{{- end }}

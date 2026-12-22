@@ -38,7 +38,7 @@ spec:
         {{- include "boxes.podSecurity" $root | nindent 8 }}
       containers:
         - name: {{ .name }}
-          image: {{ include "boxes.image" (list "release.controller" $root.Values.release.controller) }}
+          image: {{ include "boxes.controllerImage" $root }}
           imagePullPolicy: IfNotPresent
           command: [{{ .command | quote }}]
           env:

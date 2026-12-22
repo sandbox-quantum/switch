@@ -27,10 +27,13 @@ spec:
         request.namespace.matches({{ $re | squote }}) || request.namespace == {{ $v.namespaces.drainRoom | squote }} ||
         request.namespace.matches({{ $checkRe | squote }})
       message: the gvisor classes carry the agent pool's toleration
+    # Any toleration of the box machines' taint key (whatever its operator or value), or one of every taint (a keyless
+    # Exists) outside the cluster's own namespaces.
     - expression: >-
         !has(object.spec.tolerations) ||
-        !object.spec.tolerations.exists(t, has(t.key) && t.key == {{ $taint.key | squote }} &&
-        has(t.value) && t.value == {{ $taint.value | squote }}) ||
+        !object.spec.tolerations.exists(t, (has(t.key) && t.key == {{ $taint.key | squote }}) ||
+        ((!has(t.key) || t.key == '') && has(t.operator) && t.operator == 'Exists' &&
+        !(request.namespace in [{{ range $i, $n := $v.admission.tolerateAllNamespaces }}{{ if $i }}, {{ end }}{{ $n | squote }}{{ end }}]))) ||
         (has(object.spec.runtimeClassName) && object.spec.runtimeClassName.startsWith('gvisor'))
       message: a pod that tolerates the agent pool's taint must run under a gVisor class
 {{ include "boxes.binding" (dict "root" . "name" "switch-gvisor-class-scope") }}
@@ -93,6 +96,34 @@ spec:
         oldObject.data.all(k, k in object.data && object.data[k] == oldObject.data[k]))
       message: an entry in pool-map, box-owners or box-removals never changes or goes
 {{ include "boxes.binding" (dict "root" . "name" "switch-pool-lists-add-only") }}
+---
+# The reaper and the remover delete box namespaces only: the reaper only box-keyed ones (a pool box), the remover any
+# box namespace. (Which box, unowned or listed in box-removals, is the cross-object half: not in this cut.)
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: switch-cleanup-box-namespaces-only
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: the-reaper-or-the-remover
+      expression: request.userInfo.username in [{{ include "boxes.user" (list $v.namespaces.hosted "switch-hosted-reaper") | squote }}, {{ include "boxes.user" (list $v.namespaces.hosted "switch-hosted-remover") | squote }}]
+  validations:
+    - expression: >-
+        request.userInfo.username != {{ include "boxes.user" (list $v.namespaces.hosted "switch-hosted-reaper") | squote }} ||
+        request.name.matches('^agents-box-k1-[0-9a-f]{16}$')
+      message: only a box-keyed namespace
+    - expression: request.name.matches({{ $re | squote }})
+      message: only a box namespace
+{{ include "boxes.binding" (dict "root" . "name" "switch-cleanup-box-namespaces-only") }}
 {{- if $v.nodeGate.enabled }}
 ---
 # HAND-WRITTEN (the gate is unrecorded in the contract): the node gate writes only in its check namespaces, binds only

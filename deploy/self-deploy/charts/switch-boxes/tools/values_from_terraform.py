@@ -8,7 +8,7 @@ nothing secret (Terraform's outputs are non-secret; the tokens stay in Secrets M
 
 - `release.json`: `{release, core, gateway, controller (or box-controller), box, squid, ...}`, each repo@sha256.
 - `images.json`: where each image was copied in this account's ECR, by digest: `{"controller": "<ecr>/...@sha256:...",
-  "box": ..., "squid": ..., "pause": ...}` (and `"alpine"` with the node gate on). Each digest must equal
+  "box": ..., "squid": ..., "pause": ...}`. (The node gate stays off: see below.) Each digest must equal
   release.json's for that image, so a copy can't swap an image.
 - `core-ca.pem`: the public CA bundle that signs Core's box-facing certificate (Amazon's roots for ACM).
 
@@ -78,8 +78,12 @@ def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
         if value not in secret_names:
             raise Refused(f"secret_names has no {value}")
     operator_token = "shared/operator-token" if "shared/operator-token" in secret_names else ""
-    gate_taint = output(outputs, "box_node_gate_taint", required=False)
-    gate = bool(gate_taint) and "alpine" in images
+    # The node gate stays off until it has its own test on our squid: box machines started with its taint would then
+    # never be untainted, and no box would ever start.
+    if output(outputs, "box_node_gate_taint", required=False):
+        raise Refused("Terraform starts box machines tainted switch.dev/gate1=pending, but the node gate is off: "
+                      "drop the taint in Terraform for this run (never by hand)")
+    gate = False
     out = {
         "release": {k: release.get(k, "") for k in ("release", "core", "gateway", "box", "squid", "min_core_for_operator")}
         | {"controller": images["controller"], "box": images["box"], "squid": images["squid"]},

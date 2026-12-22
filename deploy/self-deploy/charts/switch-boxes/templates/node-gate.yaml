@@ -8,7 +8,7 @@ namespaces (agents-check-...-g1|px|rs) and to removing its own taint from a node
 {{- $v := .Values }}
 {{- $g := $v.nodeGate }}
 {{- $ns := $v.namespaces.nodeGate }}
-{{- $controller := include "boxes.image" (list "release.controller" $v.release.controller) }}
+{{- $controller := include "boxes.controllerImage" . }}
 {{- $python := $controller }}
 {{- if $v.extra_images.gate_python }}
 {{- $python = include "boxes.image" (list "extra_images.gate_python" $v.extra_images.gate_python) }}

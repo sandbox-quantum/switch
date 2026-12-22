@@ -6,7 +6,7 @@
   "properties": {
     "release": {
       "type": "object",
-      "additionalProperties": false,
+      "additionalProperties": true,
       "properties": {
         "release": {
           "type": "string",
@@ -41,6 +41,11 @@
         "min_core_for_operator": {
           "type": "string",
           "description": "The oldest Core this operator works with."
+        },
+        "box-controller": {
+          "type": "string",
+          "pattern": "^([a-z0-9][a-z0-9./_:-]*@sha256:[0-9a-f]{64})?$",
+          "description": "release.json's name for the hosted controller image (used when controller is empty)."
         }
       },
       "description": "From release.json: pass the file whole."
@@ -708,6 +713,13 @@
         "enabled": {
           "type": "boolean",
           "description": "Ship the ValidatingAdmissionPolicies."
+        },
+        "tolerateAllNamespaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Namespaces whose pods may tolerate every taint without gVisor."
         }
       }
     },
@@ -751,6 +763,10 @@
             },
             "name": {
               "type": "string"
+            },
+            "create": {
+              "type": "boolean",
+              "description": "Make the ClusterSecretStore here (Secrets Manager in region, hosted namespace only)."
             }
           },
           "description": "The store reading Secrets Manager with the boxes cluster's External Secrets role."

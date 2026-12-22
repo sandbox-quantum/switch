@@ -23,7 +23,7 @@ data:
     coredump_dir /tmp
     via off
     forwarded_for delete
-    auth_param basic program /usr/lib/squid/basic_ncsa_auth /etc/squid/passwd/passwd
+    auth_param basic program /usr/lib/squid/basic_ncsa_auth /tmp/passwd
     auth_param basic realm switch-boxes
     acl SSL_ports port 443
     acl Safe_ports port 80 443
@@ -47,12 +47,16 @@ data:
     # squid refuses an `include` glob that matches nothing, and the boxes' files come and go: so the includes are
     # listed in a file of their own, remade (and squid reconfigured) whenever what egress-lists wrote changes.
     set -u
+    # squid-passwd is made empty and filled by egress-lists: squid reads a copy that always exists (empty: no logins
+    # yet, so every box is refused until its login is written), rather than failing on a missing file.
+    passwd() { cat /etc/squid/passwd/passwd > /tmp/passwd.new 2>/dev/null || : > /tmp/passwd.new; mv /tmp/passwd.new /tmp/passwd; }
     includes() {
       : > /tmp/box-includes.new
       for f in /etc/squid/boxes/*.conf; do [ -e "$f" ] && echo "include $f" >> /tmp/box-includes.new; done
       mv /tmp/box-includes.new /tmp/box-includes.conf
     }
     seen() { cat /etc/squid/boxes/* /etc/squid/passwd/* 2>/dev/null | md5sum; }
+    passwd
     includes
     last=$(seen)
     squid -N -f /etc/squid-base/squid.conf &
@@ -62,6 +66,7 @@ data:
       sleep 3
       now=$(seen)
       if [ "$now" != "$last" ]; then
+        passwd
         includes
         squid -k reconfigure -f /etc/squid-base/squid.conf && echo "squid: reconfigured"
         last=$now
@@ -99,6 +104,7 @@ spec:
         # The squid image's own user (proxy). Check against the image release.json names.
         runAsUser: 13
         runAsGroup: 13
+        fsGroup: 13
         seccompProfile:
           type: RuntimeDefault
       {{- include "boxes.spread" "squid" | nindent 6 }}

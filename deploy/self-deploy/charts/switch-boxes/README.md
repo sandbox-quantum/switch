@@ -34,9 +34,15 @@ into a Secret of its own (`switch-boxes-operator`, `-workers`, `-reaper`, `-remo
 its own token. External Secrets and the `ClusterSecretStore` (`externalSecrets.store`) must be installed first.
 `coreCA.bundle` is public: the PEM bundle that signs Core's box-facing certificate (Amazon's roots for an ACM one).
 
-**Off by default:** the drain worker and the workers' restart worker need Core's operator API bearer
-(`externalSecrets.keys.operatorToken`), which Terraform doesn't generate yet; the node gate needs the l3 label and gate
-taint on the box machines, an alpine image and its Pod Identity role. Boxes start, sleep and wake without them.
+The drain worker and the workers' restart worker read Core's operator API bearer (`shared/operator-token`, Terraform
+v6.7+); the render refuses them without `externalSecrets.keys.operatorToken`. `externalSecrets.store.create` makes the
+`ClusterSecretStore` (Secrets Manager in `region`, through External Secrets' own Pod Identity role, usable from the
+hosted namespace only).
+
+**The node gate is off by default, and must stay off until it has its own test on this squid.** Its proxy check expects
+its DENY lines refused at the connection, not answered 403/407 by squid, and it expects prod's DaemonSets; on a new
+cluster it would most likely hold every box machine. With it off, the box machines must not start with the
+`switch.dev/gate1=pending` taint: `tools/values_from_terraform.py` refuses when Terraform still sets it.
 
 The namespaces and the seeded lists are pre-install hooks, made once and never by Helm again (an upgrade can't revert an
 entry a service wrote, and an uninstall leaves them: the add-only lists are the record of every box ever made).
@@ -84,8 +90,16 @@ Shipped as ValidatingAdmissionPolicies (Deny), each checked against the contract
 - `switch-operator-box-image-only` (the box update; the listed digests are `release.box` plus
   `extra_images.allowed_box_images`);
 - `switch-operator-placeholder-shape` (the drain worker's placeholder: `drain.placeholder` is its size);
-- `switch-gvisor-class-scope`, `switch-box-namespace-identity`, `switch-pool-lists-add-only`;
+- `switch-gvisor-class-scope` (also: any toleration of the box machines' taint key, and a keyless `Exists` outside
+  `admission.tolerateAllNamespaces`), `switch-box-namespace-identity`, `switch-pool-lists-add-only`;
+- `switch-cleanup-box-namespaces-only`: the reaper deletes only box-keyed namespaces, the remover only box namespaces
+  (the cross-object half, which box, is below);
 - `switch-node-gate-scope` (hand-written, as its RBAC: check namespaces only, the check role only, its own taint only).
+
+**Before customers** (security's list): a VAP holding the provisioner's creates (StatefulSets, Secrets, accounts,
+RoleBindings, namespaces) to box namespaces; a VAP on the node gate's Jobs (PSA labels, gVisor); default-deny
+NetworkPolicies for `switch-hosted`, `egress-lists`, `switch-node-gate` and `switch-drain-room`; the node gate tested
+and on; each service mounting only its own token (as now; keep it).
 
 **Not in this cut, needed before any box list passes its seal** (the check lists each with its sample count):
 
