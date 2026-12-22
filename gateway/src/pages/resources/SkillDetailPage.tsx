@@ -636,7 +636,7 @@ export default function SkillDetailPage() {
             {shared && !sharingOff && (
               <SkillCallout icon={Users}>
                 Everyone in the workspace can see this skill and attach it to their agents. Only you
-                can change it. <strong>Changes you save reach their agents too</strong>
+                and your agents can change it. <strong>Changes you save reach their agents too</strong>
                 {skill.has_scripts ? ", scripts included." : "."}
               </SkillCallout>
             )}
