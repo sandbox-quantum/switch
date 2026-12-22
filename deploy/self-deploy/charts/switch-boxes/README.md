@@ -28,9 +28,15 @@ Values come from three places, and none of them is a secret:
 - The deployment's own: `operator.server_host`, `operator.server_cidrs`, `operator.zones`, `squid.cluster_ip` (a
   free address in the cluster's service range: boxes have no DNS, so they reach the proxy by address).
 
-Secrets come in by name only. `coreSecret.existingSecret` (default `switch-boxes-core`) must exist in `switch-hosted`
-before the install, with the keys `provisioner_token`, `box_controller_token`, `operator_token`, `reaper_token`,
-`remover_token`, `core-ca.crt` and `box-ca.crt`. Each pod mounts only the keys it uses.
+Secrets never pass through values or the installing agent. Each service's token is read by External Secrets from
+`switch/<deployment>/shared/*` (the only prefix the boxes cluster's role may read; Terraform's `secret_names` output),
+into a Secret of its own (`switch-boxes-operator`, `-workers`, `-reaper`, `-remover`, `-drain`), so each pod holds only
+its own token. External Secrets and the `ClusterSecretStore` (`externalSecrets.store`) must be installed first.
+`coreCA.bundle` is public: the PEM bundle that signs Core's box-facing certificate (Amazon's roots for an ACM one).
+
+**Off by default:** the drain worker and the workers' restart worker need Core's operator API bearer
+(`externalSecrets.keys.operatorToken`), which Terraform doesn't generate yet; the node gate needs the l3 label and gate
+taint on the box machines, an alpine image and its Pod Identity role. Boxes start, sleep and wake without them.
 
 The namespaces and the seeded lists are pre-install hooks, made once and never by Helm again (an upgrade can't revert an
 entry a service wrote, and an uninstall leaves them: the add-only lists are the record of every box ever made).

@@ -1,9 +1,9 @@
 {{- if .Values.workers.enabled }}
 {{- $v := .Values }}
 {{- $w := $v.workers }}
-{{- $keys := list "core-ca.crt" "box_controller_token" }}
-{{- if $w.restart }}{{ $keys = append $keys "operator_token" }}{{ end }}
-{{- $items := include "boxes.coreItems" (prepend $keys .) }}
+{{- $keys := list (list "token" "box_controller_token") }}
+{{- if $w.restart }}{{ $keys = append $keys (list "operator_token" "operator_token") }}{{ end }}
+{{- $items := include "boxes.files" (list . "switch-boxes-workers" $keys) }}
 {{- $env := list
   (dict "name" "SWITCH_HOSTED_WORKERS_CORE_URL" "value" (required "server_url is required" $v.server_url))
   (dict "name" "SWITCH_HOSTED_WORKERS_CORE_TOKEN_FILE" "value" "/etc/switch-boxes/box_controller_token")

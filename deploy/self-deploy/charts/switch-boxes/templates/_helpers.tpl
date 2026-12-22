@@ -52,17 +52,27 @@ topologySpreadConstraints:
 system:serviceaccount:{{ index . 0 }}:{{ index . 1 }}
 {{- end }}
 
-{{/* The Core secret's keys a pod mounts, as projected-volume items. Call with (list $root "key1" "key2" ...). */}}
-{{- define "boxes.coreItems" -}}
+{{/*
+A service's files, as projected-volume sources: its own Secret's keys (each to the path the service reads), and Core's
+CA (and the box CA) from the public ConfigMap. Call with (list $root "switch-boxes-<service>" (list (list key path) ...)).
+*/}}
+{{- define "boxes.files" -}}
 {{- $root := index . 0 -}}
 - secret:
-    name: {{ $root.Values.coreSecret.existingSecret }}
+    name: {{ index . 1 }}
     items:
-{{- range $k := rest . }}
-      - key: {{ $k }}
-        path: {{ $k }}
+{{- range $kp := index . 2 }}
+      - key: {{ index $kp 0 }}
+        path: {{ index $kp 1 }}
         mode: 0440
 {{- end }}
+- configMap:
+    name: switch-boxes-ca
+    items:
+      - key: core-ca.crt
+        path: core-ca.crt
+      - key: box-ca.crt
+        path: box-ca.crt
 {{- end }}
 
 {{/* Pod Identity role, recorded on the account for the self-check (the association itself is Terraform's). */}}

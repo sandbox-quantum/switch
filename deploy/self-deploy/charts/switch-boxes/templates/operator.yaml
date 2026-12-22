@@ -39,7 +39,7 @@ data:
   config.json: {{ toJson $config | quote }}
   managed-settings.json: {{ toJson $o.managed_settings | quote }}
 ---
-{{- $items := printf "- configMap:\n    name: switch-box-operator\n    items:\n      - key: config.json\n        path: config.json\n      - key: managed-settings.json\n        path: managed-settings.json\n%s" (include "boxes.coreItems" (list . "box-ca.crt" "core-ca.crt" "provisioner_token")) }}
+{{- $items := printf "- configMap:\n    name: switch-box-operator\n    items:\n      - key: config.json\n        path: config.json\n      - key: managed-settings.json\n        path: managed-settings.json\n%s" (include "boxes.files" (list . "switch-boxes-operator" (list (list "token" "provisioner_token")))) }}
 {{- $env := list
   (dict "name" "SWITCH_BOX_OPERATOR_CONFIG" "value" "/etc/switch-boxes/config.json")
   (dict "name" "SWITCH_BOX_OPERATOR_BOX_CA" "value" "/etc/switch-boxes/box-ca.crt")

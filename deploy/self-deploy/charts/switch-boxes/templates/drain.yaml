@@ -1,7 +1,7 @@
 {{- if .Values.drain.enabled }}
 {{- $v := .Values }}
 {{- $d := $v.drain }}
-{{- $items := include "boxes.coreItems" (list . "core-ca.crt" "box_controller_token" "operator_token") }}
+{{- $items := include "boxes.files" (list . "switch-boxes-drain" (list (list "token" "box_controller_token") (list "operator_token" "operator_token"))) }}
 {{- $env := list
   (dict "name" "SWITCH_DRAIN_CORE_URL" "value" (required "server_url is required" $v.server_url))
   (dict "name" "SWITCH_DRAIN_CORE_TOKEN_FILE" "value" "/etc/switch-boxes/box_controller_token")

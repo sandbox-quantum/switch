@@ -153,20 +153,6 @@
         }
       }
     },
-    "coreSecret": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "existingSecret": {
-          "type": "string",
-          "description": "The Secret in the hosted namespace holding Core's bearers and CAs (keys: provisioner_token, box_controller_token, operator_token, reaper_token, remover_token, core-ca.crt, box-ca.crt). Never values.",
-          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
-        }
-      },
-      "required": [
-        "existingSecret"
-      ]
-    },
     "operator": {
       "type": "object",
       "additionalProperties": false,
@@ -732,6 +718,89 @@
         "enabled": {
           "type": "boolean",
           "description": "Ship squid's NetworkPolicies."
+        }
+      }
+    },
+    "deployment": {
+      "type": "string",
+      "pattern": "^([a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?)?$",
+      "description": "The deployment's name (Terraform's): secrets are read from switch/<deployment>/shared/*."
+    },
+    "externalSecrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Each service's token, read by External Secrets from Secrets Manager (shared/* only).",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Off: make the per-service Secrets yourself."
+        },
+        "apiVersion": {
+          "type": "string",
+          "description": "External Secrets' API version."
+        },
+        "store": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "ClusterSecretStore",
+                "SecretStore"
+              ]
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "description": "The store reading Secrets Manager with the boxes cluster's External Secrets role."
+        },
+        "refreshInterval": {
+          "type": "string",
+          "description": "How often External Secrets re-reads."
+        },
+        "keys": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Each token's name under switch/<deployment>/ (Terraform's secret_names).",
+          "properties": {
+            "controllerToken": {
+              "type": "string",
+              "pattern": "^(shared/[a-z0-9-]+)?$",
+              "description": "controllerToken"
+            },
+            "provisionerToken": {
+              "type": "string",
+              "pattern": "^(shared/[a-z0-9-]+)?$",
+              "description": "provisionerToken"
+            },
+            "reaperToken": {
+              "type": "string",
+              "pattern": "^(shared/[a-z0-9-]+)?$",
+              "description": "reaperToken"
+            },
+            "removerToken": {
+              "type": "string",
+              "pattern": "^(shared/[a-z0-9-]+)?$",
+              "description": "removerToken"
+            },
+            "operatorToken": {
+              "type": "string",
+              "pattern": "^(shared/[a-z0-9-]+)?$",
+              "description": "operatorToken"
+            }
+          }
+        }
+      }
+    },
+    "coreCA": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Core's CA, public.",
+      "properties": {
+        "bundle": {
+          "type": "string",
+          "description": "The PEM bundle that signs Core's box-facing certificate (Amazon's roots for an ACM certificate)."
         }
       }
     }

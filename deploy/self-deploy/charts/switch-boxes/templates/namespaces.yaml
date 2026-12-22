@@ -15,7 +15,7 @@ metadata:
     # Made first (before the seeded lists, a pre-install hook too) and never by Helm again: the add-only lists live
     # here, so neither an upgrade nor an uninstall may take a namespace.
     helm.sh/hook: pre-install,pre-upgrade
-    helm.sh/hook-weight: "-10"
+    helm.sh/hook-weight: "-30"
     helm.sh/resource-policy: keep
 {{- end }}
 {{- end }}
