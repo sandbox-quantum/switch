@@ -271,8 +271,11 @@ from switch_core.organization_directory import LocalDirectory, OrganizationDirec
 from switch_core.organization_mirror import MirrorDependencies
 from switch_core.outbound import guarded_async_client
 from switch_core.ownership import Ownership
+from switch_core.plugins.hosted import create_hosted_router
 from switch_core.plugins.items import RoomItems
+from switch_core.plugins.kept_store import create_kept_store_router
 from switch_core.plugins.notices import create_plugin_notice_router
+from switch_core.plugins.packages import PluginPackages
 from switch_core.plugins.relay import TIMEOUT_SECONDS as RELAY_TIMEOUT_SECONDS
 from switch_core.plugins.relay import create_plugin_relay_router
 from switch_core.plugins.service import Plugins
@@ -1676,6 +1679,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         session_factory=session_factory,
         router=router,
         keyring=config.keyring,
+        apps_url=config.plugin_apps_url,
     )
     gateway_app.state.room_items = room_items
     protocol.room_items = room_items
@@ -1685,8 +1689,14 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         keyring=config.keyring,
         declared=config.switch_plugins,
         urls=gateway_app.state.app_urls,
+        apps_url=config.plugin_apps_url,
     )
     gateway_app.state.plugins = plugins
+    gateway_app.state.plugin_packages = PluginPackages(
+        plugins=plugins,
+        apps_url=config.plugin_apps_url,
+        max_bytes=config.plugin_relay_max_bytes,
+    )
     protocol.plugins = plugins
     # A workspace made from now on has the declared plug-ins from the start;
     # the ones there are get them below, at boot.
@@ -1704,6 +1714,21 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 ),
                 config.plugin_relay_max_bytes,
             ),
+            tags=["plugins"],
+        )
+        # The stores Switch keeps itself, and the screens it hosts: the
+        # second only ever answers on the apps address.
+        agent_bridge_app.include_router(
+            create_kept_store_router(
+                room_items,
+                session_factory,
+                apps_url=config.plugin_apps_url,
+                max_bytes=config.plugin_relay_max_bytes,
+            ),
+            tags=["plugins"],
+        )
+        agent_bridge_app.include_router(
+            create_hosted_router(session_factory, apps_url=config.plugin_apps_url),
             tags=["plugins"],
         )
 

@@ -205,6 +205,7 @@ def _wire(protocol: AgentCore, factory: Any) -> None:
         keyring=TEST_KEYRING,
         declared=[],
         urls=installed_app_urls(factory, enabled=True),
+        apps_url=None,
     )
 
 

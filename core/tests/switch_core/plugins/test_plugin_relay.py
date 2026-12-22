@@ -31,6 +31,7 @@ PLUGIN = KnownPlugin(
     relay_url="http://store.ns.svc.cluster.local:8300",
     open_paths=("/publish.py",),
     self_checked_paths=("/v/",),
+    kept=False,
 )
 PREFIX = "/plugins/v1/stores/p1"
 STORE = "http://store.ns.svc.cluster.local:8300"

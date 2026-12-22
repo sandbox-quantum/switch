@@ -37,6 +37,11 @@ optional:
   playground's `designerAgent`).
 - `settings`: the plug-in's own configuration, stored and shown.
 
+A plug-in may host nothing at all: `"screens": {"hosted": true}` has Switch
+serve its web app from an uploaded package, and `"items": {"store": "switch",
+"types": [...]}` has Switch keep its items. Both are below, under "Hosted by
+Switch".
+
 The design playground is one, kept outside this repository; core's tests
 carry a small copy of its manifest (`core/tests/switch_core/plugins/playground.json`).
 
@@ -98,12 +103,14 @@ People, signed in (`/gateway`, cookie session):
 | `DELETE /chats/{roomId}/items/{itemId}` | | 204 |
 | `POST /chats/{roomId}/items/{itemId}/pass` | `{access}` | `{pass, url, expiresAt}` |
 
-`plugin` is `{pluginId, slug, name, description, store: {baseUrl, itemTypes} |
-null, urls, roomKinds, actions: [{name, title, agentsMayRun, params}], agents,
-settings, declared, createdAt}`; `secret` is null where the write made none;
-`item` is
-`{itemId, roomId, plugin: {slug, name, baseUrl}, type, ref, title, summary,
-revision, updatedAt}`. A refusal is `{"detail": {"code", "message"}}`.
+`plugin` is `{pluginId, slug, name, description, store: {baseUrl, kept,
+itemTypes, relayUrl, openPaths, selfCheckedPaths} | null, urls, roomKinds,
+actions: [{name, title, agentsMayRun, params}], agents, settings, declared,
+hosted, liveVersion, previewUrlTemplate, createdAt}`; `secret` is null where
+the write made none; `item` is
+`{itemId, roomId, plugin: {slug, name, baseUrl, kept}, type, ref, title,
+summary, revision, updatedAt}`. `baseUrl` is null for a store Switch keeps
+(`kept`). A refusal is `{"detail": {"code", "message"}}`.
 
 Agents: `list_room_items(room_id?)`, `get_item_pass(item_id, access)` and
 `add_room_item`; `list_plugins` and `run_plugin_action(plugin, action,
@@ -204,6 +211,153 @@ and nothing else shows it: it is not a message on the messages page or the
 stream, not unread, not a last message, not handed to any agent, not relayed
 to a messaging platform, and not in an agent's `read_context` or the lookback
 that decides follow-ups (`messages/recorded_types.py`, `ROOM_STATE_TYPES`).
+
+## Hosted by Switch
+
+A plug-in's builder may host nothing. Its manifest then says either or both
+of:
+
+- `"screens": {"hosted": true}`, with no `urls`: Switch serves its web app
+  from a package uploaded for it, in versions (`plugins/packages.py`,
+  `plugins/hosted.py`).
+- `"items": {"store": "switch", "types": [...]}`, with no `baseUrl`: Switch
+  keeps its items' content itself (`plugins/kept_store.py`).
+
+A plug-in that hosts its own screens, its own store, or both, works as it
+always has; the two can be mixed either way.
+
+### The apps address
+
+Both need `PLUGIN_APPS_URL`, the **apps address**: a public origin on a host
+that is not the dashboard's, e.g. `https://apps.example.com`
+(`plugins/apps_address.py`). What is served there is code a workspace
+uploaded or an agent wrote, and a page's reach in a browser goes by its host.
+With the setting unset, installing or uploading such a plug-in is refused
+(409 `NO_APPS_ADDRESS`) and every other plug-in works. Which address a
+request came to is read from its own `Host` header, host and port, because
+some deployments serve the dashboard from the API's host and the same process
+answers both.
+
+### What Switch keeps for them
+
+- `plugin_blobs` (per workspace): the bytes of a file, once per SHA-256.
+- `plugin_files` (per workspace): one row per file of a version, `owner`
+  `ui:<slug>` for a plug-in's screens or `item:<room item id>` for an item,
+  with its version, path, size and content type.
+- `plugin_versions` (per workspace): each uploaded version of a hosted
+  plug-in's package, keyed by slug so that one can be uploaded before the
+  plug-in is installed: its number, a note, the manifest it carried, how many
+  files and bytes, and who uploaded it (a person or an agent).
+- `plugins.hosted`, `plugins.live_version` (the version served, null until
+  one is made live) and `plugins.kept`. A kept store has no address:
+  `plugins.base_url` holds `switch:kept`, so that "has a store" stays "has a
+  base URL and a secret", and it is never shown; the manifest reads back
+  `"store": "switch"` and the views show `baseUrl: null, kept: true`. A
+  secret is still made, and passes are signed with it as for any store.
+
+Removing a plug-in deletes its versions, its screens' files and its items'
+files; removing an item deletes the item's files; bytes no file points at are
+deleted then too. An item that goes with its room leaves its files until the
+next such sweep in the workspace.
+
+Limits, each refused by name and nothing cut short: a package or an item's
+version is at most `PLUGIN_RELAY_MAX_BYTES` (50 MiB), zipped and unpacked,
+holds at most 2000 files, and a path in it is at most 300 characters. A zip
+holds no symbolic link, no absolute path, no `..` and no backslash.
+
+### Packages, versions and going live
+
+A package is a zip with the manifest as `plugin.json` at its top, saying
+`"screens": {"hosted": true}`, and the built app under `ui/`, `ui/index.html`
+among it; a folder zipped whole is taken too. Instructions are written into
+the manifest: a package has no `instructionsFile`. Workspace admins:
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `POST /plugins/packages` | multipart: `package`, the zip; `note`? | 201 `version` |
+| `GET /plugins/drafts` | | `{drafts: [{slug, name, versions, latest: version}]}` |
+| `GET /plugins/{slug}/versions` | | `{versions: [version], liveVersion}` |
+| `POST /plugins/{slug}/versions/{n}/live` | | `{plugin, secret}` |
+| `DELETE /plugins/{slug}/versions/{n}` | | 204 |
+
+`version` is `{slug, version, note, files, bytes, publishedBy: {kind, id,
+name}, createdAt, live, previewUrl}`.
+
+Uploading checks the package as an install would and keeps it as the slug's
+next version. It changes nothing that is live and needs no plug-in installed;
+a slug with versions and no plug-in is a draft. Making a version live
+installs the plug-in from that version's manifest, or changes the installed
+one to it (its id, secret and items stay), and serves that version from then
+on; going back to an older version is the same call. The live version cannot
+be deleted. A declared plug-in cannot be hosted, a package being uploaded per
+workspace; it may have Switch keep its items.
+
+### Hosted screens
+
+```
+GET <apps address>/apps/<tenant id>/<slug>/<path>        the live version
+GET <apps address>/apps/<tenant id>/<slug>/@<n>/<path>   version n, live or not
+```
+
+That first address is the plug-in's one `urls` entry, worked out when it is
+installed. A path that names no file and has no dot in its last part is
+answered the version's `index.html`. `index.html` is `no-cache`, anything
+under `assets/` immutable, and the ETag is the file's SHA-256.
+
+**Served only where the request's host is the apps address's**; on any other
+host these paths are 404. This is the boundary: a hosted app's code never
+runs on the dashboard's host. The app calls `/gateway` on its own host, which
+the same process answers; since its address is the plug-in's URL, the Origin
+check and the sign-in landing take it as any plug-in's screens.
+
+### The kept store
+
+Under `/plugins/v1/kept/<plugin id>`, beside the relay, with the contract an
+outside store of pages offers, so an item's instructions read the same:
+
+| Route | |
+| --- | --- |
+| `GET /publish.py` | the publish script, open |
+| `POST /items/{ref}/versions` | `Authorization: Bearer <write pass>`, a zip with `index.html` at its top; 201 `{version, files, bytes}` |
+| `GET /view/{pass}[/{path}]` | 303 to the latest version under `/v/{token}/` |
+| `GET /v/{token}/{path}` | a file of that version |
+| `GET /export/{pass}?name=` | the latest version as `<name>-v<n>.zip` |
+
+A publish is stored as the item's next version (`revision + 1`) and the
+item's room is told in the same transaction, with summary `{version, files,
+bytes}`. A view token (`vt1.<payload>.<signature>`) names one item and one
+version for an hour, signed with a key derived from the plug-in's secret. A
+refusal is `{"detail": "<why>"}`, which is what the publish script prints.
+
+`get_item_pass` answers an agent `<the address its call reached Switch
+at>/plugins/v1/kept/<plugin id>`, and the gateway answers a person `<apps
+address>/plugins/v1/kept/<plugin id>`. The relay forwards nothing for a kept
+store.
+
+Every answer carries nosniff and no-referrer, and a sandbox by host:
+
+- on the apps address, `Content-Security-Policy: sandbox allow-scripts
+  allow-forms allow-modals allow-popups`: the page runs, with no origin of
+  its own, so it reads no cookie and no storage of that host and its requests
+  carry no session;
+- on any other address, `Content-Security-Policy: sandbox`: inert, as the
+  relay makes its answers, and a request carrying the dashboard's session
+  cookie is refused.
+
+### Known limits
+
+- A hosted app gets the person's ordinary Switch session on the apps
+  address: not limited to one workspace, and shared by every hosted app of
+  the server. Per-app addresses and a per-app key are the next step before
+  apps from anywhere else are hosted.
+- A version that is not live is served at its `@<n>` address to whoever has
+  the link, with that same session. Whoever can upload a version can
+  therefore have code run as anyone who opens its preview.
+- Files live in Postgres, and each is read whole to be served; object storage
+  is a later change behind the same stores.
+- Passes are still HMAC with the plug-in's secret.
+- Uploads in one workspace are serialised.
+- The slugs `drafts` and `packages` are taken by the routes above.
 
 ## Plug-ins declared in configuration
 

@@ -80,12 +80,14 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Iterator[Harne
         session_factory=session_factory,
         router=router_on(session_factory),
         keyring=harness.protocol.config.keyring,
+        apps_url=None,
     )
     plugins = Plugins(
         session_factory=session_factory,
         keyring=harness.protocol.config.keyring,
         declared=[],
         urls=installed_app_urls(session_factory, enabled=True),
+        apps_url=None,
     )
     harness.gateway_app.state.room_items = items
     harness.gateway_app.state.plugins = plugins
@@ -171,6 +173,7 @@ async def test_an_admin_installs_a_plugin_and_sees_its_secret_once(
             "baseUrl": BASE_URL,
             "itemTypes": ITEM_TYPES,
             "relayUrl": None,
+            "kept": False,
             "openPaths": [],
             "selfCheckedPaths": [],
         },
@@ -180,6 +183,9 @@ async def test_an_admin_installs_a_plugin_and_sees_its_secret_once(
         "agents": [],
         "settings": {},
         "declared": False,
+        "hosted": False,
+        "liveVersion": None,
+        "previewUrlTemplate": None,
     }
     async with harness.session_factory() as session:
         stored = await session.scalar(

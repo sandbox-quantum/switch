@@ -32,7 +32,7 @@ _NOT_PUBLISHED = {"/docs", "/openapi.json", "/redoc", "/docs/oauth2-redirect"}
 # Added to the agent bridge app in `main.run` rather than in
 # `create_agent_bridge_app`. `/gateway` is absent on purpose: it is reached
 # through the gateway, which proxies it to switch-core.
-_ADDED_IN_MAIN = {"/health", "/messaging", "/plugins"}
+_ADDED_IN_MAIN = {"/health", "/messaging", "/plugins", "/apps"}
 
 # Mounted on the agent bridge app in `main.run`, and public to the bearer
 # middleware because the gateway runs its own cookie auth.

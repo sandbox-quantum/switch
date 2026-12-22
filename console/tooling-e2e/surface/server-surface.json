@@ -286,6 +286,13 @@
       ]
     },
     {
+      "route": "DELETE /gateway/plugins/{slug}/versions/{version}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "DELETE /gateway/provider-connections/github",
       "auth": "session",
       "flags": []
@@ -970,6 +977,13 @@
       ]
     },
     {
+      "route": "GET /gateway/plugins/drafts",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "GET /gateway/plugins/{slug}",
       "auth": "session",
       "flags": [
@@ -978,6 +992,13 @@
     },
     {
       "route": "GET /gateway/plugins/{slug}/manifest",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "GET /gateway/plugins/{slug}/versions",
       "auth": "session",
       "flags": [
         "plugins"
@@ -2077,6 +2098,13 @@
       ]
     },
     {
+      "route": "POST /gateway/plugins/packages",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "POST /gateway/plugins/{slug}/actions/{name}",
       "auth": "session",
       "flags": [
@@ -2085,6 +2113,13 @@
     },
     {
       "route": "POST /gateway/plugins/{slug}/secret",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "POST /gateway/plugins/{slug}/versions/{version}/live",
       "auth": "session",
       "flags": [
         "plugins"

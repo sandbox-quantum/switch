@@ -145,6 +145,44 @@ async def test_the_plugin_relay_takes_its_own_cap() -> None:
     assert over.status_code == 413
 
 
+async def test_a_kept_store_and_a_package_upload_take_the_relays_cap() -> None:
+    app = _echo_app()
+    gateway = FastAPI()
+
+    @app.post("/plugins/v1/kept/p1/items/d/versions")
+    async def kept(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    @gateway.post("/plugins/packages")
+    @gateway.post("/plugins/other")
+    async def package(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    app.mount("/gateway", gateway)
+    guarded = BodyLimit(
+        app,
+        request_max_bytes=REQUEST_CAP,
+        upload_max_bytes=UPLOAD_CAP,
+        plugin_relay_max_bytes=16 * 1024,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=guarded), base_url="http://test"
+    ) as client:
+        for path in (
+            "/plugins/v1/kept/p1/items/d/versions",
+            "/gateway/plugins/packages",
+        ):
+            within = await client.post(path, content=b"x" * 12 * 1024)
+            over = await client.post(path, content=b"x" * (128 * 1024))
+            assert within.json() == {"size": 12 * 1024}, path
+            assert over.status_code == 413, path
+        # No other gateway route is given the room.
+        elsewhere = await client.post(
+            "/gateway/plugins/other", content=b"x" * 12 * 1024
+        )
+    assert elsewhere.status_code == 413
+
+
 async def test_a_body_streamed_to_a_mounted_app_is_cut_off_at_the_cap() -> None:
     app = FastAPI()
     gateway = FastAPI()

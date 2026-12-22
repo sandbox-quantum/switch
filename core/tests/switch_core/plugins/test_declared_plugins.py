@@ -132,12 +132,16 @@ def _service(
         keyring=TEST_KEYRING,
         declared=declared,
         urls=installed_app_urls(factory, enabled=True),
+        apps_url=None,
     )
 
 
 def _items(factory: async_sessionmaker[AsyncSession]) -> RoomItems:
     return RoomItems(
-        session_factory=factory, router=router_on(factory), keyring=TEST_KEYRING
+        session_factory=factory,
+        router=router_on(factory),
+        keyring=TEST_KEYRING,
+        apps_url=None,
     )
 
 

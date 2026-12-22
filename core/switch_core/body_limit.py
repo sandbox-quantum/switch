@@ -14,8 +14,10 @@ gets the same 413. The body itself is never read here, so a handler that needs
 it (a webhook checking its signature) reads it exactly as before.
 
 The two upload routes get the upload cap, and the plug-in relay
-(`plugins/relay.py`) its own; every other route, JSON, webhooks and controller
-routes alike, gets the request cap.
+(`plugins/relay.py`), the stores Switch keeps for plug-ins
+(`plugins/kept_store.py`) and the upload of a plug-in's package
+(`gateway/plugins.py`) their own; every other route, JSON, webhooks and
+controller routes alike, gets the request cap.
 """
 
 from __future__ import annotations
@@ -35,6 +37,12 @@ logger = logging.getLogger(__name__)
 
 # Agents' requests to a plug-in's store through Switch (`plugins/relay.py`).
 PLUGIN_RELAY_PREFIX = "/plugins/v1/stores/"
+# An item's version sent to a store Switch keeps (`plugins/kept_store.py`),
+# and a hosted plug-in's package (`gateway/plugins.py`): both as large as what
+# the relay passes on. The package comes as multipart, hence the allowance.
+_PLUGIN_KEPT_PREFIX = "/plugins/v1/kept/"
+_PLUGIN_PACKAGE_ROUTE = "/gateway/plugins/packages"
+_MULTIPART_FRAMING_BYTES = 64 * 1024
 
 _UPLOAD_ROUTES = (
     re.compile(r"^/agents/[^/]+/rooms/[^/]+/media$"),
@@ -117,9 +125,13 @@ class BodyLimit:
         if is_upload_route(method, path):
             limit = self._upload_max_bytes
         elif self._plugin_relay_max_bytes is not None and path.startswith(
-            PLUGIN_RELAY_PREFIX
+            (PLUGIN_RELAY_PREFIX, _PLUGIN_KEPT_PREFIX)
         ):
             limit = self._plugin_relay_max_bytes
+        elif self._plugin_relay_max_bytes is not None and (
+            method == "POST" and path == _PLUGIN_PACKAGE_ROUTE
+        ):
+            limit = self._plugin_relay_max_bytes + _MULTIPART_FRAMING_BYTES
         elif is_skill_import_route(method, path):
             configured = (
                 self._skill_import_max_bytes
