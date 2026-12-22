@@ -48,6 +48,7 @@ on:
       - "console/tsconfig.base.json"
       - "console/.nvmrc"
       - ".github/workflows/box-images-dev.yml"
+      - ".github/scripts/push-box-image.sh"
   workflow_dispatch:
 
 permissions: {}
@@ -143,10 +144,13 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           IMAGE: ${{ matrix.image }}
           ARCH: ${{ matrix.arch }}
+        # arm64 waits for amd64's push and every push is retried: the two
+        # arches pushing at once to one repository is what GHCR refuses now
+        # and then (.github/scripts/push-box-image.sh).
         run: |
-          target="$REGISTRY/$NAMESPACE/$IMAGE:$VERSION-$ARCH"
-          docker image tag "local/$IMAGE:$VERSION" "$target"
-          docker push "$target"
+          repo="$REGISTRY/$NAMESPACE/$IMAGE"
+          .github/scripts/push-box-image.sh "local/$IMAGE:$VERSION" \
+            "$repo:$VERSION-$ARCH" "$ARCH" "$repo:$VERSION-amd64"
 
   publish:
     name: index and sign ${{ matrix.image }}

@@ -121,10 +121,13 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ARCH: ${{ matrix.arch }}
+        # arm64 waits for amd64's push and every push is retried: the two
+        # arches pushing at once to one repository is what GHCR refuses now
+        # and then (.github/scripts/push-box-image.sh).
         run: |
-          target="$REGISTRY/$NAMESPACE/${{ matrix.image }}:$VERSION-$ARCH"
-          docker image tag "local/${{ matrix.image }}:$VERSION" "$target"
-          docker push "$target"
+          repo="$REGISTRY/$NAMESPACE/${{ matrix.image }}"
+          .github/scripts/push-box-image.sh "local/${{ matrix.image }}:$VERSION" \
+            "$repo:$VERSION-$ARCH" "$ARCH" "$repo:$VERSION-amd64"
 
   publish:
     name: index and sign ${{ matrix.image }}
