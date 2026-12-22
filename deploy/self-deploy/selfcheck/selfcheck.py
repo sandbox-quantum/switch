@@ -290,6 +290,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "autoscaler": ["kube-system", "cluster-autoscaler"],
         "warm_pool_min": 1,
         "storage_class": "gp3",
+        # Core's CA in the box workers' pod, for the enrolment probe.
+        "core_ca_file": "/etc/switch-boxes/core-ca.crt",
     },
     "public_health_path": "/health",
     "release_file": "release.json",
@@ -1086,7 +1088,7 @@ def list_secret_entries(
     return total
 
 
-def check_boxes(s: Settings, run: Runner, report: Report) -> None:
+def check_boxes(s: Settings, run: Runner, report: Report, now: float) -> None:
     c = s.config["boxes"]
     ctx = c["context"]
     for name, (ns, deployment) in c["deployments"].items():
@@ -1195,6 +1197,8 @@ def check_boxes(s: Settings, run: Runner, report: Report) -> None:
         )
     check_storage_class(s, run, report)
     check_warm_pool(s, run, report)
+    check_claimed(s, run, report, now)
+    check_enrol_route(s, run, report)
 
 
 #: The VPC CNI's network-policy agent, by the container names it has had.
@@ -1415,21 +1419,243 @@ def check_warm_pool(s: Settings, run: Runner, report: Report) -> None:
             + ")"
         )
     if logins is None:
-        words += "; couldn't read the web proxy logins, so they weren't checked"
+        words += "; web proxy logins not checked"
+    enough = len(usable) >= want
     report.add(
-        PASS if len(usable) >= want else FAIL,
+        FAIL if not enough else WARN if logins is None else PASS,
         "boxes: spare devices",
         words,
-        ""
-        if len(usable) >= want
-        else "A disk not bound means its StorageClass is missing or can't provision (see the StorageClass line). No web proxy login means the egress-lists worker hasn't filled it in (see its line). A container restarting or stuck: read its logs. Otherwise the box operator makes spares within a few minutes of install; if it stays at 0, check its logs.",
+        "A disk not bound means its StorageClass is missing or can't provision (see the StorageClass line). No web proxy login means the egress-lists worker hasn't filled it in (see its line). A container restarting or stuck: read its logs. Otherwise the box operator makes spares within a few minutes of install; if it stays at 0, check its logs."
+        if not enough
+        else "The web proxy logins couldn't be read, so a spare may still be missing one: run `selfcheck.sh all` from the laptop with the admin role."
+        if logins is None
+        else "",
     )
-    if logins is None:
+
+
+#: A claimed device must be Running and Ready this long after it was claimed or (re)started.
+CLAIMED_READY_S = 120
+#: A container that restarted this recently counts as restarting.
+RECENT_RESTART_S = 15 * 60
+
+
+def stamp(value: Any) -> float | None:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def claimed_problem(pod: dict[str, Any], now: float) -> str | None:
+    """Why a claimed device's pod is broken, or None if it's Ready or still within its start time. Its clock starts
+    when it was claimed (its starter finished) or, for a device made for one person, when its pod was made. A
+    sleeping device has no pod, so isn't here."""
+    status = pod.get("status") or {}
+    every = [
+        *(status.get("initContainerStatuses") or []),
+        *(status.get("containerStatuses") or []),
+    ]
+    for c in every:
+        state = c.get("state") or {}
+        reason = (state.get("waiting") or {}).get("reason")
+        if reason in (
+            "CrashLoopBackOff",
+            "Error",
+            "ImagePullBackOff",
+            "ErrImagePull",
+            "CreateContainerConfigError",
+        ):
+            return f"{c.get('name')}: {reason}"
+        last = ((c.get("lastState") or {}).get("terminated") or {}).get("finishedAt")
+        ended = stamp(last) if last else None
+        if (
+            int(c.get("restartCount") or 0) > 0
+            and ended is not None
+            and now - ended < RECENT_RESTART_S
+        ):
+            return f"{c.get('name')}: restarting"
+    if pod_ready(pod) and status.get("phase") == "Running":
+        return None
+    starter = next(
+        (
+            c
+            for c in status.get("initContainerStatuses") or []
+            if c.get("name") == STARTER
+        ),
+        None,
+    )
+    if starter is not None and "running" in (starter.get("state") or {}):
+        return "waiting for its enrolment code"
+    began = [
+        t
+        for t in (
+            stamp((pod.get("metadata") or {}).get("creationTimestamp")),
+            stamp(
+                ((starter or {}).get("state") or {})
+                .get("terminated", {})
+                .get("finishedAt")
+            ),
+        )
+        if t is not None
+    ]
+    if began and now - max(began) < CLAIMED_READY_S:
+        return None
+    return f"not Running and Ready within {CLAIMED_READY_S // 60} minutes"
+
+
+def check_claimed(s: Settings, run: Runner, report: Report, now: float) -> None:
+    """Every claimed device whose pod is up is Running and Ready within two minutes, with no container restarting.
+    A device waiting in its starter after being claimed is a warning: when it was claimed isn't known here."""
+    c = s.config["boxes"]
+    _pool, claimed, removed = box_namespaces(s, run)
+    pods = (
+        items(
+            run,
+            s.kubectl(
+                c["context"], "get", "pods", "-A", "-l", "app=switch-box", "-o", "json"
+            ),
+        )
+        or []
+    )
+    mine = [p for p in pods if p["metadata"]["namespace"] in claimed - removed]
+    why = [w for w in (claimed_problem(p, now) for p in mine) if w]
+    counts: dict[str, int] = {}
+    for w in why:
+        counts[w] = counts.get(w, 0) + 1
+    broken = {w: n for w, n in counts.items() if w != "waiting for its enrolment code"}
+    waiting = counts.get("waiting for its enrolment code", 0)
+    words = f"{len(mine) - len(why)} of {len(mine)} running devices healthy"
+    if counts:
+        words += " (" + ", ".join(f"{n}: {w}" for w, n in counts.items()) + ")"
+    report.add(
+        FAIL if broken else WARN if waiting else PASS,
+        "boxes: claimed devices",
+        words,
+        "A claimed device that won't start or keeps restarting: read its controller container's log (kubectl logs -c controller). If it says it can't enrol, see the enrolment line."
+        if broken
+        else "A device was claimed but its enrolment code hasn't reached it: check Core's log, and run the check again in two minutes."
+        if waiting
+        else "",
+    )
+
+
+#: The route a new device enrols on, and how the probe reports what answered it. Run with python3 inside the boxes
+#: cluster (the box workers' pod, or the hourly job): `enrol <status> switch|other|unreachable`. The code sent is
+#: never a real one, and nothing is printed from the response but its shape.
+ENROL_PATH = "/v1/management/controllers/enroll"
+ENROL_PROBE_PY = r"""
+import json, ssl, sys, urllib.error, urllib.request
+server, ca = sys.argv[1], sys.argv[2]
+req = urllib.request.Request(server.rstrip('/') + '/v1/management/controllers/enroll', method='POST',
+    data=b'{"code": "selfcheck-probe"}', headers={'Content-Type': 'application/json', 'Accept': 'application/json',
+    'Switch-Controller-Protocol': '2'})
+try:
+    resp = urllib.request.urlopen(req, timeout=10, context=ssl.create_default_context(cafile=ca))
+    status, body = resp.status, resp.read(65536)
+except urllib.error.HTTPError as e:
+    status, body = e.code, e.read(65536)
+except Exception:
+    print('enrol 0 unreachable'); sys.exit(0)
+try:
+    data = json.loads(body)
+except ValueError:
+    data = None
+switch = isinstance(data, dict) and (isinstance(data.get('error'), dict) or 'detail' in data)
+print('enrol %d %s' % (status, 'switch' if switch else 'other'))
+"""
+
+
+def operator_server_url(s: Settings, run: Runner) -> str | None:
+    c = s.config["boxes"]
+    cm = run(
+        s.kubectl(
+            c["context"],
+            "-n",
+            c["home"],
+            "get",
+            "configmap",
+            "switch-box-operator",
+            "-o",
+            "json",
+        )
+    )
+    if cm.code != 0:
+        return None
+    try:
+        url = json.loads((cm.json().get("data") or {}).get("config.json", "{}")).get(
+            "server_url"
+        )
+    except ValueError:
+        return None
+    return url if isinstance(url, str) and url.startswith("https://") else None
+
+
+def check_enrol_route(s: Settings, run: Runner, report: Report) -> None:
+    """The server address every device is given answers the enrolment route with a Switch error (a made-up code is
+    refused), not a load balancer's bare 404. Asked from inside the boxes cluster, from the box workers' pod."""
+    c = s.config["boxes"]
+    name = "boxes: box server answers enrolment"
+    url = operator_server_url(s, run)
+    if url is None:
+        report.add(
+            FAIL,
+            name,
+            "the box operator's server address can't be read",
+            "Install the boxes chart (AGENT.md step 12).",
+        )
+        return
+    ns, deployment = c["deployments"]["box workers"]
+    ran = run(
+        s.kubectl(
+            c["context"],
+            "-n",
+            ns,
+            "exec",
+            f"deploy/{deployment}",
+            "-c",
+            deployment,
+            "--",
+            "python3",
+            "-I",
+            "-c",
+            ENROL_PROBE_PY,
+            url,
+            c["core_ca_file"],
+        )
+    )
+    found = (
+        re.search(
+            r"^enrol (\d+) (switch|other|unreachable)$", ran.out.strip(), re.MULTILINE
+        )
+        if ran.code == 0
+        else None
+    )
+    if found is None:
         report.add(
             WARN,
-            "boxes: spare devices' web proxy login",
-            "couldn't list the switch-proxy-login Secrets",
-            "Check you're on the boxes context with the admin role, then run the check again.",
+            name,
+            "couldn't ask from inside the cluster",
+            "Check the box workers line, then run the check again.",
+        )
+        return
+    code, kind = int(found.group(1)), found.group(2)
+    if kind == "switch" and code != 404:
+        report.add(PASS, name, f"Switch answered ({code})")
+    elif kind == "switch":
+        report.add(PASS, name, "Switch answered (404 with a Switch error)")
+    elif kind == "unreachable":
+        report.add(
+            FAIL,
+            name,
+            "the box server address can't be reached from the cluster",
+            "Devices can't enrol. Check the server chart's internal address and its DNS record (AGENT.md steps 11 and 11b).",
+        )
+    else:
+        report.add(
+            FAIL,
+            name,
+            f"answered {code} without a Switch error: devices can't enrol",
+            "The box server address must serve Switch's API, not only the workers' routes. Upgrade the server chart (AGENT.md step 11), then run the check again.",
         )
 
 
@@ -1824,7 +2050,10 @@ def check_routes(s: Settings, run: Runner, report: Report) -> None:
 
 
 def check_all(
-    s: Settings, run: Runner, fetch: Callable[[str], int] = https_status
+    s: Settings,
+    run: Runner,
+    fetch: Callable[[str], int] = https_status,
+    wall: Callable[[], float] = time.time,
 ) -> Report:
     report = Report("all")
     check_account(s, run, report)
@@ -1841,7 +2070,7 @@ def check_all(
     check_routes(s, run, report)
     check_server(s, run, report)
     check_public_url(s, report, fetch)
-    check_boxes(s, run, report)
+    check_boxes(s, run, report, wall())
     check_images(s, run, report)
     check_signatures(s, run, report)
     return report

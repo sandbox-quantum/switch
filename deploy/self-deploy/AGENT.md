@@ -406,7 +406,7 @@ registry couldn't be reached: log in as above and run it again. That's never a r
 
 The check covers Switch and its database, the web address, that the four hosted paths aren't public,
 each device part, the autoscaler, device machines, the sandbox runtime, that the network rules are really enforced,
-the safety policies, the lists, spare devices (a healthy spare waits in its `starter` container, not Ready, until someone claims it), that every image is pinned and signed, the version, that each of the
+the safety policies, the lists, spare devices (a healthy spare waits in its `starter` container, not Ready, until someone claims it), that claimed devices are Running and Ready within 2 minutes with nothing restarting, that the server address devices are given answers their enrolment (asked from inside the boxes cluster), that every image is pinned and signed, the version, that each of the
 deployment's route tables still reaches the internet, and the access entries, routes and VPC endpoints others added
 (INFO lines: tell the person, change nothing).
 

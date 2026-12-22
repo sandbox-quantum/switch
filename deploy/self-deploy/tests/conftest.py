@@ -93,6 +93,10 @@ class World:
     starter_restarts: int = 0
     starter_waiting: str | None = None
     proxy_login: bool | None = True
+    enrol_answer: str | None = "422 switch"
+    #: The person's own (claimed) device's pod status, in place of a Ready one.
+    mine_status: dict | None = None
+    mine_created: str = "2026-01-01T00:00:00Z"
     addon_netpol: str | None = "true"
     route_tables: list[dict] = field(
         default_factory=lambda: [
@@ -384,6 +388,12 @@ class World:
                 else None
             )
             return self._get(ns, what, name, rest)
+        if "exec" in rest and selfcheck.ENROL_PROBE_PY in rest:
+            return (
+                self.ok(f"enrol {self.enrol_answer}\n")
+                if self.enrol_answer
+                else selfcheck.Ran(1, "", "error: unable to upgrade connection")
+            )
         if "exec" in rest:
             return selfcheck.Ran(self.probe_code, self.probe_out, "")
         return self.ok("")
@@ -452,7 +462,16 @@ class World:
             )
         if what == "configmap":
             return self.ok(
-                {"data": {"config.json": json.dumps({"storage_class": "gp3"})}}
+                {
+                    "data": {
+                        "config.json": json.dumps(
+                            {
+                                "storage_class": "gp3",
+                                "server_url": "https://boxes-api.switch.example.com",
+                            }
+                        )
+                    }
+                }
             )
         if what == "runtimeclass":
             return self.ok({})
@@ -540,8 +559,10 @@ class World:
                             "metadata": {
                                 "name": "box-0",
                                 "namespace": "agents-box-k1-mine",
+                                "creationTimestamp": self.mine_created,
                             },
-                            "status": {
+                            "status": self.mine_status
+                            or {
                                 "phase": "Running",
                                 "podIP": "10.0.0.5",
                                 "conditions": [{"type": "Ready", "status": "True"}],

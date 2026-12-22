@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import http.server
 import io
 import json
+import subprocess
+import sys
+import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -577,16 +582,6 @@ def test_a_waiting_spare_that_cant_be_handed_out_is_named(
     assert result.status == FAIL and why in result.words
 
 
-def test_unreadable_proxy_logins_warn_and_dont_hide_the_count(
-    world: World, package: Path
-) -> None:
-    world.spares_waiting = True
-    world.proxy_login = None
-    report = by_name(all_checks(world, package))
-    assert report["boxes: spare devices"].status == PASS
-    assert report["boxes: spare devices' web proxy login"].status == WARN
-
-
 def test_the_proxy_login_is_asked_for_as_yes_or_no_only(
     world: World, package: Path
 ) -> None:
@@ -650,3 +645,176 @@ def test_images_json_is_read_flat_or_under_images(tmp_path: Path, nested: bool) 
     path.write_text(json.dumps({"images": copies} if nested else copies))
     s = type("S", (), {"config": {"images_file": str(path)}})()
     assert selfcheck.images_file(s) == copies  # type: ignore[arg-type]
+
+
+def stamp_at(seconds_ago: float) -> str:
+    return datetime.fromtimestamp(NOW - seconds_ago, tz=UTC).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+
+def claimed(world: World, package: Path) -> selfcheck.Result:
+    report = selfcheck.check_all(settings(package), world.run, healthy, lambda: NOW)
+    return by_name(report)["boxes: claimed devices"]
+
+
+def test_a_healthy_claimed_device_passes(world: World, package: Path) -> None:
+    result = claimed(world, package)
+    assert result.status == PASS and result.words.startswith("1 of 1")
+
+
+def test_a_claimed_device_crash_looping_fails(world: World, package: Path) -> None:
+    """Today's dummy: the claimed box's controller exits 2 on enrolment and restarts, and every line passed."""
+    world.mine_status = {
+        "phase": "Running",
+        "conditions": [{"type": "Ready", "status": "False"}],
+        "containerStatuses": [
+            {
+                "name": "controller",
+                "restartCount": 6,
+                "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+            }
+        ],
+    }
+    result = claimed(world, package)
+    assert result.status == FAIL and "controller: CrashLoopBackOff" in result.words
+
+
+def test_a_claimed_device_that_restarted_recently_fails_but_not_long_ago(
+    world: World, package: Path
+) -> None:
+    def status(ago: float) -> dict:
+        return {
+            "phase": "Running",
+            "conditions": [{"type": "Ready", "status": "True"}],
+            "containerStatuses": [
+                {
+                    "name": "agents",
+                    "restartCount": 1,
+                    "state": {"running": {}},
+                    "lastState": {"terminated": {"finishedAt": stamp_at(ago)}},
+                }
+            ],
+        }
+
+    world.mine_status = status(60)
+    assert claimed(world, package).status == FAIL
+    world.mine_status = status(3 * 3600)
+    assert claimed(world, package).status == PASS
+
+
+def test_a_claimed_device_gets_two_minutes_to_be_ready(
+    world: World, package: Path
+) -> None:
+    def status(ago: float) -> dict:
+        return {
+            "phase": "Running",
+            "conditions": [{"type": "Ready", "status": "False"}],
+            "initContainerStatuses": [
+                {
+                    "name": "starter",
+                    "restartCount": 0,
+                    "state": {"terminated": {"finishedAt": stamp_at(ago)}},
+                }
+            ],
+        }
+
+    world.mine_status = status(30)
+    assert claimed(world, package).status == PASS
+    world.mine_status = status(300)
+    result = claimed(world, package)
+    assert result.status == FAIL and "within 2 minutes" in result.words
+
+
+def test_a_claimed_device_still_in_its_starter_warns(
+    world: World, package: Path
+) -> None:
+    world.mine_status = {
+        "phase": "Pending",
+        "conditions": [{"type": "Ready", "status": "False"}],
+        "initContainerStatuses": [
+            {"name": "starter", "restartCount": 0, "state": {"running": {}}}
+        ],
+    }
+    result = claimed(world, package)
+    assert result.status == WARN and "waiting for its enrolment code" in result.words
+
+
+def test_spares_never_pass_on_a_skipped_proxy_login_check(
+    world: World, package: Path
+) -> None:
+    world.spares_waiting = True
+    world.proxy_login = None
+    result = by_name(all_checks(world, package))["boxes: spare devices"]
+    assert result.status == WARN and "not checked" in result.words
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        ("422 switch", PASS),
+        ("404 switch", PASS),
+        ("404 other", FAIL),
+        ("0 unreachable", FAIL),
+        (None, WARN),
+    ],
+)
+def test_the_box_server_address_must_answer_enrolment_as_switch(
+    world: World, package: Path, answer: str | None, status: str
+) -> None:
+    world.enrol_answer = answer
+    assert (
+        by_name(all_checks(world, package))[
+            "boxes: box server answers enrolment"
+        ].status
+        == status
+    )
+    probe = [a for a in world.calls if selfcheck.ENROL_PROBE_PY in a]
+    assert probe and "https://boxes-api.switch.example.com" in probe[0]
+
+
+def test_the_enrolment_probe_classifies_what_answers(tmp_path: Path) -> None:
+    """The probe itself, against a local server: an ALB-style bare 404 is `other`, a Switch envelope is `switch`."""
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            switchy = self.path.startswith("/switch/")
+            body = (
+                b'{"detail": {"code": "invalid_code", "message": "no"}}'
+                if switchy
+                else b"<html>404</html>"
+            )
+            self.send_response(422 if switchy else 404)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a: object) -> None:
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    probe = selfcheck.ENROL_PROBE_PY.replace(
+        "ssl.create_default_context(cafile=ca)", "None"
+    )
+    try:
+        for prefix, want in (
+            ("/switch", "enrol 422 switch"),
+            ("/alb", "enrol 404 other"),
+        ):
+            out = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    probe,
+                    f"http://127.0.0.1:{port}{prefix}",
+                    "-",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            assert out == want
+    finally:
+        server.shutdown()
