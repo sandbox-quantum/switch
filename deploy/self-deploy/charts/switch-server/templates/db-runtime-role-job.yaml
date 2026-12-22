@@ -68,6 +68,8 @@ spec:
                   b64 = lambda raw: base64.b64encode(raw).decode()
                   return f"SCRAM-SHA-256${iterations}:{b64(salt)}${b64(stored_key)}:{b64(server_key)}"
 
+              MARK = "switch: the runtime role of this install (switch-server's db-runtime-role)"
+
               async def main() -> None:
                   tls = ssl.create_default_context(cafile=os.environ["DB_CA"])
                   tls.check_hostname = os.environ["DB_SSL_MODE"] == "verify-full"
@@ -86,16 +88,68 @@ spec:
                               print(f"couldn't SET {setting.split()[0]} ({type(error).__name__}); the verifier keeps the password out of the log anyway")
                       role = os.environ["RUNTIME_ROLE"]
                       quoted = await conn.fetchval("SELECT quote_ident($1)", role)
-                      if not await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role):
+                      # The mark this job leaves on the role it makes, so a same-named role made outside Switch is
+                      # never adopted silently.
+                      mark = await conn.fetchval("SELECT quote_literal($1)", MARK)
+                      existing = await conn.fetchrow(
+                          "SELECT shobj_description(oid, 'pg_authid') AS comment FROM pg_roles WHERE rolname = $1",
+                          role,
+                      )
+                      if existing is None:
                           await conn.execute(
                               f"CREATE ROLE {quoted} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
                           )
+                          await conn.execute(f"COMMENT ON ROLE {quoted} IS {mark}")
                           print("created the runtime role")
+                      elif existing["comment"] != MARK:
+                          if os.environ.get("ADOPT_EXISTING") != "true":
+                              raise SystemExit(
+                                  f"a role named {role} exists that this install didn't make. Name another in "
+                                  "postgresql.external.username, or, if it's this install's own from an earlier "
+                                  "run, set dbRuntimeRole.adoptExisting: true once."
+                              )
+                          try:
+                              await conn.execute(f"COMMENT ON ROLE {quoted} IS {mark}")
+                          except asyncpg.InsufficientPrivilegeError:
+                              raise SystemExit(
+                                  f"the role {role} wasn't made by {os.environ['DB_OWNER_USER']}, so it can't be taken "
+                                  "over: name another in postgresql.external.username"
+                              ) from None
+                          print("adopted the existing runtime role (dbRuntimeRole.adoptExisting)")
                       verifier = scram_verifier(os.environ["RUNTIME_ROLE_PASSWORD"])
                       literal = await conn.fetchval("SELECT quote_literal($1)", verifier)
-                      await conn.execute(
-                          f"ALTER ROLE {quoted} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD {literal}"
+                      # LOGIN and the password only: RDS's master is rds_superuser, not a superuser, and Postgres
+                      # refuses it any change to SUPERUSER or BYPASSRLS, even to set NO. CREATE ROLE gave those.
+                      await conn.execute(f"ALTER ROLE {quoted} WITH LOGIN PASSWORD {literal}")
+                      # Read back: the role switch-core serves as must be under row-level security. A role found
+                      # with more (made by someone else) stops the install rather than serve as it.
+                      found = await conn.fetchrow(
+                          "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin"
+                          " FROM pg_roles WHERE rolname = $1",
+                          role,
                       )
+                      if found is None or not found["rolcanlogin"]:
+                          raise SystemExit("the runtime role can't log in")
+                      too_much = [k for k in ("rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb") if found[k]]
+                      if too_much:
+                          raise SystemExit(
+                              f"the runtime role {role} has {', '.join(too_much)}: it must be a plain role under "
+                              "row-level security. Drop it (as the owner) or name another in postgresql.external.username."
+                          )
+                      # Membership carries attributes too: every role it's a member of, however indirectly
+                      # (pg_has_role follows the chain), must be plain, and none may be rds_superuser.
+                      granted = await conn.fetch(
+                          "SELECT r.rolname FROM pg_roles r WHERE r.rolname <> $1"
+                          " AND pg_has_role($1, r.oid, 'MEMBER')"
+                          " AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb"
+                          "      OR r.rolname IN ('rds_superuser', 'rds_password', 'pg_write_all_data', 'pg_read_all_data'))",
+                          role,
+                      )
+                      if granted:
+                          raise SystemExit(
+                              f"the runtime role {role} is a member of {', '.join(sorted(g['rolname'] for g in granted))}, "
+                              "which would take it out from under row-level security"
+                          )
                       database = await conn.fetchval("SELECT quote_ident($1)", os.environ["DB_NAME"])
                       # Only the owner and the runtime role connect to Switch's database.
                       await conn.execute(f"REVOKE CONNECT ON DATABASE {database} FROM PUBLIC")
@@ -125,6 +179,8 @@ spec:
                   key: {{ $pg.owner.existingSecretKey }}
             - name: RUNTIME_ROLE
               value: {{ $pg.external.username | quote }}
+            - name: ADOPT_EXISTING
+              value: {{ .Values.dbRuntimeRole.adoptExisting | default false | toString | quote }}
             - name: RUNTIME_ROLE_PASSWORD
               valueFrom:
                 secretKeyRef:

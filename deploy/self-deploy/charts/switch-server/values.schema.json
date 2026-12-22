@@ -229,6 +229,11 @@
           "type": "boolean",
           "x-when-to-change": "Never on RDS: without it switch-core has no role to serve as.",
           "x-after-install": "never"
+        },
+        "adoptExisting": {
+          "type": "boolean",
+          "x-when-to-change": "Once, only to take over this install's own runtime role left unmarked by an earlier run.",
+          "x-after-install": "safe"
         }
       },
       "additionalProperties": false,

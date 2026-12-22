@@ -375,6 +375,10 @@ def check_example(problems: list[str]) -> None:
         "log_statement = 'none'",
         "REVOKE CONNECT",
         "automountServiceAccountToken: false",
+        "WITH LOGIN PASSWORD",
+        "rolbypassrls",
+        "pg_has_role",
+        "COMMENT ON ROLE",
         f"image: {CORE}",
     ):
         if promise not in hook:

@@ -68,6 +68,9 @@ externalSecrets:
 # BYPASSRLS, so row-level security applies to it), and sets its password as a SCRAM verifier, never in plain text.
 dbRuntimeRole:
   enabled: true
+  # A role of that name this job didn't make (no mark of its own) stops the install. True takes it over once, marking
+  # it: only for this install's own role from an earlier run that stopped before marking it.
+  adoptExisting: false
 
 # The load balancers, through the AWS Load Balancer Controller (className: alb) or another controller.
 ingress:
