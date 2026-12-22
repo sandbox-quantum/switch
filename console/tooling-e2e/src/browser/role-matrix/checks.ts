@@ -1,7 +1,7 @@
 import {
   AREAS,
   PAGES,
-  RAIL,
+  rail as railOf,
   REDIRECTS,
   SETTINGS_MENUS,
   settingsMenu,
@@ -226,10 +226,14 @@ export async function checkRedirects(
   return wrong;
 }
 
-/** The rail's labels, in order. */
-export async function checkRail(ui: GatewayUi, persona: Persona): Promise<string[]> {
+/** The rail's labels, in order, on a server with `flags` on. */
+export async function checkRail(
+  ui: GatewayUi,
+  persona: Persona,
+  flags: ReadonlySet<string>
+): Promise<string[]> {
   const rail = (await ui.navLinks()).map((link) => link.label);
-  const expected = RAIL[persona];
+  const expected = railOf(persona, flags);
   return sameList(rail, expected) ? [] : [`rail: wanted ${list(expected)}, got ${list(rail)}`];
 }
 

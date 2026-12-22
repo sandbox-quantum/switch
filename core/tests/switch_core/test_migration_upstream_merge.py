@@ -179,6 +179,8 @@ _MAIN_NINETEENTH = (
 _NINETEENTH_MERGE = "b3d6f1a8c420"
 _AFTER_NINETEENTH = (
     "f6a1b4c7d508",  # session_activity_items context and compactions
+    "d7a4c1e86b52",  # how an app is shown: its steps, colour and cover
+    "e1b5d2f97a63",  # an app's look kept by the workspace, and its setup
 )
 _HEAD = _AFTER_NINETEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

@@ -452,8 +452,6 @@ class DraftList(CamelModel):
 
 
 class PluginDetails(CamelModel):
-    model_config = ConfigDict(extra="forbid")
-
     name: str
     # Null takes the description away.
     description: str | None
@@ -462,8 +460,6 @@ class PluginDetails(CamelModel):
 
 
 class SetupValues(CamelModel):
-    model_config = ConfigDict(extra="forbid")
-
     # What to fill in, by key; an empty text empties one.
     values: dict[str, str]
 
