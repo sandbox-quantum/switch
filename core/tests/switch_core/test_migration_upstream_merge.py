@@ -183,19 +183,23 @@ _AFTER_NINETEENTH = (
 _AFTER_TWENTY_FIRST = (
     "d7a4c1e86b52",  # how an app is shown: its steps, colour and cover
     "e1b5d2f97a63",  # an app's look kept by the workspace, and its setup
+)
+_AFTER_TWENTY_SECOND = (
     "6c2a9e4f1b37",  # service_grants.withheld_permissions
 )
 # Ours on a branch of its own from `52f9cd717c8f` (room_user_skills), the
 # merge joining it with main's hosted plug-ins revision, the twentieth merge
 # joining that with the nineteenth, the twenty-first, joining that with
-# main's revision after the nineteenth, and the twenty-second, joining that
-# with main's two after it: the head.
+# main's revision after the nineteenth, the twenty-second, joining that
+# with main's two after it, and the twenty-third, joining that with main's
+# one after those: the head.
 _ROOM_USER_SKILLS = "c4a7e2d9b815"
 _ROOM_SKILLS_MERGE = "cf05faad0ccd"
 _TWENTIETH_MERGE = "abad68c23610"
 _TWENTY_FIRST_MERGE = "923ef0b01066"
 _TWENTY_SECOND_MERGE = "be7ac84f0b14"
-_HEAD = _TWENTY_SECOND_MERGE
+_TWENTY_THIRD_MERGE = "2ad7638fad12"
+_HEAD = _TWENTY_THIRD_MERGE
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -445,11 +449,16 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     # last; the twentieth once, after the nineteenth; our room_user_skills
     # merge once, after both its parents; room_user_skills once, after its
     # parent.
+    assert ran[-1] == _TWENTY_THIRD_MERGE
+    ran = ran[:-1]
+    after = (*_AFTER_NINETEENTH, *_AFTER_TWENTY_FIRST, *_AFTER_TWENTY_SECOND)
+    at = [ran.index(r) for r in after]
+    assert at == sorted(at)
+    assert ran.index(_TWENTY_SECOND_MERGE) > ran.index(_AFTER_TWENTY_FIRST[-1])
+    assert all(ran.count(r) == 1 for r in (*_AFTER_TWENTY_FIRST, *_AFTER_TWENTY_SECOND))
+    ran = [r for r in ran if r not in _AFTER_TWENTY_SECOND]
     assert ran[-1] == _TWENTY_SECOND_MERGE
     ran = ran[:-1]
-    at = [ran.index(r) for r in (*_AFTER_NINETEENTH, *_AFTER_TWENTY_FIRST)]
-    assert at == sorted(at)
-    assert all(ran.count(r) == 1 for r in _AFTER_TWENTY_FIRST)
     ran = [r for r in ran if r not in _AFTER_TWENTY_FIRST]
     assert ran[-1] == _TWENTY_FIRST_MERGE
     ran = ran[:-1]
@@ -579,6 +588,12 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    twenty_third = script.get_revision(_TWENTY_THIRD_MERGE)
+    assert twenty_third is not None
+    assert set(twenty_third._all_down_revisions) == {
+        _AFTER_TWENTY_SECOND[-1],
+        _TWENTY_SECOND_MERGE,
+    }
     twenty_second = script.get_revision(_TWENTY_SECOND_MERGE)
     assert twenty_second is not None
     assert set(twenty_second._all_down_revisions) == {
@@ -1443,6 +1458,8 @@ async def test_a_database_at_target_room_id_upgrades_to_head_and_runs_mains_two_
             _TWENTY_FIRST_MERGE,
             *_AFTER_TWENTY_FIRST,
             _TWENTY_SECOND_MERGE,
+            *_AFTER_TWENTY_SECOND,
+            _TWENTY_THIRD_MERGE,
         }
         assert await _version(engine) == [_HEAD]
         assert (
