@@ -3,7 +3,9 @@ switch-server {{ .Values.release }} is installed in {{ .Release.Namespace }}.
 The public load balancer, for people and agents (point {{ include "switchServer.host" . }} at it):
   kubectl get ingress {{ .Release.Name }}-public -n {{ .Release.Namespace }} -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
 
-The internal one, for the box cluster only: the boxes chart's core.url is https:// and this address.
+The internal one, for the box cluster only. Its address goes to Terraform's internal_alb_dns_name (the second
+apply), which points {{ .Values.ingress.internal.host }} at it inside the VPC; the boxes chart's core.url is
+https://{{ .Values.ingress.internal.host }}.
   kubectl get ingress {{ .Release.Name }}-internal -n {{ .Release.Namespace }} -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
 
 switch-core is ready when:

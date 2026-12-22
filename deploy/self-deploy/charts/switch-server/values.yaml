@@ -32,25 +32,32 @@ global:
 externalSecrets:
   enabled: true
   apiVersion: external-secrets.io/v1
-  # The (Cluster)SecretStore reading this account's Secrets Manager, with the server cluster's External Secrets role.
+  # The store reading this account's Secrets Manager, on the server cluster's External Secrets role (Pod Identity).
+  # By default this chart makes it, namespaced, in the release's namespace only (templates/secret-store.yaml), so no
+  # other namespace can read Switch's secrets through it. create: false names a store you made instead.
   store:
-    kind: ClusterSecretStore
+    create: true
+    kind: SecretStore
     name: switch-secrets-manager
+    # [terraform: region]
+    region: ""
   refreshInterval: 1h
   # Each Secret's source, under switch/<deployment>/. The box cluster can read only shared/*.
+  # [terraform: secret_names] The names the Terraform module makes.
   keys:
-    secretKeys: server/core-secret-keys               # SECRET_KEYS: <id>:<secret of 32+ characters>
-    controllerTokenSecret: server/core-controller-token-secret
-    agentRegistrationToken: server/core-agent-registration-token
-    adminPassword: server/core-admin-password
+    secretKeys: server/secret-keys                    # SECRET_KEYS: <id>:<secret of 32+ characters>
+    controllerTokenSecret: server/controller-token-secret
+    agentRegistrationToken: server/agent-registration-token
+    adminPassword: server/gateway-admin-password
     dbRuntimePassword: server/db-app-password
-    keyedIdKey: server/visibility-keyed-id-key        # 32-4096 bytes; never changes after install
+    keyedIdKey: server/visibility-key                 # 32-4096 bytes; never changes after install
     controllerToken: shared/controller-token
     provisionerToken: shared/provisioner-token
     reaperToken: shared/reaper-token
     removerToken: shared/remover-token
     networkToken: shared/network-token
     egressThreatToken: shared/egress-threat-token
+    operatorToken: shared/operator-token              # the operator's routes: drain and restart workers
   # [terraform: db_master_secret_arn] The RDS master's password, in the secret RDS manages (its `password` field).
   dbOwner:
     key: ""
@@ -64,6 +71,8 @@ dbRuntimeRole:
 
 # The load balancers, through the AWS Load Balancer Controller (className: alb) or another controller.
 ingress:
+  # [terraform: certificate_arn] The ACM certificate, for both ALBs: it covers the server's host and boxes-api's.
+  certificateArn: ""
   # Everything people and agents use, with no /gateway/hosted-* path on it.
   public:
     className: alb
@@ -72,10 +81,16 @@ ingress:
     # The certificate: an ACM ARN in annotations for an ALB, or a TLS Secret's name for nginx.
     tlsSecretName: ""
     annotations: {}
-  # The box cluster's calls (claims, reports, the controller's routes), reachable only inside the VPC. Its address
-  # is the boxes chart's `core.url`; NOTES.txt says how to read it after install.
+  # The box cluster's calls (claims, reports, the controller's routes), reachable only inside the VPC.
   internal:
     className: alb
+    # [terraform: boxes_api_host] boxes-api.<domain>: a private zone in the VPC resolves it to this ALB, and the
+    # certificate covers it. The boxes chart's core.url is https://<this>.
+    host: ""
+    # The security group the internal ALB takes, admitting only the box cluster's system nodes (squid and the box
+    # workers), never box nodes. Required with an ALB, unless openToVpc says the whole VPC may reach it.
+    securityGroupId: ""
+    openToVpc: false
     tlsSecretName: ""
     annotations: {}
 

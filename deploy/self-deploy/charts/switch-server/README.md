@@ -25,15 +25,16 @@ Each rule fails the render with a message saying what to change (`templates/_gua
 
 External Secrets builds every Secret from Secrets Manager, under `switch/<deployment>/`, before anything that reads
 them runs (they're hooks, at weight -20). Nobody copies a value; the installing agent only ever sees names. The
-store is `externalSecrets.store` (a ClusterSecretStore AGENT.md makes, on the server cluster's External Secrets
-role, which can read `server/*` and `shared/*`).
+store is a namespaced SecretStore this chart makes (`externalSecrets.store`, a hook at weight -30), so it serves the
+release's namespace and no other. It reads with the External Secrets controller's Pod Identity role on the server
+cluster, which can read `server/*` and `shared/*`.
 
 | Secret | Keys | From Secrets Manager |
 |---|---|---|
-| `switch-core` | `SECRET_KEYS`, `CONTROLLER_TOKEN_SECRET`, `AGENT_REGISTRATION_TOKEN`, `GATEWAY_ADMIN_PASSWORD` | `server/core-*`; `GATEWAY_ADMIN_EMAIL` is `adminEmail` |
+| `switch-core` | `SECRET_KEYS`, `CONTROLLER_TOKEN_SECRET`, `AGENT_REGISTRATION_TOKEN`, `GATEWAY_ADMIN_PASSWORD` | `server/secret-keys`, `server/controller-token-secret`, `server/agent-registration-token`, `server/gateway-admin-password`; `GATEWAY_ADMIN_EMAIL` is `adminEmail` |
 | `switch-db` | `DB_OWNER_PASSWORD`, `DB_RUNTIME_PASSWORD` | RDS's managed secret (`password`); `server/db-app-password` |
-| `switch-visibility-key` | `keyed-id.key` | `server/visibility-keyed-id-key` |
-| `switch-hosted-controller` | `controller.json` | the six `shared/*-token`s, put together by the ExternalSecret's template |
+| `switch-visibility-key` | `keyed-id.key` | `server/visibility-key` |
+| `switch-hosted-controller` | `controller.json` | the seven `shared/*-token`s (controller, provisioner, reaper, remover, network, egress-threat, operator), put together by the ExternalSecret's template |
 
 `switch-db-ca` (the public RDS CA bundle, `ca.pem`) is a ConfigMap AGENT.md fetches from
 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem.
@@ -47,8 +48,11 @@ keyed-id key is 32 to 4096 bytes and never changes after install (it names every
 Two Ingresses, each its own ALB through the AWS Load Balancer Controller (or nginx, with `className`):
 
 - `<release>-public`, internet-facing: everything people and agents use. Point the server's host name at it.
-- `<release>-internal`, inside the VPC only: the box cluster's four routes on switch-core. Its address, with
-  `https://`, is the boxes chart's `core.url`; NOTES.txt prints the command that reads it.
+- `<release>-internal`, inside the VPC only: the box cluster's four routes on switch-core, on host
+  `ingress.internal.host` (Terraform's `boxes_api_host`, `boxes-api.<domain>`), which the same certificate covers.
+  Its address goes to Terraform's `internal_alb_dns_name` in a second apply, which points that name at it in a
+  private zone; the boxes chart's `core.url` is `https://boxes-api.<domain>`. It takes the security group in
+  `ingress.internal.securityGroupId`, admitting only the box cluster's system nodes, unless `openToVpc` is set.
 
 An ALB has no request size limit, so the box cluster's 4 MiB claims and reports pass.
 
@@ -70,9 +74,10 @@ Neither hook mounts a service account token. The owner is the RDS master user in
 
 ## Values
 
-`examples/values.example.yaml` shows each one, filled from `terraform output -json` (`deployment_name`,
-`server_url`, `db_endpoint`, `db_owner_username`, `db_master_secret_arn`), `release.json` (`release`, `core`,
-`gateway`) and the person's answer (`adminEmail`). Every schema property says when to change it
+`values_from_terraform.py` writes them from `terraform output -json` (`deployment_name`, `region`, `server_url`,
+`certificate_arn`, `boxes_api_host`, `db_endpoint`, `db_owner_username`, `db_master_secret_arn`), `release.json`
+(`release`, and the `core` and `gateway` digests, from the install's own ECR) and the person's answer
+(`adminEmail`). It refuses a sensitive output. `examples/values.example.yaml` shows the result. Every schema property says when to change it
 (`x-when-to-change`) and what changing it after install does (`x-after-install`: safe, restart or never).
 
 ## Settings

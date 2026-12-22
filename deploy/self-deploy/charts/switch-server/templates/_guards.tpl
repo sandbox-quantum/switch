@@ -86,6 +86,21 @@ The self-deploy rules, checked before anything renders. Each failure says what t
 {{- fail (printf "switch.ingress.agentApiPaths has %s, which would put the box cluster's routes on the public load balancer" $path) -}}
 {{- end -}}
 {{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$" (toString $int.host)) -}}
+{{- fail "ingress.internal.host must be the box cluster's host for Core (Terraform's boxes_api_host)" -}}
+{{- end -}}
+{{- if or (eq (toString $int.host) $host) (not (hasSuffix (printf ".%s" $host) (toString $int.host))) -}}
+{{- fail (printf "ingress.internal.host must be a name under %s (boxes-api.%s), which the certificate covers" $host $host) -}}
+{{- end -}}
+{{- if and (eq $int.className "alb") (not $int.securityGroupId) (not $int.openToVpc) -}}
+{{- fail "ingress.internal.securityGroupId must name the security group admitting only the box cluster's system nodes (or set ingress.internal.openToVpc: true to let the whole VPC reach it)" -}}
+{{- end -}}
+{{- if and $int.securityGroupId $int.openToVpc -}}
+{{- fail "ingress.internal: securityGroupId and openToVpc can't both be set" -}}
+{{- end -}}
+{{- if and (eq $pub.className "alb") (eq $int.className "alb") (not .Values.ingress.certificateArn) -}}
+{{- fail "ingress.certificateArn must be the ACM certificate (Terraform's certificate_arn)" -}}
+{{- end -}}
 {{- $scheme := index ($int.annotations | default dict) "alb.ingress.kubernetes.io/scheme" -}}
 {{- if and $scheme (ne $scheme "internal") -}}
 {{- fail "ingress.internal.annotations: alb.ingress.kubernetes.io/scheme must stay internal" -}}
@@ -112,6 +127,12 @@ The self-deploy rules, checked before anything renders. Each failure says what t
 {{- end -}}
 {{- if not (regexMatch "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$" (toString .Values.adminEmail)) -}}
 {{- fail "adminEmail must be the first admin's e-mail address" -}}
+{{- end -}}
+{{- if and .Values.externalSecrets.store.create (ne .Values.externalSecrets.store.kind "SecretStore") -}}
+{{- fail "externalSecrets.store.kind must be SecretStore when this chart makes it: a namespaced store serves this namespace only" -}}
+{{- end -}}
+{{- if and .Values.externalSecrets.store.create (not (regexMatch "^[a-z]{2}(-gov)?-[a-z]+-[0-9]$" (toString .Values.externalSecrets.store.region))) -}}
+{{- fail "externalSecrets.store.region must be the AWS region (Terraform's region)" -}}
 {{- end -}}
 {{- if not .Values.externalSecrets.dbOwner.key -}}
 {{- fail "externalSecrets.dbOwner.key must name the RDS master's secret (Terraform's db_master_secret_arn)" -}}

@@ -66,8 +66,8 @@
           "properties": {
             "kind": {
               "enum": [
-                "ClusterSecretStore",
-                "SecretStore"
+                "SecretStore",
+                "ClusterSecretStore"
               ],
               "x-when-to-change": "Only if your store is namespaced.",
               "x-after-install": "safe"
@@ -77,6 +77,17 @@
               "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
               "x-when-to-change": "Only if your store has another name than AGENT.md gives it.",
               "x-after-install": "safe"
+            },
+            "create": {
+              "type": "boolean",
+              "x-when-to-change": "Only to use a store you made yourself.",
+              "x-after-install": "restart"
+            },
+            "region": {
+              "type": "string",
+              "description": "[terraform: region]",
+              "x-when-to-change": "Never.",
+              "x-after-install": "never"
             }
           },
           "x-when-to-change": "Only if your store differs from AGENT.md's.",
@@ -172,6 +183,13 @@
               "type": "string",
               "pattern": "^(server|shared)/[a-z0-9-]+$",
               "description": "controller.json egress_threat_token",
+              "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
+              "x-after-install": "restart"
+            },
+            "operatorToken": {
+              "type": "string",
+              "pattern": "^(server|shared)/[a-z0-9-]+$",
+              "description": "controller.json operator_token",
               "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
               "x-after-install": "restart"
             }
@@ -273,10 +291,35 @@
               },
               "x-when-to-change": "For the certificate ARN or the subnets.",
               "x-after-install": "safe"
+            },
+            "host": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+)?$",
+              "description": "[terraform: boxes_api_host]",
+              "x-when-to-change": "Never: the box cluster's core.url names it.",
+              "x-after-install": "never"
+            },
+            "securityGroupId": {
+              "type": "string",
+              "pattern": "^(sg-[0-9a-f]{8,17})?$",
+              "x-when-to-change": "When the box cluster's system nodes move to another security group.",
+              "x-after-install": "safe"
+            },
+            "openToVpc": {
+              "type": "boolean",
+              "x-when-to-change": "Only if no security group can single out the box cluster's system nodes.",
+              "x-after-install": "safe"
             }
           },
           "additionalProperties": false,
           "x-when-to-change": "For the certificate or the subnets; it stays internal.",
+          "x-after-install": "safe"
+        },
+        "certificateArn": {
+          "type": "string",
+          "pattern": "^(arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:certificate/[0-9a-f-]+)?$",
+          "description": "[terraform: certificate_arn]",
+          "x-when-to-change": "When the certificate is replaced.",
           "x-after-install": "safe"
         }
       },

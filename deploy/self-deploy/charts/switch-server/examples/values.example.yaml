@@ -1,24 +1,24 @@
 # What a self-deployed install sets, with placeholders. AGENT.md fills it in from `terraform output -json`, the
-# release's release.json and the person's answers; see README.md.
+# release's release.json and the person's answers (values_from_terraform.py writes it); see README.md.
 release: 2027.01.0
 deployment: acme
 adminEmail: admin@example.com
 externalSecrets:
+  store:
+    region: us-east-1
   dbOwner:
     key: arn:aws:secretsmanager:us-east-1:000000000000:secret:rds!db-00000000-0000-0000-0000-000000000000
 ingress:
-  public:
-    annotations:
-      alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000
+  certificateArn: arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000
   internal:
-    annotations:
-      alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000
+    host: boxes-api.switch.example.com
+    securityGroupId: sg-00000000000000000
 switch:
   switchCore:
-    image: registry.example.com/switch/switch-core@sha256:1111111111111111111111111111111111111111111111111111111111111111
+    image: 000000000000.dkr.ecr.us-east-1.amazonaws.com/switch-acme/switch-core@sha256:1111111111111111111111111111111111111111111111111111111111111111
     gatewayPublicUrl: https://switch.example.com
   gateway:
-    image: registry.example.com/switch/gateway@sha256:2222222222222222222222222222222222222222222222222222222222222222
+    image: 000000000000.dkr.ecr.us-east-1.amazonaws.com/switch-acme/gateway@sha256:2222222222222222222222222222222222222222222222222222222222222222
   clientIdentity:
     serverName: switch.example.com
   postgresql:

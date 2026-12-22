@@ -21,15 +21,20 @@ HELM = os.environ.get("HELM", "helm")
 CORE = "registry.example.com/switch/switch-core@sha256:" + "1" * 64
 GATEWAY = "registry.example.com/switch/gateway@sha256:" + "2" * 64
 HOST = "switch.example.com"
+BOXES_API = f"boxes-api.{HOST}"
+CERT = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+SG = "sg-00000000000000000"
+DB_OWNER = "arn:aws:secretsmanager:us-east-1:000000000000:secret:rds!db-0"
+DB_HOST = "switch-db.example.us-east-1.rds.amazonaws.com"
 
 GOOD: dict = {
     "release": "2027.01.0",
     "deployment": "acme",
     "adminEmail": "admin@example.com",
-    "externalSecrets": {
-        "dbOwner": {
-            "key": "arn:aws:secretsmanager:us-east-1:000000000000:secret:rds!db-0"
-        }
+    "externalSecrets": {"store": {"region": "us-east-1"}, "dbOwner": {"key": DB_OWNER}},
+    "ingress": {
+        "certificateArn": CERT,
+        "internal": {"host": BOXES_API, "securityGroupId": SG},
     },
     "switch": {
         "switchCore": {"image": CORE, "gatewayPublicUrl": f"https://{HOST}"},
@@ -37,7 +42,7 @@ GOOD: dict = {
         "clientIdentity": {"serverName": HOST},
         "postgresql": {
             "owner": {"username": "switch_master"},
-            "external": {"host": "switch-db.example.us-east-1.rds.amazonaws.com"},
+            "external": {"host": DB_HOST},
         },
     },
 }
@@ -47,6 +52,18 @@ HOSTED = [
     "/gateway/hosted-network",
     "/gateway/hosted-machines",
 ]
+CONTROLLER_FIELDS = {
+    "allowed_tenant_ids",
+    "allowed_user_ids",
+    "agent_api_endpoint",
+    "token",
+    "provisioner_token",
+    "reaper_token",
+    "remover_token",
+    "network_report_token",
+    "egress_threat_token",
+    "operator_token",
+}
 
 
 def render(values: dict) -> tuple[int, str]:
@@ -76,12 +93,41 @@ def documents(text: str) -> list[str]:
     return [d for d in text.split("\n---\n") if "\nkind: " in "\n" + d]
 
 
+def documents_of(text: str, kind: str) -> list[str]:
+    return [d for d in documents(text) if re.search(rf"(?m)^kind: {kind}$", d)]
+
+
+def named(text: str, kind: str, name: str) -> str:
+    return next((d for d in documents_of(text, kind) if f"\n  name: {name}\n" in d), "")
+
+
 def kinds(text: str) -> list[str]:
     return sorted(re.search(r"(?m)^kind: (\S+)", d).group(1) for d in documents(text))  # type: ignore[union-attr]
 
 
+def paths(ingress: str) -> list[str]:
+    return re.findall(r'- path: "?([^"\s]+)"?', ingress)
+
+
+def every_property_says_when(schema: dict, path: str = "") -> list[str]:
+    missing = []
+    for key, value in (schema.get("properties") or {}).items():
+        if "x-when-to-change" not in value or value.get("x-after-install") not in (
+            "safe",
+            "restart",
+            "never",
+        ):
+            missing.append(path + key)
+        missing += every_property_says_when(value, path + key + ".")
+    return missing
+
+
+def internal(**extra: object) -> dict:
+    return {"host": BOXES_API, "securityGroupId": SG, **extra}
+
+
+# Refused by values.schema.json, or by the guards with this message.
 REFUSED = [
-    # Refused by values.schema.json, or by the guards with this message.
     ("release", "", "release must be the release's version"),
     (
         "switch.switchCore.image",
@@ -151,17 +197,30 @@ REFUSED = [
         "would put the box cluster's routes on the public",
     ),
     (
-        "ingress.internal.annotations",
-        {"alb.ingress.kubernetes.io/scheme": "internet-facing"},
+        "ingress.internal.host",
+        "",
+        "ingress.internal.host must be the box cluster's host",
+    ),
+    ("ingress.internal.host", "boxes-api.other.example", "must be a name under"),
+    (
+        "ingress.internal",
+        {"host": BOXES_API},
+        "ingress.internal.securityGroupId must name",
+    ),
+    ("ingress.internal", internal(openToVpc=True), "can't both be set"),
+    (
+        "ingress.internal",
+        internal(annotations={"alb.ingress.kubernetes.io/scheme": "internet-facing"}),
         "scheme must stay internal",
     ),
     (
         "ingress",
         {
+            "certificateArn": CERT,
             "public": {"annotations": {"alb.ingress.kubernetes.io/group.name": "one"}},
-            "internal": {
-                "annotations": {"alb.ingress.kubernetes.io/group.name": "one"}
-            },
+            "internal": internal(
+                annotations={"alb.ingress.kubernetes.io/group.name": "one"}
+            ),
         },
         "share an ALB group",
     ),
@@ -169,13 +228,25 @@ REFUSED = [
         "ingress.internal",
         {
             "className": "nginx",
+            "host": BOXES_API,
             "annotations": {"nginx.ingress.kubernetes.io/proxy-body-size": "1m"},
         },
         "proxy-body-size must be at least 5m",
     ),
+    (
+        "ingress.certificateArn",
+        "",
+        "ingress.certificateArn must be the ACM certificate",
+    ),
     ("deployment", "Acme Corp", "deployment must be this install's name"),
     ("adminEmail", "not an address", "adminEmail must be"),
     ("externalSecrets.dbOwner", {"key": ""}, "externalSecrets.dbOwner.key must name"),
+    ("externalSecrets.store", {"region": ""}, "externalSecrets.store.region"),
+    (
+        "externalSecrets.store",
+        {"region": "us-east-1", "kind": "ClusterSecretStore"},
+        "must be SecretStore",
+    ),
     (
         "externalSecrets.keys.secretKeys",
         "shared/core-secret-keys",
@@ -192,49 +263,27 @@ REFUSED = [
 ]
 
 
-def documents_of(text: str, kind: str) -> list[str]:
-    return [d for d in documents(text) if re.search(rf"(?m)^kind: {kind}$", d)]
-
-
-def paths(ingress: str) -> list[str]:
-    return re.findall(r'- path: "?([^"\s]+)"?', ingress)
-
-
-def every_property_says_when(schema: dict, path: str = "") -> list[str]:
-    missing = []
-    for key, value in (schema.get("properties") or {}).items():
-        if "x-when-to-change" not in value or value.get("x-after-install") not in (
-            "safe",
-            "restart",
-            "never",
-        ):
-            missing.append(path + key)
-        missing += every_property_says_when(value, path + key + ".")
-    return missing
-
-
-def main() -> int:
-    problems: list[str] = []
+def check_example(problems: list[str]) -> None:
     code, out = render(GOOD)
     if code != 0:
-        print(out)
-        return 1
-    expected = [
-        "ConfigMap",
-        "Deployment",
-        "Deployment",
-        "ExternalSecret",
-        "ExternalSecret",
-        "ExternalSecret",
-        "ExternalSecret",
-        "Ingress",
-        "Ingress",
-        "Job",
-        "Job",
-        "Service",
-        "Service",
-        "ServiceAccount",
-    ]
+        problems.append(f"the example doesn't render: {out.strip()[-300:]}")
+        return
+    expected = sorted(
+        [
+            "ConfigMap",
+            "Deployment",
+            "Deployment",
+            "Ingress",
+            "Ingress",
+            "Job",
+            "Job",
+            "SecretStore",
+            "Service",
+            "Service",
+            "ServiceAccount",
+        ]
+        + ["ExternalSecret"] * 4
+    )
     if kinds(out) != expected:
         problems.append(f"the example renders {kinds(out)}")
     if (
@@ -245,29 +294,38 @@ def main() -> int:
         problems.append("the example renders a database, a disk or a Secret")
 
     # Two load balancers: the box cluster's routes on the internal one only, each to switch-core.
-    public = next(
-        (d for d in documents_of(out, "Ingress") if "name: sd-public" in d), ""
-    )
-    internal = next(
-        (d for d in documents_of(out, "Ingress") if "name: sd-internal" in d), ""
-    )
+    public = named(out, "Ingress", "sd-public")
+    inner = named(out, "Ingress", "sd-internal")
     if any(p.startswith("/gateway") for p in paths(public)) or "/" not in paths(public):
         problems.append(f"the public load balancer serves {paths(public)}")
-    if (
-        paths(internal) != HOSTED
-        or "alb.ingress.kubernetes.io/scheme: internal" not in internal
-    ):
-        problems.append(f"the internal load balancer serves {paths(internal)}")
     if "alb.ingress.kubernetes.io/scheme: internet-facing" not in public:
         problems.append("the public load balancer isn't internet-facing")
-    if internal.count("name: sd-switch-core") != len(HOSTED):
+    if (
+        paths(inner) != HOSTED
+        or "alb.ingress.kubernetes.io/scheme: internal" not in inner
+    ):
+        problems.append(f"the internal load balancer serves {paths(inner)}")
+    if inner.count("name: sd-switch-core") != len(HOSTED):
         problems.append(
             "the internal load balancer sends a route elsewhere than switch-core"
         )
+    for promise in (
+        f'host: "{BOXES_API}"',
+        f"alb.ingress.kubernetes.io/security-groups: {SG}",
+        f"certificate-arn: {CERT}",
+    ):
+        if promise not in inner:
+            problems.append(f"the internal load balancer lacks {promise!r}")
+    if f"certificate-arn: {CERT}" not in public:
+        problems.append("the public load balancer lacks the certificate")
 
-    # External Secrets: made before the hooks that read them, under switch/<deployment>/, nothing inline.
-    external = documents_of(out, "ExternalSecret")
-    for doc in external:
+    # The store: namespaced, made before the ExternalSecrets, which come before the Jobs that read them.
+    store = named(out, "SecretStore", "switch-secrets-manager")
+    if '"helm.sh/hook-weight": "-30"' not in store or "region: us-east-1" not in store:
+        problems.append(
+            "the SecretStore isn't a hook before the ExternalSecrets, in the region"
+        )
+    for doc in documents_of(out, "ExternalSecret"):
         if (
             '"helm.sh/hook-weight": "-20"' not in doc
             or "creationPolicy: Orphan" not in doc
@@ -275,15 +333,15 @@ def main() -> int:
             problems.append(
                 "an ExternalSecret isn't a hook before the Jobs, or would delete its Secret on upgrade"
             )
+        if "kind: SecretStore\n    name: switch-secrets-manager" not in doc:
+            problems.append("an ExternalSecret reads through another store")
         for key in re.findall(r"key: (\S+)", doc):
             if not (
                 key.startswith("switch/acme/")
                 or key.startswith("arn:aws:secretsmanager:")
             ):
                 problems.append(f"an ExternalSecret reads {key}")
-    controller = next(
-        (d for d in external if "name: switch-hosted-controller" in d), ""
-    )
+    controller = named(out, "ExternalSecret", "switch-hosted-controller")
     # A single-quoted YAML scalar, folded across lines: each line break and its indent read as one space.
     template = re.search(r"controller\.json: '((?:[^']|'')*)'", controller)
     if template is None:
@@ -294,24 +352,22 @@ def main() -> int:
             lambda m: json.dumps(f'"{m.group(1)}"' + "x" * 32),
             re.sub(r"\n\s*", " ", template.group(1)).replace("''", "'"),
         )
-        fields = set(json.loads(filled))
-        want = {
-            "allowed_tenant_ids",
-            "allowed_user_ids",
-            "agent_api_endpoint",
-            "token",
-            "provisioner_token",
-            "reaper_token",
-            "remover_token",
-            "network_report_token",
-            "egress_threat_token",
-        }
-        if fields != want:
-            problems.append(f"controller.json has {sorted(fields)}")
+        if set(json.loads(filled)) != CONTROLLER_FIELDS:
+            problems.append(f"controller.json has {sorted(json.loads(filled))}")
     if "GATEWAY_ADMIN_EMAIL: admin@example.com" not in out:
         problems.append("the admin e-mail isn't in switch-core's Secret")
+    for name, key in (
+        ("SECRET_KEYS", "server/secret-keys"),
+        ("keyed-id.key", "server/visibility-key"),
+        ("operator_token", "shared/operator-token"),
+    ):
+        if not re.search(
+            rf"secretKey: {re.escape(name)}\n\s+remoteRef:\n\s+key: switch/acme/{key}\n",
+            out,
+        ):
+            problems.append(f"{name} isn't read from switch/acme/{key}")
 
-    hook = next((d for d in documents(out) if "name: sd-db-runtime-role" in d), "")
+    hook = named(out, "Job", "sd-db-runtime-role")
     for promise in (
         '"helm.sh/hook": pre-install,pre-upgrade',
         "NOBYPASSRLS",
@@ -342,6 +398,9 @@ def main() -> int:
     ):
         if f"name: {name}" not in out:
             problems.append(f"switch-core lacks {name}")
+
+
+def check_settings(problems: list[str]) -> None:
     code, out = render(
         changed("switch.switchCore.hostedMore", {"waitLimitMinutes": 15})
     )
@@ -350,12 +409,20 @@ def main() -> int:
         or 'name: HOSTED_WAIT_LIMIT_MINUTES\n              value: "15"' not in out
     ):
         problems.append("hostedMore.waitLimitMinutes doesn't reach switch-core")
-    code, out = render(changed("ingress.internal", {"className": "nginx"}))
-    internal = next(
-        (d for d in documents_of(out, "Ingress") if "name: sd-internal" in d), ""
+    code, out = render(
+        changed("ingress.internal", {"className": "nginx", "host": BOXES_API})
     )
-    if code != 0 or "nginx.ingress.kubernetes.io/proxy-body-size: 5m" not in internal:
+    if code != 0 or "nginx.ingress.kubernetes.io/proxy-body-size: 5m" not in named(
+        out, "Ingress", "sd-internal"
+    ):
         problems.append("an nginx internal load balancer doesn't take 5 MiB")
+    code, out = render(
+        changed("ingress.internal", {"host": BOXES_API, "openToVpc": True})
+    )
+    if code != 0 or "security-groups" in named(out, "Ingress", "sd-internal"):
+        problems.append(
+            "openToVpc doesn't render an internal load balancer without a security group"
+        )
     missing = every_property_says_when(
         json.loads((CHART / "values.schema.json").read_text())
     )
@@ -363,6 +430,73 @@ def main() -> int:
         problems.append(
             f"schema properties without x-when-to-change and x-after-install: {missing}"
         )
+
+
+def check_values_from_terraform(problems: list[str]) -> None:
+    """Terraform's outputs, release.json and an e-mail make values that render, with the install's own images."""
+    tf = {
+        "deployment_name": {"value": "acme"},
+        "server_url": {"value": f"https://{HOST}"},
+        "region": {"value": "us-east-1"},
+        "db_master_secret_arn": {"value": DB_OWNER},
+        "certificate_arn": {"value": CERT},
+        "boxes_api_host": {"value": BOXES_API},
+        "db_endpoint": {"value": {"host": DB_HOST, "port": 5432}},
+        "db_owner_username": {"value": "switch_master"},
+    }
+    release = {
+        "release": "2027.01.0",
+        "core": "ghcr.io/example/switch-core@sha256:" + "1" * 64,
+        "gateway": "ghcr.io/example/gateway@sha256:" + "2" * 64,
+    }
+    registry = "000000000000.dkr.ecr.us-east-1.amazonaws.com"
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "tf.json").write_text(json.dumps(tf))
+        (Path(tmp) / "release.json").write_text(json.dumps(release))
+        command = [
+            sys.executable,
+            str(CHART / "values_from_terraform.py"),
+            "--terraform",
+            f"{tmp}/tf.json",
+            "--release",
+            f"{tmp}/release.json",
+            "--admin-email",
+            "admin@example.com",
+            "--image-registry",
+            registry,
+            "--internal-alb-security-group",
+            SG,
+        ]
+        made = subprocess.run(command, capture_output=True, text=True, check=False)
+        if made.returncode != 0:
+            problems.append(
+                f"values_from_terraform.py failed: {made.stderr.strip()[-300:]}"
+            )
+            return
+        code, out = render(json.loads(made.stdout))
+        if (
+            code != 0
+            or f"image: {registry}/switch-acme/switch-core@sha256:{'1' * 64}" not in out
+        ):
+            problems.append(
+                f"values_from_terraform.py's values don't render: {out.strip()[-300:]}"
+            )
+        tf["region"]["sensitive"] = True
+        (Path(tmp) / "tf.json").write_text(json.dumps(tf))
+        if (
+            subprocess.run(
+                command, capture_output=True, text=True, check=False
+            ).returncode
+            == 0
+        ):
+            problems.append("values_from_terraform.py takes a sensitive output")
+
+
+def main() -> int:
+    problems: list[str] = []
+    check_example(problems)
+    check_settings(problems)
+    check_values_from_terraform(problems)
     for path, value, message in REFUSED:
         code, out = render(changed(path, value))
         if code == 0:
@@ -376,11 +510,11 @@ def main() -> int:
             )
     for problem in problems:
         print("FAIL:", problem)
-    total = len(REFUSED) + 9
+    total = len(REFUSED) + 3
     print(
-        f"{total} checks, {len(problems)} failed"
+        f"{total} groups of checks, {len(problems)} failed"
         if problems
-        else f"switch-server: {total} checks passed"
+        else f"switch-server: {total} groups of checks passed"
     )
     return 1 if problems else 0
 
