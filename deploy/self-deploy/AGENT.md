@@ -259,18 +259,41 @@ exactly what was signed. Terraform made one repository per image under `switch-<
 digest` (`registry.k8s.io/pause:3.10`, `docker.io/library/alpine:3.21`), show the person both digests, and copy them
 by those digests too. (A later release lists them, pinned, so no tag is ever picked.)
 
+For **each** image (core, gateway, controller, box, squid, pause, alpine), in this order:
+
+1. **Copy the image by digest.**
+2. **Copy its signature.** Our images are signed with a signature stored beside the image as an OCI *referrer*.
+   `cosign copy` and a plain `crane copy` of the image don't carry it. List the image's referrers, and copy each one
+   by its own digest into the same repository.
+3. **Verify the copy**, always, pinned to our release workflow's identity. If it fails, stop: don't install.
+
 ```sh
 mkdir -p work
 REGISTRY=<account>.dkr.ecr.<region>.amazonaws.com
+DST="$REGISTRY/switch-<name>/core"
 aws ecr get-login-password --region <region> | crane auth login "$REGISTRY" -u AWS --password-stdin
-# For each image (core, gateway, controller, box, squid, pause, alpine): copy it, then confirm the digest didn't change.
-crane copy <release.json core> "$REGISTRY/switch-<name>/core:<release>"
-crane digest "$REGISTRY/switch-<name>/core:<release>"     # must print release.json's sha256 for core
+
+# 1. the image, by digest
+crane copy <release.json core> "$DST@<its sha256 digest>"
+crane digest "$DST@<its sha256 digest>"                    # must print release.json's digest for core
+
+# 2. each referrer `cosign tree` lists for it (the signature, the attestations), by its own digest
+cosign tree <release.json core>
+crane copy "<source repo>@<referrer digest>" "$DST@<referrer digest>"
+
+# 3. the signature, on the copy in this account
+cosign verify --certificate-identity "<release.json signing.identity>" \
+  --certificate-oidc-issuer "<release.json signing.issuer>" "$DST@<its sha256 digest>"
 ```
 
+`pause` and `alpine` aren't signed by us; for them, step 1 only.
+
+**If a copy fails** with a stream reset, "unknown blob" or a timeout, run the same command again: layers already
+uploaded aren't sent again. Up to 3 retries, then stop and tell the person which image.
+
 Write `work/images.json`: each image's copy, by digest (`{"controller": "<registry>/switch-<name>/controller@sha256:…",
-…}`), and only after `crane digest` matched. If any digest differs, stop: don't install. The registry the release
-is copied from, and how this account signs in to it, come with the package.
+…}`), and only after its digest matched and, for our images, `cosign verify` passed on the copy. The registry the
+release is copied from, and how this account signs in to it, come with the package.
 
 ## Step 11. Install Switch (the server chart)
 
