@@ -50,6 +50,7 @@ HOSTED = [
     "/gateway/hosted-controller",
     "/gateway/hosted-provisioner",
     "/gateway/hosted-network",
+    "/gateway/hosted-selfcheck",
 ]
 CONTROLLER_FIELDS = {
     "allowed_tenant_ids",
@@ -537,6 +538,16 @@ def check_values_from_terraform(problems: list[str]) -> None:
             problems.append(
                 f"values_from_terraform.py's values don't render: {out.strip()[-300:]}"
             )
+        # --selfcheck: refused until Terraform has made the token, then it turns on selfcheck_token.
+        if subprocess.run([*command, "--selfcheck"], capture_output=True, text=True, check=False).returncode == 0:
+            problems.append("values_from_terraform.py --selfcheck takes outputs with no shared/selfcheck-token")
+        tf["secret_names"] = {"value": {"shared/selfcheck-token": "switch/acme/shared/selfcheck-token"}}
+        (Path(tmp) / "tf.json").write_text(json.dumps(tf))
+        made = subprocess.run([*command, "--selfcheck"], capture_output=True, text=True, check=False)
+        if made.returncode != 0 or json.loads(made.stdout)["externalSecrets"].get("keys") != {
+            "selfcheckToken": "shared/selfcheck-token"
+        }:
+            problems.append(f"values_from_terraform.py --selfcheck doesn't set the token: {made.stderr.strip()[-200:]}")
         tf["region"]["sensitive"] = True
         (Path(tmp) / "tf.json").write_text(json.dumps(tf))
         if (
@@ -548,9 +559,28 @@ def check_values_from_terraform(problems: list[str]) -> None:
             problems.append("values_from_terraform.py takes a sensitive output")
 
 
+def check_selfcheck(problems: list[str]) -> None:
+    """The self-check intake: off by default (no selfcheck_token in controller.json, which a Core without the intake
+    refuses); on, controller.json carries it, read from shared/selfcheck-token. Its route is the box cluster's: on
+    the internal load balancer, refused on the public one (HOSTED, checked in check_example)."""
+    code, out = render(changed("externalSecrets.keys.selfcheckToken", "shared/selfcheck-token"))
+    if code != 0:
+        problems.append(f"the self-check token doesn't render: {out.strip()[-300:]}")
+        return
+    controller = named(out, "ExternalSecret", "switch-hosted-controller")
+    if '"selfcheck_token": {{ .selfcheck_token | toJson }}' not in re.sub(r"\n\s*", " ", controller):
+        problems.append("controller.json has no selfcheck_token with the self-check on")
+    if not re.search(r"secretKey: selfcheck_token\n\s+remoteRef:\n\s+key: switch/acme/shared/selfcheck-token\n", out):
+        problems.append("selfcheck_token isn't read from switch/acme/shared/selfcheck-token")
+    code, out = render(copy.deepcopy(GOOD))
+    if "selfcheck_token" in out:
+        problems.append("selfcheck_token is in controller.json with the self-check off")
+
+
 def main() -> int:
     problems: list[str] = []
     check_example(problems)
+    check_selfcheck(problems)
     check_settings(problems)
     check_values_from_terraform(problems)
     for path, value, message in REFUSED:

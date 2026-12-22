@@ -54,6 +54,7 @@ def values(
     admin_email: str,
     registry: str,
     security_group: str | None,
+    selfcheck: bool = False,
 ) -> dict[str, Any]:
     deployment = output(tf, "deployment_name")
     url = output(tf, "server_url")
@@ -79,6 +80,14 @@ def values(
         internal["annotations"] = {
             "alb.ingress.kubernetes.io/subnets": ",".join(subnets)
         }
+    keys: dict[str, str] = {}
+    if selfcheck:
+        # The cluster dashboard's self-check report: only with a Core that has the intake (it refuses an unknown
+        # controller.json key), and only once Terraform has made the token.
+        names = output(tf, "secret_names")
+        if "shared/selfcheck-token" not in names:
+            raise SystemExit("--selfcheck: terraform's secret_names has no shared/selfcheck-token yet")
+        keys["selfcheckToken"] = "shared/selfcheck-token"
     return {
         "release": release["release"],
         "deployment": deployment,
@@ -86,6 +95,7 @@ def values(
         "externalSecrets": {
             "store": {"region": output(tf, "region")},
             "dbOwner": {"key": output(tf, "db_master_secret_arn")},
+            **({"keys": keys} if keys else {}),
         },
         "ingress": {
             "certificateArn": output(tf, "certificate_arn"),
@@ -127,6 +137,12 @@ def main(argv: list[str] | None = None) -> int:
         help="the security group admitting only the box cluster's system nodes; without it, the whole VPC may reach "
         "the internal load balancer",
     )
+    parser.add_argument(
+        "--selfcheck",
+        action="store_true",
+        help="turn on the self-check report's token (controller.json selfcheck_token): only with a Core that has the "
+        "intake, and once Terraform's secret_names has shared/selfcheck-token",
+    )
     args = parser.parse_args(argv)
     result = values(
         json.loads(args.terraform.read_text()),
@@ -134,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
         args.admin_email,
         args.image_registry,
         args.internal_alb_security_group,
+        args.selfcheck,
     )
     json.dump(result, sys.stdout, indent=2)
     print()

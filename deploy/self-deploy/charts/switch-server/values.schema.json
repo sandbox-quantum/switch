@@ -192,6 +192,13 @@
               "description": "controller.json operator_token",
               "x-when-to-change": "Only if your Secrets Manager names differ from the Terraform module's.",
               "x-after-install": "restart"
+            },
+            "selfcheckToken": {
+              "type": "string",
+              "pattern": "^(shared/[a-z0-9-]+)?$",
+              "description": "controller.json selfcheck_token: the self-check's bearer for its report (the cluster dashboard). Empty: off. Set only with a Core that has the intake.",
+              "x-when-to-change": "When the cluster dashboard's self-check report is turned on (a Core with the intake, and Terraform's shared/selfcheck-token).",
+              "x-after-install": "restart"
             }
           },
           "additionalProperties": false,

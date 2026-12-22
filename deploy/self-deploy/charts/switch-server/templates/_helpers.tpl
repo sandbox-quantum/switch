@@ -16,9 +16,10 @@ switch.dev/deployment: {{ .Values.deployment | quote }}
 {{- end }}
 
 {{- /* The box cluster's routes on switch-core: on the internal load balancer only, and refused on the public one.
+(/gateway/hosted-selfcheck is the self-check's report, from the boxes cluster's CronJob, for the cluster dashboard.)
 (/gateway/hosted-machines is people's own, from the dashboard and Console, and stays public.) */ -}}
 {{- define "switchServer.hostedPaths" -}}
-{{- list "/gateway/hosted-controller" "/gateway/hosted-provisioner" "/gateway/hosted-network" | toJson -}}
+{{- list "/gateway/hosted-controller" "/gateway/hosted-provisioner" "/gateway/hosted-network" "/gateway/hosted-selfcheck" | toJson -}}
 {{- end }}
 
 {{- /* An ExternalSecret's remote key under switch/<deployment>/. */ -}}

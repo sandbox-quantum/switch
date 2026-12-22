@@ -145,8 +145,13 @@ The self-deploy rules, checked before anything renders. Each failure says what t
 {{- if not .Values.externalSecrets.dbOwner.key -}}
 {{- fail "externalSecrets.dbOwner.key must name the RDS master's secret (Terraform's db_master_secret_arn)" -}}
 {{- end -}}
+{{- with .Values.externalSecrets.keys.selfcheckToken -}}
+{{- if not (hasPrefix "shared/" .) -}}
+{{- fail "externalSecrets.keys.selfcheckToken must be under shared/: the boxes cluster's self-check presents it" -}}
+{{- end -}}
+{{- end -}}
 {{- range $name, $key := .Values.externalSecrets.keys -}}
-{{- if not (regexMatch "^(server|shared)/[a-z0-9-]+$" (toString $key)) -}}
+{{- if and (not (and (eq $name "selfcheckToken") (empty $key))) (not (regexMatch "^(server|shared)/[a-z0-9-]+$" (toString $key))) -}}
 {{- fail (printf "externalSecrets.keys.%s must be server/<name> or shared/<name>" $name) -}}
 {{- end -}}
 {{- end -}}

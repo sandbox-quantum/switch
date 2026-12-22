@@ -48,15 +48,20 @@ keyed-id key is 32 to 4096 bytes and never changes after install (it names every
 Two Ingresses, each its own ALB through the AWS Load Balancer Controller (or nginx, with `className`):
 
 - `<release>-public`, internet-facing: everything people and agents use. Point the server's host name at it. The
-  box cluster's routes (`/gateway/hosted-controller`, `-provisioner`, `-network`) are refused on it twice: the ALB
+  box cluster's routes (`/gateway/hosted-controller`, `-provisioner`, `-network`, `-selfcheck`) are refused on it twice: the ALB
   answers them a fixed 404 ahead of every other rule, and the gateway's nginx, behind the `/` catch-all, answers them
   404 too (`switch.gateway.refusedPaths`, which an nginx ingress relies on). `/gateway/hosted-machines` is people's
   own (the dashboard and Console start their cloud device through it) and stays public.
-- `<release>-internal`, inside the VPC only: the box cluster's three routes on switch-core, on host
+- `<release>-internal`, inside the VPC only: the box cluster's four routes on switch-core, on host
   `ingress.internal.host` (Terraform's `boxes_api_host`, `boxes-api.<domain>`), which the same certificate covers.
   Its address goes to Terraform's `internal_alb_dns_name` in a second apply, which points that name at it in a
   private zone; the boxes chart's `core.url` is `https://boxes-api.<domain>`. It takes the security group in
   `ingress.internal.securityGroupId`, admitting only the box cluster's system nodes, unless `openToVpc` is set.
+
+The self-check's report (`/gateway/hosted-selfcheck`, for the cluster dashboard) needs its own bearer in
+`controller.json`: `externalSecrets.keys.selfcheckToken` (`shared/selfcheck-token`, `values_from_terraform.py
+--selfcheck`). It stays empty, and controller.json carries no `selfcheck_token`, until Core has the intake: a Core
+without it refuses an unknown key.
 
 An ALB has no request size limit, so the box cluster's 4 MiB claims and reports pass.
 

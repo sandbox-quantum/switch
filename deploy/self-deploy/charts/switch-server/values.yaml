@@ -58,6 +58,9 @@ externalSecrets:
     networkToken: shared/network-token
     egressThreatToken: shared/egress-threat-token
     operatorToken: shared/operator-token              # the operator's routes: drain and restart workers
+    # The self-check's own bearer, for POST /gateway/hosted-selfcheck/report (the cluster dashboard). Empty: the
+    # self-check intake is off, and controller.json carries no selfcheck_token (a Core without the intake refuses one).
+    selfcheckToken: ""
   # [terraform: db_master_secret_arn] The RDS master's password, in the secret RDS manages (its `password` field).
   dbOwner:
     key: ""
@@ -152,6 +155,7 @@ switch:
       - /gateway/hosted-controller
       - /gateway/hosted-provisioner
       - /gateway/hosted-network
+      - /gateway/hosted-selfcheck
 
   # [terraform: server_url] The server's name, as people and agents know it: its host name.
   clientIdentity:
