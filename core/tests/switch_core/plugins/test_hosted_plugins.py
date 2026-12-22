@@ -299,6 +299,8 @@ async def test_making_a_version_live_installs_the_plugin_from_its_manifest(
     assert body["secret"] is None
     plugin = body["plugin"]
     assert (plugin["hosted"], plugin["liveVersion"]) == (True, 1)
+    # Released clients refuse a plug-in without this field.
+    assert plugin["declared"] is False
     assert plugin["urls"] == [STUDIO_URL]
     assert plugin["previewUrlTemplate"] == f"{STUDIO_URL}@{{version}}/"
     assert plugin["store"]["kept"] is True

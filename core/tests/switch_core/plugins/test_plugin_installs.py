@@ -118,6 +118,7 @@ async def test_anyone_in_the_workspace_sees_the_plugins_and_what_their_actions_t
         "urls": ["http://localhost:5174/"],
         "roomKinds": ["design"],
         "settings": {"designerAgent": "designer"},
+        "declared": False,
         "hosted": False,
         "liveVersion": None,
         "previewUrlTemplate": None,

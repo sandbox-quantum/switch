@@ -266,6 +266,8 @@ class PluginView(CamelModel):
     actions: list[ActionView]
     agents: list[AgentView]
     settings: dict[str, Any]
+    # Always false. Released clients require the field in this response.
+    declared: bool
     # Switch serves its screens from an uploaded package: `urls` is then
     # their one address, `live_version` the version served (null until one is
     # made live), and `preview_url_template` where any version is served,
@@ -334,6 +336,7 @@ class PluginView(CamelModel):
             ],
             agents=[AgentView(**agent) for agent in plugin.agents],
             settings=dict(plugin.settings),
+            declared=False,
             hosted=plugin.hosted,
             live_version=plugin.live_version,
             preview_url_template=plugins.preview_url_template(plugin),

@@ -188,6 +188,7 @@ async def test_an_admin_installs_a_plugin_and_sees_its_secret_once(
         "actions": [],
         "agents": [],
         "settings": {},
+        "declared": False,
         "hosted": False,
         "liveVersion": None,
         "previewUrlTemplate": None,
