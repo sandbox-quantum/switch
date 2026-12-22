@@ -350,6 +350,30 @@ def check_example(problems: list[str]) -> None:
         )
     if '"statusCode":"404"' not in public or "actions.hosted-refused" not in public:
         problems.append("the public load balancer lacks its fixed-404 action")
+    # The public load balancer's paths, held to an allow-list: a new public route (a vendored default, a catch-all)
+    # fails here rather than turning up in a live diff.
+    public_allowed = HOSTED + [
+        "/agents",
+        "/agent-sessions",
+        "/version",
+        "/deeplink",
+        "/v1",
+        "/mcp",
+        "/oauth",
+        "/.well-known",
+        "/messaging",
+        "/plugins",
+        "/health",
+        "/",
+    ]
+    if paths(public) != public_allowed:
+        problems.append(
+            f"the public load balancer's paths aren't the allow-list: {paths(public)}"
+        )
+    if "/apps" in paths(public):
+        problems.append(
+            "the public load balancer routes /apps (plug-in apps need a separate host and a review)"
+        )
     rest = paths(public)[len(HOSTED) :]
     if any(p.startswith("/gateway") for p in rest) or "/" not in rest:
         problems.append(f"the public load balancer serves {paths(public)}")

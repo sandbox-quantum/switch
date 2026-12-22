@@ -108,6 +108,22 @@ switch:
   ingress:
     # The `switch` chart renders no Ingress: this chart's two take its place (templates/ingress.yaml).
     mode: existing
+    # The paths the public load balancer sends to switch-core rather than the gateway: pinned here, not inherited
+    # from the vendored `switch` chart, so a new default there never opens a public route unreviewed (the render
+    # test holds the public Ingress to an allow-list). Not /apps: plug-in apps need a separate apps host and their
+    # own review.
+    agentApiPaths:
+      - /agents
+      - /agent-sessions
+      - /version
+      - /deeplink
+      - /v1
+      - /mcp
+      - /oauth
+      - /.well-known
+      - /messaging
+      - /plugins
+      - /health
 
   networkPolicy:
     enabled: true
