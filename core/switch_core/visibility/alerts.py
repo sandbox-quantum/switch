@@ -158,6 +158,35 @@ class TargetType(StrEnum):
     IMAGE = "image"  # a box image update's target: its digest's first 12 hex characters
 
 
+#: Each condition's alert id, as the runbook and the cluster dashboard name it.
+ALERT_ID: Mapping[Condition, str] = {
+    Condition.BOX_EVICTED: "A1",
+    Condition.BOX_RESTARTS: "A2",
+    Condition.SAFETY_CHECK: "A3",
+    Condition.MACHINE_MEMORY: "A4",
+    Condition.BOX_MEMORY_UNREADABLE: "A5",
+    Condition.SERVICE_SHORT: "A6",
+    Condition.CLUSTER_REPORT_LATE: "A7",
+    Condition.PAUSE_FAILED: "A8",
+    Condition.TURN_OFF_FAILED: "A9",
+    Condition.BOX_CAP_REACHED: "A10",
+    Condition.OPERATOR_BULK_ACTIONS: "A11",
+    Condition.BOX_REMOVAL_UNJUSTIFIED: "A12",
+    Condition.BOX_REMOVAL_STUCK: "A13",
+    Condition.BOX_MAP_NEAR_CEILING: "A14",
+    Condition.V1_LEFTOVERS_WAITING: "A15",
+    Condition.V1_LEFTOVERS_OVERDUE: "A16",
+    Condition.BOX_UPDATE_MOVED_BACK: "A17",
+    Condition.BOX_UPDATE_STUCK: "A18",
+    Condition.BOX_UPDATE_NOT_MOVED: "A19",
+    Condition.BOX_WOKEN_ON_OLD_IMAGE: "A20",
+    Condition.BOX_ROLLBACK_FAILED: "A23",
+    Condition.BOX_HELD_BACK_ON_CRITICAL: "A24",
+    Condition.ROLLOUT_CAPACITY_PAUSE: "A25",
+    Condition.BOX_NO_ROOM_GAVE_UP: "A26",
+    Condition.BOX_STUCK_LEFT_FOR_A_PERSON: "A27",
+}
+
 SEVERITY: Mapping[Condition, str] = {
     Condition.BOX_EVICTED: "warning",
     Condition.BOX_RESTARTS: "warning",

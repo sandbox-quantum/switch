@@ -37,8 +37,8 @@ RECORD = Path(__file__).with_name("gateway_api_strict_bodies.json")
 UPDATE_ENV = "UPDATE_GATEWAY_API_BODIES"
 
 # Served to the hosted controller, the box provisioner, the box cluster's
-# network reporter and agent controllers, none of which is a first-party UI
-# client or a party to `gateway-api`. The agent controllers' routes are
+# network reporter and self-check, and agent controllers, none of which is a
+# first-party UI client or a party to `gateway-api`. The agent controllers' routes are
 # versioned by the controller protocol instead.
 NOT_GATEWAY_API = frozenset(
     {
@@ -48,13 +48,16 @@ NOT_GATEWAY_API = frozenset(
         "switch_core.management.controller_routes",
     }
 )
-# Bodies in a shared module that only an agent controller sends: part of its
+# Bodies in a shared module that only an agent controller sends, or (the
+# self-check's report) only the box cluster's self-check job: part of its
 # status report, or a box's renewed login, so versioned by the controller
 # protocol too, as are the secrets a session was given. An agent's settings in
 # a room are no request body at all: no route takes them, and they are set from
 # the room.
 NOT_GATEWAY_API_BODIES = frozenset(
     {
+        "switch_core.gateway.cluster_dashboard.SelfcheckReport",
+        "switch_core.gateway.cluster_dashboard.SelfcheckResult",
         "switch_core.management.room_settings.RoomAgentSettings",
         "switch_core.management.schemas.AgentLetGo",
         "switch_core.management.sealed_logins.ReplaceSealedLoginRequest",

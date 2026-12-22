@@ -172,6 +172,9 @@ class TestEveryTableIsScopedUnlessItIsNamedGlobal:
             # row, and the box operator's last report about itself.
             "hosted_pool_boxes",
             "hosted_operator_reports",
+            # The box cluster's latest self-check: fixed check names and
+            # states, for the whole deployment.
+            "hosted_selfcheck_reports",
             # What the operator turns on or off for the whole server while it
             # runs (auto-route's kill switch): one row per setting, naming no
             # workspace.

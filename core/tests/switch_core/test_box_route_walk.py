@@ -30,8 +30,14 @@ from switch_core.box_cluster import (
 )
 from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
-from switch_core.feature_flags import AGENT_SECRETS, CUSTOM_CONNECTORS, PLUGINS
+from switch_core.feature_flags import (
+    AGENT_SECRETS,
+    CUSTOM_CONNECTORS,
+    PLUGINS,
+    PRIVATE_CLUSTER,
+)
 from switch_core.gateway.auth import get_current_user
+from switch_core.gateway.cluster_dashboard import selfcheck_session
 from switch_core.gateway.hosted_controller import (
     box_controller_session,
     controller_session,
@@ -95,6 +101,8 @@ NEW_ROUTES = {
     ("gateway", "GET", "/hosted-controller/pool"),
     ("gateway", "POST", "/hosted-network/report"),
     ("gateway", "POST", "/hosted-network/threat"),
+    ("gateway", "POST", "/hosted-selfcheck/report"),
+    ("gateway", "GET", "/org/{org_id}/cluster"),
     ("gateway", "GET", "/hosted-provisioner/actions/{action_id}"),
     ("gateway", "POST", "/hosted-provisioner/actions/{action_id}/result"),
     ("gateway", "POST", "/hosted-provisioner/actions/{action_id}/steps"),
@@ -228,7 +236,9 @@ def _gated(dependant: Dependant | None) -> bool:
 def _apps() -> dict[str, Any]:
     # Flags that mount routes are on, so the walk sees every route.
     gateway = _app(
-        feature_flags_enabled=f"skills,{CUSTOM_CONNECTORS},{AGENT_SECRETS},{PLUGINS}"
+        feature_flags_enabled=(
+            f"skills,{CUSTOM_CONNECTORS},{AGENT_SECRETS},{PLUGINS},{PRIVATE_CLUSTER}"
+        )
     )
     mount_gateway_routes(gateway)  # as `Management.install` does
     bridge_config = _bridge_config()
@@ -360,6 +370,7 @@ WORKER_AUTH = {
     ("GET", "/hosted-provisioner/removals/{machine_id}"): remover_session,
     ("POST", "/hosted-network/report"): network_session,
     ("POST", "/hosted-network/threat"): threat_factory,
+    ("POST", "/hosted-selfcheck/report"): selfcheck_session,
 }
 WORKER_SESSIONS = set(WORKER_AUTH.values())
 PREFIX_AUTH = [
@@ -370,6 +381,8 @@ PREFIX_AUTH = [
     ("/management/controllers/", get_current_user),
     # A cloud device's owner updating it now: their own session.
     ("/hosted-machines/", get_current_user),
+    # A private cluster's dashboard: an organization admin's own session.
+    ("/org/", get_current_user),
 ]
 
 
@@ -439,6 +452,7 @@ def _settings_values() -> dict[str, Any]:
         "remover_token": "m" * 32,
         "network_report_token": "n" * 32,
         "egress_threat_token": "t" * 32,
+        "selfcheck_token": "s" * 32,
         "agent_api_endpoint": "https://agents.example.test",
     }
 

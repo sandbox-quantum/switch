@@ -177,8 +177,10 @@ _MAIN_NINETEENTH = (
     "c9e2f5a7d314"  # plug-ins hosted by Switch: files, versions, kept stores
 )
 _NINETEENTH_MERGE = "b3d6f1a8c420"
+# Ours after the nineteenth merge, in order; the last is the head.
 _AFTER_NINETEENTH = (
     "f6a1b4c7d508",  # session_activity_items context and compactions
+    "e7c2a9f4b1d6",  # hosted_selfcheck_reports
 )
 _HEAD = _AFTER_NINETEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
@@ -541,6 +543,13 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    # Ours after the nineteenth merge, a straight line down to it.
+    for child, parent in zip(
+        _AFTER_NINETEENTH,
+        (_NINETEENTH_MERGE, *_AFTER_NINETEENTH[:-1]),
+        strict=True,
+    ):
+        assert script.get_revision(child).down_revision == parent  # type: ignore[union-attr]
     nineteenth = script.get_revision(_NINETEENTH_MERGE)
     assert nineteenth is not None
     assert set(nineteenth._all_down_revisions) == {

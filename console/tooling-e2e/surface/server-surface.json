@@ -870,6 +870,14 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/org/{org_id}/cluster",
+      "auth": "session",
+      "flags": [
+        "box_cluster",
+        "private_cluster"
+      ]
+    },
+    {
       "route": "GET /gateway/organizations",
       "auth": "session",
       "flags": []
@@ -1931,6 +1939,14 @@
       "auth": "none",
       "flags": [
         "box_cluster"
+      ]
+    },
+    {
+      "route": "POST /gateway/hosted-selfcheck/report",
+      "auth": "none",
+      "flags": [
+        "box_cluster",
+        "private_cluster"
       ]
     },
     {

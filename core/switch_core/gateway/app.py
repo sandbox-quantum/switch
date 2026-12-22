@@ -41,6 +41,7 @@ from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.feature_flags import (
     CUSTOM_CONNECTORS,
+    PRIVATE_CLUSTER,
     agent_secrets_enabled,
     plugins_enabled,
     skills_enabled,
@@ -56,6 +57,7 @@ from switch_core.gateway.browser_handoff import router as browser_handoff_router
 from switch_core.gateway.changes import router as changes_router
 from switch_core.gateway.chats import chat_error_response
 from switch_core.gateway.chats import router as chats_router
+from switch_core.gateway.cluster_dashboard import router as cluster_dashboard_router
 from switch_core.gateway.collaborations import router as collaborations_router
 from switch_core.gateway.connection_catalog import router as connection_catalog_router
 from switch_core.gateway.connector_apps import router as connector_apps_router
@@ -291,6 +293,12 @@ def create_gateway_app(
     app.include_router(
         hosted_network_router, tags=["hosted-network"], dependencies=box_only
     )
+    # The private cluster's dashboard and self-check intake: mounted only with
+    # the `private_cluster` flag, which the router checks again itself.
+    if config.feature_flags[PRIVATE_CLUSTER]:
+        app.include_router(
+            cluster_dashboard_router, tags=["cluster-dashboard"], dependencies=box_only
+        )
     # The operator's overview and "Show name". They answer 503 until a
     # keyed-id key is set.
     app.include_router(

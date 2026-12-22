@@ -23,11 +23,12 @@ from tests.switch_core.gateway.role_matrix.access import (
     hidden,
     operator,
     org_admin,
+    org_admin_or_operator,
     owner,
     owner_or_admins,
     owner_or_operator,
 )
-from tests.switch_core.gateway.role_matrix.harness import Persona
+from tests.switch_core.gateway.role_matrix.harness import ORGANIZATION, Persona
 
 
 @dataclass(frozen=True)
@@ -2023,6 +2024,12 @@ def listed_operator(ok: Expected = OK) -> dict[Persona, Expected]:
 
 
 BOX_ROUTES: dict[str, Case] = {
+    # Gate: the `private_cluster` flag, then `organization_access`: the bound
+    # workspace's organization admin, or the deployment admin, and only for
+    # that organization's id.
+    "GET /gateway/org/{org_id}/cluster": get(
+        f"{G}/org/{ORGANIZATION}/cluster", org_admin_or_operator()
+    ),
     # Gate: the owner's own session (`get_current_user`, then the sealing
     # target's owner check), as for giving the machine a login.
     "POST /gateway/management/controllers/{controller_id}/provider-logins/{provider}/check": post(
@@ -2194,6 +2201,9 @@ UNAUTHENTICATED: dict[str, str] = {
     ),
     "POST /gateway/hosted-network/threat": (
         "The box cluster's egress reporter's threat-list hits, with their own token; no session reaches it."
+    ),
+    "POST /gateway/hosted-selfcheck/report": (
+        "A private cluster's hourly self-check, with its own token; no session reaches it."
     ),
     "GET /gateway/hosted-controller/pool": (
         "The hosted controller's, with its own token; no session reaches it."

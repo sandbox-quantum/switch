@@ -98,6 +98,11 @@ class HostedControllerSettings(BaseModel):
     # writes log lines, so the credential that can shut a person out is held
     # and rotated on its own. Unset, that route refuses every call.
     egress_threat_token: SecretStr | None = Field(default=None, min_length=32)
+    # The box cluster's hourly self-check: its own bearer, accepted only on
+    # `/hosted-selfcheck/report`, which stores the latest result for the
+    # cluster dashboard and can read or change nothing else. Unset, that
+    # route refuses every call.
+    selfcheck_token: SecretStr | None = Field(default=None, min_length=32)
     # The move-over from the controller bearer: until this time (UTC) the two
     # operator routes also take the controller's `token`. Only with
     # `operator_token` set.
@@ -174,6 +179,7 @@ class HostedControllerSettings(BaseModel):
                 ("remover_token", self.remover_token),
                 ("network_report_token", self.network_report_token),
                 ("egress_threat_token", self.egress_threat_token),
+                ("selfcheck_token", self.selfcheck_token),
                 ("box_controller_token", self.box_controller_token),
             )
             if value is not None
@@ -351,6 +357,7 @@ def load_hosted_settings(path: str | None) -> HostedControllerSettings | None:
             "remover_token",
             "network_report_token",
             "egress_threat_token",
+            "selfcheck_token",
             "box_controller_token",
         )
         if getattr(settings, name) is not None

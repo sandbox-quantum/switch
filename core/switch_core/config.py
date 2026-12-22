@@ -601,6 +601,26 @@ class SwitchConfig(BaseSettings):
     # or a slow trickle can't fill the cluster.
     hosted_provisions_per_minute: int = Field(default=5, ge=1, le=60)
     hosted_box_ceiling: int = Field(default=50, ge=1, le=10_000)
+    # What the cluster dashboard says about where the server runs, from the
+    # switch-server chart (filled from its Terraform): the AWS account's alias
+    # and its id's last 4 digits (never the whole id), its region, whether an
+    # alert email is set (never the address), and how box images are
+    # updated. Read only with the `private_cluster` flag.
+    hosted_aws_account_alias: str | None = Field(
+        default=None, max_length=63, pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+    )
+    hosted_aws_account_last4: str | None = Field(default=None, pattern=r"^[0-9]{4}$")
+    hosted_aws_region: str | None = Field(
+        default=None, max_length=32, pattern=r"^[a-z]{2}(-[a-z]+)+-[0-9]$"
+    )
+    hosted_alert_target_set: bool = False
+    hosted_box_update_mode: Literal["pinned", "automatic"] = "pinned"
+    # The value of the `switch:deployment` cost allocation tag this server's
+    # AWS resources carry, for the dashboard's cost card. Unset: the
+    # account-wide cost, said as such.
+    cluster_cost_deployment_tag: str | None = Field(
+        default=None, max_length=128, pattern=r"^[A-Za-z0-9 ._:/=+@-]+$"
+    )
     # The box image update now rolling out (`HostedBoxUpdate`), or none: its
     # urgency, for the operator's target image. Without one, the operator's
     # reported target is rolled out as `low`.

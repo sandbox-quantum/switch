@@ -184,6 +184,15 @@ def agent_secrets_enabled(flags: Mapping[str, bool]) -> bool:
 # refuse to be made any other way.
 PLUGINS = "plugins"
 
+# A server running its own box cluster for one organization, installed with
+# the switch-server chart, which always turns this on. On, the cluster
+# dashboard's routes are mounted for that organization's admins
+# (`gateway/cluster_dashboard.py`): the whole cluster's counts, version and
+# cost, and the box cluster's self-check intake. Off (every other server,
+# Switch Cloud included), both answer 404 as routes that don't exist.
+# Set only by FEATURE_FLAGS_ENABLED, never at runtime.
+PRIVATE_CLUSTER = "private_cluster"
+
 
 def plugins_enabled(flags: Mapping[str, bool]) -> bool:
     """Whether this deployment turned plug-ins on: every plug-in gate asks this."""
@@ -272,5 +281,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         SKILLS,
         AGENT_SECRETS,
         PLUGINS,
+        PRIVATE_CLUSTER,
     }
 )

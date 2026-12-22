@@ -548,6 +548,13 @@ _RAW_SESSION_FACTORY_MODULES = {
     # under `no_tenant()` and only reads `cloud_machines` (box to machine and
     # owner), a table with no tenant and no policy. Its events are log-only.
     "switch_core.gateway.hosted_network",
+    # A private cluster's dashboard and self-check intake: the intake's
+    # credential session and the dashboard's view are opened under
+    # `no_tenant()` and touch only global tables (`hosted_selfcheck_reports`,
+    # `hosted_operator_reports`, `hosted_pool_boxes`, `cloud_machines` counts
+    # and `server_audit_events` alerts), none with a policy. The org admin
+    # check runs on the request's own session, with the workspace bound.
+    "switch_core.gateway.cluster_dashboard",
     # Core's own hosted sweep loop: each pass opens one session under
     # `no_tenant()` and does nothing but call `sweep_hosted_machines`, the
     # sweep the operator controller's poll runs, which touches only
