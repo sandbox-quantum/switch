@@ -62,6 +62,7 @@ from switch_core.migrations.versions import (
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import tenant_scope
 from switch_core.visibility.alerts import Condition, OpenAlert, TargetType
+from switch_core.visibility.box_update_now import named_release
 from switch_core.visibility.cluster_cost import CostCache, _ce_client
 from switch_core.visibility.cluster_report import (
     ClusterNode,
@@ -803,6 +804,25 @@ def test_c7_1_any_failed_check_makes_health_critical_even_with_no_line() -> None
     assert warned.health.state == "ok"
 
 
+def test_c7_1_open_alerts_raise_health_even_with_no_line() -> None:
+    """QA's case: A4 (critical) and A27 (warning) map to no line; the lines
+    stay green, and `health.state` still says what the alerts say."""
+    critical = _view(_facts(alerts=[_alert(Condition.MACHINE_MEMORY, "node-a")]))
+    lines = critical.health.lines
+    assert {
+        lines.server.state,
+        lines.devices.state,
+        lines.spares.state,
+        lines.proxy.state,
+    } == {"ok"}
+    assert critical.health.state == "critical"
+    warned = _view(
+        _facts(alerts=[_alert(Condition.BOX_MAP_NEAR_CEILING, "box_map_80")])
+    )
+    assert warned.health.state == "warning"
+    assert _view(_facts()).health.state == "ok"
+
+
 def test_c7_1_alerts_grouped_by_id_with_count_and_since() -> None:
     view = _view(
         _facts(
@@ -1094,3 +1114,55 @@ async def test_k_5_the_table_is_global_and_holds_no_tenant(session_factory) -> N
 def test_k_5_the_migration_is_expand_only() -> None:
     assert migration.expand_only is True
     assert migration.down_revision == "f6a1b4c7d508"
+
+
+# ── C8-1: the devices' release, by name ──
+
+HEX = "79f390b9" + "a" * 56
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        pytest.param(
+            f"123456789012.dkr.ecr.us-east-2.amazonaws.com/box@sha256:{HEX}",
+            id="ecr-ref",
+        ),
+        pytest.param(f"ghcr.io/example/box@sha256:{HEX}", id="ghcr-ref"),
+        pytest.param(f"sha256:{HEX}", id="sha256-hex"),
+        pytest.param(HEX, id="bare-hex"),
+        pytest.param(HEX[:12], id="short-hex"),
+    ],
+)
+@pytest.mark.parametrize(
+    "key",
+    [
+        pytest.param(f"sha256:{HEX}", id="key-sha256"),
+        pytest.param(f"ghcr.io/example/box@sha256:{HEX}", id="key-full-ref"),
+    ],
+)
+def test_c8_1_a_release_is_named_however_its_digest_is_written(image, key) -> None:
+    names = {key: "2026.12.0-dev.9a96c01", f"sha256:{'b' * 64}": "2026.11.2"}
+    assert named_release(names, image) == "2026.12.0-dev.9a96c01"
+    assert named_release(names, f"sha256:{'c' * 64}") is None
+    assert named_release(names, "") is None
+
+
+def test_c8_1_the_devices_show_the_release_most_of_them_run() -> None:
+    """The operator names images by `sha256:<hex>`; boxes report a full ref."""
+    now = datetime.now(UTC)
+    operator = HostedOperatorReport(
+        id="operator",
+        capabilities=[],
+        seen_at=now,
+        rollout={
+            "image": HEX[:12],
+            "stage": "done",
+            "blocked": [],
+            "image_names": {f"sha256:{HEX}": "2026.12.0-dev.9a96c01"},
+        },
+    )
+    running = Counter({f"registry.example/box@sha256:{HEX}": 2})
+    view = _view(_facts(operator=operator, running_images=running))
+    assert view.version.box_image == "2026.12.0-dev.9a96c01"
+    assert "sha256" not in view.model_dump_json()

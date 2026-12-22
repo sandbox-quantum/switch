@@ -304,11 +304,24 @@ async def release_names(session: AsyncSession) -> Mapping[str, str]:
     }
 
 
+def _bare_digest(image: str) -> str:
+    """The hex of an image's digest, however it's written: a full ref
+    (`registry/repo@sha256:…`, from any registry), `sha256:…`, or the hex,
+    whole or short."""
+    return image.rpartition("@")[2].removeprefix("sha256:")
+
+
 def named_release(names: Mapping[str, str], digest: str) -> str | None:
     """A digest's release name, as the operator named it; None for one it
-    gave no name (never shown as a digest: the apps say how it stands)."""
+    gave no name (never shown as a digest: the apps say how it stands).
+    Either side may be a full ref, `sha256:` and hex, or the hex (whole or
+    short): they're compared by the hex alone."""
+    wanted = _bare_digest(digest)
+    if not wanted:
+        return None
     for full, name in names.items():
-        if full.startswith(digest) or digest.startswith(full):
+        known = _bare_digest(full)
+        if known and (known.startswith(wanted) or wanted.startswith(known)):
             return name
     return None
 

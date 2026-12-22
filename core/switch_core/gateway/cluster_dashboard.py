@@ -453,6 +453,15 @@ def _proxy_line(facts: _Facts, checks: Mapping[str, str]) -> Line:
     return Line(state="ok", reason=None)
 
 
+def _alerts_line(alerts: list[OpenAlert]) -> Line:
+    severities = {SEVERITY[alert.condition] for alert in alerts}
+    if "critical" in severities:
+        return Line(state="critical", reason=None)
+    if severities:
+        return Line(state="warning", reason=None)
+    return Line(state="ok", reason=None)
+
+
 def _alert_groups(alerts: list[OpenAlert]) -> list[AlertGroup]:
     grouped: dict[Condition, list[OpenAlert]] = {}
     for alert in alerts:
@@ -496,7 +505,7 @@ def _version(facts: _Facts, config: SwitchConfig) -> Version:
         (
             name
             for image, _ in facts.running_images.most_common()
-            if (name := named_release(names, image.removeprefix("sha256:"))) is not None
+            if (name := named_release(names, image)) is not None
         ),
         None,
     )
@@ -569,6 +578,9 @@ def build_view(
                 Line(state="critical", reason=None)
                 if "fail" in checks.values()
                 else Line(state="ok", reason=None),
+                # So is any open alert, by its severity, whether or not a line
+                # reads it: the state never says less than the alerts listed.
+                _alerts_line(facts.alerts),
             ),
             lines=lines,
             alerts=_alert_groups(facts.alerts),
