@@ -69,6 +69,8 @@ install and upgrade:
 2. `migrate` (upgrade only; a fresh install migrates in switch-core's init container): migrations and the
    runtime role's grants, as the owner.
 
+The runtime-role Job and its pod are kept until the next run, and its verdict (`ok: …`, `refused: …` or `failed: …`) is the pod's termination message: `kubectl get pods -n switch -l app.kubernetes.io/component=db-runtime-role -o jsonpath='{..terminated.message}'`.
+
 Neither hook mounts a service account token. The owner is the RDS master user in this release; a separate
 `switch_owner` role comes before customers.
 

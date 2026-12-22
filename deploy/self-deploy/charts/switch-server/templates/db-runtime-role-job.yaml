@@ -26,7 +26,8 @@ metadata:
     "helm.sh/hook": pre-install,pre-upgrade
     # Before the `switch` chart's migration Job (weight 0).
     "helm.sh/hook-weight": "-10"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    # Kept after success too, with its pod, until the next run replaces it: its verdict stays readable.
+    "helm.sh/hook-delete-policy": before-hook-creation
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: 300
@@ -67,6 +68,15 @@ spec:
                   server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
                   b64 = lambda raw: base64.b64encode(raw).decode()
                   return f"SCRAM-SHA-256${iterations}:{b64(salt)}${b64(stored_key)}:{b64(server_key)}"
+
+              def verdict(line: str) -> None:
+                  """The read-back's result, in the pod's termination message: it outlasts the logs, and kubectl
+                  shows it as `..terminated.message`. A fixed line, never a password."""
+                  try:
+                      with open("/dev/termination-log", "w") as out:
+                          out.write(line[:1000])
+                  except OSError:
+                      pass
 
               MARK = "switch: the runtime role of this install (switch-server's db-runtime-role)"
 
@@ -154,11 +164,19 @@ spec:
                       # Only the owner and the runtime role connect to Switch's database.
                       await conn.execute(f"REVOKE CONNECT ON DATABASE {database} FROM PUBLIC")
                       await conn.execute(f"GRANT CONNECT ON DATABASE {database} TO {quoted}")
+                      verdict("ok: the runtime role is plain, under row-level security, marked, password set")
                       print("the runtime role is ready")
                   finally:
                       await conn.close()
 
-              asyncio.run(main())
+              try:
+                  asyncio.run(main())
+              except SystemExit as stop:
+                  verdict(f"refused: {stop}")
+                  raise
+              except Exception as error:
+                  verdict(f"failed: {type(error).__name__}")
+                  raise
           env:
             - name: DB_HOST
               value: {{ $pg.external.host | quote }}
@@ -186,6 +204,8 @@ spec:
                 secretKeyRef:
                   name: {{ $pg.existingSecret }}
                   key: {{ $pg.existingSecretKey }}
+          terminationMessagePath: /dev/termination-log
+          terminationMessagePolicy: File
           securityContext:
             {{- toYaml $core.securityContext | nindent 12 }}
           resources:
