@@ -144,7 +144,8 @@ switch:
     hostedDiskRetentionDays: 7          # a removed person's disks are kept this long (7)
     hostedBoxUpdate: {}                 # see the switch chart's values.yaml
     # waitLimitMinutes, onboardingGraceHours and the update sweep's stops, and for the cluster page
-    # awsAccountAlias [terraform: account_alias] and awsAccountLast4 [terraform: aws_account_last4] (never the full id).
+    # awsAccountAlias [terraform: account_alias], awsAccountLast4 [terraform: aws_account_last4] (never the full id),
+    # awsRegion [terraform: region], alertTargetSet [terraform: alert_target_set] and boxUpdateMode (pinned|automatic).
     hostedMore: {}
 
   gateway:

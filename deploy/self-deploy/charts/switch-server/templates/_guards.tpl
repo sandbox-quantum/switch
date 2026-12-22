@@ -149,6 +149,15 @@ The self-deploy rules, checked before anything renders. Each failure says what t
 {{- if and .awsAccountLast4 (not (regexMatch "^[0-9]{4}$" (toString .awsAccountLast4))) -}}
 {{- fail "switch.switchCore.hostedMore.awsAccountLast4 must be the account id's last 4 digits, never more (the full id never reaches Switch)" -}}
 {{- end -}}
+{{- if and .awsRegion (not (regexMatch "^[a-z]{2}(-gov)?-[a-z]+-[0-9]$" (toString .awsRegion))) -}}
+{{- fail "switch.switchCore.hostedMore.awsRegion must be an AWS region" -}}
+{{- end -}}
+{{- if and (hasKey . "alertTargetSet") (not (has (toString .alertTargetSet) (list "" "true" "false"))) -}}
+{{- fail "switch.switchCore.hostedMore.alertTargetSet must be true or false (never the address)" -}}
+{{- end -}}
+{{- if and .boxUpdateMode (not (has .boxUpdateMode (list "pinned" "automatic"))) -}}
+{{- fail "switch.switchCore.hostedMore.boxUpdateMode must be pinned or automatic" -}}
+{{- end -}}
 {{- if and .awsAccountAlias (not (regexMatch "^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?$" (toString .awsAccountAlias))) -}}
 {{- fail "switch.switchCore.hostedMore.awsAccountAlias must be an AWS account alias" -}}
 {{- end -}}

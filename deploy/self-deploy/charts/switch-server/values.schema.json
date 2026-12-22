@@ -624,6 +624,42 @@
                   "description": "[terraform: aws_account_last4] The AWS account id's last 4 digits, for the cluster page. Never the full id.",
                   "x-when-to-change": "From Terraform, on install.",
                   "x-after-install": "restart"
+                },
+                "awsRegion": {
+                  "type": "string",
+                  "pattern": "^([a-z]{2}(-gov)?-[a-z]+-[0-9])?$",
+                  "description": "[terraform: region] The deployment's AWS region, for the cluster page.",
+                  "x-when-to-change": "From Terraform, on install.",
+                  "x-after-install": "restart"
+                },
+                "alertTargetSet": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "string",
+                      "enum": [
+                        "",
+                        "true",
+                        "false"
+                      ]
+                    }
+                  ],
+                  "description": "[terraform: alert_target_set] Whether an alert e-mail is configured, for the cluster page. Never the address.",
+                  "x-when-to-change": "From Terraform, when the alert e-mail is set or removed.",
+                  "x-after-install": "restart"
+                },
+                "boxUpdateMode": {
+                  "type": "string",
+                  "enum": [
+                    "",
+                    "pinned",
+                    "automatic"
+                  ],
+                  "description": "How box images are updated, for the cluster page: pinned (by release) or automatic.",
+                  "x-when-to-change": "When the update mode changes.",
+                  "x-after-install": "restart"
                 }
               },
               "additionalProperties": false,

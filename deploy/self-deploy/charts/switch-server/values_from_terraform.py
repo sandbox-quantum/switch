@@ -55,6 +55,7 @@ def values(
     registry: str,
     security_group: str | None,
     selfcheck: bool = False,
+    update_mode: str = "pinned",
 ) -> dict[str, Any]:
     deployment = output(tf, "deployment_name")
     url = output(tf, "server_url")
@@ -90,6 +91,13 @@ def values(
     alias = tf.get("account_alias", {}).get("value")
     if alias:
         hosted_more["awsAccountAlias"] = alias
+    hosted_more["awsRegion"] = output(tf, "region")
+    # Whether an alert e-mail is set, never the address; without the output, not set.
+    alert = tf.get("alert_target_set", {}).get("value", False)
+    if not isinstance(alert, bool):
+        raise SystemExit("terraform output 'alert_target_set' must be true or false")
+    hosted_more["alertTargetSet"] = "true" if alert else "false"
+    hosted_more["boxUpdateMode"] = update_mode
     keys: dict[str, str] = {}
     if selfcheck:
         # The cluster dashboard's self-check report: only with a Core that has the intake (it refuses an unknown
@@ -154,6 +162,12 @@ def main(argv: list[str] | None = None) -> int:
         help="turn on the self-check report's token (controller.json selfcheck_token): only with a Core that has the "
         "intake, and once Terraform's secret_names has shared/selfcheck-token",
     )
+    parser.add_argument(
+        "--box-update-mode",
+        choices=("pinned", "automatic"),
+        default="pinned",
+        help="how box images are updated, shown on the cluster page (default pinned)",
+    )
     args = parser.parse_args(argv)
     result = values(
         json.loads(args.terraform.read_text()),
@@ -162,6 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         args.image_registry,
         args.internal_alb_security_group,
         args.selfcheck,
+        args.box_update_mode,
     )
     json.dump(result, sys.stdout, indent=2)
     print()

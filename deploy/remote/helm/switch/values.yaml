@@ -374,6 +374,9 @@ switchCore:
   # and, for a self-deployed Switch's cluster page (never the full account id):
   #   awsAccountAlias ()                   the AWS account's alias
   #   awsAccountLast4 ()                   the AWS account id's last 4 digits
+  #   awsRegion ()                         the deployment's AWS region
+  #   alertTargetSet ()                    true when an alert e-mail is set (never the address)
+  #   boxUpdateMode ()                     pinned or automatic
   hostedMore: {}
   # How much one person and one workspace may create. Each is a whole number
   # of at least 1; empty uses switch-core's default, given beside it. A
