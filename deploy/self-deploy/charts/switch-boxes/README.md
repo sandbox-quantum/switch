@@ -67,7 +67,8 @@ output, a box machine label or taint other than the controller's, and secret nam
 Terraform outputs it reads: `region`, `boxes_cluster_name`, `box_node_selector`, `box_node_toleration`,
 `boxes_api_host` (Core's box-facing host, also the operator's `server_host`), `internal_alb_subnet_cidrs` (the internal ALB's own subnets, 1 to 4 ranges of /24 or narrower, that this host
 resolves to), `availability_zones`, `squid_cluster_ip`, `secret_names`, and optionally `image_registry`,
-`pod_identity_roles`, `box_node_gate_taint`.
+`pod_identity_roles`, `box_node_gate_taint`, `gp3_storage_class_kms_key_arn` (the boxes' disks on the deployment's KMS
+key; it must stay the same on every upgrade, since a StorageClass's parameters can't change).
 
 ## RBAC: from the contract, checked in CI
 
