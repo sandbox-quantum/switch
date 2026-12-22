@@ -98,6 +98,7 @@ class PlatformDeletions:
         group = parse_attachment_group(message.content)
         await self._retention.replace_agent_copy_bodies(
             session,
+            message,
             group[0] if group is not None else message.transport_event_id,
             message.body or "",
         )
@@ -132,7 +133,7 @@ class PlatformDeletions:
             return
         keys = {*deleted.event_ids, *deleted.message_keys}
         await self._retention.delete_bridge_mappings(session, deleted.event_ids)
-        await self._retention.delete_agent_copies(session, deleted.message_keys)
+        await self._retention.delete_agent_copies(session, deleted)
         await self._retention.delete_pending_decisions(session, keys)
         await self._retention.delete_pending_attachment_groups(
             session, deleted.room_ids, deleted.message_keys

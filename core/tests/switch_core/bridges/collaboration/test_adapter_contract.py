@@ -74,7 +74,6 @@ from switch_core.bridges.collaboration.whatsapp.adapter import (
 from switch_core.bridges.collaboration.whatsapp.adapter import (
     sign as wa_sign,
 )
-from switch_core.bridges.collaboration.zulip import adapter as zulip_module
 from switch_core.bridges.collaboration.zulip.adapter import (
     ZulipAdapter,
     ZulipConnectionConfig,
@@ -114,6 +113,10 @@ from .rocketchat_fakes import (
     FakeRocketChat,
     started_adapter,
 )
+from .zulip_fakes import BOT_ID as ZULIP_BOT_ID
+from .zulip_fakes import FakeZulip
+from .zulip_fakes import make_adapter as make_zulip_adapter
+from .zulip_fakes import start as start_zulip
 
 
 @dataclass
@@ -1287,160 +1290,55 @@ async def _rocketchat_harness(
 
 
 async def _zulip_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHarness:
-    bot_id = 10
+    """A quiet Zulip adapter on the in-memory Zulip server its own tests use.
+    Each message is stored on the server under the id the expectations name,
+    so a reply's topic is rooted at the message that started it."""
     person_id = 9
-    stream_id = 6
-    posted: list[httpx.Request] = []
-    topic_root = 15
+    server = FakeZulip()
+    server.install(monkeypatch)
+    server.add_user(person_id, "Test Person")
+    stream_id = server.add_stream("ops", members=(person_id,))
+    adapter, heard = make_zulip_adapter(None, listening=False)
+    await start_zulip(adapter, heard)
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "POST" and request.url.path == "/api/v1/messages":
-            posted.append(request)
-            return httpx.Response(200, json={"result": "success", "msg": "", "id": 99})
-        if request.method == "GET" and request.url.path == "/api/v1/users/me":
-            return httpx.Response(
-                200,
-                json={
-                    "result": "success",
-                    "msg": "",
-                    "user_id": bot_id,
-                    "full_name": "Switch",
-                    "is_bot": True,
-                },
-            )
-        if (
-            request.method == "GET"
-            and request.url.path == f"/api/v1/streams/{stream_id}"
-        ):
-            return httpx.Response(
-                200,
-                json={
-                    "result": "success",
-                    "msg": "",
-                    "stream": {
-                        "stream_id": stream_id,
-                        "name": "ops",
-                        "invite_only": False,
-                    },
-                },
-            )
-        if request.method == "GET" and request.url.path == f"/api/v1/users/{person_id}":
-            return httpx.Response(
-                200,
-                json={
-                    "result": "success",
-                    "msg": "",
-                    "user": {"user_id": person_id, "is_bot": False},
-                },
-            )
-        if request.method == "GET" and request.url.path == "/api/v1/messages":
-            return httpx.Response(
-                200,
-                json={
-                    "result": "success",
-                    "msg": "",
-                    "messages": [{"id": topic_root, "subject": "deploys"}],
-                },
-            )
-        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+    async def relay(message_id: int, flags: list[str]) -> None:
+        await adapter._relay(server.messages[message_id], flags)
 
-    def make_client(
-        config: ZulipConnectionConfig, policy: OutboundPolicy
-    ) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            base_url=config.server_url,
-            auth=(config.bot_email, config.api_key),
-            transport=httpx.MockTransport(handler),
-        )
-
-    monkeypatch.setattr(zulip_module, "_client", make_client)
-
-    adapter = ZulipAdapter(
-        config=ZulipConnectionConfig.model_validate(
-            {
-                "server_url": "https://chat.example.com",
-                "bot_email": "switch-bot@chat.example.com",
-                "api_key": "placeholder-zulip-key",
-            }
-        )
-    )
-    every_sender_an_agent(adapter)
-    adapter.set_listening(False)
-    adapter.set_outbound_policy(OutboundPolicy.parse(""))
-
-    messages: list[InboundMessage] = []
-    commands: list[InboundCommand] = []
-
-    async def on_message(msg: InboundMessage) -> None:
-        messages.append(msg)
-
-    async def on_command(cmd: InboundCommand) -> None:
-        commands.append(cmd)
-
-    async def ignore(_: Any) -> None:
-        return None
-
-    await adapter.start(on_message, on_command, ignore, ignore, ignore)
-
-    def make_msg(**fields: Any) -> dict[str, Any]:
-        return {
-            "id": 15,
-            "type": "stream",
-            "stream_id": stream_id,
-            "display_recipient": "ops",
-            "subject": "deploys",
-            "sender_id": person_id,
-            "sender_full_name": "Test Person",
-            "sender_email": "user9@chat.example.com",
-            "content": "hello",
-            **fields,
-        }
+    def post(message_id: int, topic: str, text: str, sender: int = person_id) -> int:
+        server.next_message_id(message_id)
+        return server.post(sender, stream_id, topic, text)
 
     async def send_top_level(text: str) -> None:
-        nonlocal topic_root
-        topic_root = 15
-        await adapter._relay(make_msg(id=15, content=text), [])
+        await relay(post(15, "deploys", text), [])
 
     async def send_reply(text: str) -> None:
-        nonlocal topic_root
-        topic_root = 12
-        await adapter._relay(make_msg(id=16, subject="incident", content=text), [])
+        post(12, "incident", "what broke?")
+        await relay(post(16, "incident", text), [])
 
     async def send_self_mention(body: str) -> None:
-        nonlocal topic_root
-        topic_root = 20
-        await adapter._relay(
-            make_msg(id=20, subject="mention", content=f"@**Switch** {body}"),
-            ["mentioned"],
-        )
+        await relay(post(20, "mention", f"@**Switch** {body}"), ["mentioned"])
 
     async def send_other_mention(body: str) -> None:
-        nonlocal topic_root
-        topic_root = 21
-        await adapter._relay(
-            make_msg(id=21, subject="other", content=f"@**helper** {body}"), []
-        )
+        await relay(post(21, "other", f"@**helper** {body}"), [])
 
-    next_cmd = 30
+    commands = iter(range(31, 60))
 
     async def send_command(text: str) -> None:
-        nonlocal topic_root, next_cmd
-        topic_root = 12
-        next_cmd += 1
-        await adapter._relay(
-            make_msg(id=next_cmd, subject="cmd-topic", content=text), []
-        )
+        if 29 not in server.messages:
+            post(29, "cmd-topic", "commands go here")
+        await relay(post(next(commands), "cmd-topic", text), [])
 
     async def send_own_bot() -> None:
-        await adapter._relay(make_msg(sender_id=bot_id), [])
-        await adapter._relay(make_msg(type="private", sender_id=bot_id), [])
-        assert posted == []
+        await relay(post(40, "deploys", "hello", sender=ZULIP_BOT_ID), [])
+        server.next_message_id(41)
+        await relay(server.dm(ZULIP_BOT_ID, "hello"), [])
+        assert server.sent("POST", "/api/v1/messages") == []
 
     return AdapterContractHarness(
         name="zulip",
         adapter=adapter,
-        messages=messages,
-        commands=commands,
+        messages=heard.messages,
+        commands=heard.commands,
         channel_id=str(stream_id),
         channel_type="channel_public",
         channel_name="ops",
@@ -1459,7 +1357,7 @@ async def _zulip_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHarn
         send_command=send_command,
         send_own_bot=send_own_bot,
         send_duplicate=None,
-        expected_command_root_id="12",
+        expected_command_root_id="29",
         cleanup=adapter.stop,
     )
 

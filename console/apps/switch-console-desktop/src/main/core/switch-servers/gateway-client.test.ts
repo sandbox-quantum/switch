@@ -83,6 +83,9 @@ const {
   addBridgeTeam,
   beginChatClaim,
   beginMessagingAppInstall,
+  checkZulipAccount,
+  checkZulipBot,
+  checkZulipServer,
   deleteMessagingAppInstall,
   disconnectChat,
   fetchConnectedChats,
@@ -139,6 +142,7 @@ const {
   managementErrorMessage,
   revokeManagementController,
   updateManagementController,
+  fetchControllerRelease,
   fetchManagementControllers,
   fetchMachineListedLogins,
   giveMachineLogin,
@@ -605,6 +609,7 @@ describe('room creation', () => {
         directorySearchSupported: true,
         directorySearchHint: 'Your name, handle or email',
         attention: null,
+        agentBotsOwner: null,
         teamPlacementSupported: false,
         channelIdsRefused: null,
         privateChannels: null,
@@ -632,6 +637,7 @@ describe('room creation', () => {
         directorySearchSupported: true,
         directorySearchHint: 'Your name or handle',
         attention: null,
+        agentBotsOwner: null,
         teamPlacementSupported: false,
         channelIdsRefused: null,
         privateChannels: null,
@@ -664,6 +670,24 @@ describe('room creation', () => {
       attention: 'The organisation’s admin withdrew approval for this app.',
       teamPlacementSupported: true,
     });
+  });
+
+  it('carries whose account makes the agent bots on a Zulip connection', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse([
+        {
+          bridge_id: 'b1',
+          bridge_type: 'zulip',
+          display_name: 'Example Zulip',
+          status: 'active',
+          agent_bots_owner: 'ada@zulip.example.com',
+        },
+      ]) as never
+    );
+
+    const [bridge] = await fetchBridges(SERVER);
+
+    expect(bridge.agentBotsOwner).toBe('ada@zulip.example.com');
   });
 
   it('carries why a Teams connection cannot make a channel yet, leaving the switch as set', async () => {
@@ -1525,7 +1549,7 @@ describe('GitHub connection transport', () => {
       { code: 'SYNTHETIC-CODE', completion_secret: input.completion_secret },
     ]);
   });
-  it('only accepts authorization URLs on the authenticated server', async () => {
+  it('only accepts authorization URLs on the authenticated server, naming both addresses', async () => {
     fetchMock.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -1542,6 +1566,28 @@ describe('GitHub connection transport', () => {
         state: 'a'.repeat(43),
         completion_secret: 'b'.repeat(43),
       })
+    ).rejects.toThrow(
+      'Console reaches this server at https://switch.example.com, but GitHub returns its ' +
+        'sign-ins to https://other.example.com. Ask whoever runs Switch to have GitHub ' +
+        'return sign-ins to https://switch.example.com.'
+    );
+  });
+  it.each([
+    ['over plain HTTP', 'http://other.example.com', 'a'.repeat(43)],
+    ['with another path', 'https://other.example.com/elsewhere?state=', 'a'.repeat(43)],
+    ['for another flow', 'https://other.example.com', 'wrong'],
+    ['carrying credentials', 'https://user:pass@other.example.com', 'a'.repeat(43)],
+  ])('calls a link on another host %s invalid, not misplaced', async (_, base, state) => {
+    const url = base.includes('?')
+      ? base + state
+      : `${base}/gateway/provider-connections/github/authorize?state=${state}`;
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ id: 'a'.repeat(43), url })));
+    await expect(
+      startGitHubConnection(SERVER, {
+        port: 12345,
+        state: 'a'.repeat(43),
+        completion_secret: 'b'.repeat(43),
+      })
     ).rejects.toThrow('invalid GitHub authorization URL');
   });
   it('accepts the server’s own address on an older server that keeps its dashboard apart', async () => {
@@ -1551,6 +1597,25 @@ describe('GitHub connection transport', () => {
         JSON.stringify({
           id: state,
           url: `https://switch-api.example.com/gateway/provider-connections/github/authorize?state=${state}`,
+        })
+      )
+    );
+    const split = {
+      ...(SERVER as object),
+      url: 'https://switch-api.example.com',
+      dashboardUrl: 'https://switch.example.com',
+    } as never;
+    await expect(
+      startGitHubConnection(split, { port: 12345, state, completion_secret: 'b'.repeat(43) })
+    ).resolves.toMatchObject({ id: state });
+  });
+  it('accepts the dashboard’s address on an older server that keeps its dashboard apart', async () => {
+    const state = 'a'.repeat(43);
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: state,
+          url: `https://switch.example.com/gateway/provider-connections/github/authorize?state=${state}`,
         })
       )
     );
@@ -2313,7 +2378,9 @@ describe('a service sign-in', () => {
       mode: 'loopback',
       url: vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
     });
-    expect((await startServiceConnection(SERVER, 'example', input)).mode).toBe('loopback');
+    expect((await startServiceConnection(SERVER, 'example', input, 'Example')).mode).toBe(
+      'loopback'
+    );
     answer({ warning: null, consent: 'write', account: 'ada@example.test' });
     expect(
       await completeServiceConnection(SERVER, 'example', state, 'SYNTHETIC-CODE', 'b'.repeat(43))
@@ -2334,11 +2401,12 @@ describe('a service sign-in', () => {
       mode: 'loopback',
       url: vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
     });
-    await startServiceConnection(SERVER, 'example', {
-      ...start,
-      choices: { site: 'datadoghq.eu' },
-      level: null,
-    });
+    await startServiceConnection(
+      SERVER,
+      'example',
+      { ...start, choices: { site: 'datadoghq.eu' }, level: null },
+      'Example'
+    );
     const [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
     expect(url).toBe(flows);
     expect(JSON.parse(init.body as string)).toEqual({
@@ -2353,7 +2421,7 @@ describe('a service sign-in', () => {
       mode: 'loopback',
       url: vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
     });
-    await startServiceConnection(SERVER, 'example', { ...input, level: 'read' });
+    await startServiceConnection(SERVER, 'example', { ...input, level: 'read' }, 'Example');
     const [, picked] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
     expect(JSON.parse(picked.body as string)).toEqual({ ...start, level: 'read' });
 
@@ -2362,7 +2430,7 @@ describe('a service sign-in', () => {
       mode: 'loopback',
       url: vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
     });
-    await startServiceConnection(SERVER, 'example', input);
+    await startServiceConnection(SERVER, 'example', input, 'Example');
     const [, unpicked] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
     expect(JSON.parse(unpicked.body as string)).toEqual(start);
   });
@@ -2389,7 +2457,7 @@ describe('a service sign-in', () => {
 
   it('accepts Core’s own authorize step on this server in core mode', async () => {
     answer({ id: state, mode: 'core', url: `${flows}/authorize?state=${state}` });
-    expect(await startServiceConnection(SERVER, 'example', input)).toEqual({
+    expect(await startServiceConnection(SERVER, 'example', input, 'Example')).toEqual({
       id: state,
       mode: 'core',
       url: `${flows}/authorize?state=${state}`,
@@ -2405,7 +2473,7 @@ describe('a service sign-in', () => {
       url: `${flows}/authorize?state=${state}`,
       callback_url: `${flows}/callback`,
     });
-    expect((await startServiceConnection(SERVER, 'example', input)).callback_url).toBe(
+    expect((await startServiceConnection(SERVER, 'example', input, 'Example')).callback_url).toBe(
       `${flows}/callback`
     );
   });
@@ -2419,7 +2487,9 @@ describe('a service sign-in', () => {
       callback_url: shared,
       callback_service: 'example-suite',
     });
-    expect((await startServiceConnection(SERVER, 'example', input)).callback_url).toBe(shared);
+    expect((await startServiceConnection(SERVER, 'example', input, 'Example')).callback_url).toBe(
+      shared
+    );
   });
 
   it('refuses a callback other than the one of the service the server names', async () => {
@@ -2430,7 +2500,7 @@ describe('a service sign-in', () => {
       callback_url: `${flows.replace('/example/', '/other/')}/callback`,
       callback_service: 'example-suite',
     });
-    await expect(startServiceConnection(SERVER, 'example', input)).rejects.toThrow(
+    await expect(startServiceConnection(SERVER, 'example', input, 'Example')).rejects.toThrow(
       'invalid sign-in URL'
     );
   });
@@ -2455,7 +2525,7 @@ describe('a service sign-in', () => {
           : vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
       callback_url: callback,
     });
-    await expect(startServiceConnection(SERVER, 'example', input)).rejects.toThrow(
+    await expect(startServiceConnection(SERVER, 'example', input, 'Example')).rejects.toThrow(
       'invalid sign-in URL'
     );
   });
@@ -2463,7 +2533,7 @@ describe('a service sign-in', () => {
   it('accepts Core’s authorize step on the separate dashboard host an older server keeps', async () => {
     const url = `https://switch-dashboard.example.com/gateway/service-connections/example/flows/authorize?state=${state}`;
     answer({ id: state, mode: 'core', url });
-    expect((await startServiceConnection(SPLIT, 'example', input)).url).toBe(url);
+    expect((await startServiceConnection(SPLIT, 'example', input, 'Example')).url).toBe(url);
   });
 
   it.each([
@@ -2473,9 +2543,19 @@ describe('a service sign-in', () => {
       `http://switch-dashboard.example.com/gateway/service-connections/example/flows/authorize?state=${state}`,
     ],
     [
-      'another server in core mode',
+      'another server in core mode over plain HTTP',
       'core',
-      `https://other.example.com/gateway/service-connections/example/flows/authorize?state=${state}`,
+      `http://other.example.com/gateway/service-connections/example/flows/authorize?state=${state}`,
+    ],
+    [
+      'another server in core mode on another path',
+      'core',
+      `https://other.example.com/gateway/service-connections/other/flows/authorize?state=${state}`,
+    ],
+    [
+      'another server in core mode with another state',
+      'core',
+      `https://other.example.com/gateway/service-connections/example/flows/authorize?state=wrong`,
     ],
     [
       'a vendor page returning elsewhere',
@@ -2499,8 +2579,22 @@ describe('a service sign-in', () => {
     ],
   ])('refuses %s', async (_name, mode, url) => {
     answer({ id: state, mode, url });
-    await expect(startServiceConnection(SPLIT, 'example', input)).rejects.toThrow(
+    await expect(startServiceConnection(SPLIT, 'example', input, 'Example')).rejects.toThrow(
       'invalid sign-in URL'
+    );
+  });
+
+  it('names both addresses when Core’s authorize step is well formed but on another server', async () => {
+    answer({
+      id: state,
+      mode: 'core',
+      url: `https://other.example.com/gateway/service-connections/example/flows/authorize?state=${state}`,
+      callback_url: 'https://other.example.com/gateway/service-connections/example/flows/callback',
+    });
+    await expect(startServiceConnection(SPLIT, 'example', input, 'Example')).rejects.toThrow(
+      'Console reaches this server at https://switch.example.com, but Example returns its ' +
+        'sign-ins to https://other.example.com. Ask whoever runs Switch to have Example ' +
+        'return sign-ins to https://switch.example.com.'
     );
   });
 
@@ -4068,6 +4162,235 @@ describe("installing the deployment's own messaging app", () => {
   });
 });
 
+describe('checking a Zulip bot of your own', () => {
+  const ORG = {
+    realm_url: 'https://zulip.example.com',
+    realm_name: 'Example',
+    zulip_version: '11.2',
+    feature_level: 400,
+    supported: true,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    getSessionCookie.mockResolvedValue(makeJwt(24 * 60 * 60));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('asks the server about an organization by its address', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(ORG) as never);
+
+    await expect(checkZulipServer(SERVER, 'https://zulip.example.com')).resolves.toEqual({
+      realmUrl: 'https://zulip.example.com',
+      realmName: 'Example',
+      zulipVersion: '11.2',
+      featureLevel: 400,
+      supported: true,
+    });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/collaborations/setup/zulip/server');
+    expect(init.method).toBe('POST');
+    expect(bodyOf(fetchMock.mock.calls[0])).toEqual({ server_url: 'https://zulip.example.com' });
+  });
+
+  it('checks the account Switch is to make its bot with, reading its name and the turn mode', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ ...ORG, full_name: 'Grace Hopper', turn_mode: 'reactions' }) as never
+    );
+
+    await expect(
+      checkZulipAccount(SERVER, {
+        serverUrl: 'https://zulip.example.com',
+        email: 'grace@zulip.example.com',
+        apiKey: 'not-a-real-owner-key',
+      })
+    ).resolves.toMatchObject({ fullName: 'Grace Hopper', turnMode: 'reactions' });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/collaborations/setup/zulip/account');
+    expect(init.method).toBe('POST');
+    expect(bodyOf(fetchMock.mock.calls[0])).toEqual({
+      server_url: 'https://zulip.example.com',
+      email: 'grace@zulip.example.com',
+      api_key: 'not-a-real-owner-key',
+    });
+  });
+
+  it("raises the server's sentence when it refuses the account, without the key", async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(
+        422,
+        '{"detail":"You\'re a guest in this Zulip organization, and guests can\'t make bots."}'
+      ) as never
+    );
+
+    const refused = checkZulipAccount(SERVER, {
+      serverUrl: 'https://zulip.example.com',
+      email: 'grace@zulip.example.com',
+      apiKey: 'not-a-real-owner-key',
+    });
+
+    await expect(refused).rejects.toThrow("You're a guest in this Zulip organization");
+    await expect(refused).rejects.not.toThrow(/not-a-real-owner-key/);
+  });
+
+  it('checks a bot, reading its owner and the turn mode it gets', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        ...ORG,
+        bot_full_name: 'Switch',
+        bot_email: 'switch-bot@zulip.example.com',
+        owner_name: null,
+        agent_bots_owner_name: null,
+        turn_mode: 'reactions',
+      }) as never
+    );
+
+    await expect(
+      checkZulipBot(SERVER, {
+        serverUrl: 'https://zulip.example.com',
+        botEmail: 'switch-bot@zulip.example.com',
+        apiKey: 'not-a-real-key',
+        owner: null,
+      })
+    ).resolves.toMatchObject({ botFullName: 'Switch', ownerName: null, turnMode: 'reactions' });
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).toBe('https://switch.example.com/gateway/collaborations/setup/zulip/check');
+    expect(bodyOf(fetchMock.mock.calls[0])).toEqual({
+      server_url: 'https://zulip.example.com',
+      bot_email: 'switch-bot@zulip.example.com',
+      api_key: 'not-a-real-key',
+    });
+  });
+
+  it('checks the agent bots owner with the bot, and reads the name Zulip gives them', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        ...ORG,
+        bot_full_name: 'Switch',
+        bot_email: 'switch-bot@zulip.example.com',
+        owner_name: 'Ada Lovelace',
+        agent_bots_owner_name: 'Grace Hopper',
+        turn_mode: 'live',
+      }) as never
+    );
+
+    await expect(
+      checkZulipBot(SERVER, {
+        serverUrl: 'https://zulip.example.com',
+        botEmail: 'switch-bot@zulip.example.com',
+        apiKey: 'not-a-real-key',
+        owner: { email: 'grace@zulip.example.com', apiKey: 'not-a-real-owner-key' },
+      })
+    ).resolves.toMatchObject({ ownerName: 'Ada Lovelace', agentBotsOwnerName: 'Grace Hopper' });
+    expect(bodyOf(fetchMock.mock.calls[0])).toEqual({
+      server_url: 'https://zulip.example.com',
+      bot_email: 'switch-bot@zulip.example.com',
+      api_key: 'not-a-real-key',
+      owner_email: 'grace@zulip.example.com',
+      owner_api_key: 'not-a-real-owner-key',
+    });
+  });
+
+  it("raises the server's sentence when it refuses the agent bots owner, without either key", async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(
+        422,
+        '{"detail":"The agent bots owner is a bot. Use the zuliprc of a person\'s account."}'
+      ) as never
+    );
+
+    const refused = checkZulipBot(SERVER, {
+      serverUrl: 'https://zulip.example.com',
+      botEmail: 'switch-bot@zulip.example.com',
+      apiKey: 'not-a-real-key',
+      owner: { email: 'grace@zulip.example.com', apiKey: 'not-a-real-owner-key' },
+    });
+
+    await expect(refused).rejects.toThrow(
+      "The agent bots owner is a bot. Use the zuliprc of a person's account."
+    );
+    await expect(refused).rejects.not.toThrow(/not-a-real-(owner-)?key/);
+  });
+
+  it("raises the server's sentence when it refuses the bot, without the key", async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(
+        422,
+        '{"detail":"That bot is a webhook bot. Make a Generic bot instead."}'
+      ) as never
+    );
+
+    const refused = checkZulipBot(SERVER, {
+      serverUrl: 'https://zulip.example.com',
+      botEmail: 'switch-bot@zulip.example.com',
+      apiKey: 'not-a-real-key',
+      owner: null,
+    });
+
+    await expect(refused).rejects.toThrow('That bot is a webhook bot. Make a Generic bot instead.');
+    await expect(refused).rejects.not.toThrow(/not-a-real-key/);
+  });
+
+  it('says a server from before the guided setup is too old, rather than "Not Found"', async () => {
+    fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
+
+    await expect(checkZulipServer(SERVER, 'https://zulip.example.com')).rejects.toThrow(
+      'This Switch server is too old to connect Zulip. Ask whoever runs it to update it, then try again.'
+    );
+  });
+
+  it('says the server is too old when the 404 carries no sentence at all', async () => {
+    fetchMock.mockResolvedValue(errorResponse(404, '<html><h1>404</h1></html>') as never);
+
+    await expect(checkZulipServer(SERVER, 'https://zulip.example.com')).rejects.toThrow(
+      'This Switch server is too old to connect Zulip. Ask whoever runs it to update it, then try again.'
+    );
+  });
+
+  it("passes on a current server's own 404 sentence instead of calling it too old", async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(404, '{"detail":"This server does not offer Zulip."}') as never
+    );
+
+    const refused = checkZulipServer(SERVER, 'https://zulip.example.com');
+
+    await expect(refused).rejects.toThrow('This server does not offer Zulip.');
+    await expect(refused).rejects.not.toThrow(/too old/);
+  });
+
+  it('waits as long as a long call, so the server says when Zulip does not answer', async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      fetchMock.mockResolvedValueOnce(jsonResponse(ORG) as never);
+      await checkZulipServer(SERVER, 'https://zulip.example.com');
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({
+          ...ORG,
+          bot_full_name: 'Switch',
+          bot_email: 'switch-bot@zulip.example.com',
+          owner_name: null,
+          agent_bots_owner_name: null,
+          turn_mode: 'live',
+        }) as never
+      );
+      await checkZulipBot(SERVER, {
+        serverUrl: 'https://zulip.example.com',
+        botEmail: 'switch-bot@zulip.example.com',
+        apiKey: 'not-a-real-key',
+        owner: null,
+      });
+
+      expect(timeoutSpy.mock.calls).toEqual([[120_000], [120_000]]);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+});
+
 describe('invitations addressed to the signed-in account', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -4698,6 +5021,18 @@ describe('agent management calls', () => {
     const [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
     expect(url).toBe('https://switch.example.com/gateway/management/controllers/controller-1');
     expect(init.method).toBe('DELETE');
+  });
+
+  it('reads the release for the standard install, and a server without the route as naming none', async () => {
+    const release = { version: '0.33.4', url: 'https://example.com/c.tgz', sha256: 'a'.repeat(64) };
+    fetchMock.mockImplementation(async () => respond(200, { controller_release: release }));
+    expect(await fetchControllerRelease(SERVER)).toEqual(release);
+    const [url] = fetchMock.mock.calls.at(-1) as unknown as [string];
+    expect(url).toBe('https://switch.example.com/gateway/management/controller-release');
+    fetchMock.mockImplementation(async () => respond(200, { controller_release: null }));
+    expect(await fetchControllerRelease(SERVER)).toBeNull();
+    fetchMock.mockImplementation(async () => respond(404, { detail: 'Not Found' }));
+    expect(await fetchControllerRelease(SERVER)).toBeNull();
   });
 
   it('reads machine descriptions and renames or describes a machine', async () => {

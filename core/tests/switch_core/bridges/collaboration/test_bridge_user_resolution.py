@@ -9,11 +9,14 @@ behaviour.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import DirectoryUser
+from switch_core.db.base import Base
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Client,
@@ -39,14 +42,19 @@ class _DirectoryAdapter:
 
 
 class _FakeLifecycle:
-    """Creates a real Client row (the ExternalUser FK needs one) and hands
+    """Creates a real Client row with the row saying whose it is, and hands
     back its id the way `create_and_start` does."""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._sf = session_factory
 
     async def create_and_start(
-        self, *, client_type: str, display_name: str, localpart: str
+        self,
+        *,
+        client_type: str,
+        display_name: str,
+        localpart: str,
+        whose: Callable[[Client], Base],
     ):
         async with self._sf() as session:
             client = Client(
@@ -55,6 +63,8 @@ class _FakeLifecycle:
                 type=client_type,
             )
             session.add(client)
+            await session.flush()
+            session.add(whose(client))
             await session.commit()
 
             class _Handle:

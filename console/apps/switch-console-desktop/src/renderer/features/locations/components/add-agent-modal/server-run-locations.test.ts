@@ -89,4 +89,15 @@ describe('the run locations a server with agent management offers', () => {
     expect(sshHostIsMachine(MACHINES, 'devbox')).toBe(true);
     expect(sshHostIsMachine(MACHINES, 'other-host')).toBe(false);
   });
+
+  it('never offers a failed setup’s device still being cleaned up, nor counts its host a machine', () => {
+    const failed = machine({
+      id: 'failed',
+      name: 'devbox',
+      local: { kind: 'ssh-host', sshHost: 'devbox', cleanup: true },
+    });
+    expect(machineRunLocations([failed])).toEqual([]);
+    expect(sshHostIsMachine([failed], 'devbox')).toBe(false);
+    expect(machineFor('devbox', [failed])).toBeNull();
+  });
 });
