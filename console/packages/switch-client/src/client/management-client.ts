@@ -1,5 +1,6 @@
 import type { CloudMachine, CloudUpdateRequest, CloudVersion } from '../contracts/cloud-machines';
 import type {
+  BrowserSignInOptions,
   Controller,
   Definition,
   DesiredState,
@@ -129,11 +130,20 @@ export class ManagementClient {
     await this.deps.call(loginPath(controllerId, provider), { method: 'DELETE' });
   }
 
-  /** Starts signing `provider` in on the machine through a browser; answers the operation it runs as. */
-  async startBrowserSignIn(controllerId: string, provider: string): Promise<Operation> {
+  /**
+   * Starts signing `provider` in on the machine through a browser; answers the
+   * operation it runs as. Kiro takes the account to sign in with
+   * (`options.kiro`), sent as a body only where there is one.
+   */
+  async startBrowserSignIn(
+    controllerId: string,
+    provider: string,
+    options: BrowserSignInOptions = {}
+  ): Promise<Operation> {
     return (
       await this.json<{ operation: Operation }>(`${loginPath(controllerId, provider)}/browser`, {
         method: 'POST',
+        ...(options.kiro ? { body: { kiro: options.kiro } } : {}),
       })
     ).operation;
   }

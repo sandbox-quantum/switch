@@ -184,6 +184,18 @@ describe('a Bedrock key with no model', () => {
     expect(screen.queryByText(/Left empty/)).toBeNull();
   });
 
+  it('names a profile Pi and Cline list in Asia-Pacific: jp. in Tokyo, global. in Mumbai', () => {
+    renderForm({ providers: ['amazon-bedrock'], model: 'optional', baseUrl: false });
+    type('AWS region', 'ap-northeast-1');
+    expect(screen.getByText('Left empty, jp.anthropic.claude-opus-5-5 is used.')).toBeVisible();
+    expect(screen.getByLabelText('Model')).toHaveAttribute(
+      'placeholder',
+      'jp.anthropic.claude-opus-5-5'
+    );
+    type('AWS region', 'ap-south-1');
+    expect(screen.getByText('Left empty, global.anthropic.claude-opus-5-5 is used.')).toBeVisible();
+  });
+
   it('says nothing where the CLI needs a model given', () => {
     renderForm({ providers: ['amazon-bedrock'], model: 'required', baseUrl: false });
     type('AWS region', 'eu-west-1');

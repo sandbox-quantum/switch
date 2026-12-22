@@ -14,7 +14,7 @@ import {
 /** The command that signs Google's Antigravity CLI in for its ACP server. */
 export const AGY_LOGIN = 'agy acp --login';
 
-export const ANTIGRAVITY_SIGN_IN = `Sign in to Antigravity on the execution host with ${AGY_LOGIN}, or set GEMINI_API_KEY.`;
+export const ANTIGRAVITY_SIGN_IN = `Sign in to Antigravity on the execution host with ${AGY_LOGIN}, or set GEMINI_API_KEY to a Gemini API key, which Switch signs each session in with.`;
 
 /** How a retired Switch wrapper install is signed in: it keeps a profile of its own. */
 /** The command that signs a retired Switch wrapper install in, into its own profile. */

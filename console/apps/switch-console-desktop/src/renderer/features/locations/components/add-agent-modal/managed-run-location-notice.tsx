@@ -3,7 +3,10 @@ import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, Server } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { TurnOnMachine } from '@renderer/features/machines/turn-on-machine';
+import {
+  type MachineSetupChoice,
+  TurnOnMachine,
+} from '@renderer/features/machines/turn-on-machine';
 import {
   advancedConfigFromForm,
   MODEL_FIELD,
@@ -45,6 +48,14 @@ export function ManagedRunLocationNotice({
 }) {
   const queryClient = useQueryClient();
   const [enabling, setEnabling] = useState(false);
+  // Why the last turn-on failed, kept in view: a refusal says what to do on
+  // the host, which a toast would take away before it could be followed.
+  // Kept with the host, server and workspace it is about, so another one's
+  // form doesn't show it.
+  const target = `${sshHost ?? ''}|${serverId}|${workspaceId}`;
+  const [failure, setFailure] = useState<{ target: string; text: string } | null>(null);
+  const problem = failure?.target === target ? failure.text : null;
+  const setProblem = (text: string | null) => setFailure(text === null ? null : { target, text });
   const notice = newAgentMachineNotice(machine, { label, sshHost });
 
   if (enabling)
@@ -67,11 +78,12 @@ export function ManagedRunLocationNotice({
       </p>
     );
 
-  async function enable() {
+  async function enable(choice: MachineSetupChoice) {
     setEnabling(true);
+    setProblem(null);
     try {
       if (sshHost) {
-        await rpc.hostControllers.enable({ sshHost, serverId, workspaceId });
+        await rpc.hostControllers.enable({ sshHost, serverId, workspaceId, ...choice });
         // Making it a machine puts Switch's shared host there, which is what
         // checks a provider's sign-in on it.
         void invalidateHostProviderReadiness(queryClient, sshHost);
@@ -83,6 +95,7 @@ export function ManagedRunLocationNotice({
         sshHost ? `Could not make ${label} a machine.` : 'Could not turn on managed agents here.'
       );
       toast({ title: headline, description: detail ?? undefined, variant: 'destructive' });
+      if (sshHost) setProblem(detail ? `${headline} ${detail}` : headline);
     } finally {
       setEnabling(false);
     }
@@ -96,12 +109,18 @@ export function ManagedRunLocationNotice({
         {notice.enable && (
           <TurnOnMachine
             serverId={serverId}
+            workspaceId={workspaceId}
             label={label}
             sshHost={sshHost}
             buttonLabel={notice.enable.label}
             busy={enabling}
-            onConfirm={() => void enable()}
+            onConfirm={(choice) => void enable(choice)}
           />
+        )}
+        {problem && (
+          <p role="alert" className="[overflow-wrap:anywhere] whitespace-pre-line text-destructive">
+            {problem}
+          </p>
         )}
       </div>
     </div>

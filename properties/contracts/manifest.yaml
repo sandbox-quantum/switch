@@ -8,6 +8,12 @@ contracts:
     runners:
       python: core/tests/switch_core/sessions/test_contract_parity.py
       typescript: console/packages/shared/src/session-v1/session-v1.test.ts
+  - id: controller-release
+    path: properties/contracts/controller-release-vectors.json
+    description: Controller release lines (stable x.y.z, prerelease x.y.z-<prerelease>) and which releases are named to which running versions
+    runners:
+      python: core/tests/switch_core/management/test_release_line.py
+      typescript: console/packages/agent-controller/src/update.test.ts
   - id: addressing
     path: properties/contracts/addressing-vectors.json
     description: Language-agnostic addressing vectors (mention parsing and AddressingPolicy.allows evaluation)

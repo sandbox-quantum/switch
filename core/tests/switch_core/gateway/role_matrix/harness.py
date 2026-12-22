@@ -47,7 +47,9 @@ from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.install import MessagingInstallerRegistry
+from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.config import SwitchConfig
 from switch_core.connections.app_credentials import ConnectorApps
@@ -102,6 +104,7 @@ from switch_core.management.wiring import (
 from switch_core.organization_directory import LocalDirectory
 from switch_core.outbound import GuardedAsyncClient, OutboundPolicy
 from switch_core.plugins.items import RoomItems
+from switch_core.plugins.packages import PluginPackages
 from switch_core.plugins.service import Plugins
 from switch_core.process_lease import ProcessLease
 from switch_core.providers.github import GitHubConnections, GitHubReach
@@ -289,6 +292,23 @@ class _Bridges:
     def webhook_url(self, bridge_id: str, bridge_type: str) -> str | None:
         return None
 
+    def unoffered_platform(self, bridge_type: str) -> str | None:
+        return None
+
+    def shared_claim_attention(self, bridge_id: str) -> str | None:
+        return None
+
+    def agent_bots_owner(self, bridge_type: str, connection_config: object) -> None:
+        return None
+
+    def edit_needs_credentials(
+        self, bridge_type: str, current: object, changes: object
+    ) -> str | None:
+        return None
+
+    def adapter_class(self, bridge_type: str) -> type[PlatformAdapter] | None:
+        return ZulipAdapter if bridge_type == "zulip" else None
+
     def __getattr__(self, attr: str) -> Any:
         return getattr(self._fake, attr)
 
@@ -435,12 +455,20 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
         session_factory=session_factory,
         router=router_on(session_factory),
         keyring=settings.keyring,
+        apps_url=None,
     )
     gateway.state.plugins = Plugins(
         session_factory=session_factory,
         keyring=settings.keyring,
         declared=[],
         urls=gateway.state.app_urls,
+        apps_url=None,
+    )
+    gateway.state.plugin_packages = PluginPackages(
+        plugins=gateway.state.plugins,
+        keyring=settings.keyring,
+        apps_url=None,
+        max_bytes=1024 * 1024,
     )
     gateway.state.service_broker = github_broker(
         session_factory, settings.keyring, FakeVendor()

@@ -2,6 +2,7 @@ import {
   Alert,
   Box,
   Button,
+  ButtonBase,
   Chip,
   CircularProgress,
   Dialog,
@@ -9,6 +10,7 @@ import {
   DialogContent,
   DialogContentText,
   DialogTitle,
+  Divider,
   FormControlLabel,
   Link,
   Paper,
@@ -17,16 +19,38 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { type ChangeEvent, useCallback, useState } from "react";
+import { type ChangeEvent, useCallback, useRef, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
-import type { InstalledPlugin, Plugin, PluginManifest } from "@switch-console/switch-client/contracts/plugins";
+import type {
+  InstalledPlugin,
+  Plugin,
+  PluginDraft,
+  PluginManifest,
+  PluginVersion,
+} from "@switch-console/switch-client/contracts/plugins";
 import { pluginsClient } from "../../data/clients";
+import {
+  PackageFields,
+  UploadVersionDialog,
+  UploadedDialog,
+  VersionsPanel,
+  goLiveQuestion,
+} from "./PluginVersions";
 import { useLoad } from "./useLoad";
 
 function describe(cause: unknown): string {
   return cause instanceof Error && cause.message ? cause.message : "Something went wrong.";
+}
+
+function safeHttpUrl(value: string): string | null {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
 }
 
 /** `text` read as a manifest, or a sentence saying why it is not one. */
@@ -50,13 +74,28 @@ export function parseManifest(text: string): PluginManifest | string {
  * actions that make them, the agents it needs and its settings. Anyone in the
  * workspace sees them; an admin installs, changes and removes them, but for a
  * plug-in the server's configuration installs.
+ *
+ * A plug-in's web app is either served by whoever built it, and installed
+ * from its manifest, or hosted by Switch, and uploaded as a package in
+ * versions: a version is a draft until an admin makes it live, which is what
+ * installs the plug-in. A slug with versions and none live yet is listed with
+ * the installed plug-ins, as not live yet.
  */
 export default function PluginsPage() {
   const { capabilities, session } = useAuth();
   const admin = capabilities.administersWorkspace;
   const load = useCallback(() => pluginsClient.plugins(), [session?.tenant?.id]);
   const { data: plugins, error, loading, refetch } = useLoad(load);
+  const loadDrafts = useCallback(
+    async (): Promise<PluginDraft[]> => (admin ? pluginsClient.drafts() : []),
+    [admin, session?.tenant?.id],
+  );
+  const { data: drafts, error: draftsError, refetch: refetchDrafts } = useLoad(loadDrafts);
+  const [versionsKey, setVersionsKey] = useState(0);
   const [installing, setInstalling] = useState(false);
+  const [uploadingTo, setUploadingTo] = useState<string | null>(null);
+  const [uploaded, setUploaded] = useState<PluginVersion | null>(null);
+  const [goingLive, setGoingLive] = useState<{ version: PluginVersion; liveVersion: number | null } | null>(null);
   const [editing, setEditing] = useState<Plugin | null>(null);
   const [removing, setRemoving] = useState<Plugin | null>(null);
   const [rotating, setRotating] = useState<Plugin | null>(null);
@@ -67,6 +106,46 @@ export default function PluginsPage() {
     if (installed.secret !== null) setSecret(installed);
     void refetch();
   };
+
+  /** After a version was uploaded, made live or deleted: every list that shows versions, again. */
+  const versionsChanged = () => {
+    setVersionsKey((key) => key + 1);
+    void refetchDrafts();
+  };
+
+  const nameOf = (slug: string) =>
+    plugins?.find((plugin) => plugin.slug === slug)?.name ?? drafts?.find((draft) => draft.slug === slug)?.name ?? slug;
+  const liveVersionOf = (slug: string) => plugins?.find((plugin) => plugin.slug === slug)?.liveVersion ?? null;
+
+  const onUploaded = (version: PluginVersion) => {
+    setInstalling(false);
+    setUploadingTo(null);
+    setUploaded(version);
+    versionsChanged();
+  };
+
+  const versionsOf = (slug: string, name: string) => (
+    <VersionsPanel
+      slug={slug}
+      name={name}
+      reloadKey={versionsKey}
+      onUpload={() => setUploadingTo(slug)}
+      onMakeLive={(version, liveVersion) => setGoingLive({ version, liveVersion })}
+      onDeleted={versionsChanged}
+    />
+  );
+
+  // The question outlives `goingLive`, so the dialog still reads right while it closes.
+  const question = useRef<ReturnType<typeof goLiveQuestion> | null>(null);
+  if (goingLive)
+    question.current = goLiveQuestion(
+      nameOf(goingLive.version.slug),
+      goingLive.version.version,
+      goingLive.liveVersion,
+    );
+
+  const installedSlugs = new Set(plugins?.map((plugin) => plugin.slug));
+  const notLiveYet = (drafts ?? []).filter((draft) => !installedSlugs.has(draft.slug));
 
   return (
     <Box>
@@ -79,13 +158,14 @@ export default function PluginsPage() {
         description={
           <Typography variant="body2" sx={{ color: "text.secondary", mb: 3 }}>
             What is installed in this workspace on top of Switch, such as the design playground: a store keeping
-            items in rooms, a web app, kinds of room and the actions that start them, and the agents it needs.
+            items in rooms, a web app, kinds of room and the actions that start them, and the agents it needs. A
+            plug-in's web app is hosted by Switch, from a package you upload, or by whoever built it.
           </Typography>
         }
         actions={
           admin ? (
             <Button variant="contained" onClick={() => setInstalling(true)}>
-              Install plug-in
+              Add a plug-in
             </Button>
           ) : undefined
         }
@@ -97,7 +177,12 @@ export default function PluginsPage() {
       )}
       {loading && <CircularProgress size={24} />}
       {error && <Alert severity="error">Could not read the workspace's plug-ins: {error}</Alert>}
-      {plugins && plugins.length === 0 && (
+      {draftsError && (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          Could not read the plug-ins that are uploaded and not live yet: {draftsError}
+        </Alert>
+      )}
+      {plugins && plugins.length === 0 && notLiveYet.length === 0 && (
         <Typography sx={{ color: "text.secondary" }}>No plug-in is installed in this workspace.</Typography>
       )}
       <Stack spacing={2}>
@@ -106,21 +191,54 @@ export default function PluginsPage() {
             key={plugin.slug}
             plugin={plugin}
             admin={admin}
+            versions={admin && plugin.hosted ? versionsOf(plugin.slug, plugin.name) : null}
             onEdit={() => setEditing(plugin)}
             onRotate={() => setRotating(plugin)}
             onRemove={() => setRemoving(plugin)}
           />
         ))}
+        {notLiveYet.map((draft) => (
+          <DraftCard key={`draft:${draft.slug}`} draft={draft} versions={versionsOf(draft.slug, draft.name)} />
+        ))}
       </Stack>
       {installing && (
-        <InstallDialog
+        <AddDialog
           onClose={() => setInstalling(false)}
-          onDone={(installed) => {
+          onInstalled={(installed) => {
             setInstalling(false);
             written(installed);
           }}
+          onUploaded={onUploaded}
         />
       )}
+      {uploadingTo !== null && (
+        <UploadVersionDialog name={nameOf(uploadingTo)} onClose={() => setUploadingTo(null)} onDone={onUploaded} />
+      )}
+      {uploaded && !goingLive && (
+        <UploadedDialog
+          version={uploaded}
+          name={nameOf(uploaded.slug)}
+          liveVersion={liveVersionOf(uploaded.slug)}
+          onMakeLive={() => setGoingLive({ version: uploaded, liveVersion: liveVersionOf(uploaded.slug) })}
+          onClose={() => setUploaded(null)}
+        />
+      )}
+      <ConfirmDialog
+        open={goingLive !== null}
+        title={question.current?.title ?? ""}
+        description={question.current?.description}
+        confirmLabel={question.current?.confirmLabel ?? "Make live"}
+        tone="plain"
+        onConfirm={async () => {
+          if (!goingLive) return;
+          const installed = await pluginsClient.makeLive(goingLive.version.slug, goingLive.version.version);
+          setUploaded(null);
+          setGoingLive(null);
+          versionsChanged();
+          written(installed);
+        }}
+        onClose={() => setGoingLive(null)}
+      />
       {editing && (
         <EditDialog
           plugin={editing}
@@ -149,13 +267,17 @@ export default function PluginsPage() {
       <ConfirmDialog
         open={removing !== null}
         title={`Remove ${removing?.name ?? "the plug-in"}?`}
-        description="Every item its store keeps in a room is taken out of the room. The rooms stay, but nobody can start new ones through it, and signing in no longer lands on its addresses."
+        description={
+          "Every item its store keeps in a room is taken out of the room. The rooms stay, but nobody can start new ones through it, and signing in no longer lands on its addresses." +
+          (removing?.hosted ? " Switch stops serving it, and every version uploaded for it is deleted." : "")
+        }
         confirmLabel="Remove"
         tone="destructive"
         onConfirm={async () => {
           if (!removing) return;
           await pluginsClient.remove(removing.slug);
           setRemoving(null);
+          versionsChanged();
           void refetch();
         }}
         onClose={() => setRemoving(null)}
@@ -178,12 +300,15 @@ function Line({ label, children }: { label: string; children: React.ReactNode })
 function PluginCard({
   plugin,
   admin,
+  versions,
   onEdit,
   onRotate,
   onRemove,
 }: {
   plugin: Plugin;
   admin: boolean;
+  /** The versions of a plug-in Switch hosts, for an admin; null otherwise. */
+  versions: React.ReactNode;
   onEdit: () => void;
   onRotate: () => void;
   onRemove: () => void;
@@ -199,6 +324,7 @@ function PluginCard({
           {plugin.slug}
         </Typography>
         {plugin.declared && <Chip size="small" label="Set in Switch's configuration" />}
+        {plugin.hosted && <Chip size="small" label="Hosted by Switch" />}
         <Box sx={{ flex: 1 }} />
         {admin && !plugin.declared && (
           <>
@@ -225,34 +351,58 @@ function PluginCard({
         <Line label="Store">
           {plugin.store ? (
             <>
-              <Typography variant="body2" sx={{ fontFamily: "monospace" }}>
-                {plugin.store.baseUrl}
-              </Typography>
+              {plugin.store.kept || plugin.store.baseUrl === null ? (
+                <Typography variant="body2">Items kept by Switch</Typography>
+              ) : (
+                <Typography variant="body2" sx={{ fontFamily: "monospace" }}>
+                  {plugin.store.baseUrl}
+                </Typography>
+              )}
               <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 Keeps {plugin.store.itemTypes.map((type) => type.name).join(", ")}
               </Typography>
-              <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                Agents reach it through Switch
-                {plugin.store.relayUrl ? `, which forwards to ${plugin.store.relayUrl}` : ""}
-              </Typography>
+              {!plugin.store.kept && (
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  Agents reach it through Switch
+                  {plugin.store.relayUrl ? `, which forwards to ${plugin.store.relayUrl}` : ""}
+                </Typography>
+              )}
             </>
           ) : (
             <Typography variant="body2">None</Typography>
           )}
         </Line>
-        <Line label="Screens">
+        <Line label={plugin.hosted ? "Address" : "Screens"}>
           {plugin.urls.length === 0 ? (
-            <Typography variant="body2">None</Typography>
+            <Typography variant="body2">
+              {plugin.hosted ? "None: this server has no address to serve plug-ins at" : "None"}
+            </Typography>
           ) : (
-            plugin.urls.map((url) => (
-              <Typography key={url} variant="body2">
-                <Link href={url} target="_blank" rel="noreferrer">
-                  {url}
-                </Link>
-              </Typography>
-            ))
+            plugin.urls.map((url) => {
+              const href = safeHttpUrl(url);
+              return (
+                <Typography key={url} variant="body2">
+                  {href ? (
+                    <Link href={href} target="_blank" rel="noreferrer">
+                      {url}
+                    </Link>
+                  ) : (
+                    url
+                  )}
+                </Typography>
+              );
+            })
           )}
         </Line>
+        {plugin.hosted && (
+          <Line label="Live version">
+            <Typography variant="body2">
+              {plugin.liveVersion === null
+                ? "None yet: nobody can open it until a version is made live"
+                : `Version ${plugin.liveVersion}`}
+            </Typography>
+          </Line>
+        )}
         <Line label="Room kinds">
           <Typography variant="body2">{plugin.roomKinds.join(", ") || "None"}</Typography>
         </Line>
@@ -302,6 +452,35 @@ function PluginCard({
           Switch's configuration installs this plug-in in every workspace, so it is changed there, not here.
         </Typography>
       )}
+      {versions && (
+        <>
+          <Divider sx={{ my: 2 }} />
+          {versions}
+        </>
+      )}
+    </Paper>
+  );
+}
+
+/** A plug-in uploaded for Switch to host, with no version made live yet: not installed, and seen by nobody. */
+function DraftCard({ draft, versions }: { draft: PluginDraft; versions: React.ReactNode }) {
+  return (
+    <Paper variant="outlined" sx={{ p: 2 }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 1.5, flexWrap: "wrap" }}>
+        <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+          {draft.name}
+        </Typography>
+        <Typography variant="body2" sx={{ color: "text.secondary", fontFamily: "monospace" }}>
+          {draft.slug}
+        </Typography>
+        <Chip size="small" variant="outlined" label="Not live yet" />
+        <Chip size="small" label="Hosted by Switch" />
+      </Stack>
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
+        Uploaded, and not installed: nobody in the workspace sees it until you make a version live.
+      </Typography>
+      <Divider sx={{ my: 2 }} />
+      {versions}
     </Paper>
   );
 }
@@ -335,63 +514,152 @@ function SecretDialog({ installed, onClose }: { installed: InstalledPlugin; onCl
   );
 }
 
-/** A manifest pasted or read from a file, installed as a new plug-in. */
-function InstallDialog({
+function HostChoice({
+  selected,
+  title,
+  children,
+  onSelect,
+}: {
+  selected: boolean;
+  title: string;
+  children: React.ReactNode;
+  onSelect: () => void;
+}) {
+  return (
+    <ButtonBase
+      role="radio"
+      aria-checked={selected}
+      onClick={onSelect}
+      sx={{
+        flex: 1,
+        display: "block",
+        textAlign: "left",
+        p: 2,
+        borderRadius: 2,
+        border: "1px solid",
+        borderColor: selected ? "primary.main" : "divider",
+        boxShadow: selected ? (theme) => `inset 0 0 0 1px ${theme.palette.primary.main}` : "none",
+      }}
+    >
+      <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+        {title}
+      </Typography>
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
+        {children}
+      </Typography>
+    </ButtonBase>
+  );
+}
+
+/**
+ * A plug-in added, after saying where its web app lives: hosted by Switch,
+ * and uploaded as a package that stays a draft until it is made live, or
+ * hosted by whoever built it, and installed from its manifest.
+ */
+function AddDialog({
   onClose,
-  onDone,
+  onInstalled,
+  onUploaded,
 }: {
   onClose: () => void;
-  onDone: (installed: InstalledPlugin) => void;
+  onInstalled: (installed: InstalledPlugin) => void;
+  onUploaded: (version: PluginVersion) => void;
 }) {
+  const [host, setHost] = useState<"switch" | "self" | null>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [note, setNote] = useState("");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const readFile = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) setText(await file.text());
+    const chosen = event.target.files?.[0];
+    if (chosen) setText(await chosen.text());
   };
 
-  const install = async () => {
-    const manifest = parseManifest(text);
-    if (typeof manifest === "string") {
-      setError(manifest);
-      return;
+  const choose = (next: "switch" | "self") => {
+    if (busy) return;
+    setHost(next);
+    setError(null);
+  };
+
+  const add = async () => {
+    let work: () => Promise<void>;
+    if (host === "switch") {
+      if (!file) return;
+      work = async () => onUploaded(await pluginsClient.publishPackage(file, note.trim() || undefined));
+    } else {
+      const manifest = parseManifest(text);
+      if (typeof manifest === "string") {
+        setError(manifest);
+        return;
+      }
+      work = async () => onInstalled(await pluginsClient.install(manifest));
     }
     setBusy(true);
     setError(null);
     try {
-      onDone(await pluginsClient.install(manifest));
+      await work();
     } catch (failure) {
       setError(describe(failure));
       setBusy(false);
     }
   };
 
+  const ready = host === "switch" ? file !== null : host === "self" && text.trim() !== "";
+
   return (
     <Dialog open onClose={busy ? undefined : onClose} fullWidth maxWidth="md">
-      <DialogTitle>Install a plug-in</DialogTitle>
+      <DialogTitle>Add a plug-in</DialogTitle>
       <DialogContent>
-        <DialogContentText sx={{ mb: 2 }}>
-          Paste the plug-in's manifest (its <code>plugin.json</code>), or read it from a file. A plug-in with a store
-          gets a secret to share with it, shown once when it is installed.
-        </DialogContentText>
-        <Button component="label" size="small" sx={{ mb: 1 }}>
-          Read from a file
-          <input hidden type="file" accept="application/json,.json" onChange={(event) => void readFile(event)} />
-        </Button>
-        <TextField
-          label="Manifest"
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          multiline
-          minRows={12}
-          maxRows={24}
-          fullWidth
-          slotProps={{ htmlInput: { style: { fontFamily: "monospace", fontSize: 13 }, spellCheck: false } }}
-        />
+        <DialogContentText sx={{ mb: 2 }}>Where does the plug-in's web app live?</DialogContentText>
+        <Stack
+          role="radiogroup"
+          aria-label="Where the plug-in's web app lives"
+          direction={{ xs: "column", sm: "row" }}
+          spacing={2}
+          sx={{ mb: 3 }}
+        >
+          <HostChoice selected={host === "switch"} title="Switch hosts it" onSelect={() => choose("switch")}>
+            You give the built web app as a package. Switch serves it at an address of its own.
+          </HostChoice>
+          <HostChoice selected={host === "self"} title="I host it" onSelect={() => choose("self")}>
+            You run the web app yourself. Switch only needs its manifest, which names its address.
+          </HostChoice>
+        </Stack>
+        {host === "switch" && (
+          <>
+            <PackageFields file={file} note={note} disabled={busy} onFile={setFile} onNote={setNote} />
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 2 }}>
+              The package is uploaded as a draft, version 1 of a new plug-in: nobody sees it until you make it live,
+              and you can try it first.
+            </Typography>
+          </>
+        )}
+        {host === "self" && (
+          <>
+            <DialogContentText sx={{ mb: 2 }}>
+              Paste the plug-in's manifest (its <code>plugin.json</code>), or read it from a file. A plug-in with a
+              store gets a secret to share with it, shown once when it is installed.
+            </DialogContentText>
+            <Button component="label" size="small" sx={{ mb: 1 }}>
+              Read from a file
+              <input hidden type="file" accept="application/json,.json" onChange={(event) => void readFile(event)} />
+            </Button>
+            <TextField
+              label="Manifest"
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              multiline
+              minRows={12}
+              maxRows={24}
+              fullWidth
+              slotProps={{ htmlInput: { style: { fontFamily: "monospace", fontSize: 13 }, spellCheck: false } }}
+            />
+          </>
+        )}
         {error && (
-          <Alert severity="error" sx={{ mt: 2 }}>
+          <Alert severity="error" sx={{ mt: 2, overflowWrap: "anywhere" }}>
             {error}
           </Alert>
         )}
@@ -400,8 +668,8 @@ function InstallDialog({
         <Button onClick={onClose} disabled={busy}>
           Cancel
         </Button>
-        <Button variant="contained" onClick={() => void install()} disabled={busy || !text.trim()}>
-          {busy ? "Installing…" : "Install"}
+        <Button variant="contained" onClick={() => void add()} disabled={busy || !ready}>
+          {host === "switch" ? (busy ? "Uploading…" : "Upload") : busy ? "Installing…" : "Install"}
         </Button>
       </DialogActions>
     </Dialog>
@@ -452,6 +720,7 @@ function EditForm({
 }) {
   const [name, setName] = useState(manifest.name);
   const [description, setDescription] = useState(manifest.description ?? "");
+  const hosted = manifest.screens?.hosted === true;
   const [urls, setUrls] = useState((manifest.screens?.urls ?? []).join("\n"));
   const [settings, setSettings] = useState(JSON.stringify(manifest.settings ?? {}, null, 2));
   const [asJson, setAsJson] = useState(false);
@@ -477,7 +746,7 @@ function EditForm({
       ...rest,
       name: name.trim(),
       ...(description.trim() ? { description: description.trim() } : {}),
-      ...(screens.length > 0 ? { screens: { urls: screens } } : {}),
+      ...(hosted ? { screens: { hosted: true } } : screens.length > 0 ? { screens: { urls: screens } } : {}),
       settings: parsed as Record<string, unknown>,
     };
   };
@@ -550,15 +819,22 @@ function EditForm({
               multiline
               fullWidth
             />
-            <TextField
-              label="Screens"
-              helperText="One address per line: where people open its web app. Signing in from one lands back there."
-              value={urls}
-              onChange={(event) => setUrls(event.target.value)}
-              multiline
-              minRows={2}
-              fullWidth
-            />
+            {hosted ? (
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                Switch hosts its screens: upload a version to change them. Making a version live changes the
+                plug-in to that version's manifest, so a change made here lasts until then.
+              </Typography>
+            ) : (
+              <TextField
+                label="Screens"
+                helperText="One address per line: where people open its web app. Signing in from one lands back there."
+                value={urls}
+                onChange={(event) => setUrls(event.target.value)}
+                multiline
+                minRows={2}
+                fullWidth
+              />
+            )}
             <TextField
               label="Settings"
               helperText="A JSON object the plug-in reads, such as its default agent."

@@ -182,3 +182,13 @@ export type SlackOwnAppSetup = {
 
 /** Both tokens of a Slack app work, and the workspace they belong to. */
 export type SlackTokensChecked = { workspaceId: string; workspaceName: string; botName: string };
+
+export type {
+  ZulipAccount,
+  ZulipAccountChecked,
+  ZulipAccountToCheck,
+  ZulipBot,
+  ZulipBotChecked,
+  ZulipServerInfo,
+  ZulipTurnMode,
+} from '@switch-console/switch-client/contracts/zulip-setup';

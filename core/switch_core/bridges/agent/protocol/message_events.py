@@ -53,10 +53,12 @@ def message_event(
     attachments: list[AttachmentRef] | None = None,
     opening_message: str | None = None,
     sender_role: str | None = None,
+    platform: str | None = None,
     mid_turn_delivery: Literal["steer", "queue"] = "steer",
     switch_notice: str | None = None,
     routed_reason: Literal["decided", "fallback"] | None = None,
     follow_up: FollowUp | None = None,
+    context: bool = False,
 ) -> AgentEvent:
     """Build the `message` event the agent receives, with any attached files.
 
@@ -91,11 +93,13 @@ def message_event(
             attachments=attachments or [],
             opening_message=opening_message,
             sender_role=sender_role,
+            platform=platform,
             mid_turn_delivery=mid_turn_delivery,
             switch_notice=switch_notice,
             routed=routed_reason is not None,
             routed_reason=routed_reason,
             follow_up=follow_up,
+            context=context,
         ),
     )
 

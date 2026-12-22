@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,12 +24,14 @@ import { createMuseAdapter } from './muse-adapter';
 
 const servers: FakeAppServer[] = [];
 const spawnArgs: string[][] = [];
+const spawnEnvs: Array<Record<string, string> | undefined> = [];
 
 let nextServerSetup: ((server: FakeAppServer) => void) | null = null;
 
 vi.mock('../provider-process', () => ({
-  spawnProvider: (_command: string, args: string[]) => {
+  spawnProvider: (_command: string, args: string[], options?: { env?: Record<string, string> }) => {
     spawnArgs.push(args);
+    spawnEnvs.push(options?.env);
     const server = new FakeAppServer();
     servers.push(server);
     if (nextServerSetup) {
@@ -75,6 +86,7 @@ describe('MuseAdapter', () => {
   beforeEach(() => {
     servers.length = 0;
     spawnArgs.length = 0;
+    spawnEnvs.length = 0;
     nextServerSetup = null;
   });
 
@@ -98,7 +110,94 @@ describe('MuseAdapter', () => {
       '--trust-workspace',
       '-c',
       'endpoint_transport.base_url="http://127.0.0.1:41000/v1"',
+      // Muse 1.4.28 sends telemetry to api.meta.ai with the key it holds, the gateway's token here.
+      '-c',
+      'telemetry.enabled=false',
     ]);
+  });
+
+  describe('a sign-in file given to the machine', () => {
+    let root: string;
+    beforeEach(async () => {
+      root = await realpath(await mkdtemp(join(tmpdir(), 'muse-overlay-')));
+    });
+    afterEach(async () => {
+      await rm(root, { recursive: true, force: true });
+    });
+
+    it('runs muse serve on an overlay of the person’s config folder, leaving git’s and the agent’s own as they were', async () => {
+      const home = join(root, 'home');
+      const config = join(home, '.config');
+      await mkdir(join(config, 'git'), { recursive: true });
+      await mkdir(join(config, 'muse'), { recursive: true });
+      await writeFile(join(config, 'git', 'config'), '[user]\n\tname = Person\n');
+      await writeFile(join(config, 'muse', 'settings.json'), '{"schema_version":1}');
+      await writeFile(join(config, 'muse', 'auth.json'), '{"person":"own"}');
+      const given = join(root, 'agent', 'provider-config');
+      await mkdir(join(given, 'muse'), { recursive: true });
+      await writeFile(join(given, 'muse', 'auth.json'), '{"given":"sign-in"}');
+      const adapter = createMuseAdapter({ binaryPath: '/usr/local/bin/muse' });
+      await adapter.startSession(
+        baseStartInput({
+          env: { PATH: '/usr/bin', HOME: home, SWITCH_MUSE_CONFIG_HOME: given, META_API_KEY: '' },
+        })
+      );
+      expect(spawnEnvs[0]?.XDG_CONFIG_HOME).toBe(given);
+      // Git's config folder is the person's own, through the overlay.
+      expect(await realpath(join(given, 'git'))).toBe(await realpath(join(config, 'git')));
+      expect(await readFile(join(given, 'git', 'config'), 'utf8')).toContain('name = Person');
+      // Muse reads the person's settings and the given sign-in, never the person's own.
+      expect((await readdir(join(given, 'muse'))).sort()).toEqual(['auth.json', 'settings.json']);
+      expect(await readFile(join(given, 'muse', 'settings.json'), 'utf8')).toBe(
+        '{"schema_version":1}'
+      );
+      expect(await readFile(join(given, 'muse', 'auth.json'), 'utf8')).toBe('{"given":"sign-in"}');
+      expect(await readFile(join(config, 'muse', 'auth.json'), 'utf8')).toBe('{"person":"own"}');
+      await adapter.stopAll();
+    });
+
+    it('takes the person’s config folder from XDG_CONFIG_HOME, but never the overlay itself', async () => {
+      const xdg = join(root, 'xdg');
+      await mkdir(join(xdg, 'gh'), { recursive: true });
+      const given = join(root, 'provider-config');
+      const adapter = createMuseAdapter({ binaryPath: '/usr/local/bin/muse' });
+      await adapter.startSession(
+        baseStartInput({
+          env: {
+            PATH: '/usr/bin',
+            HOME: join(root, 'home'),
+            XDG_CONFIG_HOME: xdg,
+            SWITCH_MUSE_CONFIG_HOME: given,
+          },
+        })
+      );
+      expect(await realpath(join(given, 'gh'))).toBe(await realpath(join(xdg, 'gh')));
+      await adapter.stopAll();
+      // An agent configured before the overlay named it as XDG_CONFIG_HOME.
+      await mkdir(join(root, 'home', '.config', 'git'), { recursive: true });
+      await adapter.startSession(
+        baseStartInput({
+          sessionId: 'sess-2',
+          env: {
+            PATH: '/usr/bin',
+            HOME: join(root, 'home'),
+            XDG_CONFIG_HOME: given,
+            SWITCH_MUSE_CONFIG_HOME: given,
+          },
+        })
+      );
+      expect(await realpath(join(given, 'git'))).toBe(
+        await realpath(join(root, 'home', '.config', 'git'))
+      );
+      await adapter.stopAll();
+    });
+
+    it('leaves XDG_CONFIG_HOME alone without one', async () => {
+      const adapter = createMuseAdapter({ binaryPath: '/usr/local/bin/muse' });
+      await adapter.startSession(baseStartInput());
+      expect(spawnEnvs[0]?.XDG_CONFIG_HOME).toBeUndefined();
+      await adapter.stopAll();
+    });
   });
 
   it('starts a session, passes runtimeMode flags, streams a turn and ignores internal items', async () => {

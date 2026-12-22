@@ -27,6 +27,7 @@ import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '@switch-console/chat-ui/contracts/machine-logins';
+import type { KiroSignInChoice } from '@switch-console/chat-ui/contracts/machine-logins';
 import {
   boxModelLoginSupport,
   boxModelProviders,
@@ -131,15 +132,23 @@ import {
 
 /** This Console's own controllers on a server: this computer's, and its SSH hosts'. */
 async function localControllersOn(serverId: string): Promise<LocalControllers> {
-  const [thisComputer, hosts, thisComputerKey] = await Promise.all([
+  const [thisComputer, hosts, cleanups, thisComputerKey] = await Promise.all([
     embeddedControllerService.enrolledControllerId(serverId),
     hostControllerService.recordsOn(serverId),
+    hostControllerService.cleanupsOn(serverId),
     embeddedControllerService.sealingPublicKey(serverId).catch(() => null),
   ]);
   return {
     thisComputer,
     thisComputerKeyed: thisComputerKey !== null,
-    sshHosts: hosts.map(({ controllerId, sshHost }) => ({ controllerId, sshHost })),
+    sshHosts: [
+      ...hosts.map(({ controllerId, sshHost }) => ({ controllerId, sshHost })),
+      ...cleanups.map(({ controllerId, sshHost }) => ({
+        controllerId,
+        sshHost,
+        cleanup: true as const,
+      })),
+    ],
   };
 }
 
@@ -620,9 +629,18 @@ export const managedAgentsController = createRPCController({
     serverId: string;
     machineId: string;
     provider: AgentProviderId;
+    /** Kiro: the account to sign in with; its default, a Builder ID, without. */
+    kiro?: KiroSignInChoice;
   }): Promise<{ operationId: string }> =>
     withReachableServerWorkspaceSession(params.serverId, (server) =>
-      inSwitchsWords(() => startMachineBrowserSignIn(server, params.machineId, params.provider))
+      inSwitchsWords(() =>
+        startMachineBrowserSignIn(
+          server,
+          params.machineId,
+          params.provider,
+          params.kiro ? { kiro: params.kiro } : {}
+        )
+      )
     ),
 
   /** Where a browser sign-in `startMachineBrowserSignIn` started stands: the page to open, or how it ended. */

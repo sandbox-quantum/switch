@@ -36,7 +36,8 @@ vi.mock('node:child_process', () => ({
     return server;
   },
 }));
-const { createQwenAdapter, qwenAcp, qwenToolResultText } = await import('./qwen-acp');
+const { createQwenAdapter, QWEN_AUTH_TYPE_ENV, qwenAcp, qwenToolResultText } =
+  await import('./qwen-acp');
 const { qwenSkillsUsable } = await import('./skills');
 const { removeSessionSkillsDir } = await import('../host/managed-skills');
 
@@ -120,6 +121,38 @@ it('runs qwen --acp and never sends authenticate, which would clear its credenti
   const { server } = await setup();
   expect(spawned.at(-1)).toMatchObject({ command: 'qwen', args: ['--acp'] });
   expect(server.received.some((m) => m.method === 'authenticate')).toBe(false);
+});
+
+it('runs with the given login’s auth type and model, so a provider in settings.json can’t win', async () => {
+  const launch = (env: Record<string, string>) =>
+    qwenAcp.launch({ binaryPath: 'qwen', cwd: '/work', env });
+  // None given: Qwen's own setup, as the person left it.
+  expect((await launch({ OPENAI_API_KEY: 'k', OPENAI_MODEL: 'm' })).args).toEqual(['--acp']);
+  expect(
+    (await launch({ [QWEN_AUTH_TYPE_ENV]: 'openai', OPENAI_API_KEY: 'k', OPENAI_MODEL: 'gpt-5' }))
+      .args
+  ).toEqual(['--acp', '--auth-type', 'openai', '--model', 'gpt-5']);
+  expect(
+    (
+      await launch({
+        [QWEN_AUTH_TYPE_ENV]: 'anthropic',
+        ANTHROPIC_MODEL: 'claude-opus-5-5',
+        OPENAI_MODEL: 'gpt-5',
+      })
+    ).args
+  ).toEqual(['--acp', '--auth-type', 'anthropic', '--model', 'claude-opus-5-5']);
+  expect(
+    (await launch({ [QWEN_AUTH_TYPE_ENV]: 'gemini', GEMINI_MODEL: 'gemini-2.5-pro' })).args
+  ).toEqual(['--acp', '--auth-type', 'gemini', '--model', 'gemini-2.5-pro']);
+  // An OpenAI-compatible service that names no model: Qwen's own default.
+  expect((await launch({ [QWEN_AUTH_TYPE_ENV]: 'openai', OPENAI_MODEL: '' })).args).toEqual([
+    '--acp',
+    '--auth-type',
+    'openai',
+  ]);
+  await expect(launch({ [QWEN_AUTH_TYPE_ENV]: 'qwen-oauth' })).rejects.toThrow(
+    'Switch gives Qwen Code no qwen-oauth login.'
+  );
 });
 
 it.each([

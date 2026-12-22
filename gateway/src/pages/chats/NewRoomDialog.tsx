@@ -11,10 +11,9 @@ import {
 import { useChatHost } from "@switch-console/chat-ui/host";
 import { agentParticipant } from "@switch-console/chat-ui/model/participant-search";
 import { roomAccessForChannel } from "@switch-console/chat-ui/model/room-access";
-import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router";
 import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
 import { messagingClient } from "../../data/clients";
@@ -26,6 +25,7 @@ import { accountName } from "../messaging-apps/chatAccounts";
 import { WEB_PARTICIPANT_MARKS, useWebBridgeIcons } from "./WebChatHost";
 import { callGateway, webChatsClient } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
+import { WebConfirmButton } from "../../components/chatUiHost";
 
 const fetchMyIdentities = (...args: Parameters<typeof messagingClient.myIdentities>) => messagingClient.myIdentities(...args);
 
@@ -71,10 +71,6 @@ async function bridgePeople(bridgeId: string): Promise<CreateRoomBridgePerson[]>
 
 function WebMessagingAppSelector(props: MessagingAppSelectorProps) {
   return <MessagingAppSelector {...props} homeLabel="Switch" icons={useWebBridgeIcons()} />;
-}
-
-function WebConfirmButton(props: { onClick: () => void; disabled: boolean; children: ReactNode }) {
-  return <Button {...props} />;
 }
 
 /**

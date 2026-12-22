@@ -91,22 +91,31 @@ export function modelKeyHint(provider: ModelProvider, endpoint = false): string 
 const PRINTABLE = /^[\x21-\x7e]+$/;
 /** An AWS region: `eu-central-1`, `us-gov-west-1`. */
 export const AWS_REGION = /^[a-z]{2}(-[a-z]+)+-\d$/;
+/** The Asia-Pacific regions with a Bedrock geography of their own for current Claude models. */
+const BEDROCK_AP_GEOGRAPHIES: Readonly<Record<string, string>> = {
+  'ap-northeast-1': 'jp',
+  'ap-southeast-2': 'au',
+  'ap-southeast-4': 'au',
+};
+
 /**
  * The model a Bedrock login that names none runs on, by the login's region:
- * the region's Claude inference profile (`eu.`, `us.`, `apac.`, `global.`),
- * as `@switch-console/agent-providers`' `defaultModel` gives it (a test
- * holds the two equal). Null until `region` is an AWS region.
+ * the region's Claude inference profile (`us.`, `eu.`, `jp.` for Tokyo, `au.`
+ * for Sydney and Melbourne, `global.` everywhere else), as
+ * `@switch-console/agent-providers`' `defaultModel` gives it, or for Qwen
+ * Code (`cli`), which reaches Bedrock only through its Mantle API, the Claude
+ * model Mantle serves that `qwenMantleModel` gives it (tests hold each pair
+ * equal). Null until `region` is an AWS region.
  */
-export function bedrockDefaultModel(region: string): string | null {
+export function bedrockDefaultModel(region: string, cli?: string): string | null {
   const trimmed = region.trim();
   if (!AWS_REGION.test(trimmed)) return null;
+  if (cli === 'qwen') return 'anthropic.claude-sonnet-5';
   const geography = trimmed.startsWith('us-')
     ? 'us'
     : trimmed.startsWith('eu-')
       ? 'eu'
-      : trimmed.startsWith('ap-')
-        ? 'apac'
-        : 'global';
+      : (BEDROCK_AP_GEOGRAPHIES[trimmed] ?? 'global');
   return `${geography}.anthropic.claude-opus-5-5`;
 }
 /** A Google Cloud region Vertex AI is called in: `global`, the `us` and `eu` multi-regions, `europe-west1`. */

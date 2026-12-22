@@ -8,6 +8,11 @@ vouches for whoever asks, with a short-lived pass signed with the secret the
 two share (`passes.py`). The plugin tells Switch when an item changed
 (`notices.py`), and Switch tells the room's clients (`items.py`).
 
+A plug-in may leave both to Switch instead: its items' content kept by Switch
+itself (`kept_store.py`) and its screens served by Switch from an uploaded
+package (`packages.py`, `hosted.py`), on the apps address
+(`apps_address.py`). Passes and room items are the same either way.
+
 Who may have a pass for an item: whoever is in its room, a person who is a
 member or an agent assigned to it, for an access its type lists.
 """

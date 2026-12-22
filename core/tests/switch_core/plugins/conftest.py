@@ -2,7 +2,10 @@
 configuration, as `main` keeps it: a small copy of the playground's manifest
 (`playground.json`) declared as a plug-in, its store and all, real chat, room
 and template services on real Postgres, and the gateway's plug-in routes
-behind a header that says who is asking.
+behind a header that says who is asking, which a hosted plug-in's preview
+reads too. The server has an apps address
+(`APPS_URL`), and the same app serves hosted screens and kept stores, which
+tell that address from any other by the request's `Host`.
 """
 
 from __future__ import annotations
@@ -53,8 +56,11 @@ from switch_core.gateway.dependencies import (
 from switch_core.gateway.plugins import plugin_error_response
 from switch_core.gateway.plugins import router as plugins_router
 from switch_core.plugins.declared import DeclaredPlugin
+from switch_core.plugins.hosted import Viewer, create_hosted_router
 from switch_core.plugins.items import RoomItems
+from switch_core.plugins.kept_store import create_kept_store_router
 from switch_core.plugins.manifest import PluginError
+from switch_core.plugins.packages import PluginPackages
 from switch_core.plugins.service import Plugins
 from switch_core.plugins.urls import installed_app_urls
 from switch_core.room_service import RoomService
@@ -77,6 +83,11 @@ from tests.switch_core.gateway.conftest import (
 TENANT = "00000000-0000-0000-0000-000000000000"
 MANIFEST_PATH = Path(__file__).resolve().parent / "playground.json"
 SECRET_ENV = "SWITCH_PLUGIN_SECRET_PLAYGROUND"
+# Where this server serves hosted screens and kept stores to browsers.
+APPS_URL = "https://apps.example.com"
+# As a request's `Host` header.
+APPS_HOST = {"host": "apps.example.com"}
+PACKAGE_MAX_BYTES = 256 * 1024
 
 
 def playground_manifest() -> dict[str, Any]:
@@ -111,6 +122,7 @@ class World:
     room_service: RoomService
     items: RoomItems
     plugins: Plugins
+    packages: PluginPackages
     protocol: Any
     client: httpx.AsyncClient
     # What the platform posted as a kickoff: an agent's brief.
@@ -195,14 +207,22 @@ async def world(
         session_factory=session_factory,
         router=router_on(session_factory),
         keyring=TEST_KEYRING,
+        apps_url=APPS_URL,
     )
     plugins = Plugins(
         session_factory=session_factory,
         keyring=TEST_KEYRING,
         declared=[playground()],
-        urls=installed_app_urls(session_factory, enabled=True),
+        urls=installed_app_urls(session_factory, enabled=True, apps_url=None),
+        apps_url=APPS_URL,
     )
     await plugins.declare_in(TENANT)
+    packages = PluginPackages(
+        plugins=plugins,
+        keyring=TEST_KEYRING,
+        apps_url=APPS_URL,
+        max_bytes=PACKAGE_MAX_BYTES,
+    )
 
     kickoffs = RecordingSystemActor()
     protocol = SimpleNamespace(
@@ -240,11 +260,32 @@ async def world(
 
     app = FastAPI()
     app.state.plugins = plugins
+    app.state.plugin_packages = packages
     app.state.chat_service = chats
     app.add_exception_handler(PluginError, plugin_error_response)
     app.add_exception_handler(ChatError, chat_error_response)
     app.include_router(plugins_router, prefix="/plugins")
     app.include_router(chats_router, prefix="/chats")
+
+    async def viewer_of(request: Request, tenant_id: str) -> Viewer:
+        asking = request.headers.get("x-user")
+        if asking is None:
+            return Viewer.SIGNED_OUT
+        return Viewer.ADMIN if asking == admin.id else Viewer.MEMBER
+
+    app.include_router(
+        create_hosted_router(
+            session_factory,
+            apps_url=APPS_URL,
+            keyring=TEST_KEYRING,
+            viewer_of=viewer_of,
+        )
+    )
+    app.include_router(
+        create_kept_store_router(
+            items, session_factory, apps_url=APPS_URL, max_bytes=PACKAGE_MAX_BYTES
+        )
+    )
 
     async def user_from_header(request: Request) -> User:
         async with session_factory() as session:
@@ -278,6 +319,7 @@ async def world(
                 room_service=room_service,
                 items=items,
                 plugins=plugins,
+                packages=packages,
                 protocol=protocol,
                 client=client,
                 kickoffs=kickoffs,

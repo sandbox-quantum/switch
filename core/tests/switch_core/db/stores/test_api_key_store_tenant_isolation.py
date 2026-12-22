@@ -46,3 +46,94 @@ async def test_get_by_user_and_type_binds_ambient_tenant_in_query() -> None:
         assert "api_keys.tenant_id = 'tenant-abc'" in compiled
         assert "api_keys.user_id = 'user-123'" in compiled
         assert "api_keys.type = 'agent'" in compiled
+
+
+@pytest.mark.asyncio
+async def test_get_and_delete_require_bound_tenant() -> None:
+    store = ApiKeyStore()
+    mock_session = AsyncMock()
+
+    with no_tenant():
+        with pytest.raises(TenantNotBoundError):
+            await store.get(mock_session, "key-123")
+        with pytest.raises(TenantNotBoundError):
+            await store.delete(mock_session, "key-123")
+    mock_session.get.assert_not_called()
+    mock_session.execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_scopes_query_to_bound_tenant() -> None:
+    store = ApiKeyStore()
+    mock_session = AsyncMock()
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = None
+    mock_session.execute.return_value = mock_result
+
+    with tenant_scope("tenant-a"):
+        found = await store.get(mock_session, "id-tenant-b")
+        assert found is None
+        mock_session.get.assert_not_called()
+        assert mock_session.execute.call_count == 1
+        stmt = mock_session.execute.call_args[0][0]
+        compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        assert "api_keys.id = 'id-tenant-b'" in compiled
+        assert "api_keys.tenant_id = 'tenant-a'" in compiled
+
+        matching_key = ApiKey(
+            id="id-tenant-a",
+            tenant_id="tenant-a",
+            user_id="user-123",
+            key_hash="hash-123",
+            encrypted_key="enc",
+            label="test-key",
+            type="registration",
+        )
+        mock_result.scalar_one_or_none.return_value = matching_key
+        mock_session.execute.reset_mock()
+        found = await store.get(mock_session, "id-tenant-a")
+        assert found is matching_key
+        assert mock_session.execute.call_count == 1
+        stmt = mock_session.execute.call_args[0][0]
+        compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        assert "api_keys.id = 'id-tenant-a'" in compiled
+        assert "api_keys.tenant_id = 'tenant-a'" in compiled
+
+
+@pytest.mark.asyncio
+async def test_delete_scopes_query_to_bound_tenant() -> None:
+    store = ApiKeyStore()
+    mock_session = AsyncMock()
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = None
+    mock_session.execute.return_value = mock_result
+
+    with tenant_scope("tenant-a"):
+        await store.delete(mock_session, "id-tenant-b")
+        mock_session.get.assert_not_called()
+        mock_session.delete.assert_not_called()
+        assert mock_session.execute.call_count == 1
+        stmt = mock_session.execute.call_args[0][0]
+        compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        assert "api_keys.id = 'id-tenant-b'" in compiled
+        assert "api_keys.tenant_id = 'tenant-a'" in compiled
+
+        matching_key = ApiKey(
+            id="id-tenant-a",
+            tenant_id="tenant-a",
+            user_id="user-123",
+            key_hash="hash-123",
+            encrypted_key="enc",
+            label="test-key",
+            type="registration",
+        )
+        mock_result.scalar_one_or_none.return_value = matching_key
+        mock_session.execute.reset_mock()
+        await store.delete(mock_session, "id-tenant-a")
+        assert mock_session.execute.call_count == 1
+        stmt = mock_session.execute.call_args[0][0]
+        compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        assert "api_keys.id = 'id-tenant-a'" in compiled
+        assert "api_keys.tenant_id = 'tenant-a'" in compiled
+        mock_session.delete.assert_awaited_once_with(matching_key)
+        mock_session.flush.assert_awaited_once()

@@ -2,14 +2,26 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Agent, ApiKey, Client, Room, Task, Tenant, User
+from switch_core.db.models import (
+    Agent,
+    ApiKey,
+    Client,
+    Room,
+    Task,
+    Tenant,
+    TenantNotBoundError,
+    User,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.tenant_context import no_tenant, tenant_scope
 
 
 async def _make_agent(session: AsyncSession, name: str, *, unique: str = "") -> Agent:
@@ -232,3 +244,74 @@ class TestGetByNameMultiTenant:
             result = await store.get_by_name_insensitive(verify, "sharedname")
             assert result is not None
             assert result.id == other_id
+
+    async def test_get_all_and_get_by_names_return_only_the_bound_tenants_agents(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        store = AgentStore()
+        other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+
+        async with session_factory() as session:
+            session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+            await session.flush()
+            own_id = (await _make_agent(session, "shared-list-name")).id
+            await session.commit()
+
+        async with tenant_session(session_factory, other_tenant) as other_session:
+            other_id = (
+                await _make_agent(other_session, "shared-list-name", unique="other")
+            ).id
+            await other_session.commit()
+
+        async with session_factory() as verify:
+            assert [a.id for a in await store.get_all(verify)] == [own_id]
+            assert [
+                a.id for a in await store.get_by_names(verify, ["shared-list-name"])
+            ] == [own_id]
+            assert [a.id for a in await store.page(verify, after=None, limit=10)] == [
+                own_id
+            ]
+
+        async with tenant_session(session_factory, other_tenant) as verify:
+            assert [a.id for a in await store.get_all(verify)] == [other_id]
+            assert [
+                a.id for a in await store.get_by_names(verify, ["shared-list-name"])
+            ] == [other_id]
+            assert [a.id for a in await store.page(verify, after=None, limit=10)] == [
+                other_id
+            ]
+
+
+class TestAgentStoreQueryTenantScoping:
+    async def test_tenant_scoped_reads_require_bound_tenant(self) -> None:
+        store = AgentStore()
+        mock_session = AsyncMock()
+
+        with no_tenant():
+            with pytest.raises(TenantNotBoundError):
+                await store.get_all(mock_session)
+            with pytest.raises(TenantNotBoundError):
+                await store.get_by_names(mock_session, ["bot"])
+            with pytest.raises(TenantNotBoundError):
+                await store.page(mock_session, after=None, limit=10)
+            with pytest.raises(TenantNotBoundError):
+                await store.get_by_owner(mock_session, "user-1")
+
+    async def test_tenant_scoped_reads_filter_by_ambient_tenant_in_query(self) -> None:
+        store = AgentStore()
+        mock_session = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.all.return_value = []
+        mock_session.execute.return_value = mock_result
+
+        with tenant_scope("tenant-abc"):
+            await store.get_all(mock_session)
+            await store.get_by_names(mock_session, ["bot"])
+            await store.page(mock_session, after=None, limit=10)
+            await store.get_by_owner(mock_session, "user-1")
+
+        assert mock_session.execute.call_count == 4
+        for call in mock_session.execute.call_args_list:
+            stmt = call[0][0]
+            compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+            assert "agents.tenant_id = 'tenant-abc'" in compiled
