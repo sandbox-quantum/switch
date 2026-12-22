@@ -1586,6 +1586,7 @@ class SkillStore:
         *,
         sharing_on: bool,
         skip_invalid: bool = True,
+        skipped: dict[str, list[str]] | None = None,
     ) -> dict[str, list[SkillBundle]]:
         """Batch-load Library skill bundles attached to any of ``agent_ids``.
 
@@ -1662,6 +1663,8 @@ class SkillStore:
                     bundle_by_id[skill.id] = None
             bundle = bundle_by_id[skill.id]
             if bundle is None:
+                if skipped is not None:
+                    skipped.setdefault(agent_id, []).append(skill.slug)
                 continue
             # Written by someone else: a kept copy's holder owns the row, but
             # not what is in it.
@@ -1688,6 +1691,8 @@ class SkillStore:
                         limited[skill.id] = None
                 limited_bundle = limited[skill.id]
                 if limited_bundle is None:
+                    if skipped is not None:
+                        skipped.setdefault(agent_id, []).append(skill.slug)
                     continue
                 bundle = limited_bundle
             grouped.setdefault(agent_id, []).append(bundle)

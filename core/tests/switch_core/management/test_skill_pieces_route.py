@@ -296,8 +296,15 @@ async def test_a_piece_whose_stored_files_went_missing_is_asked_again_later(
             key = next(k for k, (v, _) in mem.objects.items() if b"Gone soon" in v)
             mem.objects.pop(key)
             got = await _fetch(client, controller, agent_id, digest)
+            # The assignment still names it, by a digest no piece has: the
+            # controller keeps the version it has and says the skill failed,
+            # rather than publishing the agent without it.
+            index = (await _definitions(client, controller))[agent_id]["skill_index"]
         # Not "no such skill": the controller keeps it and asks again.
         assert got.status_code == 503, got.text
         assert got.json()["error"]["retryable"] is True
+        [entry] = [s for s in index["skills"] if s["name"] == "runbook"]
+        assert entry["digest"] != digest
+        assert index["own"] == [0]
     finally:
         reset_skill_blob_store()

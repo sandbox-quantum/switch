@@ -994,8 +994,9 @@ class ManagementService:
         )
         pieces = supports_skill_pieces(controller)
         archived = await is_archived(session, principal.tenant_id)
+        unavailable: dict[str, list[str]] = {}
         attached = await self._attached_wire_skills(
-            session, controller, [agent.id for _, agent in rows]
+            session, controller, [agent.id for _, agent in rows], unavailable
         )
         room_settings = await self.rooms.agent_settings_by_room(
             session, [agent.id for _row, agent in rows]
@@ -1009,6 +1010,7 @@ class ManagementService:
                     workspace_archived=archived,
                     room_settings=room_settings.get(agent.id, {}),
                     attached_skills=attached.get(agent.id, []),
+                    unavailable_skills=unavailable.get(agent.id, []),
                     skill_pieces=pieces,
                 )
                 for row, agent in rows
@@ -1016,12 +1018,18 @@ class ManagementService:
         }
 
     async def _attached_wire_skills(
-        self, session: AsyncSession, controller: AgentController, agent_ids: list[str]
+        self,
+        session: AsyncSession,
+        controller: AgentController,
+        agent_ids: list[str],
+        unavailable: dict[str, list[str]] | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
         """Each agent's attached Library skills as the assignment sends them
         (`{name, content, files?}`, rendered), for a controller that takes
-        them with the `skills` flag on; empty otherwise. An unrenderable skill
-        is logged and left out, so it can't stall the others."""
+        them with the `skills` flag on; empty otherwise. A skill that can't be
+        read or rendered is logged and left out, so it can't stall the
+        others, and named in `unavailable` (by agent), so the assignment can
+        still say it is there."""
         if not (
             supports_isolated_skills(controller)
             and skills_enabled(getattr(self.settings, "feature_flags", None) or {})
@@ -1029,7 +1037,10 @@ class ManagementService:
             return {}
         store = SkillStore()
         bundles = await store.list_bundles_for_agents(
-            session, agent_ids, sharing_on=await store.sharing_on(session)
+            session,
+            agent_ids,
+            sharing_on=await store.sharing_on(session),
+            skipped=unavailable,
         )
         wire_by_agent: dict[str, list[dict[str, Any]]] = {}
         for agent_id, agent_bundles in bundles.items():
@@ -1047,6 +1058,8 @@ class ManagementService:
                         bundle.skill.updated_at,
                         exc,
                     )
+                    if unavailable is not None:
+                        unavailable.setdefault(agent_id, []).append(bundle.skill.slug)
                     continue
                 entry: dict[str, Any] = {
                     "name": bundle.skill.slug,

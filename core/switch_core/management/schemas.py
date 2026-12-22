@@ -923,6 +923,7 @@ def assignment_entry(
     workspace_archived: bool,
     room_settings: dict[str, dict[str, Any]],
     attached_skills: list[dict[str, Any]] | None = None,
+    unavailable_skills: list[str] | None = None,
     skill_pieces: bool = False,
 ) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
@@ -945,15 +946,22 @@ def assignment_entry(
     With `skill_pieces` (a controller that reports `skills.pieces`), the
     agent's skills go as `skill_index`, names and digests only, always present
     even when empty; the controller downloads each piece it lacks. Otherwise
-    they go inline as `skills`, as before."""
+    they go inline as `skills`, as before. `unavailable_skills` are attached
+    skills whose stored files couldn't be read or rendered: named in the
+    index only."""
     definition = row.definition
     effective_skills = _merge_assignment_skills(
         list(definition.get("skills") or []), attached_skills
     )
     skills_field: dict[str, Any]
     if skill_pieces:
+        # A skill whose stored files can't be read now stays named, by a
+        # digest no piece has: the controller keeps the version it has and
+        # says the skill failed, rather than publishing the agent without it.
         skills_field = {
-            "skill_index": build_skill_index(_skill_pieces(effective_skills))
+            "skill_index": build_skill_index(
+                _skill_pieces(effective_skills), unavailable=unavailable_skills or []
+            )
         }
     else:
         skills_field = {"skills": effective_skills} if effective_skills else {}

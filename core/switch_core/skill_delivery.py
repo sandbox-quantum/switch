@@ -14,6 +14,7 @@ import hashlib
 import logging
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, get_args
 
@@ -279,18 +280,33 @@ def skill_pieces(delivered: list[dict[str, Any]]) -> list[SkillPiece]:
     return pieces
 
 
-def build_skill_index(pieces: list[SkillPiece]) -> dict[str, Any]:
+def unavailable_digest(name: str) -> str:
+    """The digest an index names a skill by whose stored files can't be read
+    now: one no piece has, so fetching it fails and the controller keeps the
+    version it has."""
+    return hashlib.sha256(b"switch-skill-unavailable/1\0" + name.encode()).hexdigest()
+
+
+def build_skill_index(
+    pieces: list[SkillPiece], *, unavailable: Sequence[str] = ()
+) -> dict[str, Any]:
     """The index a `skills.pieces` controller gets in place of skill bodies:
     the pool of pieces (name, digest and raw size, for the controller to cap
     its download) and which of them are the agent's own. CHOO-5124's room
-    skills add a `rooms` map of indexes into the same pool."""
-    return {
-        "skills": [
-            {"name": piece.name, "digest": piece.digest, "bytes": piece.size}
-            for piece in pieces
-        ],
-        "own": list(range(len(pieces))),
-    }
+    skills add a `rooms` map of indexes into the same pool. `unavailable`
+    names own skills whose files can't be read now, each by
+    `unavailable_digest`, unless a piece already has the name."""
+    named = {piece.name for piece in pieces}
+    entries = [
+        {"name": piece.name, "digest": piece.digest, "bytes": piece.size}
+        for piece in pieces
+    ]
+    for name in dict.fromkeys(unavailable):
+        if name not in named:
+            entries.append(
+                {"name": name, "digest": unavailable_digest(name), "bytes": 1}
+            )
+    return {"skills": entries, "own": list(range(len(entries)))}
 
 
 # ── What the agent's Skills list says about each skill ────────────────────────
