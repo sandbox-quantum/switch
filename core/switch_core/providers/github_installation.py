@@ -185,13 +185,18 @@ class GitHubInstallationCredentials:
             or not isinstance(permissions, dict)
             or not isinstance(account, dict)
             or not isinstance(account.get("login"), str)
+            or not account["login"]
         ):
             raise GitHubError("GitHub returned an invalid installation.")
         html_url = body.get("html_url")
         return InstallationPermissions(
             permissions=_levels(permissions),
             account=account["login"],
-            html_url=html_url if isinstance(html_url, str) else None,
+            html_url=(
+                html_url
+                if isinstance(html_url, str) and html_url.startswith("https://")
+                else None
+            ),
         )
 
     async def app(self) -> AppPermissions:
@@ -213,17 +218,18 @@ class GitHubInstallationCredentials:
             raise GitHubError("GitHub returned an invalid App.")
         owner = body.get("owner")
         login = owner.get("login") if isinstance(owner, dict) else None
+        owner_login = login if isinstance(login, str) and login else None
         kind = owner.get("type") if isinstance(owner, dict) else None
         settings_url = None
-        if isinstance(login, str) and kind == "Organization":
+        if owner_login is not None and kind == "Organization":
             settings_url = (
-                f"https://github.com/organizations/{login}/settings/apps/{slug}"
+                f"https://github.com/organizations/{owner_login}/settings/apps/{slug}"
             )
-        elif isinstance(login, str) and kind == "User":
+        elif owner_login is not None and kind == "User":
             settings_url = f"https://github.com/settings/apps/{slug}"
         return AppPermissions(
             permissions=_levels(permissions),
-            owner=login if isinstance(login, str) else None,
+            owner=owner_login,
             settings_url=settings_url,
         )
 

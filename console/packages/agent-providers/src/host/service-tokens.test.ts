@@ -334,6 +334,57 @@ describe('AgentServiceTokens', () => {
     expect(t.issue).toHaveBeenCalledTimes(1);
   });
 
+  it('does not restore a token rejected while reissue was in flight', async () => {
+    const t = tokens([]);
+    let release!: (value: IssuedServiceToken) => void;
+    t.issue
+      .mockResolvedValueOnce(issued(t, 'synthetic-revoked', NO_ISSUES))
+      .mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+    await t.service.answer('github', null, null);
+    const reissueAsk = t.service.answer('github', null, 'synthetic-revoked');
+    const rejectAsk = t.service.answer('github', 'synthetic-revoked', null);
+    release(issued(t, 'synthetic-replacement', NO_ISSUES));
+    expect(await Promise.all([reissueAsk, rejectAsk])).toEqual([
+      expect.objectContaining({ token: 'synthetic-replacement' }),
+      expect.objectContaining({ token: 'synthetic-replacement' }),
+    ]);
+    expect(await t.service.answer('github', null, null)).toMatchObject({
+      token: 'synthetic-replacement',
+    });
+    expect(t.issue).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not return a token rejected while reissue failed transiently', async () => {
+    const t = tokens([]);
+    let fail!: (reason: Error) => void;
+    t.issue
+      .mockResolvedValueOnce(issued(t, 'synthetic-revoked', NO_ISSUES))
+      .mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)));
+    await t.service.answer('github', null, null);
+    const reissueAsk = t.service.answer('github', null, 'synthetic-revoked');
+    const rejectAsk = t.service.answer('github', 'synthetic-revoked', null);
+    fail(new Error('Switch could not be reached for a github token: offline'));
+    expect(await Promise.all([reissueAsk, rejectAsk])).toEqual([
+      expect.objectContaining({ kind: 'refused', code: 'unreachable' }),
+      expect.objectContaining({ kind: 'refused', code: 'unreachable' }),
+    ]);
+  });
+
+  it('keeps the renewed token cached without prompting a retry when reissue runs near expiry with unchanged permissions', async () => {
+    const t = tokens([]);
+    t.issue.mockResolvedValueOnce(issued(t, 'synthetic-expiring', NO_ISSUES));
+    await t.service.answer('github', null, null);
+    t.advance(HOUR - REFRESH_BEFORE_MS);
+    t.issue.mockResolvedValueOnce(issued(t, 'synthetic-renewed', NO_ISSUES));
+    expect(await t.service.answer('github', null, 'synthetic-expiring')).toMatchObject({
+      token: 'synthetic-expiring',
+    });
+    expect(await t.service.answer('github', null, null)).toMatchObject({
+      token: 'synthetic-renewed',
+    });
+    expect(t.issue).toHaveBeenCalledTimes(2);
+  });
+
   it('passes on a refusal that ends the service, and forgets the token', async () => {
     const t = tokens([]);
     t.issue

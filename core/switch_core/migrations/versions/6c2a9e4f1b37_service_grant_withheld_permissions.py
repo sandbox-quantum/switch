@@ -2,10 +2,11 @@
 
 `service_grants.withheld_permissions` (JSONB, default `[]`): the level's
 optional permissions the grant's last token was made with less of, each
-{permission, level, given, account, url}. For GitHub these are the
-permissions the App's installation has not accepted yet, such as Issues on
-an installation from before the App asked for it. `get_my_context` reads it
-so an agent can say why it cannot reach them and who fixes it.
+{permission, level, given, missing_from, account, url}. For GitHub these
+are the permissions the App does not ask for ("app") or its installation
+has not accepted yet ("installation"), such as Issues on an App or
+installation from before it asked for it. `get_my_context` reads it so an
+agent can say why it cannot reach them and who fixes it.
 
 Expand only: a release from before this revision never reads the column.
 

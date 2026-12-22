@@ -134,10 +134,12 @@ export class AgentServiceTokens {
   /**
    * Another token in place of `current`, which the service said cannot do
    * something: the new one where it was made with different permissions or
-   * under another grant, or `current` needs renewing anyway; otherwise
-   * `current`, which still works.
+   * under another grant, or `current` was rejected meanwhile; otherwise
+   * `current`, which still works (while keeping the new one cached if
+   * `current` needs renewing anyway).
    */
   private async reissue(service: string, current: IssuedServiceToken): Promise<ServiceTokenAnswer> {
+    const replacedBefore = this.replacedAt.get(service);
     let outcome: IssuedServiceToken | ServiceRefusal;
     try {
       outcome = await this.issue(service);
@@ -148,19 +150,28 @@ export class AgentServiceTokens {
         retryable: true,
       };
     }
+    const currentStillCached = this.replacedAt.get(service) === replacedBefore;
     if ('token' in outcome) {
       if (
+        !currentStillCached ||
         !sameWithheld(outcome.withheld, current.withheld) ||
-        outcome.grantRevision !== current.grantRevision ||
-        current.useUntil - this.deps.now() <= REFRESH_BEFORE_MS
+        outcome.grantRevision !== current.grantRevision
       )
         return tokenAnswer(outcome);
-      this.cached.set(service, current);
+      if (
+        this.cached.get(service) === outcome &&
+        current.useUntil - this.deps.now() > REFRESH_BEFORE_MS
+      )
+        this.cached.set(service, current);
       return tokenAnswer(current);
     }
     const final = endsServiceUse(outcome.code);
     if (final) this.cached.delete(service);
-    else if (current.useUntil - this.deps.now() > STILL_USABLE_MS) {
+    else if (
+      currentStillCached &&
+      this.cached.get(service) === current &&
+      current.useUntil - this.deps.now() > STILL_USABLE_MS
+    ) {
       console.warn(
         `Switch could not issue another ${service} token (${outcome.message}); handing out the current one, which is used until ${new Date(current.useUntil).toISOString()}.`
       );

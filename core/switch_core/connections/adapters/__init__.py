@@ -104,8 +104,10 @@ class IssuedToken:
     # with.
     reach: dict[str, Any]
     # The level's optional permissions the token was made without, each
-    # {permission, level, account, url}: those the App's installation on
-    # `account` has not accepted (`url` is its settings page).
+    # {permission, level, given, missing_from, account, url}: for GitHub,
+    # where the App does not ask for it (`missing_from` "app") or its
+    # installation on `account` has not accepted it ("installation"); all
+    # three null when Switch could not tell which.
     withheld: list[dict[str, Any]]
 
 

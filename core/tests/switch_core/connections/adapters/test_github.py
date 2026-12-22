@@ -469,6 +469,29 @@ class TestIssue:
         ]
         assert issued.withheld[0]["permission"] == "issues"
 
+    async def test_a_refusal_reread_refreshes_app_permissions_before_blaming_installation(
+        self, adapter: GitHubAdapter, signer: AsyncMock
+    ) -> None:
+        access = AccessToken("gho_user", datetime.now(UTC) + timedelta(hours=8))
+        # Warm the App cache as asking for everything, and installation 456 as
+        # having accepted everything.
+        await adapter._app_permissions(signer)
+        assert signer.app.await_count == 1
+        signer.installation.return_value = ACCEPTED_ALL
+        await adapter.issue(
+            access, _request("read", {"installation_id": 456, "repository_ids": [789]})
+        )
+        # Issues is then removed from the App itself; the next mint fails and
+        # re-reads installation 456, which must also invalidate cached App state.
+        signer.app.return_value = APP_BEFORE_ISSUES
+        signer.installation.return_value = ACCEPTED_BEFORE_ISSUES
+        signer.mint.side_effect = [GitHubError("not granted"), signer.mint.return_value]
+        issued = await adapter.issue(
+            access, _request("read", {"installation_id": 456, "repository_ids": [789]})
+        )
+        assert signer.app.await_count == 2
+        assert issued.withheld[0]["missing_from"] == "app"
+
     async def test_a_refusal_the_read_does_not_explain_is_not_tried_again(
         self,
         adapter: GitHubAdapter,

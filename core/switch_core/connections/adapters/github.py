@@ -714,6 +714,7 @@ class GitHubAdapter:
                     )
                 ):
                     raise
+                self._prune_caches(now)
                 self._reread_at[installation_id] = now
                 self._accepted.pop(installation_id, None)
                 installation, _ = await self._installation(signer, installation_id)
@@ -722,6 +723,7 @@ class GitHubAdapter:
                 )
                 if again == permissions:
                     raise
+                self._asked = None
                 permissions = again
                 token = await signer.mint(
                     installation_id, resources["repository_ids"], permissions
@@ -752,6 +754,13 @@ class GitHubAdapter:
             ],
         )
 
+    def _prune_caches(self, now: float) -> None:
+        cutoff = now - INSTALLATION_PERMISSIONS_TTL_SECONDS
+        for key in [k for k, (at, _) in self._accepted.items() if at <= cutoff]:
+            del self._accepted[key]
+        for key in [k for k, at in self._reread_at.items() if at <= cutoff]:
+            del self._reread_at[key]
+
     async def _installation(
         self, signer: GitHubInstallationCredentials, installation_id: int
     ) -> tuple[InstallationPermissions, bool]:
@@ -761,6 +770,7 @@ class GitHubAdapter:
         now = time.monotonic()
         if kept is not None and now - kept[0] < INSTALLATION_PERMISSIONS_TTL_SECONDS:
             return kept[1], False
+        self._prune_caches(now)
         installation = await signer.installation(installation_id)
         self._accepted[installation_id] = (now, installation)
         return installation, True

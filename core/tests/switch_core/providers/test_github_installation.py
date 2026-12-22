@@ -326,11 +326,24 @@ async def test_reads_what_an_installation_accepted_as_the_app(signing, monkeypat
     [
         (httpx.Response(404, json={"message": "Not Found"}), False),
         (httpx.Response(200, json={"id": 456}), False),
+        (
+            httpx.Response(
+                200, json={"id": 456, "permissions": {}, "account": {"login": ""}}
+            ),
+            False,
+        ),
         (httpx.Response(200, text="not json"), False),
         (httpx.Response(500), True),
         (httpx.Response(429), True),
     ],
-    ids=["gone", "no-permissions", "not-json", "server-error", "rate-limited"],
+    ids=[
+        "gone",
+        "no-permissions",
+        "empty-login",
+        "not-json",
+        "server-error",
+        "rate-limited",
+    ],
 )
 async def test_an_installation_github_will_not_describe_is_refused(
     signing, monkeypatch, response, retryable
@@ -339,6 +352,23 @@ async def test_an_installation_github_will_not_describe_is_refused(
     with pytest.raises(GitHubError) as raised:
         await signing[0].installation(456)
     assert isinstance(raised.value, GitHubUnavailableError) == retryable
+
+
+@pytest.mark.parametrize(
+    "html_url",
+    ["http://github.com/settings/installations/456", "javascript:alert(1)"],
+    ids=["http", "javascript"],
+)
+async def test_an_installation_with_a_non_https_url_drops_the_url(
+    signing, monkeypatch, html_url
+):
+    body = installation_body(contents="read")
+    body["html_url"] = html_url
+    monkeypatch.setattr(
+        httpx.AsyncClient, "get", AsyncMock(return_value=httpx.Response(200, json=body))
+    )
+    installation = await signing[0].installation(456)
+    assert installation.html_url is None
 
 
 @pytest.mark.parametrize("installation_id", [0, -1, True])
@@ -366,9 +396,10 @@ async def test_an_invalid_installation_is_not_asked_about(
             "https://github.com/settings/apps/example-switch",
         ),
         ({"slug": "example-enterprise", "name": "Example"}, None, None),
+        ({"login": "", "type": "Organization"}, None, None),
         (None, None, None),
     ],
-    ids=["organization", "user", "enterprise", "no-owner"],
+    ids=["organization", "user", "enterprise", "empty-login", "no-owner"],
 )
 async def test_reads_what_the_app_asks_for_and_where_its_owner_changes_it(
     signing, monkeypatch, owner, named, settings_url
