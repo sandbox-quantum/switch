@@ -331,6 +331,14 @@ def check_example(problems: list[str]) -> None:
         != HOSTED
     ):
         problems.append("the gateway's nginx doesn't refuse the box cluster's routes")
+    # QA K-2: the self-check's report, by name, so it can't drop out with a change to HOSTED.
+    selfcheck = "/gateway/hosted-selfcheck"
+    if selfcheck not in paths(inner):
+        problems.append("K-2: the internal load balancer doesn't route the self-check's report to switch-core")
+    if selfcheck not in refused:
+        problems.append("K-2: the public load balancer doesn't answer the self-check's report with its fixed 404")
+    if f"location ^~ {selfcheck} {{" not in nginx:
+        problems.append("K-2: the gateway's nginx doesn't refuse the self-check's report")
     if "/gateway/hosted-machines" in public + inner + nginx:
         problems.append(
             "/gateway/hosted-machines (people's own) is refused or moved off the public load balancer"
