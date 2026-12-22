@@ -15,6 +15,27 @@ opens access (marked **Approval**), and run teardown themselves. Nothing is crea
   do anything that login allows. Tell the person that once, at the start, and recommend a short-lived login to a
   role in this account only.
 
+## What the person says to start each job
+
+These are the exact words, and Switch's setup page shows the same ones (a test keeps the two the same). The person
+logs in first, in the terminal you'll use (step 1):
+
+```sh
+aws sso login --profile <their profile>
+```
+
+Then they ask you, in one of these sentences:
+
+- Install: `Read AGENT.md and deploy Switch into this AWS account.` (steps 1 to 14)
+- Update: `Update Switch to the latest release, following AGENT.md.` (step 15, Update)
+- Roll back: `Roll back Switch to the version before, following AGENT.md.` (step 15, Roll back)
+
+And a health check, any time, which you run:
+
+```sh
+./selfcheck.sh all
+```
+
 ## What must be on this machine
 
 `aws` (CLI v2.13 or newer), `terraform` 1.11+, `helm` 3.14+, `kubectl` 1.30+, `cosign` 2.2+, `crane` and `python3` 3.9+. Step 4

@@ -257,7 +257,9 @@ def test_the_post_address_may_not_be_server_urls_host() -> None:
 def test_the_workers_address_is_used_when_selfcheck_names_none() -> None:
     schema = json.loads((CHART / "values.schema.json").read_text())
     if "coreUrl" not in schema["properties"]["workers"]["properties"]:
-        pytest.skip("workers.coreUrl comes with the boxes chart's split of the box and workers addresses")
+        pytest.skip(
+            "workers.coreUrl comes with the boxes chart's split of the box and workers addresses"
+        )
     docs = render(
         "--set",
         "selfcheck.coreUrl=",
@@ -266,3 +268,17 @@ def test_the_workers_address_is_used_when_selfcheck_names_none() -> None:
     )
     command = job_pod(docs)["spec"]["containers"][0]["command"]
     assert command[command.index("--post") + 1] == "https://boxes-api.example.net"
+
+
+def test_the_only_policy_in_the_hosted_namespace_selects_the_job_alone() -> None:
+    """The operator, workers, reaper and remover share switch-hosted with no policy of their own: a policy there that
+    selected them (an empty selector) would cut their traffic."""
+    hosted = [
+        d
+        for d in render()
+        if d["kind"] == "NetworkPolicy"
+        and d["metadata"]["namespace"] == "switch-hosted"
+    ]
+    assert [d["spec"]["podSelector"] for d in hosted] == [
+        {"matchLabels": {"app": "switch-selfcheck"}}
+    ]
