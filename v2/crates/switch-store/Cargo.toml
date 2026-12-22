@@ -1,0 +1,11 @@
+[package]
+name = "switch-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+switch-proto = { path = "../switch-proto" }
+
+[lints]
+workspace = true

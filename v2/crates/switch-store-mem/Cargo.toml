@@ -1,0 +1,13 @@
+[package]
+name = "switch-store-mem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+switch-logic = { path = "../switch-logic" }
+switch-proto = { path = "../switch-proto" }
+switch-store = { path = "../switch-store" }
+
+[lints]
+workspace = true

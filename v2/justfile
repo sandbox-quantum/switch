@@ -1,0 +1,49 @@
+set shell := ["zsh", "-cu"]
+
+# Default: run all fast local checks
+default: check test verus quint gate-spec
+
+# Rust formatting & clippy
+check:
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
+
+# Format Rust code
+format:
+    cargo fmt --all
+
+# Run all workspace unit/DST tests
+test:
+    cargo test --workspace
+
+# Run Verus deductive verification on pure switch-logic (fails loudly if verus is not installed)
+verus:
+    #!/usr/bin/env zsh
+    set -euo pipefail
+    if ! command -v verus >/dev/null 2>&1; then
+        echo "ERROR: 'verus' not found on PATH. Install from https://github.com/verus-lang/verus/releases and add it to PATH." >&2
+        exit 1
+    fi
+    for file in crates/switch-logic/verus/*.rs; do
+        echo "==> verus $file"
+        verus --crate-type=lib "$file"
+    done
+
+# Typecheck & verify all Quint specs in v2/properties/specs/
+quint:
+    #!/usr/bin/env zsh
+    set -euo pipefail
+    for spec in properties/specs/*.qnt; do
+        echo "==> quint typecheck $spec"
+        quint typecheck "$spec"
+        echo "==> quint run $spec"
+        quint run --invariant=inv_dense_monotonic --max-steps=20 --max-samples=200 "$spec"
+    done
+
+# Phase 1 spec gate (catalog YAML, unique IDs, contract manifest, Verus/Quint references)
+gate-spec:
+    python3 properties/gate/gate.py --spec-phase
+
+# Phase 2 full gate (requires all properties checked & freeze check against base SHA)
+gate-freeze base_sha:
+    python3 properties/gate/gate.py --check-freeze "{{base_sha}}"

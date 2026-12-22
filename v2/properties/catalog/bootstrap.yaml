@@ -1,0 +1,11 @@
+properties:
+  - id: bus.seq-monotonic-dense
+    title: Stream sequence numbers are dense and strictly monotonic
+    statement: >
+      Each appended event on a stream receives seq = previous_seq + 1 starting
+      at 1, with no gaps and no overflow wrap-around.
+    kind: safety
+    levels: [model, verus, code]
+    spec: properties/specs/bootstrap.qnt
+    verus: crates/switch-logic/verus/smoke.rs
+    status: checked
