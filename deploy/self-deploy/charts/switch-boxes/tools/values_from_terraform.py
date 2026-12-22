@@ -114,10 +114,10 @@ def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
     # The boxes' disks on the deployment's own KMS key (Terraform v6.10+, which also lets the EBS CSI role use it).
     # Without the output: the account's default EBS key. A StorageClass's parameters never change once made, so this
     # must be the same on every upgrade.
-    kms = output(outputs, "gp3_storage_class_kms_key_arn", required=False)
+    kms = output(outputs, "volume_kms_key_arn", "gp3_storage_class_kms_key_arn", required=False)
     if kms:
         if not re.fullmatch(r"arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}", kms):
-            raise Refused(f"gp3_storage_class_kms_key_arn must be a KMS key ARN, got {kms!r}")
+            raise Refused(f"volume_kms_key_arn must be a KMS key ARN, got {kms!r}")
         out["storageClass"] = {"kmsKeyId": kms}
     if isinstance(out["operator"]["server_cidrs"], str):
         out["operator"]["server_cidrs"] = [out["operator"]["server_cidrs"]]
