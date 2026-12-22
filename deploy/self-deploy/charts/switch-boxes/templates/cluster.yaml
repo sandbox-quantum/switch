@@ -1,0 +1,47 @@
+{{- if .Values.runtimeClass.create }}
+---
+# Box pods run under gVisor. The class carries the box machines' selector and toleration, so a pod lands on a box
+# machine only by using it (switch-gvisor-class-scope admits the class only where boxes run).
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: {{ .Values.runtimeClass.name }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+handler: {{ .Values.runtimeClass.handler }}
+scheduling:
+  nodeSelector:
+    {{- toYaml .Values.box_node_selector | nindent 4 }}
+  tolerations:
+    - key: {{ .Values.box_node_taint.key }}
+      operator: Equal
+      value: {{ .Values.box_node_taint.value | quote }}
+      effect: {{ .Values.box_node_taint.effect }}
+{{- end }}
+{{- if .Values.priorityClasses.create }}
+---
+# The shared services' class. Every box namespace's quota refuses it (no-shared-services-priority), so no box pod can
+# take it to push a shared service off a machine.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: switch-shared-services
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+value: 100000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: Switch's shared services on the boxes cluster.
+---
+# The drain worker's placeholder: priority below every box, so it never pushes one off.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: switch-placeholder
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+value: -10
+globalDefault: false
+preemptionPolicy: Never
+description: Holds room on a machine for a box being moved; never preempts.
+{{- end }}

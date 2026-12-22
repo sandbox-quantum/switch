@@ -1,0 +1,13 @@
+{{- $v := .Values }}
+{{- range $s := list (list "reaper" "SWITCH_REAPER_" "reaper_token" $v.reaper) (list "remover" "SWITCH_REMOVER_" "remover_token" $v.remover) }}
+{{- $name := index $s 0 }}
+{{- $p := index $s 1 }}
+{{- if (index $s 3).enabled }}
+{{- $env := list
+  (dict "name" (printf "%sCORE_URL" $p) "value" (required "server_url is required" $v.server_url))
+  (dict "name" (printf "%sTOKEN_FILE" $p) "value" (printf "/etc/switch-boxes/%s" (index $s 2)))
+  (dict "name" (printf "%sCORE_CA" $p) "value" "/etc/switch-boxes/core-ca.crt") }}
+---
+{{ include "boxes.service" (dict "root" $ "name" (printf "switch-hosted-%s" $name) "namespace" $v.namespaces.hosted "account" (printf "switch-hosted-%s" $name) "command" (printf "switch-hosted-%s" $name) "env" $env "items" (include "boxes.files" (list $ (printf "switch-boxes-%s" $name) (list (list "token" (index $s 2))))) "resources" (index $s 3).resources "token" true) }}
+{{- end }}
+{{- end }}

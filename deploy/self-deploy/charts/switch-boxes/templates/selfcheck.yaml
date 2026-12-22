@@ -1,0 +1,297 @@
+{{- /*
+The hourly self-check, from inside the boxes cluster: the boxes checks only (`selfcheck.py incluster`), posted to
+Core's intake. Read-only: get and list on what the checks read, the four lists by name, no other Secret, no exec, no
+AWS role. Its own account, its own token (shared/selfcheck-token), mounted into this job only. The script is the
+package's own `selfcheck/selfcheck.py`, copied into files/ (a test keeps the two the same).
+*/ -}}
+{{- if .Values.selfcheck.enabled }}
+{{- $v := .Values }}
+{{- $c := $v.selfcheck }}
+{{- $ns := $v.namespaces }}
+{{- /* Core's address for the workers only: the intake is a worker route, refused on the public address. */ -}}
+{{- $coreUrl := $c.coreUrl | default (dig "coreUrl" "" $v.workers) }}
+{{- if not (hasPrefix "https://" ($coreUrl | default "")) }}
+{{- fail "selfcheck needs Core's https address for the workers: selfcheck.coreUrl, or workers.coreUrl (never the public server_url)" }}
+{{- end }}
+{{- if and $v.server_url (eq (regexReplaceAll ":[0-9]+$" (urlParse $coreUrl).host "" | lower) (regexReplaceAll ":[0-9]+$" (urlParse $v.server_url).host "" | lower)) }}
+{{- fail "selfcheck's post address is server_url's host: the intake is refused there, and the token would cross the public load balancer. Set selfcheck.coreUrl to the workers' internal address" }}
+{{- end }}
+{{- if and $v.externalSecrets.enabled (not $v.externalSecrets.keys.selfcheckToken) }}
+{{- fail "selfcheck.enabled needs externalSecrets.keys.selfcheckToken (Terraform's shared/selfcheck-token)" }}
+{{- end }}
+{{- $lists := list "box-map" "pool-map" "box-owners" "box-removals" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: switch-selfcheck
+  namespace: {{ $ns.hosted }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: switch-selfcheck
+  namespace: {{ $ns.hosted }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+data:
+  selfcheck.py: |-
+{{ .Files.Get "files/selfcheck.py" | indent 4 }}
+  incluster-checks.json: |-
+{{ .Files.Get "files/incluster-checks.json" | indent 4 }}
+  selfcheck.json: {{ dict "boxes" (dict "warm_pool_min" (int $c.warm_pool_min) "storage_class" $v.operator.storage_class "core_ca_file" "/etc/switch-boxes/core-ca.crt") | toJson | quote }}
+{{- if $v.rbac.create }}
+---
+# Cluster-wide reads the checks make: pods and disk claims (spares and claimed devices), machines, the sandbox
+# runtime, the StorageClass, and the admission policies. Get and list only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: switch-boxes-selfcheck
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "persistentvolumeclaims", "nodes"]
+    verbs: ["list"]
+  - apiGroups: ["node.k8s.io"]
+    resources: ["runtimeclasses"]
+    resourceNames: [{{ $v.runtimeClass.name | quote }}]
+    verbs: ["get"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    resourceNames: [{{ $v.operator.storage_class | quote }}]
+    verbs: ["get"]
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: switch-boxes-selfcheck
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: switch-boxes-selfcheck
+subjects:
+  - kind: ServiceAccount
+    name: switch-selfcheck
+    namespace: {{ $ns.hosted }}
+{{- $reads := list
+  (list $ns.hosted (list
+    (list "apps" "deployments" (list "switch-box-operator" "switch-hosted-controller" "switch-hosted-reaper" "switch-hosted-remover"))
+    (list "" "configmaps" (list "switch-box-operator"))
+    (list "" "secrets" (list))))
+  (list $ns.egressLists (list (list "apps" "deployments" (list "egress-lists"))))
+  (list $ns.egressProxy (list (list "apps" "deployments" (list "squid"))))
+  (list "kube-system" (list
+    (list "apps" "deployments" (list "cluster-autoscaler"))
+    (list "apps" "daemonsets" (list "aws-node")))) }}
+{{- range $r := $reads }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: switch-boxes-selfcheck
+  namespace: {{ index $r 0 }}
+  labels:
+    {{- include "boxes.labels" $ | nindent 4 }}
+rules:
+  {{- range $rule := index $r 1 }}
+  - apiGroups: [{{ index $rule 0 | quote }}]
+    resources: [{{ index $rule 1 | quote }}]
+    {{- if eq (index $rule 1) "secrets" }}
+    # The four lists and their shards, by name: namespaces, never a credential. No other Secret.
+    resourceNames:
+      {{- range $base := $lists }}
+      - {{ $base | quote }}
+      {{- range $i := until 15 }}
+      - {{ printf "%s-%d" $base (add1 $i) | quote }}
+      {{- end }}
+      {{- end }}
+    {{- else }}
+    resourceNames: [{{ range $i, $n := index $rule 2 }}{{ if $i }}, {{ end }}{{ $n | quote }}{{ end }}]
+    {{- end }}
+    verbs: ["get"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: switch-boxes-selfcheck
+  namespace: {{ index $r 0 }}
+  labels:
+    {{- include "boxes.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: switch-boxes-selfcheck
+subjects:
+  - kind: ServiceAccount
+    name: switch-selfcheck
+    namespace: {{ $ns.hosted }}
+{{- end }}
+{{- end }}
+{{- if $v.externalSecrets.enabled }}
+---
+apiVersion: {{ $v.externalSecrets.apiVersion }}
+kind: ExternalSecret
+metadata:
+  name: switch-boxes-selfcheck
+  namespace: {{ $ns.hosted }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  refreshInterval: {{ $v.externalSecrets.refreshInterval }}
+  secretStoreRef:
+    kind: {{ $v.externalSecrets.store.kind }}
+    name: {{ $v.externalSecrets.store.name }}
+  target:
+    name: switch-boxes-selfcheck
+    creationPolicy: Orphan
+    deletionPolicy: Retain
+  data:
+    {{- if not (hasPrefix "shared/" $v.externalSecrets.keys.selfcheckToken) }}
+    {{- fail "externalSecrets.keys.selfcheckToken is not under shared/ (the boxes cluster reads nothing else)" }}
+    {{- end }}
+    - secretKey: token
+      remoteRef:
+        key: switch/{{ $v.deployment }}/{{ $v.externalSecrets.keys.selfcheckToken }}
+{{- end }}
+{{- if $v.networkPolicies.enabled }}
+---
+# The job's only traffic: DNS, and out on 443 (the Kubernetes API, Core's address for the workers, and the box server
+# address it probes). Nothing comes in. NetworkPolicy can't name a host, so 443 isn't narrowed to those addresses;
+# every other port and all ingress are refused.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: switch-selfcheck
+  namespace: {{ $ns.hosted }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: switch-selfcheck
+  policyTypes: ["Ingress", "Egress"]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - ports:
+        - {protocol: TCP, port: 443}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: switch-selfcheck
+  namespace: {{ $ns.hosted }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+    app: switch-selfcheck
+spec:
+  schedule: {{ $c.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app: switch-selfcheck
+            app.kubernetes.io/part-of: switch-boxes
+          annotations:
+            switch.dev/release: {{ $v.release.release | default "unset" | quote }}
+        spec:
+          serviceAccountName: switch-selfcheck
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          restartPolicy: Never
+          priorityClassName: switch-shared-services
+          securityContext:
+            {{- include "boxes.podSecurity" . | nindent 12 }}
+          containers:
+            - name: selfcheck
+              image: {{ include "boxes.controllerImage" . }}
+              imagePullPolicy: IfNotPresent
+              command:
+                - python3
+                - -I
+                - /opt/selfcheck/selfcheck.py
+                - incluster
+                - --config
+                - /opt/selfcheck/selfcheck.json
+                - --post
+                - {{ $coreUrl | quote }}
+              env:
+                - name: SWITCH_SELFCHECK_TOKEN_FILE
+                  value: /etc/switch-boxes/selfcheck_token
+                - name: SWITCH_SELFCHECK_CORE_CA
+                  value: /etc/switch-boxes/core-ca.crt
+              securityContext:
+                {{- include "boxes.containerSecurity" . | nindent 16 }}
+              resources:
+                {{- toYaml $c.resources | nindent 16 }}
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: script
+                  mountPath: /opt/selfcheck
+                  readOnly: true
+                - name: files
+                  mountPath: /etc/switch-boxes
+                  readOnly: true
+                - name: kube-api
+                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                  readOnly: true
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 16Mi
+            - name: script
+              configMap:
+                name: switch-selfcheck
+                defaultMode: 0444
+            - name: files
+              projected:
+                defaultMode: 0440
+                sources:
+                  {{- include "boxes.files" (list . "switch-boxes-selfcheck" (list (list "token" "selfcheck_token"))) | nindent 18 }}
+            - name: kube-api
+              projected:
+                defaultMode: 0440
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      expirationSeconds: 3600
+                  - configMap:
+                      name: kube-root-ca.crt
+                      items:
+                        - key: ca.crt
+                          path: ca.crt
+{{- end }}

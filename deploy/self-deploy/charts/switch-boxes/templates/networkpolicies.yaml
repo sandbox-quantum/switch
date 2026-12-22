@@ -1,0 +1,52 @@
+{{- if and .Values.networkPolicies.enabled .Values.egress.enabled }}
+{{- $v := .Values }}
+---
+# squid takes connections from box namespaces and the node gate's check namespaces only, on the proxy port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: squid
+  namespace: {{ $v.namespaces.egressProxy }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: squid
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    {{- range $label := list "switch.dev/user" "switch.dev/box" "switch.dev/check" }}
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - {key: {{ $label }}, operator: Exists}
+      ports:
+        - {protocol: TCP, port: {{ $v.squid.port }}}
+    {{- end }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # Out to the internet on 80 and 443 only; squid's own rules refuse every private range before any box's list.
+    - ports:
+        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 80}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: {{ $v.namespaces.egressProxy }}
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+{{- end }}

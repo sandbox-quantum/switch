@@ -1,0 +1,194 @@
+{{- if .Values.admission.enabled }}
+{{- $v := .Values }}
+{{- $re := include "boxes.boxNamespaceRe" . }}
+{{- $checkRe := "^agents-check-[a-z0-9]([a-z0-9-]*[a-z0-9])?-(g1|px|rs)$" }}
+{{- $gate := include "boxes.user" (list $v.namespaces.nodeGate "switch-node-gate") }}
+{{- $taint := $v.box_node_taint }}
+---
+# gVisor only where boxes run (box namespaces, the drain worker's room, the node gate's checks), and a pod that
+# tolerates the box machines' taint only under gVisor: so nothing but a sandboxed pod lands on a box machine.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: switch-gvisor-class-scope
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  validations:
+    - expression: >-
+        !has(object.spec.runtimeClassName) || !object.spec.runtimeClassName.startsWith('gvisor') ||
+        request.namespace.matches({{ $re | squote }}) || request.namespace == {{ $v.namespaces.drainRoom | squote }} ||
+        request.namespace.matches({{ $checkRe | squote }})
+      message: the gvisor classes carry the agent pool's toleration
+    # Any toleration of the box machines' taint key (whatever its operator or value), or one of every taint (a keyless
+    # Exists) outside the cluster's own namespaces.
+    - expression: >-
+        !has(object.spec.tolerations) ||
+        !object.spec.tolerations.exists(t, (has(t.key) && t.key == {{ $taint.key | squote }}) ||
+        ((!has(t.key) || t.key == '') && has(t.operator) && t.operator == 'Exists' &&
+        !(request.namespace in [{{ range $i, $n := $v.admission.tolerateAllNamespaces }}{{ if $i }}, {{ end }}{{ $n | squote }}{{ end }}]))) ||
+        (has(object.spec.runtimeClassName) && object.spec.runtimeClassName.startsWith('gvisor'))
+      message: a pod that tolerates the agent pool's taint must run under a gVisor class
+{{ include "boxes.binding" (dict "root" . "name" "switch-gvisor-class-scope") }}
+---
+# A box namespace's identity never changes: its machine id and its one name label.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: switch-box-namespace-identity
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: a-box-namespace
+      expression: oldObject.metadata.name.matches({{ $re | squote }})
+  validations:
+    - expression: >-
+        !(has(oldObject.metadata.annotations) && 'switch.dev/machine-id' in oldObject.metadata.annotations) ||
+        (has(object.metadata.annotations) && 'switch.dev/machine-id' in object.metadata.annotations &&
+        object.metadata.annotations['switch.dev/machine-id'] == oldObject.metadata.annotations['switch.dev/machine-id'])
+      message: a box namespace's switch.dev/machine-id never changes
+    - expression: >-
+        ['switch.dev/user', 'switch.dev/box'].all(l,
+        !(has(oldObject.metadata.labels) && l in oldObject.metadata.labels) ||
+        (has(object.metadata.labels) && l in object.metadata.labels &&
+        object.metadata.labels[l] == oldObject.metadata.labels[l]))
+      message: a box namespace's name label never changes
+{{ include "boxes.binding" (dict "root" . "name" "switch-box-namespace-identity") }}
+---
+# pool-map, box-owners and box-removals only grow: an entry, once written, never changes or goes. (box-map's own rule
+# also lets an entry move off a namespace listed in box-removals: cross-object, not in this cut.)
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: switch-pool-lists-add-only
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["secrets"]
+        resourceNames: ["pool-map", "box-owners", "box-removals"]
+  matchConditions:
+    - name: in-the-hosted-namespace
+      expression: request.namespace == {{ $v.namespaces.hosted | squote }}
+  validations:
+    - expression: >-
+        !has(oldObject.data) || (has(object.data) &&
+        oldObject.data.all(k, k in object.data && object.data[k] == oldObject.data[k]))
+      message: an entry in pool-map, box-owners or box-removals never changes or goes
+{{ include "boxes.binding" (dict "root" . "name" "switch-pool-lists-add-only") }}
+---
+# The reaper and the remover delete box namespaces only: the reaper only box-keyed ones (a pool box), the remover any
+# box namespace. (Which box, unowned or listed in box-removals, is the cross-object half: not in this cut.)
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: switch-cleanup-box-namespaces-only
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: the-reaper-or-the-remover
+      expression: request.userInfo.username in [{{ include "boxes.user" (list $v.namespaces.hosted "switch-hosted-reaper") | squote }}, {{ include "boxes.user" (list $v.namespaces.hosted "switch-hosted-remover") | squote }}]
+  validations:
+    - expression: >-
+        request.userInfo.username != {{ include "boxes.user" (list $v.namespaces.hosted "switch-hosted-reaper") | squote }} ||
+        request.name.matches('^agents-box-k1-[0-9a-f]{16}$')
+      message: only a box-keyed namespace
+    - expression: request.name.matches({{ $re | squote }})
+      message: only a box namespace
+{{ include "boxes.binding" (dict "root" . "name" "switch-cleanup-box-namespaces-only") }}
+{{- if $v.nodeGate.enabled }}
+---
+# HAND-WRITTEN (the gate is unrecorded in the contract): the node gate writes only in its check namespaces, binds only
+# the check role, and on a node only takes its own taint off.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: switch-node-gate-scope
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "DELETE"]
+        resources: ["namespaces"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["resourcequotas"]
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["networkpolicies"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["jobs"]
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["rolebindings"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["nodes"]
+  matchConditions:
+    - name: the-node-gate
+      expression: request.userInfo.username == {{ $gate | quote }}
+  validations:
+    - expression: >-
+        request.resource.resource != 'namespaces' ||
+        (request.operation == 'CREATE' ? object.metadata.name : oldObject.metadata.name).matches({{ $checkRe | squote }})
+      message: the node gate makes and deletes check namespaces only
+    - expression: >-
+        request.resource.resource in ['namespaces', 'nodes'] || request.namespace.matches({{ $checkRe | squote }})
+      message: the node gate writes in check namespaces only
+    - expression: >-
+        request.resource.resource != 'rolebindings' ||
+        (object.roleRef.kind == 'ClusterRole' && object.roleRef.name == 'switch-node-gate-check')
+      message: the node gate binds only switch-node-gate-check
+    - expression: >-
+        request.resource.resource != 'nodes' ||
+        ({{ include "boxes.same" (list "object.metadata" "oldObject.metadata" "labels") }} &&
+        {{ include "boxes.sameAll" (list "object.spec" "oldObject.spec" (list "unschedulable" "podCIDR" "podCIDRs" "providerID" "configSource" "externalID")) }})
+      message: the node gate may change only a node's taints
+    - expression: >-
+        request.resource.resource != 'nodes' ||
+        (has(oldObject.spec.taints) && oldObject.spec.taints.exists(t, t.key == 'switch.dev/gate1') &&
+        ((!has(object.spec.taints) && oldObject.spec.taints.size() == 1) ||
+        (has(object.spec.taints) && object.spec.taints.size() == oldObject.spec.taints.size() - 1 &&
+        object.spec.taints.all(t, t.key != 'switch.dev/gate1' && oldObject.spec.taints.exists(o, o == t)))))
+      message: the node gate may only take its own taint off
+{{ include "boxes.binding" (dict "root" . "name" "switch-node-gate-scope") }}
+{{- end }}
+{{- end }}

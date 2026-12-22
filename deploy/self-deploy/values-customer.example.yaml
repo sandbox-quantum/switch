@@ -1,0 +1,16 @@
+# Your settings for both Switch charts. Copy to values-customer.yaml (AGENT.md step 3). Taking a new release never
+# changes this file. Every value is described in docs/self-deploy/parameters.md. No secret ever goes here: secrets
+# live in AWS Secrets Manager and reach the clusters through External Secrets.
+
+sso:
+  issuer: "https://login.example.com"   # your company sign-in app's issuer URL
+  clientId: "replace-me"                 # its client ID (the client secret goes into AWS, step 8)
+
+models:
+  provider: bedrock                      # bedrock, or anthropic (its key goes into AWS, step 8)
+
+admin:
+  email: "admin@example.com"             # gets admin rights on first sign-in
+
+updates:
+  mode: pinned                           # pinned: you choose each version (AGENT.md step 15)

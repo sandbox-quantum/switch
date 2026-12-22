@@ -1,0 +1,240 @@
+# switch-boxes: values. Every setting is described in values.schema.json, which refuses anything it doesn't know.
+# No secret ever goes in here: secrets come in only as the names of Secrets that already exist (existingSecret).
+
+# ── From release.json (pass the file whole: --set-json "release=$(cat release.json)") ──────────────────────────
+# Images by digest only (repo@sha256:<64 hex>); a tag is refused by the schema.
+release:
+  release: ""
+  core: ""
+  gateway: ""
+  controller: ""
+  box: ""
+  squid: ""
+  min_core_for_operator: ""
+
+# Images release.json doesn't carry yet. By digest only.
+extra_images:
+  # The drain worker's placeholder (a pause container), the same digest the placeholder policy allows.
+  pause: ""
+  # The node gate's check images. Empty python uses the controller image (it has python).
+  gate_python: ""
+  gate_alpine: ""
+  # Earlier box images the operator still accepts (rollback targets), by digest.
+  allowed_box_images: []
+
+# ── From the Terraform outputs (each name is the output's) ─────────────────────────────────────────────────────
+region: ""
+boxes_cluster_name: ""
+# Core's https URL, as the boxes cluster reaches it.
+server_url: ""
+# Service → IAM role ARN. The Pod Identity associations themselves are Terraform's; the chart only records the role
+# on each account (annotation) so the self-check can compare. Only the node gate needs AWS (two read-only EC2 calls).
+pod_identity_roles: {}
+# The box machines' label and taint. The operator and the placeholder policy fix both today
+# (switch.dev/pool=agents, NoSchedule), so the schema allows only those until they're settings.
+box_node_selector:
+  switch.dev/pool: agents
+box_node_taint:
+  key: switch.dev/pool
+  value: agents
+  effect: NoSchedule
+image_registry: ""
+
+# ── Namespaces ─────────────────────────────────────────────────────────────────────────────────────────────────
+# Overridable in the interface, but the controller's code and the contract fix today's names, so the schema allows
+# only these until engineer-2's de-hardcoding lands.
+namespaces:
+  create: true
+  hosted: switch-hosted
+  egressLists: egress-lists
+  egressProxy: egress-proxy
+  drainRoom: switch-drain-room
+  nodeGate: switch-node-gate
+
+# ── Secrets: from Secrets Manager through External Secrets, never in values ───────────────────────────────────
+# The deployment's name: secrets are read from switch/<deployment>/shared/* (the only prefix the boxes cluster's
+# External Secrets role may read). Terraform's `secret_names` output lists them.
+deployment: ""
+externalSecrets:
+  # Off: make the per-service Secrets yourself (switch-boxes-operator, -workers, -reaper, -remover, -drain, each with
+  # key `token`, and `operator_token` for the workers' restart worker and the drain worker).
+  enabled: true
+  apiVersion: external-secrets.io/v1
+  store:
+    kind: ClusterSecretStore
+    name: switch-boxes-secrets-manager
+    # Make the store here: Secrets Manager in `region`, through External Secrets' own Pod Identity role (Terraform
+    # binds it to external-secrets/external-secrets; it may read switch/<deployment>/shared/* only), usable from the
+    # hosted namespace only. Off: name an existing store above.
+    create: true
+  refreshInterval: 1h
+  # Each service gets only its own token.
+  keys:
+    controllerToken: shared/controller-token     # the workers (and the drain worker's machine list)
+    provisionerToken: shared/provisioner-token   # the box operator
+    reaperToken: shared/reaper-token
+    removerToken: shared/remover-token
+    # Core's operator API bearer (Terraform v6.7+): the restart worker and the drain worker need it.
+    operatorToken: shared/operator-token
+    # The hourly self-check's bearer for Core's intake, used for nothing else.
+    selfcheckToken: shared/selfcheck-token
+
+# Core's CA, public: the PEM bundle that signs the certificate on Core's box-facing (internal) address. With an ACM
+# certificate that's Amazon's root CAs. Both the services and the boxes trust only this for Core.
+coreCA:
+  bundle: ""
+
+# ── The box operator (switch-box-operator, account switch-hosted-provisioner) ──────────────────────────────────
+operator:
+  enabled: true
+  # Core's host name as a box reaches it directly, and the private ranges it resolves to (a box's one way out
+  # besides the proxy, on 443).
+  server_host: ""
+  server_cidrs: []
+  storage_class: gp3
+  zones: []
+  # The box sizes: exactly the contract's tiers.json (the box policy admits only those).
+  sizes:
+    base: {disk: 40Gi, cpu_request: 400m, cpu_limit: "4", memory_request: 11008Mi, memory_limit: 11008Mi}
+    plus: {disk: 80Gi, cpu_request: 900m, cpu_limit: "8", memory_request: 23808Mi, memory_limit: 23808Mi}
+    max: {disk: 160Gi, cpu_request: 1900m, cpu_limit: "16", memory_request: 48384Mi, memory_limit: 48384Mi}
+  default_size: base
+  ceiling: 50
+  # The JSON of Claude Code's managed settings each box gets (ConfigMap claude-managed-settings in the box).
+  managed_settings: {}
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 512Mi}
+
+# ── The workers (switch-hosted-workers, account switch-hosted-controller): scaler, evictions, cluster watch, restart
+workers:
+  enabled: true
+  interval_seconds: 10
+  scaler: true
+  evictions: true
+  # The cluster report to Core (the cluster watch). Needs a Core with the report route.
+  cluster_report: true
+  # The restart worker; needs externalSecrets.keys.operatorToken.
+  restart: true
+  report_box_facts: true
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 512Mi}
+
+reaper:
+  enabled: true
+  resources:
+    requests: {cpu: 20m, memory: 96Mi}
+    limits: {memory: 192Mi}
+
+remover:
+  enabled: true
+  resources:
+    requests: {cpu: 20m, memory: 96Mi}
+    limits: {memory: 192Mi}
+
+# ── The hourly self-check (CronJob switch-selfcheck, account switch-selfcheck) ──────────────────────────────────
+# Runs `selfcheck.py incluster` inside this cluster each hour and posts the boxes checks to Core, for the cluster
+# dashboard. Read-only: no exec, no AWS role, no Secret but the four lists.
+selfcheck:
+  enabled: true
+  schedule: "17 * * * *"
+  # Core's https address for the workers (its intake is a worker route, refused on the public address). Empty:
+  # workers.coreUrl. Never server_url's host: the chart refuses it.
+  coreUrl: ""
+  # Spares wanted before the spare devices line passes.
+  warm_pool_min: 1
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 192Mi}
+
+# ── The drain worker (switch-drain-worker, account switch-drain) ───────────────────────────────────────────────
+drain:
+  # Needs externalSecrets.keys.operatorToken.
+  enabled: true
+  pool: agents
+  # The placer's placement numbers; empty uses the code's defaults.
+  target: ""
+  ceiling: ""
+  # One Base box's room, as the drain worker asks for it (drain_actions PLACEHOLDER_CPU/MEMORY); the placeholder
+  # policy admits exactly this.
+  placeholder:
+    cpu: 500m
+    memory: 11776Mi
+  resources:
+    requests: {cpu: 20m, memory: 96Mi}
+    limits: {memory: 192Mi}
+
+# ── Egress: the per-box lists and squid ────────────────────────────────────────────────────────────────────────
+egress:
+  enabled: true
+  # The settings egress-lists reads (Secret egress-settings), made once and never overwritten by an upgrade: the
+  # operator changes them in the cluster. "_gate" lists the hosts the node gate's proxy check must reach.
+  initial_settings: {}
+  default_parts: []
+  default_split: true
+  open_web: false
+  feature_flags: ""
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 256Mi}
+
+squid:
+  replicas: 2
+  port: 3128
+  # A fixed address in the cluster's service range. Boxes have no DNS (their one way out is squid), so they reach
+  # the proxy by address; the operator and the node gate are given this address.
+  cluster_ip: ""
+  # Always refused through the proxy, before any box's list.
+  denied_ranges:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 169.254.0.0/16
+    - 127.0.0.0/8
+    - 100.64.0.0/10
+    - fc00::/7
+    - fe80::/10
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 1Gi}
+
+# ── The node gate (switch-node-gate): checks each new box machine before untainting it ─────────────────────────
+nodeGate:
+  # Needs box machines labelled switch.dev/level=l3 and started with the switch.dev/gate1=pending taint, an alpine
+  # image, and its Pod Identity role.
+  enabled: false
+  max_parallel: 4
+  extra_l3_subnets: []
+  # The deployment's own allow and deny lines for the proxy check: {verdict: ALLOW|DENY, label, url, via_proxy}.
+  proxy_entries: []
+  # Mount the gate's proxy login (written by egress-lists into switch-proxy-login once initial_settings has "_gate").
+  proxy_login: false
+  resources:
+    requests: {cpu: 20m, memory: 128Mi}
+    limits: {memory: 256Mi}
+  responder:
+    port: 8080
+
+runtimeClass:
+  create: true
+  name: gvisor
+  handler: runsc
+
+priorityClasses:
+  create: true
+
+rbac:
+  create: true
+  # The v1 migration runner's operators (group switch:migration-runners). Off: a new deployment has nothing to migrate.
+  migrationRunners: false
+
+admission:
+  # The ValidatingAdmissionPolicies in templates/admission/. Deny, not warn.
+  enabled: true
+  # Namespaces whose pods may tolerate every taint (a keyless Exists) without gVisor: the cluster's own DaemonSets,
+  # and the org's security agents that enrol themselves (GuardDuty's runtime agent).
+  tolerateAllNamespaces: [kube-system, amazon-guardduty]
+
+networkPolicies:
+  enabled: true

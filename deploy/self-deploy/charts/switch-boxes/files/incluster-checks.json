@@ -1,0 +1,32 @@
+{
+ "checks": [
+  "boxes: box operator",
+  "boxes: box server answers enrolment",
+  "boxes: box workers",
+  "boxes: claimed devices",
+  "boxes: device disk StorageClass",
+  "boxes: device machines",
+  "boxes: egress lists",
+  "boxes: list box-map",
+  "boxes: list box-owners",
+  "boxes: list box-removals",
+  "boxes: list pool-map",
+  "boxes: network rules enforced",
+  "boxes: node autoscaler",
+  "boxes: reaper",
+  "boxes: remover",
+  "boxes: safety rules",
+  "boxes: sandbox runtime",
+  "boxes: spare devices",
+  "boxes: web proxy (squid)"
+ ],
+ "reason_pattern": "^[A-Za-z0-9 .,:;()/%+_'-]{0,160}$",
+ "states": [
+  "pass",
+  "fail",
+  "warn",
+  "info"
+ ],
+ "max_results": 200,
+ "max_bytes": 65536
+}

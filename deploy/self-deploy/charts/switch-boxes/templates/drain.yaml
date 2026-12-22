@@ -1,0 +1,18 @@
+{{- if .Values.drain.enabled }}
+{{- $v := .Values }}
+{{- $d := $v.drain }}
+{{- $items := include "boxes.files" (list . "switch-boxes-drain" (list (list "token" "box_controller_token") (list "operator_token" "operator_token"))) }}
+{{- $env := list
+  (dict "name" "SWITCH_DRAIN_CORE_URL" "value" (required "server_url is required" $v.server_url))
+  (dict "name" "SWITCH_DRAIN_CORE_TOKEN_FILE" "value" "/etc/switch-boxes/box_controller_token")
+  (dict "name" "SWITCH_DRAIN_OPERATOR_TOKEN_FILE" "value" "/etc/switch-boxes/operator_token")
+  (dict "name" "SWITCH_DRAIN_CORE_CA" "value" "/etc/switch-boxes/core-ca.crt")
+  (dict "name" "SWITCH_DRAIN_BOX_MAP" "value" "/etc/switch-box-map")
+  (dict "name" "SWITCH_DRAIN_PAUSE_IMAGE" "value" (include "boxes.image" (list "extra_images.pause" $v.extra_images.pause)))
+  (dict "name" "SWITCH_PLACEMENT_POOL" "value" $d.pool) }}
+{{- if $d.target }}{{ $env = append $env (dict "name" "SWITCH_PLACEMENT_TARGET" "value" (toString $d.target)) }}{{ end }}
+{{- if $d.ceiling }}{{ $env = append $env (dict "name" "SWITCH_PLACEMENT_CEILING" "value" (toString $d.ceiling)) }}{{ end }}
+{{- $own := "- name: SWITCH_DRAIN_OWN_NODE\n  valueFrom:\n    fieldRef:\n      fieldPath: spec.nodeName" }}
+---
+{{ include "boxes.service" (dict "root" . "name" "switch-drain" "namespace" $v.namespaces.hosted "account" "switch-drain" "command" "switch-drain-worker" "env" $env "extraEnv" $own "extraMounts" "- name: box-map\n  mountPath: /etc/switch-box-map\n  readOnly: true" "extraVolumes" "- name: box-map\n  secret:\n    secretName: box-map\n    defaultMode: 0440" "items" $items "resources" $d.resources "token" true) }}
+{{- end }}

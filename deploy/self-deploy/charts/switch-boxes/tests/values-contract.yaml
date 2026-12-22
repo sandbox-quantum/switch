@@ -1,0 +1,58 @@
+# Placeholder values from the contract's fills.json (documentation addresses, example registry, digests of one
+# repeated digit), so the rendered chart can be checked against the contract's samples. Never deploy with these.
+release:
+  release: "2027.01.0"
+  core: registry.example/switch-core@sha256:1111111111111111111111111111111111111111111111111111111111111111
+  gateway: registry.example/switch-gateway@sha256:2222222222222222222222222222222222222222222222222222222222222222
+  controller: registry.example/switch-hosted-controller@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  box: registry.example/hosted-agents-box@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  squid: registry.example/squid@sha256:3333333333333333333333333333333333333333333333333333333333333333
+  min_core_for_operator: "2027.01.0"
+extra_images:
+  pause: registry.example/pause@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+  gate_alpine: registry.example/alpine@sha256:4444444444444444444444444444444444444444444444444444444444444444
+  allowed_box_images:
+    - registry.example/hosted-agents-box@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    - registry.example/hosted-agents-box@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    - registry.example/hosted-agents-box@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+    # The box update sample's target image (not in fills.json).
+    - registry.example/hosted-agents-box@sha256:9999999999999999999999999999999999999999999999999999999999999999
+region: xx-example-1
+boxes_cluster_name: example-boxes
+server_url: https://switch-core.example.net
+pod_identity_roles:
+  node-gate: arn:aws:iam::000000000000:role/example-node-gate
+operator:
+  server_host: switch-core.example.net
+  server_cidrs: ["192.0.2.0/28"]
+  zones: ["xx-example-1a"]
+squid:
+  cluster_ip: 203.0.113.53
+deployment: example
+externalSecrets:
+  keys:
+    operatorToken: shared/operator-token
+coreCA:
+  # fills.json's throwaway CA (its key was never kept).
+  bundle: |
+    -----BEGIN CERTIFICATE-----
+    MIIB1DCCAXugAwIBAgIUM9a7//fChE1Z2Mq63W1IrNVogOowCgYIKoZIzj0EAwIw
+    PzE9MDsGA1UEAww0Q29udHJhY3QgZXhhbXBsZSBDQSAodGhyb3dhd2F5LCBubyBw
+    cml2YXRlIGtleSBrZXB0KTAgFw0yNjExMjYxMjE1NTZaGA8yMTI2MTEwMjEyMTU1
+    NlowPzE9MDsGA1UEAww0Q29udHJhY3QgZXhhbXBsZSBDQSAodGhyb3dhd2F5LCBu
+    byBwcml2YXRlIGtleSBrZXB0KTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABLl9
+    A2LI0Rm7p3z/bgNx3k9Ted9jnqmzi1vR0DW6fMzQ89x+50R5n6o/gOZsRtvsHrN0
+    zJ0A2+h9T+cYqS4LanWjUzBRMB0GA1UdDgQWBBSMkFBZPMpp/MwUAmYY+PQPXHfd
+    3DAfBgNVHSMEGDAWgBSMkFBZPMpp/MwUAmYY+PQPXHfd3DAPBgNVHRMBAf8EBTAD
+    AQH/MAoGCCqGSM49BAMCA0cAMEQCIBSA1oRDm3XAdyzs8pm4ZQGcxAPdsRiTHBME
+    HyWbW79gAiBMrs2sKahW7Mx9Q5rMVdGZKL+IYwofaJaUS09I21AeHA==
+    -----END CERTIFICATE-----
+workers:
+  restart: true
+drain:
+  enabled: true
+nodeGate:
+  enabled: true
+selfcheck:
+  # The workers' internal address (the intake is refused on server_url's public host).
+  coreUrl: https://boxes-api.example.net

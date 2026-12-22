@@ -1,0 +1,151 @@
+{{- if .Values.admission.enabled }}
+{{- $v := .Values }}
+{{- $re := include "boxes.boxNamespaceRe" . }}
+{{- $drain := include "boxes.user" (list $v.namespaces.hosted "switch-drain") }}
+{{- $controller := include "boxes.user" (list $v.namespaces.hosted "switch-hosted-controller") }}
+{{- $provisioner := include "boxes.user" (list $v.namespaces.hosted "switch-hosted-provisioner") }}
+---
+# The drain worker may cordon an agents machine and change nothing else about it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: switch-operator-cordon-only
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["nodes"]
+  matchConditions:
+    - name: the-drain-worker
+      expression: request.userInfo.username == {{ $drain | quote }}
+  validations:
+    - expression: >-
+        has(oldObject.metadata.labels) && 'switch.dev/pool' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['switch.dev/pool'] == {{ $v.drain.pool | squote }}
+      message: the operator may only cordon agents machines
+    - expression: >-
+        !(has(oldObject.spec.unschedulable) && oldObject.spec.unschedulable) &&
+        has(object.spec.unschedulable) && object.spec.unschedulable
+      message: the operator may only cordon (unschedulable false to true)
+    - expression: {{ include "boxes.same" (list "object.metadata" "oldObject.metadata" "labels") | quote }}
+      message: the operator may not change a node's labels
+    - expression: {{ include "boxes.sameAll" (list "object.spec" "oldObject.spec" (list "taints" "podCIDR" "podCIDRs" "providerID" "configSource" "externalID")) | quote }}
+      message: the operator may not change a node's spec beyond cordoning it
+{{ include "boxes.binding" (dict "root" . "name" "switch-operator-cordon-only") }}
+---
+# The drain worker may evict box-0 in a box namespace, nothing else (RBAC grants the eviction by pod name only).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: switch-operator-evict-boxes-only
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods/eviction"]
+  matchConditions:
+    - name: the-drain-worker
+      expression: request.userInfo.username == {{ $drain | quote }}
+  validations:
+    - expression: request.namespace.matches({{ $re | squote }}) && request.name == 'box-0'
+      message: the operator may only evict box-0 in a box namespace
+{{ include "boxes.binding" (dict "root" . "name" "switch-operator-evict-boxes-only") }}
+---
+# The scaler's nudge: on box-0 in a box namespace, the one annotation, set to a time in whole seconds.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: switch-scaler-nudge-only
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: the-scaler
+      expression: request.userInfo.username == {{ $controller | quote }}
+  validations:
+    - expression: request.namespace.matches({{ $re | squote }}) && request.name == 'box-0'
+      message: the scaler may change only the switch.dev/nudge annotation on box-0
+    - expression: {{ printf "%s && object.spec == oldObject.spec" (include "boxes.same" (list "object.metadata" "oldObject.metadata" "labels")) | quote }}
+      message: the scaler may change only the switch.dev/nudge annotation on box-0
+    - expression: >-
+        (!has(object.metadata.annotations) || object.metadata.annotations.all(k, k == 'switch.dev/nudge' ||
+        (has(oldObject.metadata.annotations) && k in oldObject.metadata.annotations &&
+        oldObject.metadata.annotations[k] == object.metadata.annotations[k]))) &&
+        (!has(oldObject.metadata.annotations) || oldObject.metadata.annotations.all(k, k == 'switch.dev/nudge' ||
+        (has(object.metadata.annotations) && k in object.metadata.annotations)))
+      message: the scaler may change only the switch.dev/nudge annotation on box-0
+    - expression: >-
+        !has(object.metadata.annotations) || !('switch.dev/nudge' in object.metadata.annotations) ||
+        object.metadata.annotations['switch.dev/nudge'].matches('^[0-9]{1,12}$')
+      message: the nudge is a time in whole seconds
+{{ include "boxes.binding" (dict "root" . "name" "switch-scaler-nudge-only") }}
+---
+{{- $images := list (include "boxes.image" (list "release.box" $v.release.box)) }}
+{{- range $i, $img := $v.extra_images.allowed_box_images }}
+{{- $images = append $images (include "boxes.image" (list "extra_images.allowed_box_images" $img)) }}
+{{- end }}
+{{- $imageList := printf "['%s']" (join "', '" $images) }}
+{{- $podFields := list "volumes" "ephemeralContainers" "restartPolicy" "terminationGracePeriodSeconds" "activeDeadlineSeconds" "dnsPolicy" "nodeSelector" "serviceAccountName" "serviceAccount" "automountServiceAccountToken" "nodeName" "hostNetwork" "hostPID" "hostIPC" "shareProcessNamespace" "securityContext" "imagePullSecrets" "hostname" "subdomain" "affinity" "schedulerName" "tolerations" "hostAliases" "priorityClassName" "priority" "dnsConfig" "readinessGates" "runtimeClassName" "enableServiceLinks" "preemptionPolicy" "overhead" "topologySpreadConstraints" "setHostnameAsFQDN" "os" "hostUsers" "schedulingGates" "resourceClaims" "resources" }}
+{{- $containerFields := list "command" "args" "workingDir" "ports" "envFrom" "env" "resources" "resizePolicy" "restartPolicy" "volumeMounts" "volumeDevices" "livenessProbe" "readinessProbe" "startupProbe" "lifecycle" "terminationMessagePath" "terminationMessagePolicy" "imagePullPolicy" "securityContext" "stdin" "stdinOnce" "tty" }}
+{{- $stsFields := list "replicas" "selector" "serviceName" "volumeClaimTemplates" "updateStrategy" "podManagementPolicy" "revisionHistoryLimit" "minReadySeconds" "persistentVolumeClaimRetentionPolicy" "ordinals" }}
+# The box update: on the box StatefulSet in a box namespace, only its containers' images, only to a digest listed here.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: switch-operator-box-image-only
+  labels:
+    {{- include "boxes.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["statefulsets"]
+  matchConditions:
+    - name: the-operator
+      expression: request.userInfo.username == {{ $provisioner | quote }}
+  validations:
+    - expression: request.namespace.matches({{ $re | squote }}) && request.name == 'box'
+      message: the operator may update only the box StatefulSet in a box namespace
+    - expression: {{ printf "%s && %s && %s" (include "boxes.same" (list "object.metadata" "oldObject.metadata" "labels")) (include "boxes.sameAll" (list "object.spec" "oldObject.spec" $stsFields)) (include "boxes.sameAll" (list "object.spec.template.metadata" "oldObject.spec.template.metadata" (list "labels" "annotations"))) | quote }}
+      message: the operator may change only the box's container images
+    - expression: {{ include "boxes.sameAll" (list "object.spec.template.spec" "oldObject.spec.template.spec" $podFields) | quote }}
+      message: the operator may change only the box's container images
+    - expression: >-
+        object.spec.template.spec.containers.size() == oldObject.spec.template.spec.containers.size() &&
+        object.spec.template.spec.containers.all(c, oldObject.spec.template.spec.containers.exists(o, o.name == c.name &&
+        {{ include "boxes.sameAll" (list "c" "o" $containerFields) }}))
+      message: the operator may change only the box's container images
+    - expression: >-
+        has(object.spec.template.spec.initContainers) == has(oldObject.spec.template.spec.initContainers) &&
+        (!has(object.spec.template.spec.initContainers) ||
+        (object.spec.template.spec.initContainers.size() == oldObject.spec.template.spec.initContainers.size() &&
+        object.spec.template.spec.initContainers.all(c, oldObject.spec.template.spec.initContainers.exists(o, o.name == c.name &&
+        {{ include "boxes.sameAll" (list "c" "o" $containerFields) }}))))
+      message: the operator may change only the box's container images
+    - expression: >-
+        object.spec.template.spec.containers.all(c, c.image in {{ $imageList }}) &&
+        (!has(object.spec.template.spec.initContainers) ||
+        object.spec.template.spec.initContainers.all(c, c.image in {{ $imageList }}))
+      message: a box image must be a digest the policy lists
+{{ include "boxes.binding" (dict "root" . "name" "switch-operator-box-image-only") }}
+{{- end }}
