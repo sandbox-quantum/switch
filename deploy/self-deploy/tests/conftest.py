@@ -94,6 +94,9 @@ class World:
     starter_waiting: str | None = None
     proxy_login: bool | None = True
     enrol_answer: str | None = "422 switch"
+    #: Seconds since the scaler last nudged the claimed device's pod, and since box-map was last written.
+    mine_nudged_ago: float | None = None
+    boxmap_written_ago: float | None = None
     #: The person's own (claimed) device's pod status, in place of a Ready one.
     mine_status: dict | None = None
     mine_created: str = "2026-01-01T00:00:00Z"
@@ -519,7 +522,24 @@ class World:
                     }
                 )
             if name == "box-map":
-                return self.ok({"data": encoded({"machine-1": "agents-box-k1-mine"})})
+                written = (
+                    []
+                    if self.boxmap_written_ago is None
+                    else [
+                        {
+                            "manager": "switch-box-operator",
+                            "time": datetime.fromtimestamp(
+                                NOW - self.boxmap_written_ago, tz=UTC
+                            ).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        }
+                    ]
+                )
+                return self.ok(
+                    {
+                        "metadata": {"managedFields": written},
+                        "data": encoded({"machine-1": "agents-box-k1-mine"}),
+                    }
+                )
             if name == "box-owners":
                 return self.ok({"data": encoded({"agents-box-k1-mine": SECRET_VALUE})})
             if name == "box-removals":
@@ -563,6 +583,13 @@ class World:
                                 "name": "box-0",
                                 "namespace": "agents-box-k1-mine",
                                 "creationTimestamp": self.mine_created,
+                                "annotations": {}
+                                if self.mine_nudged_ago is None
+                                else {
+                                    "switch.dev/nudge": str(
+                                        int(NOW - self.mine_nudged_ago)
+                                    )
+                                },
                             },
                             "status": self.mine_status
                             or {

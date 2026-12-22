@@ -1430,6 +1430,9 @@ def check_warm_pool(s: Settings, run: Runner, report: Report) -> None:
 #: for each claimed device on its next round, about every 30 s).
 WAITING_CODE = "waiting for its enrolment code"
 WAITING_LOGIN = "waiting for its web proxy login"
+#: A claimed device still in its starter over two minutes after it was claimed.
+LATE_LOGIN = "no web proxy login 2 minutes after it was claimed"
+LATE_START = "still in its starter 2 minutes after it was claimed"
 #: A claimed device must be Running and Ready this long after it was claimed or (re)started.
 CLAIMED_READY_S = 120
 #: A container that restarted this recently counts as restarting.
@@ -1500,10 +1503,43 @@ def claimed_problem(pod: dict[str, Any], now: float) -> str | None:
     return f"not Running and Ready within {CLAIMED_READY_S // 60} minutes"
 
 
+#: The scaler's nudge on a claimed device's pod: a time in whole seconds, set when it first sees the device's
+#: starter waiting after the claim, and every 2 s for about a minute while it waits. Never set on a spare.
+NUDGE_ANNOTATION = "switch.dev/nudge"
+
+
+def nudged_at(pod: dict[str, Any]) -> float | None:
+    """The latest nudge on a claimed device's pod, which is no earlier than its claim: a clock that never makes a
+    device look late too soon. Read from the pod, so no Secret is read for it."""
+    raw = ((pod.get("metadata") or {}).get("annotations") or {}).get(NUDGE_ANNOTATION)
+    return float(raw) if isinstance(raw, str) and raw.isdigit() else None
+
+
+def box_map_written_at(s: Settings, run: Runner) -> float | None:
+    """The latest write to `box-map`'s first shard (its managed fields, from the same read the lists line makes).
+    That's the latest claim of any device, so a device claimed earlier was claimed at least this long ago."""
+    c = s.config["boxes"]
+    ran = run(
+        s.kubectl(
+            c["context"], "-n", c["home"], "get", "secret", "box-map", "-o", "json"
+        )
+    )
+    if ran.code != 0:
+        return None
+    fields = (ran.json().get("metadata") or {}).get("managedFields") or []
+    times = [
+        t
+        for t in (stamp(f.get("time")) for f in fields if f.get("time"))
+        if t is not None
+    ]
+    return max(times) if times else None
+
+
 def check_claimed(s: Settings, run: Runner, report: Report, now: float) -> None:
     """Every claimed device whose pod is up is Running and Ready within two minutes, with no container restarting.
-    A device waiting in its starter after being claimed (for its code, or its web proxy login) is a warning: when it
-    was claimed isn't known here. The logins are read as yes or no only (`proxy_logins`)."""
+    A device still in its starter over two minutes after it was claimed (the scaler's nudge on its pod, or else the
+    latest write to box-map) is a FAIL, saying whether its web proxy login is missing; one claimed less long ago, or
+    whose claim time can't be read, is a warning. The logins are read as yes or no only (`proxy_logins`)."""
     c = s.config["boxes"]
     _pool, claimed, removed = box_namespaces(s, run)
     pods = (
@@ -1517,15 +1553,20 @@ def check_claimed(s: Settings, run: Runner, report: Report, now: float) -> None:
     )
     mine = [p for p in pods if p["metadata"]["namespace"] in claimed - removed]
     logins = proxy_logins(s, run)
+    latest_claim = box_map_written_at(s, run)
     why = []
     for p in mine:
+        ns = p["metadata"]["namespace"]
         w = claimed_problem(p, now)
-        if (
-            w == WAITING_CODE
-            and logins is not None
-            and p["metadata"]["namespace"] not in logins
-        ):
-            w = WAITING_LOGIN
+        if w == WAITING_CODE:
+            no_login = logins is not None and ns not in logins
+            claimed_at = nudged_at(p)
+            if claimed_at is None:
+                claimed_at = latest_claim
+            if claimed_at is not None and now - claimed_at > CLAIMED_READY_S:
+                w = LATE_LOGIN if no_login else LATE_START
+            elif no_login:
+                w = WAITING_LOGIN
         if w:
             why.append(w)
     counts: dict[str, int] = {}

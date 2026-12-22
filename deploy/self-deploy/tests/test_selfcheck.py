@@ -749,6 +749,15 @@ def test_a_spare_needs_no_proxy_login_until_it_is_claimed(
     assert result.status == PASS and "not ready" not in result.words
 
 
+IN_STARTER = {
+    "phase": "Pending",
+    "conditions": [{"type": "Ready", "status": "False"}],
+    "initContainerStatuses": [
+        {"name": "starter", "restartCount": 0, "state": {"running": {}}}
+    ],
+}
+
+
 @pytest.mark.parametrize(
     ("login", "words"),
     [
@@ -761,15 +770,63 @@ def test_a_claimed_device_in_its_starter_says_what_it_waits_for(
     world: World, package: Path, login: bool | None, words: str
 ) -> None:
     world.proxy_login = login
-    world.mine_status = {
-        "phase": "Pending",
-        "conditions": [{"type": "Ready", "status": "False"}],
-        "initContainerStatuses": [
-            {"name": "starter", "restartCount": 0, "state": {"running": {}}}
-        ],
-    }
+    world.mine_status = IN_STARTER
+    world.mine_nudged_ago = 30
     result = claimed(world, package)
     assert result.status == WARN and words in result.words
+
+
+@pytest.mark.parametrize(
+    ("login", "words"),
+    [
+        (False, "no web proxy login 2 minutes after it was claimed"),
+        (True, "still in its starter 2 minutes after it was claimed"),
+    ],
+)
+def test_a_device_claimed_3_minutes_ago_still_in_its_starter_fails(
+    world: World, package: Path, login: bool, words: str
+) -> None:
+    """QA's case: claimed 3 minutes ago (the scaler's last nudge on its pod), still in its starter."""
+    world.proxy_login = login
+    world.mine_status = IN_STARTER
+    world.mine_nudged_ago = 180
+    result = claimed(world, package)
+    assert result.status == FAIL and words in result.words
+
+
+def test_with_no_nudge_the_latest_box_map_write_is_the_clock(
+    world: World, package: Path
+) -> None:
+    world.proxy_login = False
+    world.mine_status = IN_STARTER
+    world.boxmap_written_ago = 180
+    assert claimed(world, package).status == FAIL
+    world.boxmap_written_ago = 60
+    assert claimed(world, package).status == WARN
+
+
+def test_with_no_claim_time_at_all_it_stays_a_warning(
+    world: World, package: Path
+) -> None:
+    world.proxy_login = False
+    world.mine_status = IN_STARTER
+    assert claimed(world, package).status == WARN
+
+
+def test_the_claim_clock_reads_no_secret_but_the_lists(
+    world: World, package: Path
+) -> None:
+    world.mine_status = IN_STARTER
+    world.mine_nudged_ago = 180
+    claimed(world, package)
+    secrets_read = {
+        a[a.index("secret") + 1] for a in world.calls if "get" in a and "secret" in a
+    }
+    assert secrets_read <= {
+        f"{base}{shard}"
+        for base in ("box-map", "pool-map", "box-owners", "box-removals")
+        for shard in ["", *(f"-{i}" for i in range(1, 16))]
+    }
 
 
 @pytest.mark.parametrize(
