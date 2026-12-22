@@ -1,9 +1,25 @@
 import type { ProviderReadiness } from '../readiness';
+import { gheHost } from './ghe-host';
 
 /** The header GitHub names an expiring token's expiry in, on every answer to it. */
 const EXPIRY_HEADER = 'github-authentication-token-expiration';
 
 const EXPIRY_CHECK_TIMEOUT_MS = 10_000;
+
+/**
+ * The GitHub host whose `api.<host>` answers for a Copilot token:
+ * `github.com` or a GHE.com tenant (`<tenant>.ghe.com`), or null for any
+ * other host.
+ */
+function githubApiHost(value: string): string | null {
+  const bare = value
+    .trim()
+    .toLowerCase()
+    .replace(/^https:\/\//, '')
+    .replace(/\/+$/, '');
+  if (bare === 'github.com') return bare;
+  return bare.includes('.') ? gheHost(bare) : null;
+}
 
 /**
  * When a GitHub token stops working by itself, as GitHub says in its answer
@@ -18,8 +34,10 @@ export async function githubTokenExpiry(
   host = 'github.com',
   fetchImpl: typeof fetch = fetch
 ): Promise<Date | null> {
+  const target = githubApiHost(host);
+  if (!target) return null;
   try {
-    const answer = await fetchImpl(`https://api.${host}/rate_limit`, {
+    const answer = await fetchImpl(`https://api.${target}/rate_limit`, {
       headers: {
         authorization: `Bearer ${token}`,
         accept: 'application/vnd.github+json',
