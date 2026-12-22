@@ -4,7 +4,8 @@ nothing secret (Terraform's outputs are non-secret; the tokens stay in Secrets M
 
     terraform output -json > outputs.json        # in the deployment's Terraform folder
     python3 -I tools/values_from_terraform.py outputs.json release.json images.json core-ca.pem > values-<dep>.yaml
-    helm upgrade --install switch-boxes <chart> -n switch-hosted -f values-<dep>.yaml --kubeconfig "$KC"
+    # -n kube-system holds only Helm's release record: the chart makes switch-hosted (and its other namespaces) itself.
+    helm upgrade --install switch-boxes <chart> -n kube-system -f values-<dep>.yaml --kubeconfig "$KC"
 
 - `release.json`: `{release, core, gateway, controller (or box-controller), box, squid, ...}`, each repo@sha256.
 - `images.json`: where each image was copied in this account's ECR, by digest: `{"controller": "<ecr>/...@sha256:...",

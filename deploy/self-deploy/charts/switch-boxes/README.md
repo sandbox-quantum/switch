@@ -19,6 +19,15 @@ classes, the seeded lists (`box-map`, `pool-map`, `box-owners`, `box-removals`, 
 
 ## Installing
 
+    helm upgrade --install switch-boxes <chart> -n kube-system -f values.json --kubeconfig "$KC"
+
+`-n kube-system` holds only Helm's release record. Every object names its own namespace, and the chart makes its five
+namespaces itself (with their pod-security labels), so don't pre-create them or pass `-n switch-hosted`.
+
+**Teardown:** `helm uninstall switch-boxes -n kube-system` removes everything but the hooks, which are kept on purpose
+(the add-only box records). Then delete the five namespaces (`switch-hosted`, `egress-lists`, `egress-proxy`,
+`switch-drain-room`, `switch-node-gate`) and the ClusterSecretStore.
+
 Values come from three places, and none of them is a secret:
 
 - `release.json`, whole: `--set-json "release=$(cat release.json)"`. Images by digest only; the schema and the
