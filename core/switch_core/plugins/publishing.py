@@ -1,8 +1,12 @@
 """An agent publishing a package of a plug-in Switch hosts.
 
-A workspace admin's agent builds a plug-in's web app where it runs and
-uploads it as a version, a draft: nothing live changes until its owner makes
-the version live (`request_plugin_version_live`, approved in the room). It
+An agent builds a plug-in's web app where it runs and uploads it as a
+version, a draft of its owner's: nothing live changes until a workspace admin
+makes the version live (their own agent asks with
+`request_plugin_version_live`, approved in the room). Any owned agent may
+start a plug-in under a slug nobody has used and add versions to one its
+owner made; only a workspace admin's agent gives a package to anyone else's
+(`PluginPackages.require_maker`, the rule a person's upload is held to). It
 uploads from a shell, where it has no credential of Switch's, so it asks for
 a publish pass first (`get_plugin_publish_pass`):
 
@@ -74,7 +78,7 @@ class PublishPassInvalid(ValueError):
 class PublishClaims:
     tenant: str
     slug: str
-    # The person the agent publishes for, an admin of the workspace.
+    # The person the agent publishes for: the draft is theirs.
     owner: str
     agent: str
     agent_name: str
@@ -185,13 +189,11 @@ def create_package_publish_router(
                 or owner is None
                 or agent.owner_id != owner.id
                 or agent.suspended_at is not None
-                or not await user_store.administers(session, owner)
             ):
                 return _refusal(
                     403,
                     "The publish pass no longer stands: the agent it was made "
-                    "for is gone, suspended or has another owner, or its owner "
-                    "no longer administers the workspace.",
+                    "for is gone, suspended or has another owner.",
                 )
             try:
                 version = await packages.publish(
@@ -211,6 +213,11 @@ def create_package_publish_router(
                     f"the publish pass is for {claims.slug!r}: nothing was kept. "
                     "Ask get_plugin_publish_pass for the plug-in the package is.",
                 )
+            if not await user_store.administers(session, owner):
+                try:
+                    await packages.require_maker(session, version, owner.id)
+                except PluginError as error:
+                    return _refusal(error.status, f"{error.message} Nothing was kept.")
             answer = {
                 "slug": version.slug,
                 "version": version.version,
