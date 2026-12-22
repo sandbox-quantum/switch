@@ -317,3 +317,32 @@ def test_the_only_policy_in_the_hosted_namespace_selects_the_job_alone() -> None
     assert [d["spec"]["podSelector"] for d in hosted] == [
         {"matchLabels": {"app": "switch-selfcheck"}}
     ]
+
+
+def test_the_operator_names_the_box_image_by_its_release() -> None:
+    """The operator's `releases` maps the box image to the release's name, which Core shows as the box version."""
+    docs = render()
+    operator = next(
+        d
+        for d in docs
+        if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "switch-box-operator"
+    )
+    config = json.loads(operator["data"]["config.json"])
+    assert config["releases"] == {config["image"]: "2027.01.0"}
+
+
+def test_an_existing_storage_class_keeps_its_own_parameters() -> None:
+    """A StorageClass's parameters are immutable: the template keeps an existing class's own KMS key (Helm's lookup,
+    which `helm template` can't see, so this pins the template's rule as text), and a new one takes the values'."""
+    text = (CHART / "templates" / "cluster.yaml").read_text()
+    assert (
+        'lookup "storage.k8s.io/v1" "StorageClass" "" .Values.operator.storage_class'
+        in text
+    )
+    assert '$kms = index ($existing.parameters | default dict) "kmsKeyId"' in text
+    key = (
+        "arn:aws:kms:xx-example-1:000000000000:key/00000000-0000-4000-8000-000000000000"
+    )
+    docs = render("--set", f"storageClass.kmsKeyId={key}")
+    gp3 = next(d for d in docs if d["kind"] == "StorageClass")
+    assert gp3["parameters"]["kmsKeyId"] == key

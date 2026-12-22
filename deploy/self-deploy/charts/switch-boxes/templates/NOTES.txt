@@ -1,0 +1,13 @@
+switch-boxes {{ .Values.release.release | default "(no release name)" }} in {{ .Values.namespaces.hosted }}.
+{{- if .Values.storageClass.create }}
+{{- $existing := lookup "storage.k8s.io/v1" "StorageClass" "" .Values.operator.storage_class }}
+{{- if $existing }}
+{{- $kept := index ($existing.parameters | default dict) "kmsKeyId" | default "" }}
+{{- if ne $kept (.Values.storageClass.kmsKeyId | default "") }}
+
+NOTE: the StorageClass "{{ .Values.operator.storage_class }}" already exists and was kept as it is: its parameters
+can't change. Its disks use {{ if $kept }}KMS key {{ $kept }}{{ else }}the account's default EBS key{{ end }}, not
+{{ if .Values.storageClass.kmsKeyId }}{{ .Values.storageClass.kmsKeyId }}{{ else }}the default key{{ end }} as the values ask. New boxes' disks follow the class.
+{{- end }}
+{{- end }}
+{{- end }}

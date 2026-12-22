@@ -46,6 +46,13 @@ preemptionPolicy: Never
 description: Holds room on a machine for a box being moved; never preempts.
 {{- end }}
 {{- if .Values.storageClass.create }}
+{{- /* A StorageClass's parameters can't change once made: an existing class keeps its own (its KMS key included),
+whatever the values now say, so an upgrade never fails on it or silently asks for another key. */}}
+{{- $existing := lookup "storage.k8s.io/v1" "StorageClass" "" .Values.operator.storage_class }}
+{{- $kms := .Values.storageClass.kmsKeyId }}
+{{- if $existing }}
+{{- $kms = index ($existing.parameters | default dict) "kmsKeyId" | default "" }}
+{{- end }}
 ---
 # The boxes' disks (data-agents, data-controller): EBS gp3 through the CSI driver, encrypted, bound where the box pod
 # first lands (its zone). The operator names this class (operator.storage_class); the contract's box policy expects gp3.
@@ -59,7 +66,7 @@ provisioner: ebs.csi.aws.com
 parameters:
   type: gp3
   encrypted: "true"
-  {{- with .Values.storageClass.kmsKeyId }}
+  {{- with $kms }}
   kmsKeyId: {{ . | quote }}
   {{- end }}
 volumeBindingMode: WaitForFirstConsumer

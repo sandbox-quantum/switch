@@ -55,6 +55,12 @@ def digest_of(image: str, what: str) -> str:
 
 
 def values(outputs: dict, release: dict, images: dict, ca: str) -> dict:
+    # The release's name: the operator names each box's image by it (config `releases`), which Core shows as the box
+    # version on the cluster page and in device facts. Without it every box's version reads as unknown.
+    if not re.fullmatch(r"[A-Za-z0-9._+-]{1,32}", str(release.get("release", ""))):
+        raise Refused(
+            'release.json needs its release name ("release": letters, digits and . _ + -, at most 32)'
+        )
     if not ca.strip().startswith("-----BEGIN CERTIFICATE-----"):
         raise Refused("core-ca.pem must be a PEM certificate bundle")
     # Images: this account's copies, each the same digest as the release's.

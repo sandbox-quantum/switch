@@ -50,6 +50,7 @@ HAND_WRITTEN = {
     "switch-node-gate",
     "switch-node-gate-check",
     "switch-boxes-selfcheck",
+    "switch-boxes-cluster-watch",
 }  # unrecorded in the contract
 
 
