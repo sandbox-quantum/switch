@@ -1,6 +1,6 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import SelfDeployPage, { COMMANDS } from "./SelfDeployPage";
+import SelfDeployPage, { COMMANDS, COST_NOTE } from "./SelfDeployPage";
 
 // The self-deploy package's AGENT.md, read through Vite rather than node:fs, which the gateway has no types for.
 // The package is on this branch, so a missing file fails the check below rather than skipping it.
@@ -29,11 +29,20 @@ describe("SelfDeployPage", () => {
     expect(text).not.toMatch(/15 minutes of your time/);
   });
 
-  it("C4-1 says cost estimates are coming, with no figure, until they're checked", () => {
+  it("C4-1 shows the cost by size, as estimates, with the note under it", () => {
     render(<SelfDeployPage />);
     const cost = screen.getByRole("region", { name: "What it costs" });
-    expect(cost.textContent).toContain("Cost estimates coming soon.");
-    expect(cost.textContent).not.toMatch(/\$/);
+    const rows = within(cost)
+      .getAllByRole("row")
+      .slice(1)
+      .map((r) => r.textContent);
+    expect(rows).toEqual([
+      "Smallup to 10 peopleabout $1,050–1,450 a month",
+      "Mediumup to 50 peopleabout $1,950–3,150 a month",
+      "Largeup to 100 peopleabout $3,400–5,400 a month",
+    ]);
+    expect(cost.textContent).toContain(COST_NOTE);
+    expect(cost.textContent).not.toContain("coming soon");
   });
 
   it("C5-1 each command's copy button copies exactly it", async () => {
