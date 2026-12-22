@@ -145,6 +145,9 @@ jobs:
             self_deploy_boxes:
               - *shared
               - 'deploy/self-deploy/charts/switch-boxes/**'
+              - 'deploy/self-deploy/selfcheck/**'
+              - 'deploy/self-deploy/tests/**'
+              - 'deploy/self-deploy/tools/**'
               - 'deploy/hosted/contract/**'
               - 'deploy/hosted/controller/src/switch_hosted_controller/box_operator.py'
               - 'deploy/hosted/controller/src/switch_hosted_controller/node_gate_jobs.py'
@@ -550,6 +553,11 @@ jobs:
             python "$CHART/tests/check_chart.py" "$RUNNER_TEMP/boxes-runners.yaml" --migration-runners
           uv run --frozen --project deploy/hosted/controller --with 'cel-python==0.5.0' --with 'pyyaml==6.0.5' \
             python "$CHART/tests/check_chart.py" "$RUNNER_TEMP/boxes.yaml"
+
+      - name: The self-check, teardown and tools, with the chart rendered (no skip for a missing helm in CI)
+        run: |
+          uv run --frozen --project deploy/hosted/controller --with pytest --with 'pyyaml==6.0.5' \
+            python -m pytest -q -rs deploy/self-deploy/tests
 
   console:
     name: Switch Console
