@@ -88,6 +88,11 @@ class World:
     storage_class_exists: bool = True
     pvc_bound: bool = True
     pods_ready: bool = True
+    spares_waiting: bool = False
+    spares_scheduled: bool = True
+    starter_restarts: int = 0
+    starter_waiting: str | None = None
+    proxy_login: bool | None = True
     addon_netpol: str | None = "true"
     route_tables: list[dict] = field(
         default_factory=lambda: [
@@ -204,6 +209,37 @@ class World:
                 }
             )
         return self.ok("")
+
+    def _spare_status(self, i: int) -> dict:
+        if self.spares_waiting:
+            starter: dict = {
+                "name": "starter",
+                "restartCount": self.starter_restarts,
+                "state": {"waiting": {"reason": self.starter_waiting}}
+                if self.starter_waiting
+                else {"running": {"startedAt": "2026-12-22T10:00:00Z"}},
+            }
+            return {
+                "phase": "Pending",
+                "podIP": f"10.0.0.{i + 10}",
+                "conditions": [{"type": "Ready", "status": "False"}],
+                "initContainerStatuses": [starter],
+                "containerStatuses": [
+                    {
+                        "name": n,
+                        "restartCount": 0,
+                        "state": {"waiting": {"reason": "PodInitializing"}},
+                    }
+                    for n in ("controller", "agents")
+                ],
+            }
+        return {
+            "phase": "Running" if self.pods_ready else "Pending",
+            "podIP": f"10.0.0.{i + 10}",
+            "conditions": [
+                {"type": "Ready", "status": "True" if self.pods_ready else "False"}
+            ],
+        }
 
     def _helm(self, argv: list[str]) -> selfcheck.Ran:
         if "version" in argv:
@@ -438,6 +474,15 @@ class World:
             return self.ok(
                 {"items": [{"spec": {"policyName": p}} for p in self.bindings]}
             )
+        if what == "secrets" and "go-template" in " ".join(rest):
+            if self.proxy_login is None:
+                return selfcheck.Ran(1, "", "forbidden")
+            return self.ok(
+                "".join(
+                    f"agents-box-k1-pool{i} {'yes' if self.proxy_login else 'no'}\n"
+                    for i in range(self.pool_boxes)
+                )
+            )
         if what == "secret":
             if name == "pool-map":
                 return self.ok(
@@ -484,16 +529,8 @@ class World:
                             "name": "box-0",
                             "namespace": f"agents-box-k1-pool{i}",
                         },
-                        "status": {
-                            "phase": "Running" if self.pods_ready else "Pending",
-                            "podIP": f"10.0.0.{i + 10}",
-                            "conditions": [
-                                {
-                                    "type": "Ready",
-                                    "status": "True" if self.pods_ready else "False",
-                                }
-                            ],
-                        },
+                        "spec": {"nodeName": "node-1"} if self.spares_scheduled else {},
+                        "status": self._spare_status(i),
                     }
                     for i in range(self.pool_boxes)
                 ]

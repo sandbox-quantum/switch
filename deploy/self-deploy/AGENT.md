@@ -296,8 +296,9 @@ pair per image (`{"box": {"identity": …, "issuer": …}, "core": {…}}`). An 
 uploaded aren't sent again. Up to 3 retries, then stop and tell the person which image.
 
 Write `work/images.json`: each image's copy, by digest (`{"controller": "<registry>/switch-<name>/controller@sha256:…",
-…}`), and only after its digest matched and, for our images, `cosign verify` passed on the copy. The registry the
-release is copied from, and how this account signs in to it, come with the package.
+…}`), and only after its digest matched and, for our images, `cosign verify` passed on the copy. A flat map is
+canonical; the self-check also reads one nested under `"images"`. The registry the release is copied from, and how
+this account signs in to it, come with the package.
 
 ## Step 11. Install Switch (the server chart)
 
@@ -382,13 +383,25 @@ doesn't wait.
 
 ## Step 13. The self-check
 
+**First, a registry login** for this account's copies, so the signatures line can read them (it never pushes):
+
+```sh
+aws ecr get-login-password --region <region> | docker login --username AWS --password-stdin <account>.dkr.ecr.<region>.amazonaws.com
+```
+
+(or `cosign login` with the same password if there's no docker). Then:
+
 ```sh
 ./selfcheck.sh all
 ```
 
-Every line must PASS. It covers Switch and its database, the web address, that the four hosted paths aren't public,
+Every line must PASS. A signatures WARN that says "couldn't read the signature" means no registry login, or the
+registry couldn't be reached: log in as above and run it again. That's never a reason to stop. A signatures FAIL
+"not signed by the release workflow" is: stop and tell the person.
+
+The check covers Switch and its database, the web address, that the four hosted paths aren't public,
 each device part, the autoscaler, device machines, the sandbox runtime, that the network rules are really enforced,
-the safety policies, the lists, spare devices, that every image is pinned and signed, the version, that each of the
+the safety policies, the lists, spare devices (a healthy spare waits in its `starter` container, not Ready, until someone claims it), that every image is pinned and signed, the version, that each of the
 deployment's route tables still reaches the internet, and the access entries, routes and VPC endpoints others added
 (INFO lines: tell the person, change nothing).
 

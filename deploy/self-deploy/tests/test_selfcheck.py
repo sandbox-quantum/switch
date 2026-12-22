@@ -462,7 +462,7 @@ def test_spare_devices_whose_pods_are_pending_are_not_counted(
     assert (
         result.status == FAIL
         and result.words.startswith("0 ready")
-        and "2 with a disk not yet bound" in result.words
+        and "2: a disk not yet bound" in result.words
     )
 
 
@@ -547,3 +547,106 @@ def test_a_spare_whose_pod_isnt_ready_is_not_counted_even_with_its_disk_bound(
 ) -> None:
     world.pods_ready = False
     assert by_name(all_checks(world, package))["boxes: spare devices"].status == FAIL
+
+
+def test_a_healthy_spare_waits_in_its_starter_and_counts(
+    world: World, package: Path
+) -> None:
+    world.spares_waiting = True
+    result = by_name(all_checks(world, package))["boxes: spare devices"]
+    assert result.status == PASS and "not ready" not in result.words
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        ({"spares_scheduled": False}, "not on a machine yet"),
+        ({"starter_restarts": 3}, "starter: restarted 3 times"),
+        ({"starter_waiting": "CrashLoopBackOff"}, "starter: CrashLoopBackOff"),
+        ({"proxy_login": False}, "no web proxy login yet"),
+        ({"pvc_bound": False}, "a disk not yet bound"),
+    ],
+)
+def test_a_waiting_spare_that_cant_be_handed_out_is_named(
+    world: World, package: Path, change: dict, why: str
+) -> None:
+    world.spares_waiting = True
+    for k, v in change.items():
+        setattr(world, k, v)
+    result = by_name(all_checks(world, package))["boxes: spare devices"]
+    assert result.status == FAIL and why in result.words
+
+
+def test_unreadable_proxy_logins_warn_and_dont_hide_the_count(
+    world: World, package: Path
+) -> None:
+    world.spares_waiting = True
+    world.proxy_login = None
+    report = by_name(all_checks(world, package))
+    assert report["boxes: spare devices"].status == PASS
+    assert report["boxes: spare devices' web proxy login"].status == WARN
+
+
+def test_the_proxy_login_is_asked_for_as_yes_or_no_only(
+    world: World, package: Path
+) -> None:
+    all_checks(world, package)
+    asked = [a for a in world.calls if "--field-selector" in a]
+    assert asked and all(
+        a[-1].startswith("go-template=") and "yes" in a[-1] for a in asked
+    )
+    assert not any(
+        "secrets" in a and "-o" in a and a[a.index("-o") + 1] in ("json", "yaml")
+        for a in world.calls
+    )
+
+
+def test_a_registry_login_missing_is_a_warning_not_a_stop(
+    world: World, package: Path
+) -> None:
+    real = world.run
+
+    def run(argv: list[str]) -> selfcheck.Ran:
+        if argv[:2] == ["cosign", "verify"] and "/box@" in argv[-1]:
+            return selfcheck.Ran(
+                1,
+                "",
+                "Error: GET https://registry.example.com/v2/x/manifests/sha256-1.sig: UNAUTHORIZED: authentication required",
+            )
+        return real(argv)
+
+    results = [
+        r
+        for r in selfcheck.check_all(settings(package), run, healthy).results
+        if r.name == "signatures"
+    ]
+    assert [r.status for r in results] == [WARN]
+    assert "box" in results[0].words and "Log in to the registry" in results[0].fix
+    assert "Stop" not in results[0].fix
+
+
+def test_a_rejected_signature_still_stops_even_with_auth_words_in_it(
+    world: World, package: Path
+) -> None:
+    real = world.run
+
+    def run(argv: list[str]) -> selfcheck.Ran:
+        if argv[:2] == ["cosign", "verify"] and "/box@" in argv[-1]:
+            return selfcheck.Ran(
+                1,
+                "",
+                "Error: no matching signatures: none of the expected identities matched (credential check)",
+            )
+        return real(argv)
+
+    result = by_name(selfcheck.check_all(settings(package), run, healthy))["signatures"]
+    assert result.status == FAIL and "Stop" in result.fix
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_images_json_is_read_flat_or_under_images(tmp_path: Path, nested: bool) -> None:
+    copies = {"box": "registry.example.com/switch/box@sha256:" + "1" * 64}
+    path = tmp_path / "images.json"
+    path.write_text(json.dumps({"images": copies} if nested else copies))
+    s = type("S", (), {"config": {"images_file": str(path)}})()
+    assert selfcheck.images_file(s) == copies  # type: ignore[arg-type]

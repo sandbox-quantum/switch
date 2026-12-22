@@ -1299,9 +1299,80 @@ def pod_ready(pod: dict[str, Any]) -> bool:
     )
 
 
+#: The init container a spare device waits in, by design, until it's claimed (its enrolment code arrives) and its web
+#: proxy login is there.
+STARTER = "starter"
+#: Each device's web proxy login Secret, and the one key the starter waits for.
+PROXY_LOGIN = ("switch-proxy-login", "https_proxy")
+
+
+def spare_problem(pod: dict[str, Any]) -> str | None:
+    """Why a spare device's pod can't be handed out, or None. A healthy spare isn't Ready: it waits in its starter
+    container, running, until it's claimed. So: scheduled on a node, the starter running (or the pod already Ready),
+    and no container restarting or stuck."""
+    if pod_ready(pod):
+        return None
+    status = pod.get("status") or {}
+    if not (pod.get("spec") or {}).get("nodeName"):
+        return "not on a machine yet"
+    every = [
+        *(status.get("initContainerStatuses") or []),
+        *(status.get("containerStatuses") or []),
+    ]
+    for c in every:
+        waiting = (c.get("state") or {}).get("waiting") or {}
+        reason = waiting.get("reason")
+        if reason and reason not in ("PodInitializing", "ContainerCreating"):
+            return f"{c.get('name')}: {reason}"
+        if int(c.get("restartCount") or 0) > 0:
+            return f"{c.get('name')}: restarted {c.get('restartCount')} times"
+    starter = next(
+        (
+            c
+            for c in status.get("initContainerStatuses") or []
+            if c.get("name") == STARTER
+        ),
+        None,
+    )
+    if starter is None or "running" not in (starter.get("state") or {}):
+        return "still starting"
+    return None
+
+
+def proxy_logins(s: Settings, run: Runner) -> set[str] | None:
+    """The namespaces whose web proxy login is filled in. Prints only yes or no per namespace: the login itself never
+    leaves kubectl. None if it can't be read."""
+    name, key = PROXY_LOGIN
+    template = (
+        '{{range .items}}{{.metadata.namespace}} {{with .data}}{{if index . "'
+        + key
+        + '"}}yes{{else}}no{{end}}{{else}}no{{end}}{{"\\n"}}{{end}}'
+    )
+    ran = run(
+        s.kubectl(
+            s.config["boxes"]["context"],
+            "get",
+            "secrets",
+            "-A",
+            "--field-selector",
+            f"metadata.name={name}",
+            "-o",
+            f"go-template={template}",
+        )
+    )
+    if ran.code != 0:
+        return None
+    return {
+        parts[0]
+        for parts in (line.split() for line in ran.out.splitlines())
+        if len(parts) == 2 and parts[1] == "yes"
+    }
+
+
 def check_warm_pool(s: Settings, run: Runner, report: Report) -> None:
-    """Spare devices are counted by what can be handed out now: each spare box's pod Ready, and every disk claim in
-    its namespace Bound. A StatefulSet whose pod is Pending is not a spare device."""
+    """Spare devices are counted by what can be handed out now: each spare's pod healthy and waiting to be claimed
+    (`spare_problem`), every disk claim in its namespace Bound, and its web proxy login there. A StatefulSet whose pod
+    is Pending unscheduled is not a spare device."""
     c = s.config["boxes"]
     pool, claimed, removed = box_namespaces(s, run)
     spares = pool - claimed - removed
@@ -1320,31 +1391,46 @@ def check_warm_pool(s: Settings, run: Runner, report: Report) -> None:
         for pvc in claims
         if ((pvc.get("status") or {}).get("phase")) != "Bound"
     }
-    ready = {
-        p["metadata"]["namespace"]
-        for p in pods
-        if p["metadata"]["namespace"] in spares and pod_ready(p)
-    }
-    usable = ready - unbound
-    made = {
-        p["metadata"]["namespace"] for p in pods if p["metadata"]["namespace"] in spares
-    }
+    logins = proxy_logins(s, run)
+    reasons: dict[str, str] = {}
+    for p in pods:
+        ns = p["metadata"]["namespace"]
+        if ns not in spares:
+            continue
+        why = "a disk not yet bound" if ns in unbound else spare_problem(p)
+        if why is None and logins is not None and ns not in logins:
+            why = "no web proxy login yet"
+        reasons[ns] = why or ""
+    usable = {ns for ns, why in reasons.items() if not why}
     want = int(c["warm_pool_min"])
-    waiting = len(made - usable)
     words = f"{len(usable)} ready to hand out (at least {want} wanted)"
-    if waiting:
-        pending_disks = len((made - usable) & unbound)
-        words += f"; {waiting} not ready" + (
-            f", {pending_disks} with a disk not yet bound" if pending_disks else ""
+    held = sorted(why for why in reasons.values() if why)
+    if held:
+        counts: dict[str, int] = {}
+        for why in held:
+            counts[why] = counts.get(why, 0) + 1
+        words += (
+            f"; {len(held)} not ready ("
+            + ", ".join(f"{n}: {why}" for why, n in counts.items())
+            + ")"
         )
+    if logins is None:
+        words += "; couldn't read the web proxy logins, so they weren't checked"
     report.add(
         PASS if len(usable) >= want else FAIL,
         "boxes: spare devices",
         words,
         ""
         if len(usable) >= want
-        else "A disk not bound means its StorageClass is missing or can't provision (see the StorageClass line). Otherwise the box operator makes them within a few minutes of install; if it stays at 0, check its logs.",
+        else "A disk not bound means its StorageClass is missing or can't provision (see the StorageClass line). No web proxy login means the egress-lists worker hasn't filled it in (see its line). A container restarting or stuck: read its logs. Otherwise the box operator makes spares within a few minutes of install; if it stays at 0, check its logs.",
     )
+    if logins is None:
+        report.add(
+            WARN,
+            "boxes: spare devices' web proxy login",
+            "couldn't list the switch-proxy-login Secrets",
+            "Check you're on the boxes context with the admin role, then run the check again.",
+        )
 
 
 def check_storage_class(s: Settings, run: Runner, report: Report) -> None:
@@ -1453,9 +1539,40 @@ def check_images(s: Settings, run: Runner, report: Report) -> None:
 
 
 def images_file(s: Settings) -> dict[str, str]:
-    """Step 10b's `work/images.json`: each image's copy in this account, by digest. Empty if it isn't there."""
+    """Step 10b's `work/images.json`: each image's copy in this account, by digest. Empty if it isn't there. The map
+    may be the whole file, or under `"images"`."""
     path = Path(s.config["images_file"])
-    return json.loads(path.read_text()) if path.is_file() else {}
+    data = json.loads(path.read_text()) if path.is_file() else {}
+    nested = data.get("images") if isinstance(data, dict) else None
+    found = nested if isinstance(nested, dict) else data
+    return (
+        {k: v for k, v in found.items() if isinstance(v, str)}
+        if isinstance(found, dict)
+        else {}
+    )
+
+
+#: cosign's words when it couldn't read the image or its signature at all (no registry login, network), as against
+#: reading it and finding no signature from the release workflow.
+UNREADABLE = re.compile(
+    r"unauthori[sz]ed|authentication required|denied|no basic auth credentials|credential|forbidden|\b40[13]\b"
+    r"|timeout|timed out|connection refused|connection reset|no such host|i/o timeout|TLS handshake",
+    re.IGNORECASE,
+)
+#: cosign's words for a signature it read and rejected: these always mean "not signed by us", whatever else it says.
+REJECTED = re.compile(
+    r"no matching signatures|none of the expected identities|no signatures found|invalid signature|certificate identity",
+    re.IGNORECASE,
+)
+
+
+def unreadable(ran: Ran) -> bool:
+    text = f"{ran.out}\n{ran.err}"
+    return (
+        ran.code not in (0, 127)
+        and bool(UNREADABLE.search(text))
+        and not REJECTED.search(text)
+    )
 
 
 def signer(signing: dict[str, Any], key: str) -> tuple[str, str] | None:
@@ -1480,7 +1597,9 @@ def check_signatures(s: Settings, run: Runner, report: Report) -> None:
         return
     release = json.loads(release_path.read_text())
     signing = release.get("signing") or {}
-    bad, unsigned = [], []
+    bad: list[str] = []
+    unsigned: list[str] = []
+    blind: list[str] = []
     copies = images_file(s)
     signed = ("core", "gateway", "controller", "box", "squid")
     for key, original in sorted(release.items()):
@@ -1514,8 +1633,16 @@ def check_signatures(s: Settings, run: Runner, report: Report) -> None:
                 image,
             ]
         )
-        if ran.code != 0:
-            bad.append(key)
+        if ran.code == 0:
+            continue
+        (blind if unreadable(ran) else bad).append(key)
+    if blind:
+        report.add(
+            WARN,
+            "signatures",
+            f"couldn't read the signature of: {', '.join(blind)} (no registry login, or the registry can't be reached)",
+            "Log in to the registry the images are in (AGENT.md step 13), then run the check again.",
+        )
     if unsigned:
         report.add(
             FAIL,
@@ -1530,7 +1657,7 @@ def check_signatures(s: Settings, run: Runner, report: Report) -> None:
             f"not signed by the release workflow: {', '.join(bad)}",
             "Stop: don't install these images. Contact us.",
         )
-    elif not unsigned:
+    elif not unsigned and not blind:
         report.add(
             PASS, "signatures", "every release image is signed by the release workflow"
         )
