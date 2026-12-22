@@ -21,12 +21,12 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.operations import definitions
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     CallerSession,
     call_context,
 )
+from switch_core.bridges.agent.operations import definitions
 from switch_core.bridges.agent.operations.context import (
     PostingRoom,
     bound_rooms,
@@ -449,7 +449,8 @@ def _protocol_for(
             )
         ),
         room_store=SimpleNamespace(
-            get=_returning(SimpleNamespace(id=room_id, name="Room C", bridge_id=None))
+            get=_returning(SimpleNamespace(id=room_id, name="Room C", bridge_id=None)),
+            touch_agent_connected=_returning(None),
         ),
         require_room_member=_returning(room),
         list_participants=_returning([]),

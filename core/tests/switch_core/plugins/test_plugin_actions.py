@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import func, select, update
 
 from switch_core.addressing import AddressingRule, parse_policy
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     reset_call_context,
     set_call_context,

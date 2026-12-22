@@ -62,6 +62,8 @@ type SkillSummaryJson = {
   source_kind?: string | null;
   imported_at?: string | null;
   delivery_warning?: string | null;
+  status?: string | null;
+  device_code?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -167,6 +169,10 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     sourceKind: r.source_kind ?? null,
     importedAt: r.imported_at ?? null,
     deliveryWarning: r.delivery_warning ?? null,
+    delivery: {
+      status: typeof r.status === 'string' ? r.status : null,
+      deviceCode: typeof r.device_code === 'string' ? r.device_code : null,
+    },
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };

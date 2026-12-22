@@ -65,11 +65,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from switch_core.addressing import owner_only_policy
 from switch_core.bridges.agent.auth import ControllerPrincipal
+from switch_core.bridges.agent.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.agent_management import (
     disable_agent_management,
     enable_agent_management,
 )
-from switch_core.bridges.agent.operations.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.operations.registry import declared_operations
 from switch_core.db.engine import create_session_factory

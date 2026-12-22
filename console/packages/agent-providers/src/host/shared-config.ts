@@ -30,6 +30,7 @@ import {
   machineGitHubHelpers,
   writeGitHubWrapper,
 } from './service-github';
+import { loadSessionSkills, skillIndexSchema, skillRefSchema } from './skill-pieces';
 import { applySkillPrecedence, skillFolders, skillPrecedenceContext } from './skill-precedence';
 
 /**
@@ -48,6 +49,7 @@ export const roomDefinitionSchema = z.strictObject({
   skill: z.string(),
   context: z.string(),
   instructions: z.string().optional(),
+  compactAtTokens: z.number().int().positive().optional(),
 });
 export type RoomDefinition = z.infer<typeof roomDefinitionSchema>;
 
@@ -73,6 +75,12 @@ export const sharedConfigSchema = z.strictObject({
    * Absent from every other session, and from configurations written before it.
    */
   importHistory: z.boolean().optional(),
+  /**
+   * Compact the provider's context as soon as a turn ends with at least this
+   * many tokens in it, rather than leaving it to the provider. Absent leaves
+   * compaction to the provider.
+   */
+  compactAtTokens: z.number().int().positive().optional(),
   /**
    * A watcher template's definitions for the rooms where its agent has
    * settings of its own, by room id. Written only when there are some, so a
@@ -105,6 +113,21 @@ export const sharedConfigSchema = z.strictObject({
       skill: z.string(),
       /** Switch-managed skills (system & attached Library skills) installed only for this session. */
       skills: z.array(managedSkillSchema).optional(),
+      /**
+       * An agent's skills named by digest (`skill-pieces.ts`), in a watcher
+       * template from a controller that keeps them as pieces, never with
+       * `skills`. In memory only: on disk it is `skill-index.json` beside
+       * `config.json` (`skill-index-file.ts`), which an older reader never
+       * sees. Never part of a session's: a session takes its room's
+       * `skillRefs` when it starts.
+       */
+      skillIndex: skillIndexSchema.optional(),
+      /**
+       * A session's skills by digest, read from its own folder's pieces
+       * (`loadSessionSkills`). Made by the host, from `skillIndex`; on disk,
+       * like it, only in `skill-index.json`.
+       */
+      skillRefs: z.array(skillRefSchema).optional(),
       context: z.string(),
       /**
        * The agent's own instructions, alone (they are also part of
@@ -212,7 +235,15 @@ export async function prepareSharedConfig(
   let nativeSkillsDir = false;
   if (config.execution) {
     const execution = config.execution;
-    const agentSkills = execution.skills ?? [];
+    let agentSkills = execution.skills ?? [];
+    if (execution.skillRefs) {
+      const loaded = await loadSessionSkills(root, execution.skillRefs);
+      agentSkills = loaded.skills;
+      if (loaded.missing.length > 0)
+        notices.push(
+          `These skills couldn't be read on this device, so this session started without them: ${loaded.missing.join(', ')}. Restarting the agent fetches them again.`
+        );
+    }
     const provider = config.start.provider;
     if (execution.agentDefinition) {
       try {

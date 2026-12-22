@@ -116,6 +116,8 @@ export type SharedHostOptions = {
   grant?: { roomId: string; messageId: string };
   /** The session continues a native conversation started outside Switch. */
   importHistory: boolean;
+  /** Compact as soon as a turn ends with this many tokens in context; null leaves it to the provider. */
+  compactAtTokens: number | null;
   /** The IPC channel to the process that started this host, or null if none did. */
   parent: ParentChannel | null;
   /** How long the host waits with nothing to do before parking; null never parks. */
@@ -531,6 +533,7 @@ export async function runSharedHost(
         session: options.session,
         input: options.input,
         importHistory: options.importHistory,
+        compactAtTokens: options.compactAtTokens,
         resumeOperationId: options.resumeOperationId,
         authenticate: options.authenticate,
         redactions: options.redactions,
@@ -723,7 +726,13 @@ export async function runSharedHost(
             report.kind !== 'activity'
           )
             throw error;
-          if (report.row.error_kind) {
+          if (report.row.context || report.row.compactions) {
+            const { context: _context, compactions: _compactions, ...row } = report.row;
+            console.warn(
+              `Switch does not take how full the context was after turn ${row.turn_id}, so its summary leaves it out: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.error_kind) {
             const { error_kind: _errorKind, ...row } = report.row;
             console.warn(
               `Switch does not take why turn ${row.turn_id} failed, so its usage data says only that it did: ${error.message}`
@@ -801,8 +810,7 @@ export async function runSharedHost(
         const reports = reporter.reports(
           event,
           (turnId) => host!.originOf(turnId),
-          (turnId) => host!.usageOf(turnId),
-          (turnId) => host!.errorKindOf(turnId)
+          (turnId) => host!.endOf(turnId)
         );
         for (const item of reports) {
           try {
@@ -1728,6 +1736,7 @@ export async function hostSessionProcess(input: {
         roomConnection: config.roomConnection,
         grant: config.grant,
         importHistory: config.importHistory ?? false,
+        compactAtTokens: config.compactAtTokens ?? null,
         parent,
         parkAfterMs: parkAfterMs(),
         instructions: config.execution?.instructions ?? null,

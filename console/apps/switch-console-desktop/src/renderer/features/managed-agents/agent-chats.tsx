@@ -335,6 +335,7 @@ export const AgentChats = observer(function AgentChats({ agent }: { agent: Manag
             agentName={managedAgentLabel(agent)}
             machine={agent.machine}
             controllerSupportsSkills={agent.controllerSupportsSkills}
+            skillsNote={agent.skillsNote}
             sharing={serverSupportsSkillsSharing(
               switchServersStore.statusFor(serverId)?.user?.server
             )}

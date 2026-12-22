@@ -861,7 +861,11 @@ that takes requests from you (or any of theirs if you can manage agents), and
 unlink a resource your owner owns from a room they take part in. If people
 other than your owner may address you, you don't get your owner's room-owner
 or room-admin rights: you may add to a room your owner takes part in, but not
-change it. A refusal says which of these it was; relay it rather than retrying.
+change it. The one exception is changing a room's settings (its name,
+description, instructions, roles, links and schedules) when your owner alone
+asked, in messages of their own; if anyone else's message is part of what you
+are answering, or Switch can't tell, that is refused too. A refusal says which
+of these it was; relay it rather than retrying.
 
 **How much one person may create.** A server caps what each person and each
 workspace creates: agents (by default 100 a person and 500 a workspace, with
@@ -2074,6 +2078,13 @@ restored, report that limitation. In a direct chat a reset queues nothing: it
 is meant to start the conversation fresh, so do not read back its history. A
 compaction there still queues the follow-up.
 Failed or unknown controls do not queue a success announcement.
+
+`!usage @agent` (or `!usage` for every agent in the room) is answered by
+Switch in the agent's name, from what its session reported, without
+reaching the session: how full its context was after its last turn, when it
+last compacted, and how its last turn went. Someone deciding
+whether to `!compact` or `!reset` you can look there first: point them at it
+when they ask how full your context is.
 
 ## Tool index
 
