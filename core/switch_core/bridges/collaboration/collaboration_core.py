@@ -366,6 +366,7 @@ def _log_id(value: object) -> str:
 # logged as a warning by this process; see `_sync_agent_identities`.
 _IDENTITY_FAILURES_SEEN: set[tuple[str, str, str]] = set()
 _IDENTITY_FAILURES_SEEN_MAX = 2000
+_IDENTITY_RETRY_DELAYS: tuple[float, ...] = (2.0, 10.0, 30.0)
 
 _InboundEventT = TypeVar(
     "_InboundEventT",
@@ -797,6 +798,8 @@ class CollaborationCore:
     _connection_notice_task: asyncio.Task[None] | None = None
     _read_back_done: asyncio.Event | None = None
     _identities_begun: asyncio.Event | None = None
+    _identities_first_pass: asyncio.Event | None = None
+    _identity_wake: asyncio.Event | None = None
     _receipts = MessagingEventReceiptStore()
     _inbound_limits: InboundLimits = DEFAULT_INBOUND_LIMITS
     _downloads: asyncio.Semaphore | None = None
@@ -956,6 +959,8 @@ class CollaborationCore:
         # agents do, for the provisioning run going or the next one.
         self._identities_stale = False
         self._identities_owed: set[str] = set()
+        self._identities_first_pass = None
+        self._identity_wake = None
         self._channel_type_refresh_task: asyncio.Task[None] | None = None
         self._connection_notice_task: asyncio.Task[None] | None = None
         # Lining rooms up with their channels' member lists: one pass over
@@ -1350,6 +1355,7 @@ class CollaborationCore:
         self._read_back_owed = since
         self._read_back_done = asyncio.Event()
         self._identities_begun = asyncio.Event()
+        self._identities_first_pass = asyncio.Event()
 
     def _start_read_back(self) -> None:
         """In the background, once: a channel's history is a platform call,
@@ -1372,9 +1378,13 @@ class CollaborationCore:
         if self._adapter.listens_through_agent_identities:
             assert self._identities_begun is not None
             await self._identities_begun.wait()
-            identities = self._identity_task
-            if identities is not None and not identities.done():
-                await asyncio.wait({identities})
+            first_pass = getattr(self, "_identities_first_pass", None)
+            if first_pass is not None:
+                await first_pass.wait()
+            else:
+                identities = self._identity_task
+                if identities is not None and not identities.done():
+                    await asyncio.wait({identities})
         if not await self._until_listening(self._adapter):
             self._read_back_owed = None
             logger.warning(
@@ -1563,6 +1573,7 @@ class CollaborationCore:
             self._identities_stale = True
         else:
             self._identities_owed.update(client_ids)
+        self._wake_identity_run()
         if not self._awaiting_shared_connection():
             self._start_identity_run()
 
@@ -1714,7 +1725,25 @@ class CollaborationCore:
         replaced.
         """
         self._identities_stale = True
+        self._wake_identity_run()
         self._start_identity_run()
+
+    def _ensure_identity_wake(self) -> asyncio.Event:
+        wake = getattr(self, "_identity_wake", None)
+        if wake is None:
+            wake = asyncio.Event()
+            self._identity_wake = wake
+        return wake
+
+    def _wake_identity_run(self) -> None:
+        wake = getattr(self, "_identity_wake", None)
+        if wake is not None:
+            wake.set()
+
+    def _mark_identities_first_pass(self) -> None:
+        first_pass = getattr(self, "_identities_first_pass", None)
+        if first_pass is not None:
+            first_pass.set()
 
     def _start_identity_run(self) -> None:
         if self._identity_task is not None and not self._identity_task.done():
@@ -1735,22 +1764,45 @@ class CollaborationCore:
             await self._run_agent_identities_unbound()
 
     async def _run_agent_identities_unbound(self) -> None:
+        attempt = 0
         try:
             while True:
                 if self._identities_stale:
                     self._identities_stale = False
                     self._identities_owed = set()
-                    await self._create_agent_identities()
+                    failed = await self._create_agent_identities()
+                    self._mark_identities_first_pass()
                 elif self._identities_owed:
                     owed, self._identities_owed = self._identities_owed, set()
                     try:
-                        await self._update_agent_identities(owed)
+                        failed = await self._update_agent_identities(owed)
                     except BaseException:
                         # Read again by the next run, whatever starts it.
                         self._identities_owed |= owed
                         raise
+                    self._mark_identities_first_pass()
                 else:
                     break
+                if self._identities_stale or self._identities_owed:
+                    attempt = 0
+                    continue
+                if not failed or attempt >= len(_IDENTITY_RETRY_DELAYS):
+                    break
+                delay = _IDENTITY_RETRY_DELAYS[attempt]
+                attempt += 1
+                wake = self._ensure_identity_wake()
+                wake.clear()
+                if self._identities_stale or self._identities_owed:
+                    attempt = 0
+                    continue
+                try:
+                    await asyncio.wait_for(wake.wait(), timeout=delay)
+                except TimeoutError:
+                    pass
+                if self._identities_stale or self._identities_owed:
+                    attempt = 0
+                else:
+                    self._identities_stale = True
         except asyncio.CancelledError:
             logger.info(
                 "%s identity provisioning cancelled before finishing",
@@ -1761,8 +1813,10 @@ class CollaborationCore:
             logger.exception(
                 "%s identity provisioning stopped unexpectedly", self._bridge_type
             )
+        finally:
+            self._mark_identities_first_pass()
 
-    async def _create_agent_identities(self) -> None:
+    async def _create_agent_identities(self) -> bool:
         async with tenant_session(
             self._session_factory, self._bridge_tenant_id
         ) as session:
@@ -1770,16 +1824,17 @@ class CollaborationCore:
         current = {agent.id: agent_identity(agent) for agent in agents}
         self._agent_view = current
         self._agent_of_client = {agent.client_id: agent.id for agent in agents}
-        await self._sync_agent_identities(current, sorted(self._provisioned_agents))
+        return await self._sync_agent_identities(
+            current, sorted(self._provisioned_agents)
+        )
 
-    async def _update_agent_identities(self, client_ids: set[str]) -> None:
+    async def _update_agent_identities(self, client_ids: set[str]) -> bool:
         """`_create_agent_identities` for the agents of `client_ids` only:
         their rows are read and the rest of the tenant's agents are taken as
         this copy last read them, which with thousands of agents is the
         difference between reading one row per change and every row."""
         if self._agent_view is None:
-            await self._create_agent_identities()
-            return
+            return await self._create_agent_identities()
         async with tenant_session(
             self._session_factory, self._bridge_tenant_id
         ) as session:
@@ -1799,13 +1854,13 @@ class CollaborationCore:
                 self._agent_of_client[client_id] = agent.id
                 view[agent.id] = agent_identity(agent)
                 changed.add(agent.id)
-        await self._sync_agent_identities(
+        return await self._sync_agent_identities(
             view, sorted(changed & self._provisioned_agents.keys())
         )
 
     async def _sync_agent_identities(
         self, current: dict[str, AgentIdentity], compared: list[str]
-    ) -> None:
+    ) -> bool:
         """Bring the platform in line with `current`, the tenant's agents:
         the agents of `compared` this copy gave an identity to are renamed,
         relabelled or let go of to match it, then every agent's identity is
@@ -1820,7 +1875,8 @@ class CollaborationCore:
                     "Failed to read the %s identities of the tenant's agents",
                     self._bridge_type,
                 )
-            return
+                return True
+            return False
         # Deleted, renamed or relabelled since the last run here, wherever that
         # was served: a change served by another process reaches this copy of
         # the bridge only through a re-read.
@@ -1887,6 +1943,7 @@ class CollaborationCore:
                 self._bridge_type,
                 len(current),
             )
+        return bool(failures)
 
     async def _ensure_channel_captures(self) -> None:
         """Ask the adapter to (re)establish server-side message capture for this
