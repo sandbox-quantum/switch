@@ -239,6 +239,6 @@ export function removalRoomsText(
 /** The body of "Delete for everyone?" for a skill no agent has: on rooms, or nowhere. */
 export function removalWithoutAgentsText(rooms: number | null | undefined): string {
   return rooms
-    ? "It will be deleted for its owner and taken off those rooms. This can't be undone."
+    ? `It will be deleted for its owner and taken off ${rooms === 1 ? 'that room' : 'those rooms'}. This can't be undone.`
     : "It will be deleted for its owner. No agents have it. This can't be undone.";
 }

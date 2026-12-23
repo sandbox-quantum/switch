@@ -158,6 +158,9 @@ describe("skill sharing words", () => {
     expect(removeQuestionText("Triage", 0, 0, 2).body).toBe(
       "Attached to 2 rooms. It will be deleted for its owner and taken off those rooms. This can't be undone.",
     );
+    expect(removeQuestionText("Triage", 0, 0, 1).body).toBe(
+      "Attached to 1 room. It will be deleted for its owner and taken off that room. This can't be undone.",
+    );
   });
 
   it("tells the owner a skill was removed, and anyone else which agents it came off", () => {
