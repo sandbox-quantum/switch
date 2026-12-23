@@ -1270,7 +1270,8 @@ their own Library, `skill_id` for one shared in the workspace
 its own (scripts, say) is refused, and your owner can put one on in Switch, so
 tell them that rather than retrying. A shared skill of another member's that
 you put on a room can change later, scripts included, and the room's agents
-get the changes with nothing to approve; the answer's `note` says so. **`detach_skill_from_room(name | skill_id, room_id?)`** takes one off: the
+that may use it get the changes with nothing to approve; the answer's `note`
+says so. **`detach_skill_from_room(name | skill_id, room_id?)`** takes one off: the
 room's owner or a room admin, or the skill's owner if they are in the room.
 Both default to the connected room. The attach answer's `needs_update` names
 your owner's agents in the room whose machine needs an update before they can

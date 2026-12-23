@@ -115,8 +115,8 @@ async def attach_skill_to_room(
     own skill of the same name wins over the room's for that agent. Another
     member's shared skill with files of its own (scripts, say) is refused;
     your owner can put one on in Switch. Another member's shared skill can
-    change later, scripts included: the room's agents get the changes with
-    nothing to approve, as when it is attached to an agent.
+    change later, scripts included: the room's agents that may use it get
+    the changes with nothing to approve, as when it is attached to an agent.
 
     Args:
         name: Short name (slug) of a skill in your owner's Library. Mutually
@@ -201,7 +201,7 @@ async def attach_skill_to_room(
         result["note"] = (
             "Shared by another member. Any later changes the owner or their "
             "agents save to this skill, scripts included, reach the agents in "
-            "this room automatically with nothing to approve."
+            "this room that may use it automatically, with nothing to approve."
         )
     if not added:
         result["already_attached"] = True
