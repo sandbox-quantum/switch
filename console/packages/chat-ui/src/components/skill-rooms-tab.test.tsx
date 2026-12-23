@@ -45,17 +45,19 @@ function Page({
   rooms,
   host,
   skill,
+  enabled = true,
 }: {
   rooms: SkillRoom[] | undefined;
   host: SkillRoomsHost;
   skill: SkillRoomsSkill;
+  enabled?: boolean;
 }) {
   const roomsTab = useSkillRoomsTab({
     skill,
     rooms,
     host,
     vocabulary: 'machine',
-    enabled: true,
+    enabled,
     onChanged: () => {},
   });
   return (
@@ -128,6 +130,65 @@ describe('the skill page’s Rooms tab', () => {
     await waitFor(() => expect(host.detach).toHaveBeenCalledWith('r-1'));
     fireEvent.click(screen.getByRole('button', { name: '#graces-room' }));
     expect(host.openRoom).toHaveBeenCalledWith('r-2');
+  });
+
+  it('shows no Rooms tab for a skill that can never go on a room', () => {
+    // A kept copy, or one hidden while sharing is off: the server lists no rooms.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const host: SkillRoomsHost = {
+      scope: 'ws',
+      candidates: vi.fn(() => Promise.resolve([])),
+      attach: vi.fn(() => Promise.resolve()),
+      detach: vi.fn(() => Promise.resolve()),
+      openRoom: vi.fn(),
+      describe: (_cause, fallback) => fallback,
+    };
+    render(
+      <QueryClientProvider client={client}>
+        <Page rooms={[]} host={host} skill={SKILL} enabled={false} />
+      </QueryClientProvider>
+    );
+    expect(screen.queryByText(/Rooms \(/)).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Agents with this skill' })).toBeInTheDocument();
+  });
+
+  it('starts each skill’s Rooms tab afresh, whatever was left on the last one', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let failDetach: (cause: Error) => void = () => {};
+    const host: SkillRoomsHost = {
+      scope: 'ws',
+      candidates: vi.fn(() => Promise.resolve([])),
+      attach: vi.fn(() => Promise.resolve()),
+      detach: vi.fn(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            failDetach = reject;
+          })
+      ),
+      openRoom: vi.fn(),
+      describe: (cause, fallback) => (cause instanceof Error ? cause.message : fallback),
+    };
+    const rooms = [room({ can_detach: true })];
+    const view = (skill: SkillRoomsSkill) => (
+      <QueryClientProvider client={client}>
+        <Page rooms={rooms} host={host} skill={skill} />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view(SKILL));
+    fireEvent.click(screen.getByText('Rooms (1)'));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove from #incidents' }));
+    failDetach(new Error('Switch refused the first removal.'));
+    expect(await screen.findByText('Switch refused the first removal.')).toBeInTheDocument();
+    // Another skill's page, the component kept (the web dashboard's route).
+    rerender(view({ ...SKILL, id: 'sk-2', title: 'Runbook' }));
+    expect(screen.queryByText('Switch refused the first removal.')).toBeNull();
+    // A removal still under way for the first skill says nothing on the second.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove from #incidents' }));
+    rerender(view({ ...SKILL, id: 'sk-3', title: 'Triage' }));
+    failDetach(new Error('Late answer for sk-2.'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText('Late answer for sk-2.')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Remove from #incidents' })).toBeEnabled();
   });
 
   it('says a private skill reaches only your agents there', () => {

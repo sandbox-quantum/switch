@@ -1,7 +1,7 @@
 import type { SkillRoom, SkillRoomCandidate } from '@switch-console/switch-client/contracts/skills';
 import { useQuery } from '@tanstack/react-query';
 import { Hash, Loader2, Plus, Search, X } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 import { cn } from '../model/cn';
 import { ROOM_SKILL_LIMIT } from '../model/room-skills';
 import { listedNames, type SkillAttachVocabulary } from '../model/skill-attach-picker';
@@ -85,6 +85,17 @@ export function useSkillRoomsTab({
   const [picking, setPicking] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The web dashboard keeps this mounted from one skill's page to the next:
+  // each skill starts afresh, and an answer for the last one says nothing here.
+  const current = useRef(skill.id);
+  const [shownFor, setShownFor] = useState(skill.id);
+  if (shownFor !== skill.id) {
+    setShownFor(skill.id);
+    setPicking(false);
+    setRemoving(null);
+    setError(null);
+  }
+  current.current = skill.id;
   const limit = useQuery({
     queryKey: ['room-skill-limit', host.scope],
     queryFn: () => host.maxSkillsPerRoom?.() ?? Promise.resolve(ROOM_SKILL_LIMIT),
@@ -95,20 +106,25 @@ export function useSkillRoomsTab({
   const canAttach = enabled && attachable(candidates.data ?? []).length > 0;
 
   async function remove(room: SkillRoom) {
+    const forSkill = skill.id;
     setRemoving(room.id);
     setError(null);
     try {
       await host.detach(room.id);
+      if (current.current !== forSkill) return;
       onChanged();
       void candidates.refetch();
     } catch (cause) {
+      if (current.current !== forSkill) return;
       setError(host.describe(cause, `Could not remove it from #${room.name}.`));
     } finally {
-      setRemoving(null);
+      if (current.current === forSkill) setRemoving(null);
     }
   }
 
-  if (rooms === undefined) return undefined;
+  // No rooms tab from a server without skills on rooms, nor for a skill that
+  // can never go on one (a kept copy, or one hidden while sharing is off).
+  if (rooms === undefined || (!enabled && rooms.length === 0)) return undefined;
   const waiting = rooms.filter((room) => room.needs_update).map((room) => `#${room.name}`);
   const content = (
     <div className="flex flex-col gap-2">
