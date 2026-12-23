@@ -587,6 +587,26 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **A Zulip topic an agent starts names the agent or person it mentions.**
+  Switch writes its mentions on Zulip by id alone, which Zulip draws with
+  the name in a message but a topic shows as written, so a topic read
+  "Hi! Mention @|1257978 to get my attention." It now reads as the post
+  does, with `@` and the name. The same mention in a person's post, such as
+  one copied from an agent's, now reaches agents as the agent's `@name` or
+  the person's name rather than `@|` and a number.
+- **On Zulip, a mention in a quote no longer addresses an agent**, as Zulip
+  silences it: quote-replying an agent's post that mentioned another agent
+  names that agent without waking it. A mention in code is left as written,
+  on the way in and out, so code with `@**all**` in it keeps its asterisks.
+- **Smaller Zulip text fixes.** Escaped mention text in a tool's detail or a
+  card's title no longer turns back into a mention that notifies someone. A
+  poll's question shows names, link labels and plain words rather than
+  `@**…**`, `**` and link markup. A link to a channel whose name holds `*`
+  or `>` opens that channel. A topic named from a caption or a post that
+  opens with a person's name leaves the whole name out, a group mention reads
+  as `@group`, and a post starting with ✔ no longer starts a topic Zulip
+  shows as resolved. The bot hears a mention of its name typed in another
+  case. An edit cut to fit one message is cut between words.
 - **A file over 1 MiB can be attached in a dashboard chat.** The gateway
   container's nginx, and the chart's copy of the same config, set no body size
   for the chat attachment route, so nginx refused anything over its 1 MiB
