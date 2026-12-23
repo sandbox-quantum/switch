@@ -17,6 +17,7 @@ import { PROVIDER_RUNTIMES, providerRuntime } from '../providers/registry';
 import {
   executionEnvironment,
   prepareSharedConfig,
+  sessionAgentSkills,
   readSharedCredentials,
   sessionServiceGrants,
   servicesUnavailableNotice,
@@ -829,11 +830,14 @@ describe('the skills of the agent’s service grants', () => {
           NO_REDACTIONS,
           {}
         );
-        // The repository's deploy outranks the attached one; OpenCode's
-        // adapter applies that rule as it writes them, so it isn't known here.
-        expect(prepared.installedSkills).toEqual(
-          provider === 'claude' ? ['dow'] : ['dow', 'deploy']
-        );
+        // The repository's deploy outranks the attached one, for OpenCode as
+        // its adapter writes them as for the others.
+        expect(prepared.installedSkills).toEqual(['dow']);
+        // And OpenCode's adapter is handed what the session has (its
+        // skillRefs), never nothing.
+        expect(
+          (await sessionAgentSkills(root, config.execution!)).map((skill) => skill.name)
+        ).toEqual(['dow', 'deploy']);
       }
     } finally {
       await rm(root, { recursive: true, force: true });
