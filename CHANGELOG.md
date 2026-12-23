@@ -7706,7 +7706,48 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+### [0.43.0] - 2026-12-23
+
 #### Added
+- **Skills in Switch (beta, behind the `skills` flag).** Build a skill from
+  several files with runnable scripts, import one as a folder, a zip or a
+  single `.md`, and keep it in the workspace Library. Share a skill across the
+  workspace, attach Library skills to a room so every agent there gets them,
+  and let agents find, attach and — for their own — share skills through agent
+  tools. Each skill is delivered to a session as a file on every provider, and
+  skill files can be kept in S3 object storage.
+- **A connector catalog with around a dozen MCP connectors (beta, behind the
+  connector flags).** Add a connector from a catalog with a guided flow. Google
+  Workspace is split into separate Google Drive, Docs, Sheets, Slides and
+  Calendar connectors; Gmail connects on its own Google client; and Salesforce
+  connects through its `sf` command-line tool. Custom connectors can be added,
+  edited and removed in Console and the dashboard behind `custom_connectors`,
+  and newly-added destructive tools are surfaced for review (see Changed).
+- **Plug-ins and apps (beta, behind the apps flag).** Switch hosts versioned
+  plug-in packages served from a built-in store at an apps address, the
+  dashboard runs on the client library, apps get their own gateway page that
+  anyone in the room may start, and agents reach a plug-in's store through
+  Switch.
+- **Agent secrets (beta, behind the `agent_secrets` flag).** An owner's secrets
+  are sealed per machine and delivered to the sessions that need them, on
+  Switch Cloud machines included. A Secrets tab in the web dashboard manages
+  them, and an agent that asks for a secret is answered from the chat as a card,
+  or from the dashboard.
+- **WhatsApp is a full messaging app**, set up the way Telegram is.
+- **A restart action for messaging apps.**
+- **Agents can post to a room without connecting to it first.**
+- **`!usage` says how full an agent's context is.**
+- **Per-room agent settings.** An agent can read and set its own settings per
+  room, an addressable agent can change its owner's room settings on request,
+  and an agent with the right can set other agents' room settings.
+- **Choose where an agent runs wherever its AI provider is picked**, and change
+  a managed agent's device and AI provider together.
+- **An agent can ask its owner for a connected service for itself.**
+- **Let agents read and work on GitHub issues.**
+- **New agent providers**: Meta Muse Code, Hermes, and Grok Build (what Cursor
+  became), with each provider's capabilities held as data.
+- **Invite buttons on Switch's notices about agents.**
+- **One machine can run the agent controller for several workspaces.**
 - **`gh` picks up a GitHub permission within minutes of it being added.**
   When GitHub says an agent's token can't do something and Switch made that
   token without a permission (Issues, on a GitHub App set up before agents
@@ -7730,6 +7771,23 @@ version of their own to them without also giving them a release of their own.
   it takes back only that login, and that agents keep working.
 
 #### Changed
+- **Rooms on messaging apps show in Chats and in a room's own layout**, and the
+  old separate room page is retired.
+- **Slack status says what the agent is doing now and counts the rest, and
+  redraws less**; a turn's status is drawn under the agent's own posts.
+- **Failed turns show plain-language errors**, leading with quota and
+  rate-limit reasons.
+- **A session is compacted early once a turn passes the agent's token
+  threshold.**
+- **A Claude tool step shows as soon as the agent starts the call.**
+- **Newly-added destructive connector tools are surfaced with inline review and
+  a grouped dropdown.**
+- **SSH hosts' agent controllers update themselves**, and roll back a release
+  that will not start.
+- **The "(AI agent)" label is removed from agent posts on every platform.**
+- **The Switch privacy policy is linked from sign-in and the usage-data
+  notice.**
+- **The official Slack app's slash commands get a `switch-` prefix.**
 - **Connecting Zulip asks for your own zuliprc and a name for the bot**, and
   Switch makes the bot, rather than having you make one in Zulip first. "Use
   your bot instead" keeps the steps for a bot you made there.
@@ -7829,6 +7887,10 @@ version of their own to them without also giving them a release of their own.
   slightly differently.
 
 #### Fixed
+- **Each Console dialog opens fresh, so a second consent ask can be answered.**
+- **The agent-registration service account can no longer be deleted.**
+- **Secret requests are more robust**: reread while one is pending, forgotten
+  when the account changes, and scoped to the person and workspace.
 - **Connecting a service whose sign-ins return to another address says so.**
   When the server sends a sign-in through a different address from the one
   Console reaches it at (a GitHub App set up on another address, or another
@@ -7909,6 +7971,11 @@ version of their own to them without also giving them a release of their own.
   environment.
 
 #### Security
+- **A broad batch of security-hardening fixes.** Across provider-login and
+  remote-command building, path and symlink handling, redirect and CSP
+  handling, and log redaction — including fixes for two approval-bypass paths
+  (a mis-parsed provider version and a mis-classified shell command) and for
+  credential redaction in error and log output.
 - Console no longer ships prismjs 1.27 (CVE-2024-53382), which the code
   highlighter it used depended on.
 - An image in a chat, card or document that the reader agreed to load no
