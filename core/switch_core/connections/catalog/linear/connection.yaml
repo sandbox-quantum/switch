@@ -35,9 +35,8 @@ auth:
   # and answers { user: { id, name, timezone, status } } by default
   # (measured). It returns the email only when asked with an object `select`,
   # which identity arguments cannot carry, so the label is the user's name.
-  # Linear's earlier snake_case tools, get_user among them, are gone. The same
-  # login has a different user id in each Linear workspace, so the id alone
-  # names the account.
+  # The same login has a different user id in each Linear workspace, so the
+  # id alone names the account.
   identity:
     mcp_tool: GetCurrentUser
     account_id: user.id
@@ -55,8 +54,11 @@ access:
   # Switch asks for the write level on every connect, and a grant is on or
   # off, so a connection can read and write. The read level is what Linear
   # enforces for `read` alone: such a token lists only the read-only tools
-  # (measured). Not asked for: `admin` (workspace settings, teams, members),
-  # which an agent has no reason to change.
+  # (measured). Not asked for: `admin` (workspace settings), which an agent
+  # has no reason to change. A write token still lists the tools that add and
+  # remove team members and change their roles (measured); without `admin`,
+  # Linear does not count a workspace admin as owner of every team, so they
+  # act only as far as the person's own team role allows.
   read:
     scopes: [read]
   write:

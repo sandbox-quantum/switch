@@ -1150,8 +1150,11 @@ new adapter code:
   grant is on or off, so a connection can read and write. The read level
   (`read` alone) is what Linear enforces: such a token lists only the
   read-only tools (measured). The scope decides, not the separate
-  `/mcp/readonly` URL. `admin` (workspace settings, teams, members) is never
-  asked for.
+  `/mcp/readonly` URL. `admin` (workspace settings) is never asked for. A
+  write token still lists the tools that add and remove team members and
+  change their roles (measured). Without `admin`, Linear does not count a
+  workspace admin as owner of every team, so those act only as far as the
+  person's own team role allows.
 - Linear's GraphQL API answers an MCP token 401, so the account is read from
   the MCP server. Core calls `GetCurrentUser`, which is read-only and needs
   no argument. Measured, it answers `{ user: { id, name, timezone, status } }`

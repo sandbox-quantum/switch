@@ -590,9 +590,12 @@ version of their own to them without also giving them a release of their own.
 - **Connecting Linear works again.** Linear renamed its MCP tools, and every
   connect failed after sign-in with "the server lists no single tool with the
   catalog's name". Switch now reads the account from Linear's
-  `GetCurrentUser`. A Linear connection is now labelled with the person's
-  Linear name rather than their email, since that tool returns no email
-  unless asked in a way Switch can't ask.
+  `GetCurrentUser`. A new or reconnected Linear connection is labelled with
+  the person's Linear name rather than their email, since that tool returns
+  no email unless asked in a way Switch can't ask. The Linear skill now has
+  agents confirm before changing team members, document sharing,
+  automations, labels or many issues at once, which Linear's new tools can
+  do.
 - **A Zulip topic an agent starts names the agent or person it mentions.**
   Switch writes its mentions on Zulip by id alone, which Zulip draws with
   the name in a message but a topic shows as written, so a topic read
