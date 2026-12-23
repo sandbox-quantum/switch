@@ -13,10 +13,12 @@ so an item's instructions read the same either way:
   with `index.html` at its top (one shared top folder is taken off). Stored as
   the item's next version, and the item's room is told in the same
   transaction. Answers 201 `{"version", "files", "bytes"}`.
-- `GET  /view/{pass}[/{path}]`: redirects to the item's latest version under
-  `/v/{token}/`, a view token that lasts an hour and names that one version.
+- `GET  /view/{pass}[/{path}][?version=]`: redirects to the item's latest
+  version, or the one asked for, under `/v/{token}/`, a view token that lasts
+  an hour and names that one version.
 - `GET  /v/{token}/{path}`: a file of that version.
-- `GET  /export/{pass}?name=`: the latest version as a zip.
+- `GET  /export/{pass}?name=&version=`: the latest version, or the one asked
+  for, as a zip.
 
 A pass is one Switch signed for the plug-in with the secret it still has,
 exactly as for an outside store (`passes.py`); nothing but Switch holds that
@@ -153,6 +155,19 @@ class _Refused(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
+
+
+def version_asked(request: Request, latest: int) -> int:
+    """The version a request names with `?version=`, the latest when it names
+    none. An item's versions are numbered from 1 with none left out."""
+    asked = request.query_params.get("version")
+    if asked is None:
+        return latest
+    if not asked.isascii() or not asked.isdigit() or not 1 <= int(asked) <= latest:
+        raise _Refused(
+            404, f"This item has no version {asked!r}; its latest is {latest}."
+        )
+    return int(asked)
 
 
 def create_kept_store_router(
@@ -322,11 +337,15 @@ def create_kept_store_router(
                 media_type="text/html; charset=utf-8",
                 headers={**headers(request), "Cache-Control": "no-store"},
             )
+        try:
+            version = version_asked(request, latest)
+        except _Refused as refused:
+            return refusal(request, refused.status, refused.message)
         view_token = sign_view_token(
             plugin.secret,
             ViewClaims(
                 item=claims.item,
-                version=latest,
+                version=version,
                 exp=int(time.time()) + VIEW_TOKEN_SECONDS,
             ),
         )
@@ -390,13 +409,13 @@ def create_kept_store_router(
         owner = item_owner(claims.item)
         async with tenant_session(session_factory, plugin.tenant_id) as session:
             latest = await files.latest_version(session, owner)
-            stored = (
-                await files.all_of_version(session, owner, latest)
-                if latest is not None
-                else []
-            )
-        if latest is None:
-            return refusal(request, 404, "Nothing is published yet.")
+            if latest is None:
+                return refusal(request, 404, "Nothing is published yet.")
+            try:
+                version = version_asked(request, latest)
+            except _Refused as refused:
+                return refusal(request, refused.status, refused.message)
+            stored = await files.all_of_version(session, owner, version)
         name = (
             _EXPORT_NAME.sub("-", request.query_params.get("name", "")).strip("-.")
             or "item"
@@ -411,7 +430,7 @@ def create_kept_store_router(
                 **headers(request),
                 "Cache-Control": "no-store",
                 "Access-Control-Allow-Origin": "*",
-                "Content-Disposition": f'attachment; filename="{name}-v{latest}.zip"',
+                "Content-Disposition": f'attachment; filename="{name}-v{version}.zip"',
             },
         )
 
