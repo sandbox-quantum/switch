@@ -3,7 +3,9 @@ hosted plug-ins' packages.
 
 A file is a `plugin_files` row naming its owner (`ui:<plug-in slug>`,
 `look:<plug-in slug>` or `item:<room item id>`), version and path, and pointing at its bytes in
-`plugin_blobs` by SHA-256, kept once however many files share them. Nothing
+`plugin_blobs` by SHA-256, kept once however many files share them. The files
+of an item of kind `files` (`plugin_item_file_store.py`) point at the same
+bytes, where theirs are not in the object store. Nothing
 but these stores deletes them: an owner's files go when the owner does
 (`PluginStore.delete`, `RoomItemStore.delete`), and `sweep` then deletes the
 bytes no file points at any more. An item that went with its room, which the
@@ -67,6 +69,31 @@ class NewFile:
     data: bytes
 
 
+# The objects of rows a statement's `gone` deleted, queued for deletion in the
+# object store.
+_QUEUE_GONE = (
+    "INSERT INTO plugin_object_deletions (tenant_id, object_key) "
+    "SELECT :tenant, object_key FROM gone WHERE object_key IS NOT NULL "
+    "ON CONFLICT DO NOTHING"
+)
+
+
+async def _forget_item_files(
+    session: AsyncSession, where: str, params: dict[str, Any]
+) -> None:
+    """Delete the files, and the uploads on their way, of the items `where`
+    names (as `f.item_id`), queueing their objects for deletion."""
+    for table in ("plugin_item_files", "plugin_uploads"):
+        await session.execute(
+            text(
+                f"WITH gone AS (DELETE FROM {table} f "
+                f"WHERE f.tenant_id = :tenant AND {where} "
+                "RETURNING f.object_key) " + _QUEUE_GONE
+            ),
+            {"tenant": require_tenant_id(), **params},
+        )
+
+
 class PluginFileStore:
     async def lock(self, session: AsyncSession) -> None:
         """Hold the bound workspace's plug-in file writes until the
@@ -98,15 +125,36 @@ class PluginFileStore:
                     "content_type": file.content_type,
                 }
             )
-        for digest, data in blobs.items():
-            await session.execute(
-                insert(PluginBlob)
-                .values(tenant_id=tenant_id, sha256=digest, size=len(data), data=data)
-                .on_conflict_do_nothing(
-                    index_elements=[PluginBlob.tenant_id, PluginBlob.sha256]
-                )
-            )
+        for data in blobs.values():
+            await self.put_blob(session, data)
         await session.execute(insert(PluginFile), rows)
+
+    async def put_blob(self, session: AsyncSession, data: bytes) -> str:
+        """Keep `data` once for the bound workspace; its SHA-256. The caller
+        holds the file lock and points a file at it before committing."""
+        digest = hashlib.sha256(data).hexdigest()
+        await session.execute(
+            insert(PluginBlob)
+            .values(
+                tenant_id=require_tenant_id(),
+                sha256=digest,
+                size=len(data),
+                data=data,
+            )
+            .on_conflict_do_nothing(
+                index_elements=[PluginBlob.tenant_id, PluginBlob.sha256]
+            )
+        )
+        return digest
+
+    async def blob(self, session: AsyncSession, sha256: str) -> bytes | None:
+        data: bytes | None = await session.scalar(
+            select(PluginBlob.data).where(
+                PluginBlob.tenant_id == require_tenant_id(),
+                PluginBlob.sha256 == sha256,
+            )
+        )
+        return data
 
     async def latest_version(self, session: AsyncSession, owner: str) -> int | None:
         latest: int | None = await session.scalar(
@@ -212,12 +260,45 @@ class PluginFileStore:
             ),
             {"tenant": require_tenant_id(), "plugin": plugin_id},
         )
+        await _forget_item_files(
+            session,
+            "f.item_id IN (SELECT id FROM room_items WHERE tenant_id = :tenant "
+            "AND plugin_id = :plugin)",
+            {"plugin": plugin_id},
+        )
+
+    async def delete_item(self, session: AsyncSession, item_id: str) -> None:
+        """Delete everything kept for the item: its versions, its files and
+        the uploads on their way to it."""
+        await self.lock(session)
+        await session.execute(
+            delete(PluginFile).where(
+                PluginFile.tenant_id == require_tenant_id(),
+                PluginFile.owner == item_owner(item_id),
+            )
+        )
+        await _forget_item_files(session, "f.item_id = :item", {"item": item_id})
+        await self.sweep(session)
 
     async def sweep(self, session: AsyncSession) -> None:
-        """Delete the files of items that are gone, then the bytes no file
-        points at."""
+        """Delete the files of items that are gone and the uploads nobody
+        finished, then the bytes no file points at."""
         await self.lock(session)
         tenant = {"tenant": require_tenant_id()}
+        await _forget_item_files(
+            session,
+            "NOT EXISTS (SELECT 1 FROM room_items i "
+            "WHERE i.tenant_id = f.tenant_id AND i.id = f.item_id)",
+            {},
+        )
+        await session.execute(
+            text(
+                "WITH gone AS (DELETE FROM plugin_uploads f "
+                "WHERE f.tenant_id = :tenant AND f.expires_at < now() "
+                "RETURNING f.object_key) " + _QUEUE_GONE
+            ),
+            tenant,
+        )
         await session.execute(
             text(
                 "DELETE FROM plugin_files f WHERE f.tenant_id = :tenant "
@@ -231,6 +312,10 @@ class PluginFileStore:
             text(
                 "DELETE FROM plugin_blobs b WHERE b.tenant_id = :tenant "
                 "AND NOT EXISTS (SELECT 1 FROM plugin_files f "
+                "WHERE f.tenant_id = b.tenant_id AND f.sha256 = b.sha256) "
+                "AND NOT EXISTS (SELECT 1 FROM plugin_item_files f "
+                "WHERE f.tenant_id = b.tenant_id AND f.sha256 = b.sha256) "
+                "AND NOT EXISTS (SELECT 1 FROM plugin_uploads f "
                 "WHERE f.tenant_id = b.tenant_id AND f.sha256 = b.sha256)"
             ),
             tenant,

@@ -548,7 +548,11 @@ async def test_the_relay_forwards_nothing_for_a_kept_store() -> None:
         name="Pages",
         base_url=f"{APPS_URL}/plugins/v1/kept/p1",
         secret="s" * 43,
-        item_types=[ItemType(name="page", instructions="", accesses=("read", "write"))],
+        item_types=[
+            ItemType(
+                name="page", instructions="", accesses=("read", "write"), kind="page"
+            )
+        ],
         relay_url=f"{APPS_URL}/plugins/v1/kept/p1",
         open_paths=(),
         self_checked_paths=(),

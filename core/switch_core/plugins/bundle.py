@@ -494,7 +494,9 @@ def check_basics(manifest: PluginManifest) -> Basics:
                 "`openPaths` and `selfCheckedPaths`."
             )
         base_url = KEPT_STORE
-        item_types = [t.as_json() for t in item_types_of(manifest.items.types)]
+        item_types = [
+            t.as_json() for t in item_types_of(manifest.items.types, kept=True)
+        ]
     elif manifest.items is not None:
         if manifest.items.base_url is None:
             raise invalid(
@@ -502,7 +504,9 @@ def check_basics(manifest: PluginManifest) -> Basics:
                 'them, or say `"store": "switch"` for Switch to keep them.'
             )
         base_url = require_base_url(manifest.items.base_url)
-        item_types = [t.as_json() for t in item_types_of(manifest.items.types)]
+        item_types = [
+            t.as_json() for t in item_types_of(manifest.items.types, kept=False)
+        ]
         if manifest.items.relay_url is not None:
             relay_url = require_base_url(manifest.items.relay_url)
         open_paths = _check_relay_paths(manifest.items.open_paths, "open paths")

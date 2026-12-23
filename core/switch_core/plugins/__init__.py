@@ -11,7 +11,10 @@ two share (`passes.py`). The plugin tells Switch when an item changed
 A plug-in may leave both to Switch instead: its items' content kept by Switch
 itself (`kept_store.py`) and its screens served by Switch from an uploaded
 package (`packages.py`, `hosted.py`), on the apps address
-(`apps_address.py`). Passes and room items are the same either way.
+(`apps_address.py`). Passes and room items are the same either way. An item
+Switch keeps is a page, or, for a type of kind `files`, any files
+(`item_files.py`), whose bytes are in an object store where the server has
+one (`object_storage.py`).
 
 Who may have a pass for an item: whoever is in its room, a person who is a
 member or an agent assigned to it, for an access its type lists.

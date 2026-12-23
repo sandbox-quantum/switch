@@ -37,6 +37,7 @@ from switch_core.db.models import (
 from switch_core.gateway.plugins import plugin_error_response
 from switch_core.gateway.plugins import router as plugins_router
 from switch_core.messages.recorded_types import ITEM_EVENT_TYPE
+from switch_core.plugins.item_files import FileLimits, ItemFiles
 from switch_core.plugins.items import RoomItems
 from switch_core.plugins.manifest import PluginError
 from switch_core.plugins.notices import (
@@ -90,6 +91,16 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Iterator[Harne
         apps_url=None,
     )
     harness.gateway_app.state.room_items = items
+    harness.gateway_app.state.item_files = ItemFiles(
+        room_items=items,
+        session_factory=session_factory,
+        object_store=None,
+        limits=FileLimits(
+            through_switch_max_bytes=1024 * 1024,
+            object_max_bytes=1024 * 1024,
+            item_max_files=10,
+        ),
+    )
     harness.gateway_app.state.plugins = plugins
     harness.gateway_app.state.plugin_packages = PluginPackages(
         plugins=plugins,

@@ -21,6 +21,12 @@ TITLE_MAX_CHARS = 200
 BASE_URL_MAX_CHARS = 2048
 ITEM_TYPES_MAX = 20
 ACCESSES_MAX = 10
+# What an item of a kept store holds: a page, published whole as versions
+# (`kept_store.py`), or files, put and removed one at a time
+# (`item_files.py`). An outside store's items are whatever it keeps.
+PAGE_KIND = "page"
+FILES_KIND = "files"
+ITEM_KINDS = (PAGE_KIND, FILES_KIND)
 SUMMARY_MAX_BYTES = 4096
 
 
@@ -40,13 +46,23 @@ class ItemType:
     name: str
     instructions: str
     accesses: tuple[str, ...]
+    # What an item of the type holds, where the manifest says: only a type of
+    # a store Switch keeps may, and one that does not holds a page.
+    kind: str | None
+
+    @property
+    def holds_files(self) -> bool:
+        return self.kind == FILES_KIND
 
     def as_json(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "name": self.name,
             "instructions": self.instructions,
             "accesses": list(self.accesses),
         }
+        if self.kind is not None:
+            out["kind"] = self.kind
+        return out
 
 
 def _invalid(message: str) -> PluginError:
@@ -89,10 +105,12 @@ def require_base_url(value: str) -> str:
     return value
 
 
-def item_types_of(raw: list[dict[str, Any]]) -> list[ItemType]:
+def item_types_of(raw: list[dict[str, Any]], *, kept: bool) -> list[ItemType]:
     """The item types a plugin keeps, checked: each named by a slug, once,
     with instructions for agents and the accesses a pass can grant, read and
-    write among them."""
+    write among them. A type of a store Switch keeps (`kept`) may say its
+    `kind`, and holds a page unless it does; an outside store's types have
+    none to say."""
     if not raw:
         raise _invalid("A plugin keeps at least one type of item.")
     if len(raw) > ITEM_TYPES_MAX:
@@ -132,8 +150,24 @@ def item_types_of(raw: list[dict[str, Any]]) -> list[ItemType]:
                 f"Item type {name!r} does not list {', '.join(missing)} among its "
                 "accesses; every type lists read and write."
             )
+        kind = entry.get("kind")
+        if kind is not None and not kept:
+            raise _invalid(
+                f"Item type {name!r} says its `kind`, which only the types of "
+                'a store Switch keeps (`"store": "switch"`) have.'
+            )
+        if kind is not None and kind not in ITEM_KINDS:
+            raise _invalid(
+                f"Item type {name!r} has kind {kind!r}; a kind is one of "
+                f"{', '.join(ITEM_KINDS)}."
+            )
         types.append(
-            ItemType(name=name, instructions=instructions, accesses=tuple(accesses))
+            ItemType(
+                name=name,
+                instructions=instructions,
+                accesses=tuple(accesses),
+                kind=kind,
+            )
         )
     return types
 
@@ -146,6 +180,7 @@ def stored_item_types(stored: list[dict[str, Any]]) -> list[ItemType]:
             name=entry["name"],
             instructions=entry["instructions"],
             accesses=tuple(entry["accesses"]),
+            kind=entry.get("kind"),
         )
         for entry in stored
     ]

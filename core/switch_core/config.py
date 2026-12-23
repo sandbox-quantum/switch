@@ -41,6 +41,10 @@ from switch_core.gateway.origin_check import check_extra_origin
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
 from switch_core.plugins.apps_address import check_apps_url
+from switch_core.plugins.object_storage import (
+    SINGLE_PUT_MAX_BYTES,
+    ObjectStoreSettings,
+)
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
 from switch_core.skill_storage import (
     DEFAULT_SKILL_S3_CACHE_MAX_BYTES,
@@ -1141,6 +1145,44 @@ class SwitchConfig(BaseSettings):
     # relay (`plugins/relay.py`), and the largest answer it passes back: a
     # design's upload, say. Checked before anything reads the body.
     plugin_relay_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
+
+    # Optional object store for the files of items of kind `files` that
+    # Switch keeps for plug-ins (`plugins/object_storage.py`). With a bucket
+    # set, such a file is an object there: Switch signs a link to put it and
+    # one to get it, and its bytes never pass through Switch. Unset, they are
+    # kept in the database and a file is at most PLUGIN_RELAY_MAX_BYTES.
+    # Browsers send files to the bucket from the apps address (PLUGIN_APPS_URL),
+    # so the bucket's CORS rules must allow PUT from that origin.
+    plugin_s3_bucket: str | None = None
+    plugin_s3_prefix: str = ""
+    plugin_s3_region: str | None = None
+    plugin_s3_endpoint_url: str | None = None
+    plugin_s3_allow_insecure_endpoint: bool = False
+    plugin_s3_addressing_style: Literal["auto", "path", "virtual"] = "auto"
+    plugin_s3_kms_key_id: str | None = None
+    # The largest file sent to the bucket: at most what S3 takes in one PUT.
+    plugin_file_max_bytes: int = Field(
+        default=SINGLE_PUT_MAX_BYTES, ge=1, le=SINGLE_PUT_MAX_BYTES
+    )
+    # How many files one item of kind `files` holds.
+    plugin_item_max_files: int = Field(default=5000, ge=1)
+
+    @property
+    def plugin_object_store_settings(self) -> ObjectStoreSettings:
+        return ObjectStoreSettings(
+            bucket=(self.plugin_s3_bucket or "").strip() or None,
+            prefix=(self.plugin_s3_prefix or "").strip().rstrip("/"),
+            region=(self.plugin_s3_region or "").strip() or None,
+            endpoint_url=(self.plugin_s3_endpoint_url or "").strip() or None,
+            allow_insecure_endpoint=self.plugin_s3_allow_insecure_endpoint,
+            addressing_style=self.plugin_s3_addressing_style,
+            kms_key_id=(self.plugin_s3_kms_key_id or "").strip() or None,
+        )
+
+    @model_validator(mode="after")
+    def _validate_plugin_object_store(self) -> "SwitchConfig":
+        self.plugin_object_store_settings.validate()
+        return self
 
     # The public address, on a host that is not the dashboard's, at which
     # Switch serves to browsers the screens of plug-ins it hosts

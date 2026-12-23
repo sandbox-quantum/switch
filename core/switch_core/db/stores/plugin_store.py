@@ -13,7 +13,6 @@ from switch_core.db.stores.plugin_file_store import (
     PluginFileStore,
     PluginLookStore,
     PluginVersionStore,
-    item_owner,
     look_owner,
     ui_owner,
 )
@@ -239,7 +238,7 @@ class RoomItemStore:
         )
         if deleted is None:
             return False
-        await _FILES.delete_owner(session, item_owner(item_id))
+        await _FILES.delete_item(session, item_id)
         return True
 
     async def apply_change(

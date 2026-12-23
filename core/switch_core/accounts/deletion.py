@@ -140,6 +140,7 @@ from switch_core.organization_admin_notices import (
     OrganizationAdminNotices,
     Person,
 )
+from switch_core.plugins.object_storage import best_effort_delete_workspace_objects
 from switch_core.skill_delivery import restart_agents_on_commit
 from switch_core.skill_storage import (
     best_effort_delete_workspace_skill_objects,
@@ -1573,6 +1574,7 @@ class AccountDeletion:
                 return
             await session.commit()
         await best_effort_delete_workspace_skill_objects(tenant_id)
+        await best_effort_delete_workspace_objects(tenant_id)
         for key_hash in key_hashes:
             self.protocol.api_key_cache.invalidate(key_hash)
         await self.clients.reconcile_tenant(tenant_id)

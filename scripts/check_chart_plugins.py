@@ -3,7 +3,8 @@
 switch-core.
 
 `plugins.ingressFrom` is admitted to switch-core's API port, and
-`plugins.appsUrl` is handed on as `PLUGIN_APPS_URL` when set.
+`plugins.appsUrl` is handed on as `PLUGIN_APPS_URL` when set, and
+`plugins.files.s3` as `PLUGIN_S3_*` when it names a bucket.
 
 Needs `helm` on PATH and PyYAML. Run from the repo root:
 
@@ -88,10 +89,33 @@ def check_the_apps_address_is_passed_when_set() -> None:
     assert "PLUGIN_APPS_URL" not in unset, unset["PLUGIN_APPS_URL"]
 
 
+def check_the_files_bucket_is_passed_when_set() -> None:
+    s3 = {
+        "bucket": "example-apps-bucket",
+        "prefix": "prod/apps",
+        "region": "us-east-1",
+        "kmsKeyId": "example-key",
+    }
+    env = env_of(core(documents({"plugins": {"files": {"s3": s3}}}))["containers"][0])
+    assert env["PLUGIN_S3_BUCKET"] == "example-apps-bucket", env
+    assert env["PLUGIN_S3_PREFIX"] == "prod/apps", env
+    assert env["PLUGIN_S3_REGION"] == "us-east-1", env
+    assert env["PLUGIN_S3_KMS_KEY_ID"] == "example-key", env
+    assert "PLUGIN_S3_ENDPOINT_URL" not in env, env
+    # Without a bucket nothing else is passed: the rest means nothing alone.
+    unset = env_of(
+        core(documents({"plugins": {"files": {"s3": {"prefix": "x"}}}}))["containers"][
+            0
+        ]
+    )
+    assert not [name for name in unset if name.startswith("PLUGIN_S3_")], unset
+
+
 def main() -> int:
     checks = [
         check_their_pods_reach_the_api,
         check_the_apps_address_is_passed_when_set,
+        check_the_files_bucket_is_passed_when_set,
     ]
     failed = 0
     for check in checks:

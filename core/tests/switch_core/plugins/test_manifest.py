@@ -26,7 +26,9 @@ def _type(**overrides: Any) -> dict[str, Any]:
 
 
 def test_a_type_listing_read_and_write_and_more_is_taken() -> None:
-    [item_type] = item_types_of([_type(accesses=["read", "write", "comment"])])
+    [item_type] = item_types_of(
+        [_type(accesses=["read", "write", "comment"])], kept=False
+    )
     assert item_type.accesses == ("read", "write", "comment")
 
 
@@ -45,7 +47,7 @@ def test_a_type_that_does_not_hold_is_refused(
     types: list[dict[str, Any]], says: str
 ) -> None:
     with pytest.raises(PluginError, match=says) as refused:
-        item_types_of(types)
+        item_types_of(types, kept=False)
     assert refused.value.code == "INVALID_PLUGIN"
 
 

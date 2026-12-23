@@ -153,6 +153,25 @@ plugins:
   # no Ingress for that host: route every path on it (/apps, /plugins and
   # /gateway) to switch-core's API port.
   appsUrl: ""
+  # Optional object store for the files of items of kind `files` that Switch
+  # keeps for plug-ins (PLUGIN_S3_*). With a bucket, such a file is an object
+  # there: switch-core signs a link to put it and one to get it, and browsers
+  # and agents talk to the bucket, so a file may be several GiB. Empty, files
+  # are kept in the database and one is at most relayMaxBytes.
+  # switch-core needs s3:PutObject, s3:GetObject, s3:DeleteObject and
+  # s3:ListBucket on the bucket (with a KMS key, kms:GenerateDataKey and
+  # kms:Decrypt on it), from the same credentials skill storage uses
+  # (switchCore.serviceAccount.annotations for IRSA). The bucket's CORS rules
+  # must allow PUT from the apps address (appsUrl), with any header.
+  files:
+    s3:
+      bucket: ""
+      prefix: ""
+      region: ""
+      endpointUrl: ""
+      # "auto", "path" or "virtual"; empty leaves the default.
+      addressingStyle: ""
+      kmsKeyId: ""
 
 # ── Secrets ───────────────────────────────────────────────────────────────────
 # Two ways to supply secrets:

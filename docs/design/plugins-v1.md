@@ -223,7 +223,9 @@ of:
   from a package uploaded for it, in versions (`plugins/packages.py`,
   `plugins/hosted.py`).
 - `"items": {"store": "switch", "types": [...]}`, with no `baseUrl`: Switch
-  keeps its items' content itself (`plugins/kept_store.py`).
+  keeps its items' content itself (`plugins/kept_store.py`). A type there may
+  say `"kind": "files"`: its items hold files rather than a page (see "Items
+  that hold files").
 
 A plug-in that hosts its own screens, its own store, or both, works as it
 always has; the two can be mixed either way.
@@ -407,8 +409,71 @@ Every answer carries nosniff and no-referrer, and a sandbox by host:
   relay makes its answers, and a request carrying the dashboard's session
   cookie is refused.
 
+### Items that hold files
+
+A type of a kept store may say `"kind": "files"` in the manifest (`"page"`,
+or nothing, is the above). An item of such a type holds no page: it holds
+files, put, replaced and removed one at a time, each at a path within the
+item and with free `labels` (up to 20 short strings) the plug-in gives
+meaning to, such as which file is the preview of which. Switch reads none of
+them. The routes are beside the kept store's and take the same passes
+(`plugins/item_files.py`):
+
+| Route | |
+| --- | --- |
+| `GET /files.py` | the script agents list, upload, download and delete with, open |
+| `GET /items/{ref}/files` | bearer pass; `{revision, files: [{path, size, contentType, labels, updatedAt}]}` |
+| `POST /items/{ref}/uploads` | bearer write pass, `{path, size, contentType?, labels?}`; 201 `{upload, method, url, headers, expiresAt}` |
+| `PUT /uploads/{upload}` | the bytes, where `url` points at Switch |
+| `POST /items/{ref}/uploads/{upload}/complete` | bearer write pass; the file |
+| `DELETE /items/{ref}/files/{path}` | bearer write pass |
+| `GET /file/{pass}/{path}` | the file, or a 303 to it; `?download=1` for a download |
+
+An upload is three steps: start it, send the bytes to `url` with `method` and
+`headers`, complete it. Completing puts the file in the item, in place of the
+one at its path if any, gives the item its next revision with summary
+`{files, bytes}` and tells the room, in one transaction. An upload never
+completed lapses after an hour.
+
+Where the bytes go is the server's choice, and the three steps are the same
+either way:
+
+- **No object store** (the default): `url` is this store's own
+  `/uploads/{upload}`, relative; the bytes pass through Switch into
+  `plugin_blobs`, and a file is at most `PLUGIN_RELAY_MAX_BYTES`.
+- **An object store** (`PLUGIN_S3_BUCKET`, `plugins/object_storage.py`):
+  `url` is a link signed for one object, for an hour, with the size and type
+  as part of what is signed, and `GET /file` answers a 303 to a signed link
+  to it. The bytes never pass through Switch, a file may be as large as
+  `PLUGIN_FILE_MAX_BYTES` (5 GiB), and the bucket answers range requests, so
+  a video seeks. Completing checks the object is there and of the size
+  asked. A key is `<prefix>/<workspace id>/items/<item id>/<random>`: a
+  workspace's objects are one prefix, and a path someone chose is never part
+  of a key. Browsers send files from the apps address, so the bucket's CORS
+  rules must allow `PUT` from it.
+
+A file is never served as a page: only types a browser shows without running
+anything (images bar SVG, video, audio, PDF, plain text) are served to be
+shown, and every other is `application/octet-stream` as a download.
+
+An object nothing points at any more (its file replaced or deleted, its item
+or plug-in removed, its upload lapsed) is written to
+`plugin_object_deletions` in the transaction that dropped the pointer, and
+deleted in the object store after it commits; what cannot be deleted then
+stays queued. A workspace that is deleted has everything under its prefix
+deleted.
+
+Pages, and hosted plug-ins' packages, stay in the database whatever the
+server has.
+
 ### Known limits
 
+- Items that hold files: one file is one PUT, so 5 GiB at most (no multipart
+  upload); a file's labels are set when it is uploaded and changed by
+  uploading it again; replacing a file keeps no history; an organization's
+  export lists files kept in an object store but does not carry their bytes;
+  the objects of an item that went with its room are deleted at the next
+  sweep in its workspace (the next file deleted there), not at once.
 - A hosted app gets the person's ordinary Switch session on the apps
   address: not limited to one workspace, and shared by every hosted app of
   the server. Per-app addresses and a per-app key are the next step before
