@@ -263,3 +263,64 @@ describe('when the store itself fails', () => {
     await expect(skills.committed('a', store)).resolves.toBeUndefined();
   });
 });
+
+describe('which old version stands in for a skill whose download failed', () => {
+  const oldOne = pieceOf({ name: 'deploy', content: '# OLD deploy\n' });
+  const newOne = pieceOf({ name: 'deploy', content: '# NEW deploy\n' });
+  const ref = (piece: SkillPiece) => ({ name: piece.name, digest: piece.digest });
+
+  /** `newOne` never downloads; the store holds `oldOne`, written as `had`. */
+  async function deliver(
+    had: SkillIndex,
+    index: { skills: SkillPiece[]; own: number[]; rooms?: Record<string, number[]> }
+  ) {
+    const delivery = new SkillDelivery({
+      fetch: async () => {
+        throw new Error('503');
+      },
+      classify: () => 'fetch_failed',
+      refreshAssignment: () => {},
+      now: () => 1,
+      log: silentLogger,
+    });
+    const held: PieceStore = {
+      present: async (refs) =>
+        new Set(refs.filter((r) => r.digest === oldOne.digest).map((r) => r.digest)),
+      write: async () => {},
+      prune: async () => {},
+      written: async () => had,
+    };
+    const delivered = await delivery.deliver(
+      'a',
+      1,
+      { skill_index: { ...index, skills: index.skills.map(entry) } },
+      held
+    );
+    if (delivered.kind !== 'index') throw new Error('expected an index');
+    return delivered.index;
+  }
+
+  it('one only on a room doesn’t stand in where the skill is also the agent’s own', async () => {
+    const index = await deliver(
+      { skills: [ref(oldOne)], own: [], rooms: { 'room-a': [0] } },
+      { skills: [newOne], own: [0], rooms: { 'room-a': [0] } }
+    );
+    expect(index).toEqual({ skills: [], own: [], rooms: { 'room-a': [] } });
+  });
+
+  it('one on room A only doesn’t stand in for a skill on rooms A and B', async () => {
+    const index = await deliver(
+      { skills: [ref(oldOne)], own: [], rooms: { 'room-a': [0] } },
+      { skills: [newOne], own: [], rooms: { 'room-a': [0], 'room-b': [0] } }
+    );
+    expect(index).toEqual({ skills: [], own: [], rooms: { 'room-a': [], 'room-b': [] } });
+  });
+
+  it('the same room’s does stand in', async () => {
+    const index = await deliver(
+      { skills: [ref(oldOne)], own: [], rooms: { 'room-a': [0] } },
+      { skills: [newOne], own: [], rooms: { 'room-a': [0] } }
+    );
+    expect(index).toEqual({ skills: [ref(oldOne)], own: [], rooms: { 'room-a': [0] } });
+  });
+});
