@@ -714,6 +714,46 @@ async def test_a_mention_of_an_agents_bot_reaches_the_agent(
     ]
 
 
+async def test_a_mention_by_id_alone_reaches_switch_by_name(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """Switch writes its mentions by id alone (`@**|id**`), so a person's
+    post holds them where it quotes or copies an agent's: an agent's bot
+    reads as the agent, silent or not, and a person by their name."""
+    ops = zulip.add_stream("ops", members=(PERSON,))
+    adapter, heard = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    zulip.post(PERSON, ops, "ask", f"@**|{bot_id}** answer @**|{PERSON}**")
+    zulip.post(PERSON, ops, "ask", f"@_**|{bot_id}** said so")
+    await until(lambda: len(heard.messages) == 2)
+    await adapter.stop()
+    assert [m.content for m in heard.messages] == [
+        "@notes-helper answer @Test Person",
+        "notes-helper said so",
+    ]
+
+
+async def test_a_topic_an_agent_starts_names_the_agent_it_mentions(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """A topic is plain text, so a mention by id in its first line would
+    show there as `@|id`: it reads as the agent's `@name`, as written."""
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES, DEPLOYER])
+    content = adapter.translate_outbound(
+        "Hi! Mention @notes-helper to get my attention."
+    )
+    ref = await adapter.send_message(str(ops), DEPLOYER.name, content)
+    await adapter.stop()
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    assert ref is not None
+    message = zulip.messages[int(ref)]
+    assert message["content"] == f"Hi! Mention @**|{bot_id}** to get my attention."
+    assert message["subject"] == "Hi! Mention @notes-helper to get my attention."
+
+
 async def test_an_agents_name_in_a_post_mentions_its_bot(
     zulip: FakeZulip, icons: list[str]
 ) -> None:

@@ -50,9 +50,10 @@ _LEADING_MENTIONS = re.compile(
 _LINK = re.compile(r"\[([^\[\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)")
 _SENTENCE_END = re.compile(r"[.!?](?= )")
 _INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
-# `@**name**` and `@_**name**` (silent), each optionally `|user_id`. A name
-# may hold `|`, but Zulip lets none end in `|` and digits.
-_MENTION = re.compile(r"@(_?)\*\*([^*]+?)(?:\|(\d+))?\*\*")
+# `@**name**` and `@_**name**` (silent), each optionally `|user_id`, and
+# `@**|user_id**`, by id alone, as Switch writes a mention: the name is then
+# empty. A name may hold `|`, but Zulip lets none end in `|` and digits.
+_MENTION = re.compile(r"@(_?)\*\*(?=[^*])([^*]*?)(?:\|(\d+))?\*\*")
 # What marks a line as a block, at its start: a heading, a quote, or a list
 # item, any of them nested.
 _BLOCK_MARKERS = re.compile(
@@ -106,7 +107,10 @@ _MESSAGE_LINK = re.compile(
 
 
 def mentioned_names(content: str) -> list[str]:
-    return [match.group(2).strip() for match in _MENTION.finditer(content)]
+    """The names `content` mentions people by; a mention by id alone names
+    nobody here."""
+    names = (match.group(2).strip() for match in _MENTION.finditer(content))
+    return [name for name in names if name]
 
 
 def translate_inbound(raw: str, named: Callable[[str, int | None, bool], str]) -> str:
@@ -115,9 +119,9 @@ def translate_inbound(raw: str, named: Callable[[str, int | None, bool], str]) -
     the file goes with the message, and the link opens only in Zulip.
 
     `named` gives what a mention reads as, from the name and user id it was
-    written with (None for a mention by name alone) and whether it is
-    silent (`@_**…**`): an agent's bot stands for the agent, whatever the
-    bot is called."""
+    written with (None for a mention by name alone, and "" for one by id
+    alone) and whether it is silent (`@_**…**`): an agent's bot stands for
+    the agent, whatever the bot is called."""
     linked = "\n".join(
         _outside_inline_code(line, _named_uploads) if prose else line
         for line, prose in _walk(raw)
@@ -297,31 +301,34 @@ def quoted_message(content: str, stream_id: int) -> int | None:
     return None
 
 
-def new_topic(content: str, limit: int) -> str:
+def new_topic(content: str, limit: int, named: Callable[[int], str]) -> str:
     """A topic for a post that starts a conversation: the first line of its
     own prose, else of what it quotes or shows as code, as plain text a
     Zulip topic takes as written. The mentions the line opens with are left
-    out, each link is its label, and the Markdown Zulip would draw is taken
-    off; anything else, `_` and `#` included, is kept as it reads."""
+    out, any other reads as `@` and the name (`named` gives it for one by
+    id alone), each link is its label, and the Markdown Zulip would draw is
+    taken off; anything else, `_` and `#` included, is kept as it reads."""
     walked = list(_walk(content))
     lines = [line for line, prose in walked if prose] + [
         line for line, prose in walked if not prose and not _FENCE.match(line)
     ]
     for line in lines:
-        words = _topic_words(line)
+        words = _topic_words(line, named)
         if words:
             topic = _shortened(words, limit)
             return NEW_CONVERSATION_TOPIC if topic in _GENERAL_CHAT_NAMES else topic
     return NEW_CONVERSATION_TOPIC
 
 
-def _topic_words(line: str) -> str:
+def _topic_words(line: str, named: Callable[[int], str]) -> str:
     """`line` as a topic's words, or "" when it says nothing to name one by."""
     line = _TERMINAL_CODE.sub("", line)
     row = _TABLE_ROW.match(line)
     line = _cells(line[row.end() :]) if row else _BLOCK_MARKERS.sub("", line)
     line = _LINK.sub(r"\1", _LEADING_MENTIONS.sub("", line))
-    line = _INLINE_CODE.sub(_code_text, _outside_inline_code(line, _undrawn))
+    line = _INLINE_CODE.sub(
+        _code_text, _outside_inline_code(line, lambda text: _undrawn(text, named))
+    )
     words = " ".join("".join(char for char in line if _shows(char)).split())
     return "" if _MARKUP_ONLY.fullmatch(words) else words
 
@@ -333,9 +340,11 @@ def _cells(row: str) -> str:
     return row[:-1] if row.endswith("|") else row
 
 
-def _undrawn(text: str) -> str:
+def _undrawn(text: str, named: Callable[[int], str]) -> str:
     """`text` with its mentions as `@name` and without Zulip's emphasis."""
-    text = _MENTION.sub(lambda mention: f"@{mention.group(2)}", text)
+    text = _MENTION.sub(
+        lambda mention: f"@{mention.group(2) or named(int(mention.group(3)))}", text
+    )
     for drawn in (_STRONG_EMPHASIS, _STRONG, _EMPHASIS, _STRIKETHROUGH):
         text = drawn.sub(r"\2", text)
     return text

@@ -3429,7 +3429,7 @@ class ZulipAdapter(PlatformAdapter):
         return await self._free_topic(int(channel_id), content)
 
     async def _free_topic(self, stream_id: int, content: str) -> str:
-        topic = ztext.new_topic(content, self._topic_limit)
+        topic = ztext.new_topic(content, self._topic_limit, self._known_name)
         for number in range(1, _TOPIC_SUFFIXES + 1):
             candidate = (
                 topic
@@ -6015,7 +6015,7 @@ class ZulipAdapter(PlatformAdapter):
         or its name, as the agent's `@name`, but a silent mention of it
         (`@_**…**`, as a quote of its post starts) as its name alone, which
         addresses nobody; anyone else as `@` and the name the mention was
-        written with."""
+        written with, or for one by id alone the name Switch knows."""
         if self._agent_bots is not None:
             if user_id is not None:
                 bot = self._agent_bots.of_user(user_id)
@@ -6024,7 +6024,33 @@ class ZulipAdapter(PlatformAdapter):
                 bot = self._agent_bots.of_user(agent[0]) if agent else None
             if bot is not None:
                 return bot.agent_name if silent else f"@{bot.agent_name}"
+        if not name.strip() and user_id is not None:
+            return f"@{self._known_name(user_id)}"
         return f"@{name}"
+
+    def _known_name(self, user_id: int) -> str:
+        """The name a mention by id alone reads as where Zulip doesn't draw
+        it, as in a topic or in Switch: an agent's bot as the agent, anyone
+        else by the name Switch last saw them under."""
+        bot = self._agent_bots.of_user(user_id) if self._agent_bots else None
+        if bot is not None:
+            return bot.agent_name
+        person = self._people.get(user_id)
+        if person is not None and person.name.strip():
+            return person.name.strip()
+        spellings = sorted(
+            spelling
+            for key, known in self._mentionable.items()
+            if known == user_id
+            for spelling in self._spellings.get(key, ())
+        )
+        if spellings:
+            return spellings[0]
+        logger.warning(
+            "Zulip user %s is mentioned by id, but Switch knows no name for them",
+            user_id,
+        )
+        return "someone"
 
     def render_app_mention(self, token: str) -> str:
         """The bot as Zulip writes a mention of it."""

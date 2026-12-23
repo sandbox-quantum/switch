@@ -587,6 +587,13 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **A Zulip topic an agent starts names the agent or person it mentions.**
+  Switch writes its mentions on Zulip by id alone, which Zulip draws with
+  the name in a message but a topic shows as written, so a topic read
+  "Hi! Mention @|1257978 to get my attention." It now reads as the post
+  does, with `@` and the name. The same mention in a person's post, such as
+  one copied from an agent's, now reaches agents as the agent's `@name` or
+  the person's name rather than `@|` and a number.
 - **A file over 1 MiB can be attached in a dashboard chat.** The gateway
   container's nginx, and the chart's copy of the same config, set no body size
   for the chat attachment route, so nginx refused anything over its 1 MiB
