@@ -403,6 +403,14 @@ async def detach_room_skill(
         owns_target=skill is not None
         and owns(caller_principal(user, is_admin), skill.owner_id),
     )
+    if skill is None or not can_read_skill(
+        skill, user.id, sharing_on=await _store.sharing_on(session)
+    ):
+        # A skill the caller can't see isn't theirs to take off, and the
+        # answer is the same whether it is on the room or not, nothing told,
+        # so it says nothing of what is there (as `detach_skill_from_room`,
+        # the agent tool, which looks only among what its owner may use).
+        return
     try:
         removed = await detach_skill_from_room(
             session,

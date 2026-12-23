@@ -566,14 +566,23 @@ async def test_with_sharing_off_a_shared_skill_is_told_unnamed(
             await session.commit()
         assert (await client.post(world.url(shared))).status_code == 201
         assert (await client.delete(world.url(shared))).status_code == 204
-        # A room admin taking off someone else's private skill.
+        # A room admin can't take off a skill they can't see, nor learn from
+        # the answer or the room whether it was there: the same 204 as for
+        # one that isn't on the room, nothing changed, nothing told.
         world.who[0] = world.grace
         assert (await client.delete(world.url(private))).status_code == 204
+        absent = await world.skill(client, "nowhere")
+        world.who[0] = world.ada
+        assert (await client.post(f"/gateway/skills/{absent}/share")).status_code >= 400
+        world.who[0] = world.grace
+        assert (await client.delete(world.url(absent))).status_code == 204
+        async with session_factory() as session:
+            on_room = await _STORE.list_room_attachments(session, [world.room.id])
+        assert private in {a.skill.id for a in on_room}
     assert [body for _, body in admin.sent] == [
         "🧩 ada added a private skill for their own agents.",
         "🧩 ada added a private skill for their own agents.",
         "🧩 ada removed a private skill for their own agents.",
-        "🧩 grace removed a private skill.",
     ]
 
 
