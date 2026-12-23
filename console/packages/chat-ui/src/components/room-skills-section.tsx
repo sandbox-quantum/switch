@@ -289,7 +289,11 @@ function AttachRoomSkillsDialog({
   const choices = (library.data ?? []).filter((choice) => !done.has(choice.id));
   const grouped = groupRoomSkillChoices(choices, attached, query);
   const unattached = groupRoomSkillChoices(choices, attached, '');
-  const pickedChoices = choices.filter((choice) => picked.includes(choice.id));
+  // Only what can still go on counts as picked: one that has since become
+  // blocked (a skill of its name landed on the room) has no box to clear.
+  const selectable = new Set([...unattached.ready, ...unattached.caveat].map((c) => c.id));
+  const live = picked.filter((id) => selectable.has(id));
+  const pickedChoices = choices.filter((choice) => live.includes(choice.id));
   const notices = roomSkillAttachNotices(
     pickedChoices,
     roomAgentsNeedingUpdate(attached),
@@ -297,15 +301,21 @@ function AttachRoomSkillsDialog({
   );
   const sharingOn = (library.data ?? []).some((choice) => !choice.mine);
 
+  // Two of one name can't both go on a room: picking one unpicks the other.
+  const slugOf = (id: string) => choices.find((choice) => choice.id === id)?.slug;
   const toggle = (id: string, on: boolean) =>
-    setPicked((current) => (on ? [...current, id] : current.filter((each) => each !== id)));
+    setPicked((current) =>
+      on
+        ? [...current.filter((each) => slugOf(each) !== slugOf(id)), id]
+        : current.filter((each) => each !== id)
+    );
 
   async function save() {
     setSaving(true);
     setError(null);
-    const left = [...picked];
+    const left = [...live];
     try {
-      for (const id of picked) {
+      for (const id of live) {
         const choice = choices.find((each) => each.id === id);
         try {
           await host.attach(id);
@@ -335,7 +345,7 @@ function AttachRoomSkillsDialog({
     >
       {reason === null ? (
         <Checkbox
-          checked={picked.includes(choice.id)}
+          checked={live.includes(choice.id)}
           disabled={saving}
           onCheckedChange={(on) => toggle(choice.id, on === true)}
         />
@@ -427,8 +437,8 @@ function AttachRoomSkillsDialog({
             <label htmlFor="room-skill-search" className="text-xs font-medium text-foreground">
               Skills
             </label>
-            {picked.length > 0 && (
-              <span className="text-xs text-foreground-muted">{picked.length} selected</span>
+            {live.length > 0 && (
+              <span className="text-xs text-foreground-muted">{live.length} selected</span>
             )}
           </div>
           <div className="relative">
@@ -482,8 +492,8 @@ function AttachRoomSkillsDialog({
           <Button variant="outline" disabled={saving} onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={picked.length === 0 || saving} onClick={() => void save()}>
-            {saving ? 'Attaching…' : picked.length > 0 ? `Attach (${picked.length})` : 'Attach'}
+          <Button disabled={live.length === 0 || saving} onClick={() => void save()}>
+            {saving ? 'Attaching…' : live.length > 0 ? `Attach (${live.length})` : 'Attach'}
           </Button>
         </DialogFooter>
       </DialogContent>

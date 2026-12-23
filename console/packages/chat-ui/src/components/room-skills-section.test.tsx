@@ -173,6 +173,45 @@ describe('RoomSkillsSection', () => {
     expect(dialog.queryByText('Triage')).toBeNull(); // attached, so gone from the list
   });
 
+  it('never keeps picked a skill that can no longer go on, nor two of one name', async () => {
+    let listed = [skill({ name: 'postmortem' })];
+    const attach = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        // Someone else's deploy lands on the room meanwhile.
+        listed = [...listed, skill({ id: 'other', name: 'deploy', slug: 'deploy' })];
+        return Promise.resolve(skill({ id: 'c-1' }));
+      })
+      .mockRejectedValueOnce(new Error("This room already has a skill named 'deploy'."));
+    setup([], {
+      list: vi.fn(() => Promise.resolve(listed)),
+      attach,
+      library: () =>
+        Promise.resolve([
+          choice({ id: 'c-1', title: 'Triage', slug: 'triage' }),
+          choice({ id: 'c-2', title: 'Deploy', slug: 'deploy' }),
+          choice({ id: 'c-3', title: 'Graces deploy', slug: 'deploy', mine: false }),
+        ]),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /Attach skill/ }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const box = async (title: string) =>
+      within((await dialog.findByText(title)).closest('label')!).getByRole('checkbox');
+    // Two of one name can't both go on: picking the second unpicks the first.
+    fireEvent.click(await box('Deploy'));
+    fireEvent.click(await box('Graces deploy'));
+    expect(dialog.getByRole('button', { name: 'Attach (1)' })).toBeInTheDocument();
+    fireEvent.click(await box('Graces deploy'));
+    fireEvent.click(await box('Triage'));
+    fireEvent.click(await box('Deploy'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Attach (2)' }));
+    expect(
+      await dialog.findByText("This room already has a skill named 'deploy'.")
+    ).toBeInTheDocument();
+    // Deploy can't go on now: not left picked with no box to clear it.
+    await waitFor(() => expect(dialog.getByRole('button', { name: 'Attach' })).toBeDisabled());
+  });
+
   it('says when the list fails, and lists again on Retry', async () => {
     const list = vi
       .fn()

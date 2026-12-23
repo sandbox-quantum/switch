@@ -223,6 +223,40 @@ describe('the skill page’s Rooms tab', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  it('never keeps picked a room the skill can no longer go on', async () => {
+    let attached = false;
+    const host = setup([], [], {
+      candidates: vi.fn(() =>
+        Promise.resolve(
+          attached
+            ? [
+                candidate({ id: 'r-a', name: 'ops', already_attached: true }),
+                candidate({ id: 'r-b', name: 'other', at_skill_limit: true }),
+              ]
+            : [candidate({ id: 'r-a', name: 'ops' }), candidate({ id: 'r-b', name: 'other' })]
+        )
+      ),
+      attach: vi
+        .fn()
+        .mockImplementationOnce(() => {
+          // The other room fills up meanwhile.
+          attached = true;
+          return Promise.resolve();
+        })
+        .mockRejectedValueOnce(new Error('This room has 16 skills, the most it can have.')),
+    });
+    fireEvent.click(screen.getByText('Rooms (0)'));
+    fireEvent.click(await screen.findByRole('button', { name: /Attach to rooms/ }));
+    const dialog = within(await screen.findByRole('dialog'));
+    for (const box of dialog.getAllByRole('checkbox')) fireEvent.click(box);
+    fireEvent.click(dialog.getByRole('button', { name: 'Attach (2)' }));
+    expect(
+      await dialog.findByText('This room has 16 skills, the most it can have.')
+    ).toBeInTheDocument();
+    expect(host.attach).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(dialog.getByRole('button', { name: 'Attach' })).toBeDisabled());
+  });
+
   it('says when the rooms it could go on can’t be loaded, and tries again', async () => {
     const candidates = vi
       .fn()

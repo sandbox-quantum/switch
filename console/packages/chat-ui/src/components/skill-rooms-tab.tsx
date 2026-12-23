@@ -300,6 +300,11 @@ function AttachSkillToRoomsDialog({
   );
   const ready = shown.filter((room) => blockReason(room, skill.slug, limit) === null);
   const blocked = shown.filter((room) => blockReason(room, skill.slug, limit) !== null);
+  // Only a room it can still go on counts as picked: one that has since
+  // filled up, or taken a skill of its name, has no box to clear.
+  const live = picked.filter((id) =>
+    open.some((room) => room.id === id && blockReason(room, skill.slug, limit) === null)
+  );
 
   const toggle = (id: string, on: boolean) =>
     setPicked((current) => (on ? [...current, id] : current.filter((each) => each !== id)));
@@ -307,9 +312,9 @@ function AttachSkillToRoomsDialog({
   async function save() {
     setSaving(true);
     setError(null);
-    const left = [...picked];
+    const left = [...live];
     try {
-      for (const id of picked) {
+      for (const id of live) {
         try {
           await host.attach(id);
         } catch (cause) {
@@ -339,7 +344,7 @@ function AttachSkillToRoomsDialog({
     >
       {reason === null ? (
         <Checkbox
-          checked={picked.includes(room.id)}
+          checked={live.includes(room.id)}
           disabled={saving}
           onCheckedChange={(on) => toggle(room.id, on === true)}
         />
@@ -401,8 +406,8 @@ function AttachSkillToRoomsDialog({
             <label htmlFor="skill-room-search" className="text-xs font-medium text-foreground">
               Rooms
             </label>
-            {picked.length > 0 && (
-              <span className="text-xs text-foreground-muted">{picked.length} selected</span>
+            {live.length > 0 && (
+              <span className="text-xs text-foreground-muted">{live.length} selected</span>
             )}
           </div>
           <div className="relative">
@@ -436,8 +441,8 @@ function AttachSkillToRoomsDialog({
           <Button variant="outline" disabled={saving} onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={picked.length === 0 || saving} onClick={() => void save()}>
-            {saving ? 'Attaching…' : picked.length > 0 ? `Attach (${picked.length})` : 'Attach'}
+          <Button disabled={live.length === 0 || saving} onClick={() => void save()}>
+            {saving ? 'Attaching…' : live.length > 0 ? `Attach (${live.length})` : 'Attach'}
           </Button>
         </DialogFooter>
       </DialogContent>
