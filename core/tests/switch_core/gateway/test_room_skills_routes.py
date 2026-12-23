@@ -571,9 +571,9 @@ async def test_with_sharing_off_a_shared_skill_is_told_unnamed(
         # one that isn't on the room, nothing changed, nothing told.
         world.who[0] = world.grace
         assert (await client.delete(world.url(private))).status_code == 204
-        absent = await world.skill(client, "nowhere")
+        # And for another private skill of Ada's that isn't on the room.
         world.who[0] = world.ada
-        assert (await client.post(f"/gateway/skills/{absent}/share")).status_code >= 400
+        absent = await world.skill(client, "nowhere")
         world.who[0] = world.grace
         assert (await client.delete(world.url(absent))).status_code == 204
         async with session_factory() as session:

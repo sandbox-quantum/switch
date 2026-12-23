@@ -385,6 +385,7 @@ export class SkillDelivery {
               (ref, hadAt) =>
                 ref.name === entry.name &&
                 present.has(ref.digest) &&
+                scopes.length > 0 &&
                 scopes.every((scope) => scopesOf(had!, hadAt).includes(scope))
             )
           : undefined;
