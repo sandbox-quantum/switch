@@ -243,3 +243,47 @@ async def test_an_admin_removal_waiting_on_an_attach_resyncs_and_tells_the_room(
         ]
     finally:
         set_skills_change_notifier(None)
+
+
+async def test_an_admin_removal_while_sharing_is_off_doesnt_name_the_skill(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With sharing off a shared skill is nobody else's to see, so the room it
+    is taken off is told only that a private skill went."""
+    from switch_core.gateway.skills import remove_skill_from_workspace
+
+    ada, grace, _bot, room, skill = await _world(session_factory)
+    async with session_factory() as session:
+        await attach_skill_to_room(
+            session,
+            user_id=grace.id,
+            room_id=room,
+            skill_id=skill,
+            attached_by_kind="user",
+            telemetry=None,
+            store=_STORE,
+        )
+        await session.commit()
+    poster = _Admin()
+    monkeypatch.setitem(dependencies._state, "client_lifecycle", _Lifecycle(poster))
+    set_skills_change_notifier(_RecordingNotifier())
+    try:
+        async with session_factory() as session:
+            await put_skill_sharing_setting(
+                SkillSharingSetting(members_can_share_skills=False),
+                ada,
+                session,
+                _STORE,
+            )
+        await settle_room_notices()
+        poster.sent.clear()
+        async with session_factory() as session:
+            await remove_skill_from_workspace(skill, ada, session, _STORE)
+        await settle_room_notices()
+        assert [body for _room, body in poster.sent] == [
+            "🧩 a private skill was removed."
+        ]
+        assert all("alpha" not in body for _room, body in poster.sent)
+    finally:
+        set_skills_change_notifier(None)
