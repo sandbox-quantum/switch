@@ -587,6 +587,12 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **Connecting Linear works again.** Linear renamed its MCP tools, and every
+  connect failed after sign-in with "the server lists no single tool with the
+  catalog's name". Switch now reads the account from Linear's
+  `GetCurrentUser`. A Linear connection is now labelled with the person's
+  Linear name rather than their email, since that tool returns no email
+  unless asked in a way Switch can't ask.
 - **A Zulip topic an agent starts names the agent or person it mentions.**
   Switch writes its mentions on Zulip by id alone, which Zulip draws with
   the name in a message but a topic shows as written, so a topic read

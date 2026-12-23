@@ -1153,13 +1153,14 @@ new adapter code:
   `/mcp/readonly` URL. `admin` (workspace settings, teams, members) is never
   asked for.
 - Linear's GraphQL API answers an MCP token 401, so the account is read from
-  the MCP server. Its `whoami` tool is not read-only, and a read sign-in does
-  not list it. Core calls `get_user` with `arguments: { query: me }`.
-  `get_user` is read-only and is listed for both scopes, and Linear documents
-  "me" as a value of `query`. Measured, `get_user` "me" returns one user, the
-  signed-in one, also next to a member named "me". The account is that
-  user's `id`, labelled by its email. The same login has a different id in
-  each Linear workspace.
+  the MCP server. Core calls `GetCurrentUser`, which is read-only and needs
+  no argument. Measured, it answers `{ user: { id, name, timezone, status } }`
+  when no fields are selected; the email comes only through an object
+  `select`, which identity arguments cannot carry. The account is that
+  user's `id`, labelled by its name. The same login has a different id in
+  each Linear workspace. Linear's earlier snake_case tools (`get_user`
+  asked for "me", and a `whoami` that was not read-only) were replaced by
+  PascalCase ones in December 2026.
 - Linear's access tokens live 86100 seconds (measured `expires_in`, first
   token and after a refresh), hence `max_lifetime: 86100`. An agent's copy
   may outlive a removed grant by up to that long, though agents ask again
