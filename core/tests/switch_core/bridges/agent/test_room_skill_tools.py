@@ -244,6 +244,8 @@ async def test_the_tools_hold_an_agent_to_its_owners_rights(
             skill_id=graces_shared.id, room_id=w["room"].id
         )
     assert put["attached"] is True and put["name"] == "graces"
+    # It can change later with nothing to approve, and the agent is told so.
+    assert "nothing to approve" in put["note"]
     async with session_factory() as session:
         await _STORE.detach_from_room(session, w["room"].id, graces_shared.id)
         await session.commit()
@@ -294,9 +296,8 @@ async def test_an_agent_cant_put_another_members_shared_skill_with_files_on_a_ro
     assert on_room == []
     assert protocol.admin.sent == []
     with _as(w["ada_bot"]):
-        assert (await attach_skill_to_room("adas-scripted", room_id=w["room"].id))[
-            "attached"
-        ]
+        own = await attach_skill_to_room("adas-scripted", room_id=w["room"].id)
+    assert own["attached"] and "note" not in own
 
 
 async def test_what_an_agent_is_told_and_can_read_of_a_rooms_skills(

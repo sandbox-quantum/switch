@@ -93,9 +93,8 @@ async def _refuse_others_skill_with_files(
     if (await _STORE.load_bundle(session, skill)).files:
         raise PermissionError(
             f"{skill.slug!r} is another member's shared skill with files of "
-            "its own (scripts, say), so it reaches every agent in the room only "
-            "if your owner attaches it themselves, in Switch. Ask them to put it "
-            "on the room from the room's Resources tab."
+            "its own (scripts, say), and an agent can't put one of those on a "
+            "room. Your owner can, from the room's Resources tab in Switch."
         )
 
 
@@ -114,8 +113,10 @@ async def attach_skill_to_room(
     agent in the room whose owner may use it; a private one only your owner's
     agents. Switch tells the room (a private skill is not named). An agent's
     own skill of the same name wins over the room's for that agent. Another
-    member's shared skill with files of its own (scripts, say) is refused:
-    only your owner can put that on a room, in Switch.
+    member's shared skill with files of its own (scripts, say) is refused;
+    your owner can put one on in Switch. Another member's shared skill can
+    change later, scripts included: the room's agents get the changes with
+    nothing to approve, as when it is attached to an agent.
 
     Args:
         name: Short name (slug) of a skill in your owner's Library. Mutually
@@ -126,7 +127,9 @@ async def attach_skill_to_room(
             connected to.
 
     Returns:
-        `{name, room_id, attached: true}`, plus `already_attached: true` when
+        `{name, room_id, attached: true}`, with a `note` when the skill is
+        another member's (later changes reach the room unapproved), plus
+        `already_attached: true` when
         it was on the room already. `needs_update` names your owner's agents
         in the room whose machine must be updated before they can use room
         skills, and `others_needing_update` counts anyone else's (never
@@ -194,6 +197,12 @@ async def attach_skill_to_room(
             for_whom=for_whom,
         )
     result: dict[str, Any] = {"name": skill.slug, "room_id": room.id, "attached": True}
+    if skill.owner_id != owner_id:
+        result["note"] = (
+            "Shared by another member. Any later changes the owner or their "
+            "agents save to this skill, scripts included, reach the agents in "
+            "this room automatically with nothing to approve."
+        )
     if not added:
         result["already_attached"] = True
     if needs_update:
