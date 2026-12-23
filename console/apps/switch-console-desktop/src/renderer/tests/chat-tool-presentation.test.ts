@@ -159,6 +159,54 @@ describe('presentTool', () => {
   });
 });
 
+describe('presentTool on a call whose input is not known yet', () => {
+  it('says what the call is doing, not the name of its tool', () => {
+    const labels = (title: string, toolDetail: ToolDetail | null) =>
+      (['in-progress', 'completed'] as const).map((status) => {
+        const shown = presentTool(item(title, status), toolDetail);
+        return [shown.verb, shown.subject, shown.details];
+      });
+
+    for (const toolDetail of [null, detail({ type: 'command_execution', toolName: 'Bash' })])
+      expect(labels('Bash', toolDetail)).toEqual([
+        ['Running a command', null, null],
+        ['Ran a command', null, null],
+      ]);
+    for (const toolDetail of [null, detail({ type: 'file_change', toolName: 'Write' })])
+      expect(labels('Write', toolDetail)).toEqual([
+        ['Writing a file', null, null],
+        ['Wrote a file', null, null],
+      ]);
+    for (const toolDetail of [null, detail({ type: 'file_change', toolName: 'Edit' })])
+      expect(labels('Edit', toolDetail)).toEqual([
+        ['Editing a file', null, null],
+        ['Edited a file', null, null],
+      ]);
+    for (const toolDetail of [null, detail({ type: 'subagent', toolName: 'Agent' })])
+      expect(labels('Agent', toolDetail)).toEqual([
+        ['Running an agent', null, null],
+        ['Ran an agent', null, null],
+      ]);
+  });
+
+  it('opens to why a command that was never written stopped', () => {
+    const stopped = {
+      ...item('Bash', 'failed'),
+      text: 'The agent did not finish writing this call.',
+    };
+    expect(presentTool(stopped, null)).toMatchObject({
+      kind: 'shell',
+      verb: 'Ran a command',
+      subject: null,
+      details: {
+        kind: 'generic',
+        input: null,
+        output: 'The agent did not finish writing this call.',
+      },
+    });
+  });
+});
+
 it('reads Codex and OpenCode names for Switch tools as Claude Code ones', () => {
   for (const title of ['switch.post_message', 'switch_post_message'])
     expect(presentTool(item(title), null)).toMatchObject({

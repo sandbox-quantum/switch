@@ -79,6 +79,7 @@ import {
   usageLimitNotice,
 } from './claude-mapping';
 import { claudeConfigDir, configDirSessionStore, savedConversationPath } from './cli-conversations';
+import { StreamedToolInput } from './streamed-tool-input';
 
 const PROVIDER = 'claude';
 const ASK_USER_QUESTION = 'AskUserQuestion';
@@ -214,6 +215,27 @@ interface TextBlockState {
   text: string;
 }
 
+interface StreamedToolState {
+  id: string;
+  name: string;
+  input: StreamedToolInput;
+}
+
+/** A tool call as an activity item, titled from as much of its input as is known. */
+function toolItem(id: string, name: string, input: Record<string, unknown>): ProviderItem {
+  const item: ProviderItem = {
+    id,
+    type: itemTypeForTool(name),
+    status: 'in_progress',
+    title: toolTitle(name, input),
+    toolName: toolNameForItem(name, input),
+    tool: name,
+  };
+  const description = toolDescription(name, input);
+  if (description) item.description = description;
+  return item;
+}
+
 interface SessionState {
   sessionId: string;
   /** The working directory, symbolic links resolved: a relative attachment path is read from it. */
@@ -240,6 +262,12 @@ interface SessionState {
   toolItems: Map<string, ProviderItem>;
   streamedMessageIds: Set<string>;
   textBlocks: Map<number, TextBlockState>;
+  /**
+   * The tool calls the streaming message has begun and not yet delivered
+   * whole, by content block. Each is already shown, so one the message never
+   * delivers has to be closed.
+   */
+  streamedTools: Map<number, StreamedToolState>;
   streamMessageId: string | null;
   stopping: boolean;
   exited: boolean;
@@ -655,6 +683,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       toolItems: new Map(),
       streamedMessageIds: new Set(),
       textBlocks: new Map(),
+      streamedTools: new Map(),
       streamMessageId: null,
       stopping: false,
       exited: false,
@@ -1162,6 +1191,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       const id = event.message.id;
       session.streamMessageId = typeof id === 'string' ? id : null;
       session.textBlocks.clear();
+      this.abandonStreamedTools(session, turnId);
       this.countOutputTokens(session, { start: true });
       return;
     }
@@ -1181,6 +1211,10 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (index === null || session.streamMessageId === null) return;
 
     if (event.type === 'content_block_start' && isRecord(event.content_block)) {
+      if (event.content_block.type === 'tool_use') {
+        this.startStreamedTool(session, turnId, index, event.content_block);
+        return;
+      }
       if (event.content_block.type !== 'text') return;
       session.textBlocks.set(index, {
         itemId: `${session.streamMessageId}#${index}`,
@@ -1202,6 +1236,10 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
 
     if (event.type === 'content_block_delta' && isRecord(event.delta)) {
+      if (event.delta.type === 'input_json_delta') {
+        this.readStreamedToolInput(session, turnId, index, event.delta.partial_json);
+        return;
+      }
       const block = session.textBlocks.get(index);
       const delta = event.delta.text;
       if (!block || event.delta.type !== 'text_delta' || typeof delta !== 'string') return;
@@ -1226,6 +1264,67 @@ export class ClaudeAdapter implements ProviderAdapter {
         },
       });
     }
+  }
+
+  /**
+   * Shows a tool call as Claude begins writing it. The whole call arrives only
+   * once it is written out, which for a long file is minutes later, and the
+   * time a step took is counted from when it first showed.
+   */
+  private startStreamedTool(
+    session: SessionState,
+    turnId: string,
+    index: number,
+    block: Record<string, unknown>
+  ): void {
+    const id = block.id;
+    const name = block.name;
+    if (typeof id !== 'string' || typeof name !== 'string' || session.toolItems.has(id)) return;
+    const item = toolItem(id, name, {});
+    session.toolItems.set(id, item);
+    session.streamedTools.set(index, { id, name, input: new StreamedToolInput() });
+    this.emit(session, { type: 'item.started', turnId, item });
+  }
+
+  /** Retitles a call being written once its input says what it is about. */
+  private readStreamedToolInput(
+    session: SessionState,
+    turnId: string,
+    index: number,
+    fragment: unknown
+  ): void {
+    const tool = session.streamedTools.get(index);
+    if (!tool || typeof fragment !== 'string' || !tool.input.push(fragment)) return;
+    const shown = session.toolItems.get(tool.id);
+    if (!shown) return;
+    const item = toolItem(tool.id, tool.name, tool.input.fields);
+    if (
+      item.title === shown.title &&
+      item.toolName === shown.toolName &&
+      item.description === shown.description
+    )
+      return;
+    session.toolItems.set(tool.id, item);
+    this.emit(session, { type: 'item.updated', turnId, item });
+  }
+
+  /**
+   * Fails the calls Claude began writing and never finished: the stream was
+   * dropped and the message sent again, or the turn ended first. No result
+   * comes for them, so they would otherwise read as running for good.
+   */
+  private abandonStreamedTools(session: SessionState, turnId: string): void {
+    for (const tool of session.streamedTools.values()) {
+      const item = session.toolItems.get(tool.id);
+      if (!item) continue;
+      session.toolItems.delete(tool.id);
+      this.emit(session, {
+        type: 'item.completed',
+        turnId,
+        item: { ...item, status: 'failed', text: 'The agent did not finish writing this call.' },
+      });
+    }
+    session.streamedTools.clear();
   }
 
   /**
@@ -1296,6 +1395,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     const turnId = session.turn?.turnId;
     if (turnId === undefined || !Array.isArray(message.content)) return;
     const streamed = session.streamedMessageIds.has(message.id);
+    // A whole message other than the one streaming replaces it: that stream was dropped.
+    if (parentToolUseId === null && message.id !== session.streamMessageId)
+      this.abandonStreamedTools(session, turnId);
 
     message.content.forEach((block, index) => {
       if (!isRecord(block)) return;
@@ -1335,20 +1437,13 @@ export class ClaudeAdapter implements ProviderAdapter {
       const name = block.name;
       if (typeof id !== 'string' || typeof name !== 'string') return;
       const toolInput = isRecord(block.input) ? block.input : {};
-      const item: ProviderItem = {
-        id,
-        type: itemTypeForTool(name),
-        status: 'in_progress',
-        title: toolTitle(name, toolInput),
-        toolName: toolNameForItem(name, toolInput),
-        tool: name,
-        payload: toolInput,
-      };
-      const description = toolDescription(name, toolInput);
-      if (description) item.description = description;
+      const item: ProviderItem = { ...toolItem(id, name, toolInput), payload: toolInput };
+      const shown = session.toolItems.has(id);
+      for (const [blockIndex, tool] of session.streamedTools)
+        if (tool.id === id) session.streamedTools.delete(blockIndex);
       session.toolItems.set(id, item);
       this.emit(session, {
-        type: 'item.started',
+        type: shown ? 'item.updated' : 'item.started',
         turnId,
         item,
         raw: { source: 'claude', payload: block },
@@ -1440,6 +1535,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
     if (outcome === 'completed' && turn.outstanding.size > 0) return;
 
+    this.abandonStreamedTools(session, turn.turnId);
     session.turn = null;
     session.textBlocks.clear();
     session.streamedMessageIds.clear();
@@ -1620,6 +1716,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
     const turn = session.turn;
     if (turn) {
+      this.abandonStreamedTools(session, turn.turnId);
       session.turn = null;
       this.emit(session, {
         type: 'turn.completed',
