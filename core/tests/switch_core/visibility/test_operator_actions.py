@@ -494,6 +494,7 @@ async def test_a_restart_failing_partway_still_counts_towards_a11(
         raised = await open_alerts(session, (Condition.OPERATOR_BULK_ACTIONS,))
     operator_keyed = KEY.keyed_id(KeyedIdKind.USER, operator_id)
     assert [(a.target_id, a.figure) for a in raised] == [(operator_keyed, 3)]
+    assert await _actions(rls_harness).open_actions("restart") == []
 
 
 async def test_only_the_boxs_current_generation_resolves(
@@ -520,3 +521,120 @@ async def test_only_the_boxs_current_generation_resolves(
             actor_id=operator_id, box_keyed_id=retired, reason="old name"
         )
     assert refused.value.status == 404
+
+
+async def test_requests_without_an_open_window_never_break_open_or_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `requested` audit entry with no result yet and no `expires_at` (an
+    in-flight `not_found` restart or drain), or one marked `not_found` or
+    `rate_limited`, is skipped by `_open` without expiring or raising KeyError,
+    and refused 409 by `step`, while a real open request still lists."""
+    from contextlib import asynccontextmanager
+
+    from switch_core.db.models import ServerAuditEvent
+    from switch_core.visibility import operator_actions as operator_actions_module
+
+    now = datetime(2026, 12, 23, 1, 0, tzinfo=UTC)
+    valid_expires = (now + timedelta(minutes=10)).isoformat()
+    events = {
+        "missing-expires": ServerAuditEvent(
+            id="missing-expires",
+            action=ServerAuditAction.HOSTED_BOX_RESTARTED.value,
+            target_type="box",
+            target_id=_box_keyed("missing"),
+            occurred_at=now,
+            details={"phase": "requested", "reason": "not found in flight"},
+        ),
+        "drain-not-found": ServerAuditEvent(
+            id="drain-not-found",
+            action=ServerAuditAction.HOSTED_MACHINE_DRAINED.value,
+            target_type="machine",
+            target_id=KEY.keyed_id(KeyedIdKind.MACHINE, "node-1"),
+            occurred_at=now,
+            details={"phase": "requested", "kind": "drain", "not_found": True},
+        ),
+        "rate-limited": ServerAuditEvent(
+            id="rate-limited",
+            action=ServerAuditAction.HOSTED_BOX_RESTARTED.value,
+            target_type="box",
+            target_id=_box_keyed("limited"),
+            occurred_at=now,
+            details={
+                "phase": "requested",
+                "kind": "restart",
+                "expires_at": valid_expires,
+                "rate_limited": True,
+            },
+        ),
+        "valid-open": ServerAuditEvent(
+            id="valid-open",
+            action=ServerAuditAction.HOSTED_BOX_RESTARTED.value,
+            target_type="box",
+            target_id=_box_keyed("live-box"),
+            occurred_at=now,
+            details={
+                "phase": "requested",
+                "kind": "restart",
+                "expires_at": valid_expires,
+            },
+        ),
+    }
+
+    class FakeSession:
+        async def get(self, _model, key, **_kwargs):
+            return events.get(key)
+
+        async def commit(self) -> None:
+            return None
+
+    @asynccontextmanager
+    async def fake_session_factory():
+        yield FakeSession()
+
+    async def no_last_step(_session, _event_id):
+        return None
+
+    async def no_lock(_session, _key):
+        return None
+
+    monkeypatch.setattr(operator_actions_module, "last_recorded_step", no_last_step)
+    monkeypatch.setattr(operator_actions_module, "_lock", no_lock)
+
+    actions = OperatorActions(
+        session_factory=fake_session_factory,  # type: ignore[arg-type]
+        key=KEY,
+        now=lambda: now,
+    )
+    monkeypatch.setattr(
+        actions, "_requests", lambda _session, _kinds: _async_list(events.values())
+    )
+    monkeypatch.setattr(
+        actions,
+        "_steps_of",
+        lambda _session, _aid: _async_dict({"seen": [], "last": None, "result": False}),
+    )
+    expired: list[str] = []
+
+    async def record_expired(event_id: str, _step: str | None) -> None:
+        expired.append(event_id)
+
+    monkeypatch.setattr(actions, "_expire", record_expired)
+
+    opened = await actions._open(["restart", "drain"])
+    assert [event.id for event, _step, _expires in opened] == ["valid-open"]
+    assert expired == []
+
+    for closed_id in ("missing-expires", "drain-not-found", "rate-limited"):
+        with pytest.raises(ActionRefused) as refused:
+            await actions.step(closed_id, "claimed", "running")
+        assert refused.value.status == 409
+    assert expired == []
+
+
+async def _async_list(items):
+    return list(items)
+
+
+async def _async_dict(value: dict) -> dict:
+    return value

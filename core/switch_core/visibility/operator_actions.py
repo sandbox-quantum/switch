@@ -197,6 +197,22 @@ def drain_window(boxes: int) -> timedelta:
     return min(DRAIN_ROOM + DRAIN_PER_BOX * boxes, DRAIN_MAX)
 
 
+def _expires_at(event: ServerAuditEvent) -> datetime | None:
+    """When an action's request expires, or None for one that never opened
+    (`not_found`, `rate_limited`, or written without an expiry)."""
+    details = event.details if isinstance(event.details, Mapping) else {}
+    if details.get(RATE_LIMITED) or details.get("not_found"):
+        return None
+    raw = details.get("expires_at")
+    if not isinstance(raw, str):
+        return None
+    try:
+        expires = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return expires.replace(tzinfo=UTC) if expires.tzinfo is None else expires
+
+
 async def _lock(session: AsyncSession, key: str) -> None:
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": key}
@@ -292,13 +308,13 @@ class OperatorActions:
         with no_tenant():
             async with self.session_factory() as session:
                 for event in await self._requests(session, kinds):
+                    expires = _expires_at(event)
+                    if expires is None:
+                        continue
                     last = await last_recorded_step(session, event.id)
                     if last is not None and last[0] == "result":
                         continue
                     step = last[1] if last is not None else None
-                    expires = datetime.fromisoformat(
-                        (event.details or {})["expires_at"]
-                    )
                     if expires <= now:
                         due.append((event.id, step))
                     else:
@@ -720,7 +736,9 @@ class OperatorActions:
                 done_steps = await self._steps_of(session, action_id)
                 if done_steps.get("result"):
                     raise ActionRefused(409, "This action has ended.")
-                expires = datetime.fromisoformat((event.details or {})["expires_at"])
+                expires = _expires_at(event)
+                if expires is None:
+                    raise ActionRefused(409, "This action has ended.")
                 if expires <= self.now():
                     await self._expire(action_id, done_steps.get("last"))
                     await session.commit()
