@@ -39,7 +39,11 @@ from switch_core.connections.adapters.oauth import (
     StaticClient,
     _McpBudget,
 )
-from switch_core.connections.loader import ConnectionDefinition, ConnectionIdentity
+from switch_core.connections.loader import (
+    CATALOG,
+    ConnectionDefinition,
+    ConnectionIdentity,
+)
 from switch_core.logging_context import MCP_IDENTITY_DIAGNOSTICS
 from switch_core.outbound import (
     GuardedAsyncClient,
@@ -455,7 +459,7 @@ async def test_mcp_identity_spends_no_time_on_a_hostile_schema(monkeypatch):
 
 
 ME = {"query": "me"}
-# Linear's get_user input schema, as measured.
+# Linear's former get_user input schema, as measured.
 QUERY_SCHEMA = {
     "type": "object",
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -528,6 +532,62 @@ async def test_mcp_identity_with_arguments_still_needs_a_read_only_tool(monkeypa
     assert isinstance(error, ServiceAdapterError)
     _assert_reason(error, "not_read_only")
     assert vendor.calls == []
+
+
+# Linear's GetCurrentUser listing and its answer when no fields are selected,
+# as measured, with ids and names replaced. Its `select` definitions are
+# trimmed: Switch reads only an input schema's type, required and properties.
+LINEAR_GET_CURRENT_USER = {
+    "name": "GetCurrentUser",
+    "title": "Get current user",
+    "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {"select": {"$ref": "#/$defs/EntitySelection"}},
+        "additionalProperties": False,
+        "$defs": {"EntitySelection": {"type": "object"}},
+    },
+    "annotations": {
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    },
+}
+LINEAR_CURRENT_USER = {
+    "user": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Example Person",
+        "timezone": "Etc/UTC",
+        "status": "Example status",
+    }
+}
+
+
+async def test_the_shipped_linear_entry_identifies_through_get_current_user(
+    monkeypatch,
+):
+    vendor = _ScriptedMcp(
+        {None: ([LINEAR_GET_CURRENT_USER], None)}, answer=LINEAR_CURRENT_USER
+    )
+    _over_mock(monkeypatch, vendor)
+    async with guarded_async_client(_NOTHING_ALLOWED) as http:
+        identity = await OAuthAdapter(
+            CATALOG["linear"].definition,
+            StaticClient(
+                OAuthClientCredentials(
+                    "example-client", None, authentication=None, pinned_choices={}
+                )
+            ),
+            http,
+        ).identify("example-bearer-value", {})
+    assert (identity.account_id, identity.label) == (
+        "00000000-0000-4000-8000-000000000001",
+        "Example Person",
+    )
+    assert [
+        (call["params"]["name"], call["params"]["arguments"]) for call in vendor.calls
+    ] == [("GetCurrentUser", {})]
 
 
 @pytest.mark.parametrize(
@@ -637,8 +697,9 @@ GET_USER = {
 
 class _ScriptedMcp:
     """An MCP server over `httpx.MockTransport` that answers `tools/list`
-    from `pages`: a cursor to its tools and the next cursor. `status` answers
-    every request with that status instead, and `compressed` gzips answers."""
+    from `pages`: a cursor to its tools and the next cursor. `tools/call`
+    answers with `answer`. `status` answers every request with that status
+    instead, and `compressed` gzips answers."""
 
     def __init__(
         self,
@@ -647,8 +708,10 @@ class _ScriptedMcp:
         status: int | None = None,
         compressed: bool = False,
         call_error: int | None = None,
+        answer: dict[str, Any] | None = None,
     ) -> None:
         self.pages = pages or {None: ([GET_USER], None)}
+        self.answer = answer or {"data": {"gid": "account-example"}}
         self.status = status
         self.compressed = compressed
         self.call_error = call_error
@@ -685,10 +748,7 @@ class _ScriptedMcp:
                         "error": {"code": self.call_error, "message": MARKER},
                     },
                 )
-            result = {
-                "content": [],
-                "structuredContent": {"data": {"gid": "account-example"}},
-            }
+            result = {"content": [], "structuredContent": self.answer}
         else:
             return httpx.Response(
                 200,

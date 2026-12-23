@@ -438,16 +438,16 @@ def test_the_shipped_linear_entry_signs_in_through_linears_mcp_server():
     # Never workspace administration.
     assert "admin" not in set(definition.access.write.scopes)
     assert definition.tools is not None and definition.tools.mode == "pass_through"
-    # Linear's API refuses an MCP token, and whoami is not read-only, so the
-    # account comes from the read-only get_user tool, asked for "me".
+    # Linear's API refuses an MCP token, so the account comes from the
+    # read-only GetCurrentUser tool, which needs no argument.
     identity = definition.auth.identity
     assert identity is not None
     assert (identity.url, identity.mcp_tool, identity.arguments) == (
         None,
-        "get_user",
-        {"query": "me"},
+        "GetCurrentUser",
+        None,
     )
-    assert (identity.account_id, identity.label) == ("id", "email")
+    assert (identity.account_id, identity.label) == ("user.id", "user.name")
 
 
 def test_the_shipped_monday_entry_signs_in_through_mondays_mcp_server():
