@@ -166,7 +166,6 @@ auto-route is turned on there.
             "bot": [
                 "files:read",
                 "files:write",
-                "assistant:write",
                 "channels:history",
                 "channels:manage",
                 "channels:read",
