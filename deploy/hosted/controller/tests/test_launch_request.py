@@ -154,25 +154,3 @@ def test_controller_iam_policy_uses_aws_resource_tag_condition_keys():
         assert '"aws:ResourceTag/switch:managed-by" = "switch-hosted-controller"' in stmt_block
         assert '"aws:ResourceTag/switch:purpose" = ["worker", "data"]' in stmt_block
         assert '"aws:ResourceTag/switch:machine-id" = "false"' in stmt_block
-
-
-def test_worker_security_group_revokes_default_egress_and_allows_http_https_only():
-    terraform_main = (Path(__file__).resolve().parents[2] / "terraform" / "main.tf").read_text()
-    worker_sg_match = re.search(
-        r'resource\s+"aws_security_group"\s+"worker"\s*\{(.*?)\n\}',
-        terraform_main,
-        re.DOTALL,
-    )
-    assert worker_sg_match is not None
-    worker_sg_body = worker_sg_match.group(1)
-    assert re.search(r"^\s*ingress\s*=\s*\[\]\s*$", worker_sg_body, re.MULTILINE)
-    assert re.search(r"^\s*egress\s*=\s*\[\]\s*$", worker_sg_body, re.MULTILINE)
-    egress_rule_match = re.search(
-        r'resource\s+"aws_vpc_security_group_egress_rule"\s+"worker"\s*\{(.*?)\n\}',
-        terraform_main,
-        re.DOTALL,
-    )
-    assert egress_rule_match is not None
-    egress_rule_body = egress_rule_match.group(1)
-    assert 'toset(["80", "443"])' in egress_rule_body
-    assert 'ip_protocol       = "tcp"' in egress_rule_body

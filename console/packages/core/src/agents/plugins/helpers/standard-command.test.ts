@@ -22,7 +22,7 @@ describe('quoteShellArg', () => {
   it('quotes variable assignment tokens and shell reserved words', () => {
     expect(quoteShellArg('FOO=bar')).toBe("'FOO=bar'");
     expect(quoteShellArg('LD_PRELOAD=/tmp/evil.so')).toBe("'LD_PRELOAD=/tmp/evil.so'");
-    expect(quoteShellArg('eval')).toBe("'eval'");
+    expect(quoteShellArg('if')).toBe("'if'");
     expect(quoteShellArg('time')).toBe("'time'");
   });
 

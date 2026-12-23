@@ -736,7 +736,7 @@ class CustomConnectors:
         self._http = http
         self._registration = registration
         self._store = CustomConnectorStore()
-        self._entries: dict[tuple[str, str], CustomEntry] = {}
+        self._entries: dict[str, CustomEntry] = {}
         self._bus: SignalBus | None = None
 
     @property
@@ -751,28 +751,22 @@ class CustomConnectors:
     def get(self, slug: str) -> CustomEntry | None:
         """The connector `slug`, or None where there is none, or it is in
         another workspace than the one bound."""
+        entry = self._entries.get(slug)
+        if entry is None:
+            return None
         bound = current_tenant_id()
-        if bound is not None:
-            return self._entries.get((bound, slug))
-        return next(
-            (
-                entry
-                for (_, entry_slug), entry in self._entries.items()
-                if entry_slug == slug
-            ),
-            None,
-        )
+        if bound is not None and bound != entry.tenant_id:
+            return None
+        return entry
 
     def slugs(self) -> list[str]:
         """The slugs `get` answers, in the bound workspace, or all of them."""
         bound = current_tenant_id()
-        return list(
-            dict.fromkeys(
-                slug
-                for (tenant_id, slug) in self._entries
-                if bound is None or tenant_id == bound
-            )
-        )
+        return [
+            slug
+            for slug, entry in self._entries.items()
+            if bound is None or entry.tenant_id == bound
+        ]
 
     def visible_to(self, user_id: str) -> list[CustomEntry]:
         """The bound workspace's connectors `user_id` may see, oldest first."""
@@ -780,7 +774,7 @@ class CustomConnectors:
             (
                 entry
                 for slug in self.slugs()
-                if (entry := self.get(slug)) is not None and entry.visible_to(user_id)
+                if (entry := self._entries[slug]).visible_to(user_id)
             ),
             key=lambda entry: (entry.created_at, entry.slug),
         )
@@ -875,8 +869,12 @@ class CustomConnectors:
         tenants = await tenants_with_custom_connectors(self._session_factory)
         for tenant_id in tenants:
             await self.reload(tenant_id)
-        for key in [key for key in self._entries if key[0] not in tenants]:
-            del self._entries[key]
+        for slug in [
+            slug
+            for slug, entry in self._entries.items()
+            if entry.tenant_id not in tenants
+        ]:
+            del self._entries[slug]
 
     async def reload(self, tenant_id: str) -> None:
         """Read `tenant_id`'s connectors again. One whose row did not change
@@ -890,25 +888,26 @@ class CustomConnectors:
                 if row.tenant_id == tenant_id
             ]
             await session.commit()
-        fresh: dict[tuple[str, str], CustomEntry] = {}
+        fresh: dict[str, CustomEntry] = {}
         for row in rows:
-            key = (tenant_id, row.slug)
-            kept = self._entries.get(key)
+            kept = self._entries.get(row.slug)
             if kept is not None and kept.updated_at == row.updated_at:
-                fresh[key] = kept
+                fresh[row.slug] = kept
                 continue
             try:
-                fresh[key] = self._build(row)
+                fresh[row.slug] = self._build(row)
             except Exception:
                 logger.exception(
                     "Custom connector %s in workspace %s could not be built",
                     row.slug,
                     tenant_id,
                 )
-        for key in [
-            key for key in self._entries if key[0] == tenant_id and key not in fresh
+        for slug in [
+            slug
+            for slug, entry in self._entries.items()
+            if entry.tenant_id == tenant_id and slug not in fresh
         ]:
-            del self._entries[key]
+            del self._entries[slug]
         self._entries.update(fresh)
 
     def check(self, row: CustomConnector) -> None:

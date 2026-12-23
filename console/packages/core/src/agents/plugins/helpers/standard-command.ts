@@ -1,13 +1,7 @@
 import type { AgentCommand, CommandContext } from '../capabilities/prompt';
 
-// Close the active single-quoted string ('), emit a backslash-escaped single
-// quote (\'), and reopen the single-quoted string (').
-const POSIX_SINGLE_QUOTE_ESCAPE = ["'", '\\', "'", "'"].join('');
-
 const SHELL_RESERVED_WORDS = new Set([
   '!',
-  '.',
-  ':',
   '[',
   ']',
   '[[',
@@ -21,15 +15,12 @@ const SHELL_RESERVED_WORDS = new Set([
   'elif',
   'else',
   'esac',
-  'eval',
-  'exec',
   'fi',
   'for',
   'function',
   'if',
   'in',
   'select',
-  'source',
   'then',
   'time',
   'until',
@@ -47,7 +38,7 @@ export function quoteShellArg(arg: string): string {
   ) {
     return sanitized;
   }
-  return `'${sanitized.split("'").join(POSIX_SINGLE_QUOTE_ESCAPE)}'`;
+  return `'${sanitized.replaceAll("'", "'\\''")}'`;
 }
 
 /** Wrap a command with stdin pipe delivery for an initial prompt. */

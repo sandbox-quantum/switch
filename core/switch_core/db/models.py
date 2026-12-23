@@ -4378,7 +4378,6 @@ class DeliveryCursor(TenantScoped, Base):
 
     __tablename__ = "delivery_cursors"
     __table_args__ = (
-        PrimaryKeyConstraint("tenant_id", "client_id", "room_id"),
         Index("ix_delivery_cursors_tenant_id", "tenant_id"),
         ForeignKeyConstraint(
             ["tenant_id", "client_id", "room_id"],
@@ -4392,8 +4391,8 @@ class DeliveryCursor(TenantScoped, Base):
         ),
     )
 
-    client_id: Mapped[str] = mapped_column(Text, nullable=False)
-    room_id: Mapped[str] = mapped_column(Text, nullable=False)
+    client_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    room_id: Mapped[str] = mapped_column(Text, primary_key=True)
     last_seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -6421,6 +6420,7 @@ class CustomConnector(TenantScoped, Base):
     __tablename__ = "custom_connectors"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", "slug"),
+        UniqueConstraint("slug", name="uq_custom_connectors_slug"),
         CheckConstraint(
             "audience IN ('personal', 'workspace')",
             name="ck_custom_connectors_audience",
