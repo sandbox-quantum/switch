@@ -1130,3 +1130,30 @@ async def test_a_rooms_skills_list_reads_only_what_its_viewer_is_told(
         decoded.clear()
         assert (await client.get(world.url())).status_code == 200
         assert decoded == []
+
+
+async def test_a_room_full_of_skills_its_admin_cant_see_says_so(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Grace, a room admin, can't remove Ada's private skill, nor see it; a
+    room it fills tells her that, rather than to remove one from a list that
+    shows none."""
+    world = _World(session_factory)
+    await world.build()
+    await _make_admin(session_factory, world.room, world.grace, world.ada)
+    before = get_skill_limits()
+    async with world.client() as client:
+        private = await world.skill(client, "secret-plan")
+        assert (await client.post(world.url(private))).status_code == 201
+        world.who[0] = world.grace
+        graces = await world.skill(client, "triage")
+        set_skill_limits(SkillLimits(max_skills_per_room=1))
+        try:
+            full = await client.post(world.url(graces))
+        finally:
+            set_skill_limits(before)
+    assert full.status_code == 409
+    assert full.json()["detail"] == (
+        "This room has 1 skills, the most it can have, and some are private "
+        "skills only their owners can remove."
+    )

@@ -574,8 +574,16 @@ async def attach_skill_to_room(
         )
     limit = get_skill_limits().max_skills_per_room
     if len(on_room) >= limit:
+        # Some may be private skills the caller can't see or remove: telling
+        # them to remove one from a list that shows none helps nobody.
+        hidden = any(
+            not can_read_skill(a.skill, user_id, sharing_on=sharing_on) for a in on_room
+        )
         raise SkillAttachLimitError(
-            f"This room has {limit} skills, the most it can have; remove one first."
+            f"This room has {limit} skills, the most it can have, and some are "
+            "private skills only their owners can remove."
+            if hidden
+            else f"This room has {limit} skills, the most it can have; remove one first."
         )
     added = await store.attach_to_room(session, room_id, skill.id, user_id)
     if added:
