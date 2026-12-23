@@ -230,6 +230,21 @@ const VERBS: Record<Exclude<ToolKind, 'switch' | 'mcp' | 'other'>, Verbs> = {
   },
 };
 
+const WRITE_VERBS: Verbs = {
+  running: 'Writing',
+  done: 'Wrote',
+  bareRunning: 'Writing a file',
+  bareDone: 'Wrote a file',
+};
+
+/**
+ * A title as the subject of its row, or null when it says nothing yet: empty,
+ * or only the tool's name, which is all a call has before its input is known.
+ */
+function unnamed(title: string, tools: Set<string>): string | null {
+  return title && !tools.has(title) ? title : null;
+}
+
 /** What a tool row is drawn from: an activity row's status, title and text. */
 export type ToolItem = {
   status: string;
@@ -292,14 +307,18 @@ export function presentTool(
 
   switch (kind) {
     case 'shell': {
-      const command = field(input, 'command') ?? titled.subject ?? item.title;
+      const command = field(input, 'command') ?? titled.subject ?? unnamed(item.title, SHELL);
       return {
         ...base,
         ...labelled(VERBS.shell, command, true),
-        details: detail
-          ? { kind: 'command', command, output, exitCode: detail.exitCode }
+        details: command
+          ? detail
+            ? { kind: 'command', command, output, exitCode: detail.exitCode }
+            : output
+              ? { kind: 'command', command, output, exitCode: null }
+              : null
           : output
-            ? { kind: 'command', command, output, exitCode: null }
+            ? { kind: 'generic', input: null, output }
             : null,
       };
     }
@@ -315,17 +334,13 @@ export function presentTool(
       const path =
         field(input, 'file_path', 'filePath', 'path', 'notebook_path') ??
         titled.subject ??
-        (detail?.type === 'file_change' ? item.title : null);
+        (detail?.type === 'file_change' ? unnamed(item.title, EDIT) : null);
       const diff = editDiff(name, input);
       const lines = diff.length > 0 ? diff : output ? unifiedDiff(output) : [];
       const created = name === 'Write' || name === 'write';
       return {
         ...base,
-        ...labelled(
-          created ? { ...VERBS.edit, running: 'Writing', done: 'Wrote' } : VERBS.edit,
-          path,
-          false
-        ),
+        ...labelled(created ? WRITE_VERBS : VERBS.edit, path, false),
         details: lines.length > 0 ? { kind: 'diff', path, lines } : null,
       };
     }
@@ -357,7 +372,7 @@ export function presentTool(
     case 'agent':
     case 'todo': {
       const subject =
-        kind === 'agent' ? (field(input, 'description') ?? (item.title || null)) : null;
+        kind === 'agent' ? (field(input, 'description') ?? unnamed(item.title, AGENT)) : null;
       const shown = pretty(detail?.input);
       return {
         ...base,

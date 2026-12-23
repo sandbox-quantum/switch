@@ -768,6 +768,226 @@ describe('ClaudeAdapter event translation', () => {
   });
 });
 
+function streamEvent(event: Record<string, unknown>, parentToolUseId: string | null = null) {
+  return {
+    type: 'stream_event',
+    parent_tool_use_id: parentToolUseId,
+    uuid: randomUUID(),
+    session_id: 'native-1',
+    event,
+  };
+}
+
+function toolStart(index: number, id: string, name: string) {
+  return streamEvent({
+    type: 'content_block_start',
+    index,
+    content_block: { type: 'tool_use', id, name, input: {} },
+  });
+}
+
+function toolInput(index: number, fragment: string) {
+  return streamEvent({
+    type: 'content_block_delta',
+    index,
+    delta: { type: 'input_json_delta', partial_json: fragment },
+  });
+}
+
+describe('ClaudeAdapter tool calls as they are written', () => {
+  it('shows a call when Claude begins writing it, and names its file before the content', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'write it' });
+    const query = sdk.latest();
+    query.emit(streamEvent({ type: 'message_start', message: { id: 'msg_1' } }));
+    query.emit(toolStart(0, 'tool-1', 'Write'));
+
+    const started = await recorder.waitFor('item.started', () => true, 1_000);
+    expect(started.item).toEqual({
+      id: 'tool-1',
+      type: 'file_change',
+      status: 'in_progress',
+      title: 'Write',
+      toolName: 'Write',
+      tool: 'Write',
+    });
+
+    for (const fragment of ['', '{"file_pa', 'th": "/tmp/a', '.txt", "content": "line one'])
+      query.emit(toolInput(0, fragment));
+    const named = await recorder.waitFor('item.updated', () => true, 1_000);
+    expect(named.item).toMatchObject({ id: 'tool-1', status: 'in_progress' });
+    expect(named.item.title).toBe('Write /tmp/a.txt');
+    expect(named.item.payload).toBeUndefined();
+
+    for (const fragment of ['\\nline two', '"}']) query.emit(toolInput(0, fragment));
+    query.emit(streamEvent({ type: 'content_block_stop', index: 0 }));
+    const input = { file_path: '/tmp/a.txt', content: 'line one\nline two' };
+    query.emit(
+      assistantMessage('msg_1', [{ type: 'tool_use', id: 'tool-1', name: 'Write', input }])
+    );
+    const whole = await recorder.waitFor(
+      'item.updated',
+      (event) => event.item.payload !== undefined,
+      1_000
+    );
+    expect(whole.item).toMatchObject({ id: 'tool-1', title: 'Write /tmp/a.txt', payload: input });
+
+    query.emit({
+      type: 'user',
+      parent_tool_use_id: null,
+      uuid: 'user-1',
+      session_id: 'native-1',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'saved' }],
+      },
+    });
+    const done = await recorder.waitFor('item.completed', () => true, 1_000);
+    expect(done.item).toMatchObject({ id: 'tool-1', status: 'completed', payload: input });
+    expect(recorder.ofType('item.started')).toHaveLength(1);
+    expect(recorder.ofType('item.updated')).toHaveLength(2);
+  });
+
+  it("carries a command and the agent's description of it as each is written", async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'go' });
+    const query = sdk.latest();
+    query.emit(streamEvent({ type: 'message_start', message: { id: 'msg_1' } }));
+    query.emit(toolStart(1, 'tool-1', 'Bash'));
+    query.emit(toolInput(1, '{"command": "ls -la", "desc'));
+    query.emit(toolInput(1, 'ription": "List the files"}'));
+
+    await recorder.waitFor('item.updated', (event) => event.item.description !== undefined, 1_000);
+    expect(
+      recorder
+        .ofType('item.updated')
+        .map((event) => [event.item.type, event.item.title, event.item.description])
+    ).toEqual([
+      ['command_execution', 'ls -la', undefined],
+      ['command_execution', 'ls -la', 'List the files'],
+    ]);
+  });
+
+  it('fails a call the turn ended before Claude finished writing it', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'write it' });
+    const query = sdk.latest();
+    const [sent] = await query.waitForSent(1);
+    query.emit(streamEvent({ type: 'message_start', message: { id: 'msg_1' } }));
+    query.emit(toolStart(0, 'tool-1', 'Write'));
+    query.emit(toolInput(0, '{"file_path": "/tmp/a.txt", "content": "half'));
+    query.emit(
+      resultMessage([String(sent?.uuid)], {
+        subtype: 'error_during_execution',
+        is_error: true,
+        terminal_reason: 'aborted_streaming',
+      })
+    );
+
+    await recorder.waitFor('turn.completed', () => true, 1_000);
+    const events = recorder.events.map((event) => event.type);
+    expect(events.indexOf('item.completed')).toBeLessThan(events.indexOf('turn.completed'));
+    expect(recorder.ofType('item.completed').map((event) => event.item)).toEqual([
+      {
+        id: 'tool-1',
+        type: 'file_change',
+        status: 'failed',
+        title: 'Write /tmp/a.txt',
+        toolName: 'Write',
+        tool: 'Write',
+        text: 'The agent did not finish writing this call.',
+      },
+    ]);
+  });
+
+  it('fails a call left unwritten when its message is streamed again', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'write it' });
+    const query = sdk.latest();
+    query.emit(streamEvent({ type: 'message_start', message: { id: 'msg_1' } }));
+    query.emit(toolStart(0, 'tool-1', 'Write'));
+    query.emit(streamEvent({ type: 'message_start', message: { id: 'msg_2' } }));
+    query.emit(toolStart(0, 'tool-2', 'Write'));
+
+    await recorder.waitFor('item.started', (event) => event.item.id === 'tool-2', 1_000);
+    expect(
+      recorder.ofType('item.completed').map((event) => [event.item.id, event.item.status])
+    ).toEqual([['tool-1', 'failed']]);
+  });
+
+  it('fails a call left unwritten when its message then arrives whole under another id', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'write it' });
+    const query = sdk.latest();
+    query.emit(streamEvent({ type: 'message_start', message: { id: 'msg_1' } }));
+    query.emit(toolStart(0, 'tool-1', 'Write'));
+    query.emit(
+      assistantMessage('msg_2', [
+        { type: 'tool_use', id: 'tool-2', name: 'Write', input: { file_path: '/tmp/a.txt' } },
+      ])
+    );
+
+    const again = await recorder.waitFor(
+      'item.started',
+      (event) => event.item.id === 'tool-2',
+      1_000
+    );
+    expect(again.item.title).toBe('Write /tmp/a.txt');
+    expect(
+      recorder.ofType('item.completed').map((event) => [event.item.id, event.item.status])
+    ).toEqual([['tool-1', 'failed']]);
+  });
+
+  it('keeps the calls of one message that arrive whole one after another', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'go' });
+    const query = sdk.latest();
+    const [sent] = await query.waitForSent(1);
+    query.emit(streamEvent({ type: 'message_start', message: { id: 'msg_1' } }));
+    query.emit(toolStart(0, 'tool-1', 'Read'));
+    query.emit(
+      assistantMessage('msg_1', [
+        { type: 'tool_use', id: 'tool-1', name: 'Read', input: { file_path: '/tmp/a.txt' } },
+      ])
+    );
+    query.emit(toolStart(1, 'tool-2', 'Read'));
+    query.emit(
+      assistantMessage('msg_1', [
+        { type: 'tool_use', id: 'tool-2', name: 'Read', input: { file_path: '/tmp/b.txt' } },
+      ])
+    );
+    query.emit(resultMessage([String(sent?.uuid)]));
+
+    await recorder.waitFor('turn.completed', () => true, 1_000);
+    expect(recorder.ofType('item.started').map((event) => event.item.id)).toEqual([
+      'tool-1',
+      'tool-2',
+    ]);
+    expect(recorder.ofType('item.completed')).toHaveLength(0);
+  });
+
+  it("leaves a subagent's own calls out while they are written too", async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'go' });
+    const query = sdk.latest();
+    query.emit(streamEvent({ type: 'message_start', message: { id: 'msg_1' } }));
+    query.emit(
+      streamEvent(
+        {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'tool_use', id: 'child-tool', name: 'Bash', input: {} },
+        },
+        'call-1'
+      )
+    );
+    query.emit(toolStart(0, 'tool-1', 'Bash'));
+
+    await recorder.waitFor('item.started', (event) => event.item.id === 'tool-1', 1_000);
+    expect(recorder.ofType('item.started')).toHaveLength(1);
+  });
+});
+
 function modelUsage(input: number, output: number, cacheRead = 0, cacheWrite = 0) {
   return {
     inputTokens: input,
