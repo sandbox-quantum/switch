@@ -163,3 +163,49 @@ def test_which_versions_take_it(version: str | None, takes: bool) -> None:
         tenant_id=TENANT_ZERO_ID, name="laptop", kind="console", version=version
     )
     assert takes_compact_at_tokens(controller) is takes
+
+
+class TestTheAssignmentETag:
+    async def test_an_upgraded_controller_is_sent_the_setting_not_304(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        # The assignment's revision does not move when a controller upgrades,
+        # so the ETag must: a controller that saved the stripped assignment
+        # gets it again in full once it takes `compactAtTokens`.
+        owner = await add_member(harness.session_factory, "ada")
+        controller = await enroll_console(harness, client, owner, name="laptop")
+        await _online(client, controller)
+        helper_id, key = await _agent_with_key(
+            harness, owner, "helper", can_manage_agents=True
+        )
+        response = await _call(
+            client,
+            helper_id,
+            "create_agent",
+            bearer(key),
+            _create_body("laptop", advanced_config={"compactAtTokens": 150000}),
+        )
+        assert response.status_code == 200, response.text
+        agent_id = response.json()["result"]["agent_id"]
+        path = f"/v1/management/controllers/{controller.controller_id}/assignment"
+
+        await _reports_version(harness, controller, "0.33.4")
+        old = await client.get(path, headers=controller.headers)
+        assert old.status_code == 200, old.text
+        old_entry = {e["agent_id"]: e for e in old.json()["agents"]}[agent_id]
+        assert "compactAtTokens" not in old_entry["definition"]["advanced_config"]
+        unchanged = await client.get(
+            path, headers={**controller.headers, "If-None-Match": old.headers["ETag"]}
+        )
+        assert unchanged.status_code == 304
+
+        await _reports_version(harness, controller, "0.33.5-dev.1036.g1aad618")
+        new = await client.get(
+            path, headers={**controller.headers, "If-None-Match": old.headers["ETag"]}
+        )
+
+        assert new.status_code == 200, new.text
+        assert new.json()["revision"] == old.json()["revision"]
+        assert new.headers["ETag"] != old.headers["ETag"]
+        new_entry = {e["agent_id"]: e for e in new.json()["agents"]}[agent_id]
+        assert new_entry["definition"]["advanced_config"]["compactAtTokens"] == 150000

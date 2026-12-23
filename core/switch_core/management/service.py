@@ -991,6 +991,15 @@ class ManagementService:
             raise not_found("Controller")
         return controller
 
+    async def assignment_takes_compact_at_tokens(
+        self, session: AsyncSession, principal: ControllerPrincipal
+    ) -> bool:
+        """Whether this controller's assignment carries `compactAtTokens`: part
+        of its shape, so its ETag (`controller_routes._etag`) changes when the
+        controller upgrades past the setting's first version."""
+        controller = await self._principal_controller(session, principal)
+        return takes_compact_at_tokens(controller)
+
     async def assignment(
         self, session: AsyncSession, principal: ControllerPrincipal
     ) -> dict[str, Any]:

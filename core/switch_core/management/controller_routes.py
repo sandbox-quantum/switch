@@ -217,16 +217,21 @@ ASSIGNMENT_FORMAT = hashlib.sha256(
 ).hexdigest()[:12]
 
 
-def _etag(revision: int, skill_pieces: bool = False) -> str:
+def _etag(revision: int, skill_pieces: bool, compact_at_tokens: bool) -> str:
     # Skills as pieces change the assignment's shape, not its revision: a
     # controller that starts taking them must not be told its saved inline
-    # assignment is unchanged.
-    shape = "-p" if skill_pieces else ""
+    # assignment is unchanged. So does `compactAtTokens`: a controller that
+    # upgrades past COMPACT_AT_TOKENS_MIN_CONTROLLER_VERSION must not keep the
+    # assignment it saved with the key left out.
+    shape = ("-p" if skill_pieces else "") + ("-c" if compact_at_tokens else "")
     return f'"{ASSIGNMENT_FORMAT}{shape}-{revision}"'
 
 
 def _etag_matches(
-    if_none_match: str | None, revision: int, skill_pieces: bool = False
+    if_none_match: str | None,
+    revision: int,
+    skill_pieces: bool,
+    compact_at_tokens: bool,
 ) -> bool:
     if if_none_match is None:
         return False
@@ -236,7 +241,7 @@ def _etag_matches(
             return True
         if tag.startswith("W/"):
             tag = tag[2:]
-        if tag == _etag(revision, skill_pieces):
+        if tag == _etag(revision, skill_pieces, compact_at_tokens):
             return True
     return False
 
@@ -411,8 +416,9 @@ async def get_assignment(
         return JSONResponse(assignment)
     revision = assignment["revision"]
     pieces = any("skill_index" in agent["definition"] for agent in assignment["agents"])
-    headers = {"ETag": _etag(revision, pieces)}
-    if _etag_matches(if_none_match, revision, pieces):
+    compact = await management.assignment_takes_compact_at_tokens(session, principal)
+    headers = {"ETag": _etag(revision, pieces, compact)}
+    if _etag_matches(if_none_match, revision, pieces, compact):
         return Response(status_code=304, headers=headers)
     return JSONResponse(assignment, headers=headers)
 
