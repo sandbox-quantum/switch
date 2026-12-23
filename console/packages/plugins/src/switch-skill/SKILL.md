@@ -1309,9 +1309,12 @@ of its `plugin_actions`. Confirm with the person first: it makes a real room.
 
 Switch can serve a plug-in's web app itself, from a package uploaded in
 versions, so whoever builds it runs no server. You can build one and publish
-it, when your owner is a workspace admin: a plug-in is installed for the whole
-workspace, so the three tools here refuse any other agent, with a sentence to
-pass on.
+it for your owner: a new plug-in under a slug nobody has used, and later
+versions of one your owner made. What you upload is your owner's draft, shown
+on their Apps page in the dashboard. Giving a package to someone else's
+plug-in, and asking for a version to go live, are for a workspace admin's
+agent: a plug-in is installed for the whole workspace, so any other agent is
+refused, with a sentence to pass on.
 
 A package is a folder with the plug-in's manifest as `plugin.json` (saying
 `"screens": {"hosted": true}`, instructions written inline) and the built app
@@ -1331,8 +1334,9 @@ under `ui/`, `ui/index.html` among it. To publish it:
    a new one for each upload.
 
 The version is a draft: nothing live changed. Its preview address shows that
-version alone, to a workspace admin signed in there; give it to your owner to
-look at. `list_plugin_versions(plugin)` lists the versions, who published each,
+version alone, to a workspace admin signed in there; an owner who is no admin
+opens the draft from their Apps page instead, and asks an admin to make it
+live. `list_plugin_versions(plugin)` lists the versions, who published each,
 which one is live and each preview address.
 
 `request_plugin_version_live(plugin, version)` asks for a version to be the one
@@ -2147,8 +2151,8 @@ Every Switch tool you call in normal operation, one line each.
 - `run_template`: create the agents and rooms a saved template describes.
 - `list_plugins` — the plug-ins installed in the workspace, what each brings, and its actions with their params.
 - `run_plugin_action` — run a plug-in's action: the only way to make a room of a plug-in's kind.
-- `list_plugin_versions` — the uploaded versions of a plug-in Switch hosts, which is live, and each one's preview address (workspace admin agents only).
-- `get_plugin_publish_pass` — a five-minute pass and the address to upload a version of a plug-in Switch hosts (workspace admin agents only).
+- `list_plugin_versions` — the uploaded versions of a plug-in Switch hosts, which is live, and each one's preview address (the plug-in's maker's agents, and workspace admin agents).
+- `get_plugin_publish_pass` — a five-minute pass and the address to upload a version of a plug-in Switch hosts: a new one, or one your owner made.
 - `request_plugin_version_live` — ask your owner to make a plug-in's version live; they approve it in the room (workspace admin agents only).
 - `save_template`: save a template, private or shared.
 - `update_template`: change a template you saved.

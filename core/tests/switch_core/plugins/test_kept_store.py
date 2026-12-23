@@ -436,6 +436,32 @@ async def test_the_latest_version_is_exported_as_a_zip(kept: Kept) -> None:
     assert (await kept.get("/export/v1.not.a-pass", APPS_HOST)).status_code == 401
 
 
+async def test_an_older_version_is_shown_and_exported_when_asked_for(
+    kept: Kept,
+) -> None:
+    token = kept.token("read")
+    await kept.publish({"index.html": b"<p>one"})
+    await kept.publish(SITE)
+
+    opened = await kept.get(f"/view/{token}?version=1", APPS_HOST)
+    assert opened.status_code == 303, opened.text
+    first = await kept.get(
+        opened.headers["location"].removeprefix(kept.prefix), APPS_HOST
+    )
+    assert first.content == b"<p>one"
+
+    exported = await kept.get(f"/export/{token}?version=1&name=page", APPS_HOST)
+    assert 'filename="page-v1.zip"' in exported.headers["content-disposition"]
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+        assert archive.read("index.html") == b"<p>one"
+
+    for missing in ("0", "3", "-1", "one"):
+        for path in ("view", "export"):
+            refused = await kept.get(f"/{path}/{token}?version={missing}", APPS_HOST)
+            assert refused.status_code == 404, (path, missing)
+            assert "its latest is 2" in refused.text
+
+
 # ── What a page may do, and where ────────────────────────────────────────────
 
 

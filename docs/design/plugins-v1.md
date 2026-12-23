@@ -302,10 +302,17 @@ be deleted.
 
 ### Agents publishing
 
-A workspace admin's agent publishes too; any other agent's call is refused
-with a sentence to pass on.
+An agent publishes too, for its owner, under the rule a person's upload is
+held to: any owned agent starts a plug-in under a slug nobody has used and
+adds versions to a plug-in its owner made (they, or an agent of theirs,
+uploaded its first version); only a workspace admin's agent gives a package
+to anyone else's. What it uploads is its owner's draft, on their Apps page.
+Asking for a version to go live stays a workspace admin's agent's; any other
+agent's call is refused with a sentence to pass on, and its owner asks an
+admin, who sees every draft.
 
-- `list_plugin_versions(plugin)`: `{versions: [{version, note, files, bytes,
+- `list_plugin_versions(plugin)`, for the plug-in's maker's agent or an
+  admin's: `{versions: [{version, note, files, bytes,
   published_by, created_at, live, preview_url}], live_version}`.
 - `get_plugin_publish_pass(plugin)`: `{pass, url, expires_at}`, a five-minute
   pass for that slug, which need not be installed, and `<the address the
@@ -331,7 +338,8 @@ with a sentence to pass on.
 | `POST /plugins/v1/packages[?note=]` | `Authorization: Bearer <publish pass>`, the package's zip as the body; 201 `{slug, version, files, bytes, preview_url}` |
 
 The upload is a draft published by the agent, and is refused unless the
-package's slug is the pass's. A refusal is `{"detail": "<why>"}`, which is
+package's slug is the pass's and, for an agent whose owner is no admin, the
+plug-in is one its owner made or a new one. A refusal is `{"detail": "<why>"}`, which is
 what the publish script prints.
 
 ### Hosted screens
@@ -382,9 +390,9 @@ outside store of pages offers, so an item's instructions read the same:
 | --- | --- |
 | `GET /publish.py` | the publish script, open |
 | `POST /items/{ref}/versions` | `Authorization: Bearer <write pass>`, a zip with `index.html` at its top; 201 `{version, files, bytes}` |
-| `GET /view/{pass}[/{path}]` | 303 to the latest version under `/v/{token}/` |
+| `GET /view/{pass}[/{path}][?version=]` | 303 to the latest version, or the one named, under `/v/{token}/` |
 | `GET /v/{token}/{path}` | a file of that version |
-| `GET /export/{pass}?name=` | the latest version as `<name>-v<n>.zip` |
+| `GET /export/{pass}?name=&version=` | the latest version, or the one named, as `<name>-v<n>.zip` |
 
 A publish is stored as the item's next version (`revision + 1`) and the
 item's room is told in the same transaction, with summary `{version, files,

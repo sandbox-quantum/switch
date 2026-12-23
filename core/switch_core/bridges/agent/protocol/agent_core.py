@@ -4497,26 +4497,40 @@ class AgentCore:
             "expires_at": issued.expires_at.isoformat(),
         }
 
+    async def plugin_maker(self, agent_id: str, doing: str) -> tuple[Agent, User, bool]:
+        """The agent, the person it makes plug-ins for and whether that
+        person administers the workspace, for what an agent does with the
+        packages of plug-ins Switch hosts (`doing`, as "publish a plug-in").
+
+        Raises PermissionError, with a sentence to relay, for an agent nobody
+        owns: a package is somebody's draft."""
+        async with self._bound_session() as session:
+            agent, acting = await self._resolve_acting_identity(session, agent_id)
+            owner = (
+                await session.get(User, acting.id) if acting.id is not None else None
+            )
+        if owner is None:
+            raise PermissionError(
+                f"Only an agent somebody owns can {doing}: what it uploads is "
+                "its owner's draft."
+            )
+        return agent, owner, acting.is_admin
+
     async def plugin_publisher(self, agent_id: str, doing: str) -> tuple[Agent, User]:
         """The agent and its owner, for what only a workspace admin's agent
-        does with the plug-ins Switch hosts (`doing`, as "publish a plug-in").
+        does with the plug-ins Switch hosts (`doing`, as "ask for a plug-in's
+        version to be made live").
 
         Raises PermissionError, with a sentence to relay, unless the agent's
         owner administers the workspace: a plug-in is installed for everyone
         in it."""
-        async with self._bound_session() as session:
-            agent, acting = await self._resolve_acting_identity(session, agent_id)
-            owner = (
-                await session.get(User, acting.id)
-                if acting.is_admin and acting.id is not None
-                else None
-            )
-        if owner is None:
+        agent, owner, is_admin = await self.plugin_maker(agent_id, doing)
+        if not is_admin:
             raise PermissionError(
                 f"Only a workspace admin's agent can {doing}: your owner is not "
-                "an admin of this workspace. Tell them a workspace admin does "
-                "this from the Plug-ins page of the dashboard, or with an "
-                "agent of their own."
+                "an admin of this workspace. What you uploaded stays their "
+                "draft, on their Apps page in the dashboard: tell them a "
+                "workspace admin makes it live from there."
             )
         return agent, owner
 
