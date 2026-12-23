@@ -117,7 +117,9 @@ UNSUPERVISED_FEATURE = "controller.unsupervised"
 # The first agent controller that takes `compactAtTokens` in an agent's
 # advanced configuration (#2779, the dev build of 1aad61823f). An older one
 # refuses a key it does not know and marks the agent's definition invalid, so
-# its assignment leaves the key out (`takes_compact_at_tokens`).
+# its assignment leaves the key out (`takes_compact_at_tokens`). This assumes
+# every controller at or above it contains #2779: a release cut from a branch
+# without 1aad61823f would get the key and mark agents invalid again.
 COMPACT_AT_TOKENS_MIN_CONTROLLER_VERSION = "0.33.5-dev.1036"
 
 # Process states that must carry a reason code.
