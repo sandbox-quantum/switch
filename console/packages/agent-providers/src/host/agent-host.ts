@@ -3325,7 +3325,20 @@ export async function runAgentHost(
         });
       void pending.catch((error: Error) => fail(error));
     };
+    // A session moved to another room runs with that room's skills and
+    // settings (`withDefinitionOf` by its room): brought in step once idle,
+    // as for a new definition, so it never takes the room it left's skill of
+    // a name for the new room's.
+    let placedBefore = placements.snapshot();
     unbind.push(
+      placements.onChange((placed) => {
+        const moved = Object.entries(placed).some(
+          ([sessionId, roomId]) =>
+            placedBefore[sessionId] !== undefined && placedBefore[sessionId] !== roomId
+        );
+        placedBefore = placed;
+        if (moved) redefine();
+      }),
       onConfigReplaced(root, stop.signal, () => {
         templateReplaced = true;
         redefine();
