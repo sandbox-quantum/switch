@@ -1,7 +1,8 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   readToldRoomInstructions,
   recordToldRoomInstructions,
@@ -52,7 +53,16 @@ it('keeps what each room was told across a restart, and starts empty', async () 
   };
   await recordToldRoomInstructions(root, told);
   expect(await readToldRoomInstructions(root)).toEqual(told);
-  // A record written before skills were told has no skills.
+  // The instructions record keeps the shape an older host reads strictly,
+  // so rolling a host back doesn't crash it on the skills: those are kept
+  // in a file of their own.
+  expect(
+    z
+      .strictObject({ rooms: z.record(z.string(), z.string()) })
+      .parse(JSON.parse(await readFile(join(root, 'room-instructions.json'), 'utf8')))
+  ).toEqual({ rooms: told.rooms });
+  // Without that file (a host from before skills were told), no skills.
+  await rm(join(root, 'room-skills.json'));
   await writeFile(
     join(root, 'room-instructions.json'),
     JSON.stringify({ rooms: { 'room-1': 'x' } })

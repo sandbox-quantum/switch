@@ -4,12 +4,20 @@ import { z } from 'zod';
 import { replaceOwner } from './ownership-lock';
 
 const FILE = 'room-instructions.json';
+/**
+ * The room skills told, per room, as `roomSkillsText` writes them. A file of
+ * their own: a host from before skills were told reads `room-instructions.json`
+ * strictly, so a session host rolled back to one must find there only what it
+ * knows.
+ */
+const SKILLS_FILE = 'room-skills.json';
 
 const recordSchema = z.strictObject({
   rooms: z.record(z.string(), z.string()),
-  /** The room skills told, per room, as `roomSkillsText` writes them; absent from an older record. */
+  /** Written here by a build of this branch before `SKILLS_FILE`; read, never written. */
   skills: z.record(z.string(), z.string()).optional(),
 });
+const skillsSchema = z.strictObject({ skills: z.record(z.string(), z.string()) });
 
 /** What a conversation has been told of its rooms: their instructions and their skills. */
 export type ToldRooms = { rooms: Record<string, string>; skills: Record<string, string> };
@@ -26,17 +34,26 @@ export type ToldRooms = { rooms: Record<string, string>; skills: Record<string, 
  * knows, across restarts of its host; a fresh conversation starts it empty.
  */
 export async function readToldRoomInstructions(root: string): Promise<ToldRooms> {
+  const record = await readIfThere(join(root, FILE), recordSchema);
+  const skills = await readIfThere(join(root, SKILLS_FILE), skillsSchema);
+  return {
+    rooms: record?.rooms ?? {},
+    skills: skills?.skills ?? record?.skills ?? {},
+  };
+}
+
+async function readIfThere<T>(path: string, schema: z.ZodType<T>): Promise<T | null> {
   try {
-    const record = recordSchema.parse(JSON.parse(await readFile(join(root, FILE), 'utf8')));
-    return { rooms: record.rooms, skills: record.skills ?? {} };
+    return schema.parse(JSON.parse(await readFile(path, 'utf8')));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { rooms: {}, skills: {} };
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
 }
 
 export async function recordToldRoomInstructions(root: string, told: ToldRooms): Promise<void> {
-  await replaceOwner(join(root, FILE), { rooms: told.rooms, skills: told.skills });
+  await replaceOwner(join(root, SKILLS_FILE), { skills: told.skills });
+  await replaceOwner(join(root, FILE), { rooms: told.rooms });
 }
 
 /** A room skill as `connect_to_room` lists it for the calling agent. */
