@@ -373,12 +373,21 @@ export class SkillDelivery {
     const standIn = new Map<string, string>();
     const previousNames = new Map<PieceFailure['code'], Set<string>>();
     const missingNames = new Map<PieceFailure['code'], Set<string>>();
-    for (const entry of wanted) {
+    for (const [at, entry] of wanted.entries()) {
       const code = failed.get(entry.digest);
       if (code === undefined) continue;
-      const before = store
-        ? had?.skills.find((ref) => ref.name === entry.name && present.has(ref.digest))
-        : undefined;
+      // Only the same skill's old version: one of its name in each scope it
+      // is in now (own, or that room), never another room's of that name.
+      const scopes = scopesOf({ own, rooms }, store ? at : -1);
+      const before =
+        store && had
+          ? had.skills.find(
+              (ref, hadAt) =>
+                ref.name === entry.name &&
+                present.has(ref.digest) &&
+                scopes.every((scope) => scopesOf(had!, hadAt).includes(scope))
+            )
+          : undefined;
       const names = before ? previousNames : missingNames;
       if (before) standIn.set(entry.digest, before.digest);
       if (!names.has(code)) names.set(code, new Set());
@@ -479,6 +488,19 @@ export class SkillDelivery {
     this.problems.set(agentId, [problem]);
     return { kind: 'wait', problem };
   }
+}
+
+/** The scopes an index entry is in: `own`, and each room by id. */
+function scopesOf(
+  index: { own: readonly number[]; rooms?: Record<string, readonly number[]> | undefined },
+  at: number
+): string[] {
+  return [
+    ...(index.own.includes(at) ? ['own'] : []),
+    ...Object.entries(index.rooms ?? {})
+      .filter(([, list]) => list.includes(at))
+      .map(([room]) => `room:${room}`),
+  ];
 }
 
 function uniqueRefs<T extends SkillRef>(refs: T[]): T[] {

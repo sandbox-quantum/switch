@@ -147,6 +147,47 @@ describe('getting an agent’s skills onto this machine', () => {
     expect(fetched).toEqual(['runbook']);
   });
 
+  it('stands a skill’s old version in only for the same skill: own for own, a room’s for that room’s', async () => {
+    const deployA = pieceOf({ name: 'deploy', content: '# Room A deploy\n' });
+    const deployB = pieceOf({ name: 'deploy', content: '# Room B deploy\n' });
+    pieces.set(deployB.digest, deployB);
+    script.set(deployB.digest, ['fail']);
+    // Room A's deploy is on the machine; room B's, new, won't download.
+    const had: SkillIndex = {
+      skills: [{ name: 'deploy', digest: deployA.digest }],
+      own: [],
+      rooms: { 'room-a': [0] },
+    };
+    const held: PieceStore = {
+      present: async (refs) =>
+        new Set(refs.filter((ref) => ref.digest === deployA.digest).map((ref) => ref.digest)),
+      write: async () => {},
+      prune: async () => {},
+      written: async () => had,
+    };
+    const delivered = await delivery().deliver(
+      'a',
+      1,
+      {
+        skill_index: {
+          skills: [entry(deployA), entry(deployB)],
+          own: [],
+          rooms: { 'room-a': [0], 'room-b': [1] },
+        },
+      },
+      held
+    );
+    // Room B goes without rather than getting room A's skill of that name.
+    expect(delivered).toEqual({
+      kind: 'index',
+      index: {
+        skills: [{ name: 'deploy', digest: deployA.digest }],
+        own: [],
+        rooms: { 'room-a': [0], 'room-b': [] },
+      },
+    });
+  });
+
   it('downloads again a piece damaged in the store', async () => {
     const skills = delivery();
     await skills.deliver('a', 1, indexOf(runbook), localPieceStore(store));
