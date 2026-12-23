@@ -60,7 +60,7 @@ function describe(cause: unknown, fallback: string): string {
 }
 
 function WebMarkdown({ content }: { content: string }) {
-  return <ChatMarkdown>{content}</ChatMarkdown>;
+  return <ChatMarkdown breaks={false}>{content}</ChatMarkdown>;
 }
 
 /**
