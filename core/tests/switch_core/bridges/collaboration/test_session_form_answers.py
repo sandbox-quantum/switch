@@ -373,3 +373,11 @@ def test_ticked_options_answer_only_a_card_asking_one_question() -> None:
         resolve_picked_positions(_approval_form(("allow-once", "accept")), [1]),
         Unanswerable,
     )
+
+
+def test_a_non_decimal_digit_in_a_plain_reply_is_chat_and_never_raises() -> None:
+    request = _one_question()
+    form = posted_form(request)
+
+    assert resolve_plain_reply(request, form, "፩") is None
+    assert isinstance(resolve_plain_reply(request, form, "1"), QuestionsResult)

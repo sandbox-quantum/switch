@@ -5491,6 +5491,10 @@ class AgentSessionActivityItem(TenantScoped, Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # On a tool call: the name of the tool the agent called.
     tool: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # On a Switch posting tool call: the target room_id the agent passed, when
+    # posting to another room (empty string: a failed cross-room call to a room
+    # the agent isn't in). Null for in-room posts and every other row.
+    target_room_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     # On the turn's own row: tokens the agent has written so far, where its
     # host counts them. Null where it does not, and on every other row.
     output_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -5498,6 +5502,14 @@ class AgentSessionActivityItem(TenantScoped, Base):
     # description, kind}]`, as it stands now. Null where its host does not
     # report it.
     background: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    # On an ended turn's own row: how full the provider's context was as the
+    # turn ended, and the window's size, each null where the provider did not
+    # say. Null on every other row.
+    context_used_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    context_window_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # On an ended turn's own row: the compactions the provider made during it,
+    # each `{"trigger", "tokens_before", "tokens_after"}`. Null when none.
+    compactions: Mapped[list[dict] | None] = mapped_column(JSONB, nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
@@ -6954,6 +6966,13 @@ class ServiceGrant(TenantScoped, Base):
     reach_checked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # The level's optional permissions its last token was made with less of,
+    # each {permission, level, given, missing_from, account, url}: for GitHub,
+    # those the App does not ask for ("app") or its installation has not
+    # accepted ("installation"). Changing it moves no revision.
+    withheld_permissions: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"), default=list
+    )
     account_id: Mapped[str] = mapped_column(Text, nullable=False)
     revision: Mapped[int] = mapped_column(
         Integer,
@@ -7223,10 +7242,23 @@ class Plugin(TenantScoped, Base):
     agents it needs, `{key, description, instructions}`, and `settings`, its
     own configuration.
 
+    `about`: how it is shown where apps are listed, `{howItWorks, color,
+    cover}`, each optional; `cover` is the path of an image among the files
+    of its hosted screens.
+
+    `kept`: Switch keeps its items itself (`plugins/kept_store.py`) rather
+    than an outside service; `base_url` then holds `KEPT_STORE`, which is no
+    address, so that a plug-in with a store is still the one with a
+    `base_url` and a secret. `hosted`: Switch serves its screens itself from
+    an uploaded package (`plugins/hosted.py`), the version `live_version`
+    (`plugin_versions`), none until one is made live; `urls` is then the one
+    address on the apps host they are served at.
+
     `slug` names it within the workspace; `id` is what its store names
     itself by when it tells Switch an item changed, and what Switch's passes
     name it by. `created_by` is the admin who installed or last changed it;
-    None for one the server's configuration installs (`SWITCH_PLUGINS`).
+    None on a row no person wrote, which an earlier release's server
+    configuration could install.
     """
 
     __tablename__ = "plugins"
@@ -7269,6 +7301,21 @@ class Plugin(TenantScoped, Base):
     )
     agents: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    # What the workspace fills in for it to run, each entry naming the
+    # setting in `settings` it fills.
+    setup: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    about: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    hosted: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    live_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kept: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
     )
     created_by: Mapped[str | None] = mapped_column(
         Text,
@@ -7334,6 +7381,130 @@ class RoomItem(TenantScoped, Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PluginBlob(TenantScoped, Base):
+    """The bytes of a file Switch keeps for a workspace's plug-ins, by their
+    SHA-256: one row however many files (`plugin_files`) hold the same bytes."""
+
+    __tablename__ = "plugin_blobs"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "sha256"),
+        CheckConstraint("size >= 0", name="ck_plugin_blobs_size"),
+    )
+
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PluginFile(TenantScoped, Base):
+    """One file of one version of what Switch keeps for a plug-in.
+
+    `owner` says whose: `ui:<plug-in slug>` for a version of a hosted
+    plug-in's screens (`plugin_versions`), `item:<room item id>` for a version
+    of an item of a kept store. Text rather than a foreign key, because a
+    version of a plug-in's screens may be uploaded before the plug-in is
+    installed; the stores delete an owner's files with the owner
+    (`db/stores/plugin_file_store.py`).
+    """
+
+    __tablename__ = "plugin_files"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "owner", "version", "path"),
+        ForeignKeyConstraint(
+            ["tenant_id", "sha256"],
+            ["plugin_blobs.tenant_id", "plugin_blobs.sha256"],
+            name="fk_plugin_files_blob",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_plugin_files_blob", "tenant_id", "sha256"),
+        CheckConstraint("version >= 1", name="ck_plugin_files_version"),
+    )
+
+    owner: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_type: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class PluginVersion(TenantScoped, Base):
+    """A version of a hosted plug-in's package, as it was uploaded: the
+    manifest it carried and a count of its screens' files, which are
+    `plugin_files` rows under `ui:<slug>`.
+
+    Keyed by slug rather than by plug-in, so a version can be uploaded and
+    looked at before the plug-in is installed. Uploading one changes nothing
+    that is live; `plugins.live_version` says which one is.
+    """
+
+    __tablename__ = "plugin_versions"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "slug", "version"),
+        CheckConstraint("version >= 1", name="ck_plugin_versions_version"),
+        CheckConstraint(
+            "published_by_kind IN ('user', 'agent')",
+            name="ck_plugin_versions_published_by_kind",
+        ),
+    )
+
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False)
+    # `json`, not `jsonb`: the package's `plugin.json` as written, its
+    # actions' templates in the order their params are asked.
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    files: Mapped[int] = mapped_column(Integer, nullable=False)
+    bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    published_by_kind: Mapped[str] = mapped_column(Text, nullable=False)
+    published_by_id: Mapped[str] = mapped_column(Text, nullable=False)
+    published_by_name: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PluginLook(TenantScoped, Base):
+    """What a workspace chose for one of its plug-ins in place of what the
+    plug-in's manifest says: how it is shown where apps are listed (a name, a
+    description, the colour of its tile and a cover image, each optional), and
+    in `setup` the settings it filled in for the plug-in to run, by key.
+
+    Keyed by slug rather than by plug-in, as `plugin_versions` is, so one not
+    installed yet has it too, and it stays as versions come and go. `cover` is
+    "own" where the workspace gave an image, kept as the `plugin_files` row
+    `look:<slug>` at `cover_version`, "none" where it took the package's away,
+    and null where the package's shows.
+    """
+
+    __tablename__ = "plugin_looks"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "slug"),
+        CheckConstraint("cover IN ('own', 'none')", name="ck_plugin_looks_cover"),
+    )
+
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    color: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cover: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cover_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    setup: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
     )
 
 

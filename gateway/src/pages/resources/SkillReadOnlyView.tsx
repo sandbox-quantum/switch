@@ -220,7 +220,7 @@ export default function SkillReadOnlyView({
               />
             </Stack>
             <TextField
-              label="When should an agent use this skill?"
+              label="Description"
               value={skill.description}
               fullWidth
               slotProps={READ_ONLY}

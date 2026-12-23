@@ -454,7 +454,7 @@ export class WorkspaceClient {
 
   async previewRetentionPolicy(tenantId: string, days: number): Promise<RetentionPreview> {
     return this.json<RetentionPreview>(
-      `/tenants/${encodeURIComponent(tenantId)}/retention/preview?days=${days}`
+      `/tenants/${encodeURIComponent(tenantId)}/retention/preview?days=${encodeURIComponent(days)}`
     );
   }
 

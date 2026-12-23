@@ -98,6 +98,28 @@ describe('ClaudeAdapter session lifecycle', () => {
     expect(recorder.ofType('session.state.changed').at(-1)?.status).toBe('running');
   });
 
+  it('shows a compaction Claude Code ran on its own inside a turn, with its sizes', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await recorder.waitFor('session.state.changed', (e) => e.status === 'ready', 1_000);
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 't1', text: 'work' });
+    sdk.latest().emit({
+      type: 'system',
+      subtype: 'compact_boundary',
+      compact_metadata: { trigger: 'auto', pre_tokens: 190000, post_tokens: 31000 },
+    });
+    const done = await recorder.waitFor(
+      'item.completed',
+      (event) => event.item.type === 'context_compaction',
+      1_000
+    );
+    expect(done.turnId).toBe('t1');
+    expect(done.item.compaction).toEqual({
+      trigger: 'auto',
+      tokensBefore: 190000,
+      tokensAfter: 31000,
+    });
+  });
+
   it('warns when the CLI reports a different session id than the one requested', async () => {
     const sdk = createFakeSdk();
     const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });

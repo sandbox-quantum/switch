@@ -18,6 +18,7 @@ from fastapi import (
     Header,
     HTTPException,
     Query,
+    Request,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
@@ -113,6 +114,7 @@ from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.metrics import metrics
 from switch_core.quotas import QuotaExceeded, require_agent_room
 from switch_core.request_validation import public_errors
+from switch_core.transport.content import cross_room_post_content
 from switch_core.trust.client import GuardrailBlockedError
 from switch_core.version import switch_core_version
 
@@ -535,14 +537,25 @@ async def send_message(
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
 ) -> dict[str, object]:
+    """Post a message to `req.room_id` on behalf of the agent.
+
+    When the agent has no live connection or session in `req.room_id`, the
+    message is stamped with the cross-room marker so any session in that room
+    later sees its own post as unread and receives the cross-room reply notice.
+    """
     logger.debug(
         "Received message from agent %s for room %s (%d characters)",
         agent.id,
         req.room_id,
         len(req.content),
     )
+    await protocol.connections.refresh(agent.id)
+    in_room = protocol.connections.live_in_room(agent.id, req.room_id)
+    extra_content = None if in_room else cross_room_post_content(None)
     try:
-        sent = await protocol.send_message(agent.id, req.room_id, req.content)
+        sent = await protocol.send_message(
+            agent.id, req.room_id, req.content, extra_content=extra_content
+        )
     except (BudgetExceeded, SendRateLimited) as e:
         raise HTTPException(status_code=429, detail=str(e)) from e
     except (GuardrailBlockedError, MessageTooLong, ReachRefused) as e:
@@ -591,6 +604,7 @@ async def download_media(
 
 @router.post("/{agent_id}/rooms/{room_id}/media")
 async def upload_media(
+    request: Request,
     agent_id: str,
     room_id: str,
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
@@ -599,6 +613,11 @@ async def upload_media(
     files: list[UploadFile] | None = None,
     caption: Annotated[str | None, Form()] = None,
     thread_id: Annotated[str | None, Form()] = None,
+    connection_id: Annotated[str | None, Header(alias="x-switch-connection-id")] = None,
+    session_id: Annotated[str | None, Header(alias="x-switch-session-id")] = None,
+    host_id: Annotated[str | None, Header(alias="x-switch-session-host-id")] = None,
+    epoch: Annotated[str | None, Header(alias="x-switch-session-epoch")] = None,
+    caller_room_id: Annotated[str | None, Header(alias="x-switch-room-id")] = None,
 ) -> dict[str, object]:
     """Post one or more attachments to a room as the agent (multipart upload).
 
@@ -648,6 +667,21 @@ async def upload_media(
         )
         for data, upload in zip(contents, uploads, strict=True)
     ]
+    # Function-local to break the import cycle:
+    # operations.definitions -> api.handlers -> api.operations -> operations.
+    from switch_core.bridges.agent.api.operations import media_cross_room_content
+
+    extra_content = await media_cross_room_content(
+        request=request,
+        agent_id=agent.id,
+        room_id=room_id,
+        protocol=protocol,
+        connection_id=connection_id,
+        session_id=session_id,
+        host_id=host_id,
+        epoch=epoch,
+        caller_room_id=caller_room_id,
+    )
     try:
         result = await protocol.send_media(
             agent.id,
@@ -655,6 +689,7 @@ async def upload_media(
             payload,
             caption=caption,
             thread_id=thread_id,
+            extra_content=extra_content,
         )
     except (BudgetExceeded, SendRateLimited) as e:
         raise HTTPException(status_code=429, detail=str(e)) from e

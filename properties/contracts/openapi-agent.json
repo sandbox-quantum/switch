@@ -586,6 +586,31 @@
         "has_request_body": true,
         "parameters": [
           {
+            "in": "header",
+            "name": "x-switch-connection-id",
+            "required": false
+          },
+          {
+            "in": "header",
+            "name": "x-switch-room-id",
+            "required": false
+          },
+          {
+            "in": "header",
+            "name": "x-switch-session-epoch",
+            "required": false
+          },
+          {
+            "in": "header",
+            "name": "x-switch-session-host-id",
+            "required": false
+          },
+          {
+            "in": "header",
+            "name": "x-switch-session-id",
+            "required": false
+          },
+          {
             "in": "path",
             "name": "agent_id",
             "required": true

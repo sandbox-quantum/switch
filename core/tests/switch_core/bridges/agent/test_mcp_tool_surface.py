@@ -52,6 +52,8 @@ SKILL_LIBRARY_TOOLS = {
     "save_skill",
     "attach_skill",
     "detach_skill",
+    "share_skill",
+    "unshare_skill",
 }
 
 
@@ -74,6 +76,9 @@ PLUGIN_TOOLS = {
     "get_item_pass",
     "list_plugins",
     "run_plugin_action",
+    "list_plugin_versions",
+    "get_plugin_publish_pass",
+    "request_plugin_version_live",
 }
 
 

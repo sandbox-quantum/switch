@@ -1,5 +1,6 @@
 import { LIST_PAGE_WIDTH } from '@switch-console/chat-ui/components/list-toolbar';
 import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
+import { skillDeliveryLine, skillDeliveryNote } from '@switch-console/chat-ui/model/skill-delivery';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, Plus, Snowflake, X } from 'lucide-react';
@@ -51,6 +52,7 @@ export function AgentSkillsTab({
   agentName,
   machine,
   controllerSupportsSkills,
+  skillsNote,
   sharing = false,
 }: {
   serverId: string;
@@ -59,6 +61,8 @@ export function AgentSkillsTab({
   agentName: string;
   machine?: ManagedMachine | null;
   controllerSupportsSkills?: boolean;
+  /** What the agent's machine says of its skills as a whole (`skills_note`). */
+  skillsNote?: string | null;
   /** Whether the connected server can share skills. Without it this is the private-only section. */
   sharing?: boolean;
 }) {
@@ -157,6 +161,7 @@ export function AgentSkillsTab({
   const own = available.filter((s) => s.canEdit);
   const shared = available.filter((s) => !s.canEdit);
   const now = new Date();
+  const deliveryNote = skillDeliveryNote(skillsNote, 'machine');
 
   // An agent holds one skill per short name, so a second one can't be chosen.
   const option = (skill: LibrarySkillSummary, label: string) => {
@@ -202,6 +207,11 @@ export function AgentSkillsTab({
               message once it reconnects.
             </div>
           )
+        )}
+        {deliveryNote && (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-900 emdark:text-amber-200">
+            {deliveryNote}
+          </div>
         )}
 
         <div className="bg-card flex flex-wrap items-center gap-2 rounded-lg border border-border p-3">
@@ -329,6 +339,10 @@ export function AgentSkillsTab({
             ))}
             {attachedList.map((skill) => {
               const kept = sharing ? skill.kept : null;
+              const delivery = skillDeliveryLine(
+                { status: skill.delivery?.status, device_code: skill.delivery?.deviceCode },
+                'machine'
+              );
               return (
                 <div
                   key={skill.id}
@@ -375,6 +389,15 @@ export function AgentSkillsTab({
                     )}
                     {skill.description && (
                       <p className="text-muted-foreground mt-0.5 text-xs">{skill.description}</p>
+                    )}
+                    {delivery && (
+                      <p
+                        data-skill-delivery={skill.delivery?.status ?? undefined}
+                        // A warning's tint, as the notice above: a skill that didn't load stands out.
+                        className="mt-0.5 text-xs text-amber-800 emdark:text-amber-300"
+                      >
+                        {delivery}
+                      </p>
                     )}
                   </div>
                   <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-end gap-2">

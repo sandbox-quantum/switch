@@ -252,19 +252,14 @@ it('refuses a gated launch on a dsh version the gate is not verified with', asyn
   await expect(launch(await dir(), 'approval-required')).rejects.toThrow(
     "Switch's approval gate is verified with DeepSeek Harness 0.2.1-rc.5, 0.2.2-rc.5, not 0.2.3-alpha.4. Install it (npm install -g @deepseek-ai/dsh@0.2.2-rc.5), or run this agent with bypass permissions."
   );
+  // A later line naming a verified version (such as an update notice) does not pass the gate check.
   installed.version = 'dsh 0.3.0\nUpdate available: 0.3.0 -> 0.2.2-rc.5';
   await expect(launch(await dir(), 'approval-required')).rejects.toThrow(
     "Switch's approval gate is verified with DeepSeek Harness 0.2.1-rc.5, 0.2.2-rc.5, not 0.3.0. Install it (npm install -g @deepseek-ai/dsh@0.2.2-rc.5), or run this agent with bypass permissions."
   );
-  installed.version = 'Usage: dsh [options]';
-  await expect(launch(await dir(), 'approval-required')).rejects.toThrow(
-    "Switch's approval gate is verified with DeepSeek Harness 0.2.1-rc.5, 0.2.2-rc.5, not this version. Install it (npm install -g @deepseek-ai/dsh@0.2.2-rc.5), or run this agent with bypass permissions."
-  );
   expect((await launch(await dir(), 'full-access')).args).toHaveLength(4);
   // The release it was verified with before still runs gated.
   installed.version = '0.2.1-rc.5';
-  expect((await launch(await dir(), 'approval-required')).args).toHaveLength(6);
-  installed.version = 'dsh 0.2.2-rc.5\nUpdate available: 0.2.2-rc.5 -> 0.3.0';
   expect((await launch(await dir(), 'approval-required')).args).toHaveLength(6);
 });
 

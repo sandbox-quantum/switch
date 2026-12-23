@@ -153,11 +153,16 @@ export const hostAskSchema = z.discriminatedUnion('type', [
    * A token for one of the agent's granted services, answered with a
    * `ServiceTokenAnswer`. `rejected` is a token the service refused (Git
    * erasing it, or `gh` told 401): the parent stops handing it out.
+   * `insufficient` is one the service said cannot do what was asked (`gh`
+   * told "Resource not accessible by integration"): the parent asks for
+   * another if it was made without a permission its grant asks for.
    */
   z.object({
     type: z.literal('service-token'),
     service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
     rejected: z.string().nullable(),
+    // Absent from a session host from before it.
+    insufficient: z.string().nullable().default(null),
   }),
   /**
    * The agent's secrets for this session, as it starts, answered with an
@@ -806,7 +811,9 @@ export type ParentChannel = {
    * Hear each Switch tool call the parent answered, with its result, before
    * the caller does. Returns the unsubscribe.
    */
-  onToolAnswered: (listener: (name: string, result: unknown) => void) => () => void;
+  onToolAnswered: (
+    listener: (name: string, result: unknown, args?: Record<string, unknown>) => void
+  ) => () => void;
   /** Say whether the session is busy, and why; `barrier` answers a `busyBarrier`. */
   busy: (state: BusyState, barrier: number | null) => void;
   /** Say a turn failed because the provider refused its sign-in. */
@@ -857,7 +864,9 @@ export function connectParent(port: ParentPort): ParentChannel {
   const sharedEarly: string[] = [];
   let serving = true;
   let nextAsk = 0;
-  const toolListeners = new Set<(name: string, result: unknown) => void>();
+  const toolListeners = new Set<
+    (name: string, result: unknown, args?: Record<string, unknown>) => void
+  >();
   const asks = new Map<
     number,
     {
@@ -964,7 +973,7 @@ export function connectParent(port: ParentPort): ParentChannel {
           if (ask.type === 'tool')
             for (const listener of toolListeners) {
               try {
-                listener(ask.name, value);
+                listener(ask.name, value, ask.arguments);
               } catch (error) {
                 console.error(`A tool-call listener failed: ${String(error)}`);
               }

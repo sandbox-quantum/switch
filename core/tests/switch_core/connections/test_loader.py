@@ -1722,7 +1722,9 @@ def _rewrite_github(root, old: str, new: str) -> None:
         ("tools:\n  mode: listed\n  read: []\n  write: []\n", ""),
         (
             "access:\n  read:\n    permissions: { contents: read, pull_requests: read }\n"
-            "  write:\n    permissions: { contents: write, pull_requests: write }\n",
+            "    optional_permissions: { issues: read }\n"
+            "  write:\n    permissions: { contents: write, pull_requests: write }\n"
+            "    optional_permissions: { issues: write }\n",
             "",
         ),
         ("adapter: github\n", ""),
@@ -1736,6 +1738,56 @@ def test_rejects_an_enabled_entry_missing_a_v2_field(catalog_copy, old, new):
         CatalogError, match="(?s)github is invalid.*an enabled entry needs"
     ):
         load_catalog(catalog_copy)
+
+
+@pytest.mark.parametrize(
+    ("level", "error"),
+    [
+        (
+            {"scopes": ["repo"], "optional_permissions": {"issues": "read"}},
+            "optional_permissions needs permissions",
+        ),
+        (
+            {"permissions": {"contents": "read"}, "optional_permissions": {}},
+            "at least one permission",
+        ),
+        (
+            {
+                "permissions": {"contents": "read", "issues": "read"},
+                "optional_permissions": {"issues": "write"},
+            },
+            "either required or optional",
+        ),
+        (
+            {
+                "permissions": {"contents": "read"},
+                "optional_permissions": {"workflows": "write"},
+            },
+            "workflows cannot be granted",
+        ),
+        (
+            {
+                "permissions": {"contents": "read"},
+                "optional_permissions": {"issues": "admin"},
+            },
+            "issues",
+        ),
+    ],
+    ids=["without-permissions", "empty", "overlap", "workflows", "admin"],
+)
+def test_rejects_optional_permissions_that_cannot_be_asked_for(level, error):
+    with pytest.raises(ValidationError, match=error):
+        LevelAccess.model_validate(level)
+
+
+def test_optional_permissions_sit_beside_the_required_ones():
+    level = LevelAccess.model_validate(
+        {
+            "permissions": {"contents": "read", "pull_requests": "read"},
+            "optional_permissions": {"issues": "read"},
+        }
+    )
+    assert level.optional_permissions == {"issues": "read"}
 
 
 def test_rejects_a_level_that_reaches_nothing(catalog_copy):

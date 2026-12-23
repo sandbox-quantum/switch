@@ -52,6 +52,7 @@ const item = z.strictObject({
   delivery: z.enum(['steered', 'queued']).optional(),
   description: z.string().optional(),
   tool: z.string().optional(),
+  targetRoomId: z.string().optional(),
 });
 const option = z.strictObject({
   optionId: id,
@@ -144,6 +145,22 @@ const turn = z.strictObject({
   commandId: id.nullable(),
   outputTokens: counter.optional(),
   background: z.array(backgroundTask).optional(),
+  context: z
+    .strictObject({
+      usedTokens: z.number().int().nonnegative(),
+      windowTokens: z.number().int().positive().nullable(),
+    })
+    .nullable()
+    .optional(),
+  compactions: z
+    .array(
+      z.strictObject({
+        trigger: z.enum(['auto', 'manual', 'early']),
+        tokensBefore: z.number().int().nonnegative().nullable(),
+        tokensAfter: z.number().int().nonnegative().nullable(),
+      })
+    )
+    .optional(),
 });
 const settlement = z.strictObject({
   type: z.literal('request.settled'),

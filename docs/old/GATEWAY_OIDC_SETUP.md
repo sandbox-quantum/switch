@@ -442,21 +442,16 @@ A web app besides the dashboard (the design playground, say) can sign people
 in with Switch's own sign-in. Password sign-in needs only its origin to pass
 the Origin check; single sign-on also needs to know it may land back there.
 Both come from the app being installed: each app names the URLs its web app
-is served at (`urls` in its manifest), installed by a workspace admin
-(`POST /gateway/apps`, `just app-register`) or by the server's configuration
-in every workspace:
-
-```
-SWITCH_APPS='[{"slug": "playground", "name": "Design playground", "urls": ["https://switch.example.com/playground/"], "roomKinds": ["design"], "plugins": ["design-store"], "settings": {}, "actions": []}]'
-```
+is served at (`screens.urls` in its manifest), installed by a workspace admin
+(`POST /gateway/plugins`, `just plugin-register`).
 
 An app has at most 20 URLs. Each is an absolute `http(s)://host[:port]/path/`
 URL ending with `/`, with no user, query or fragment; plain `http://` only
 for localhost or a loopback address (`["http://localhost:5174/"]` for the
-playground in development). A bad entry in `SWITCH_APPS` stops the server at
-start; one in an admin's manifest is refused. The URLs of the apps installed
-in every workspace count, read and kept in each server process: one installed
-through another replica is seen within 30 seconds.
+playground in development). A bad one in an admin's manifest is refused. The
+URLs of the apps installed in every workspace count, read and kept in each
+server process: one installed through another replica is seen within 30
+seconds.
 
 - The app starts a single sign-on at
   `/gateway/auth/oidc/login?next=<URL-encoded address in the app>`, the same

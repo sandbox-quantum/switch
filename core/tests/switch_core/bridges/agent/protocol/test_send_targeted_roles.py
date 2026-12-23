@@ -50,12 +50,41 @@ class _FakeAgentStore:
 
 
 class _FakeRoomStore:
-    def __init__(self, group_id: str | None, bridge_id: str | None) -> None:
+    def __init__(
+        self,
+        group_id: str | None,
+        bridge_id: str | None,
+        *,
+        is_member: bool = True,
+        exists: bool = True,
+    ) -> None:
         self._group_id = group_id
         self._bridge_id = bridge_id
+        self._is_member = is_member
+        self._exists = exists
 
-    async def get(self, _session: Any, _room_id: str) -> Any:
-        return SimpleNamespace(group_id=self._group_id, bridge_id=self._bridge_id)
+    async def get(self, _session: Any, room_id: str) -> Any:
+        if not self._exists:
+            return None
+        return SimpleNamespace(
+            id=room_id,
+            name="room",
+            description="desc",
+            transport_room_id="!room:test",
+            archived_at=None,
+            frozen_at=None,
+            group_id=self._group_id,
+            bridge_id=self._bridge_id,
+            metadata_=None,
+        )
+
+    async def get_with_membership(
+        self, session: Any, room_id: str, _agent_id: str
+    ) -> tuple[Any, bool] | None:
+        room = await self.get(session, room_id)
+        if room is None:
+            return None
+        return room, self._is_member
 
     async def agent_settings_in_room(
         self, session: Any, room_id: str
@@ -440,4 +469,71 @@ class TestRoomWideMentionStatus:
             await svc.send_targeted_message(
                 "sender", "room-1", ["everyone"], "hi", thread_id="sw_root"
             )
+        assert bodies == []
+
+
+class TestSendTargetedMembershipGate:
+    async def test_non_member_cannot_probe_room_participants(self) -> None:
+        svc, bodies = _build_service(
+            participants=[
+                _participant("secret-agent", "agent", AgentStatus.LIVE),
+                _participant("cto-user", "user", None),
+            ],
+            roles=[],
+            holders={},
+            agents={},
+        )
+        svc.room_store = _FakeRoomStore(None, None, is_member=False)  # type: ignore[assignment]
+        participants_queried = False
+
+        async def _list_participants(_room_id: str) -> list[Any]:
+            nonlocal participants_queried
+            participants_queried = True
+            return []
+
+        svc.list_participants = _list_participants  # type: ignore[assignment]
+
+        with pytest.raises(PermissionError, match="not a member") as exc_info:
+            await svc.send_targeted_message(
+                "attacker", "confidential-room", ["__probe__"], "ping"
+            )
+
+        assert not participants_queried
+        assert "secret-agent" not in str(exc_info.value)
+        assert "cto-user" not in str(exc_info.value)
+        assert bodies == []
+
+    async def test_non_member_cannot_probe_room_roles(self) -> None:
+        svc, bodies = _build_service(
+            participants=[],
+            roles=[SimpleNamespace(id="r-exec", name="executive-approver")],
+            holders={},
+            agents={},
+        )
+        svc.room_store = _FakeRoomStore(None, None, is_member=False)  # type: ignore[assignment]
+
+        with pytest.raises(PermissionError, match="not a member") as exc_info:
+            await svc.send_targeted_message(
+                "attacker",
+                "confidential-room",
+                [],
+                "ping",
+                target_roles=["__probe__"],
+            )
+
+        assert "executive-approver" not in str(exc_info.value)
+        assert bodies == []
+
+    async def test_missing_room_raises_before_querying_participants(self) -> None:
+        svc, bodies = _build_service(
+            participants=[_participant("alice", "agent", AgentStatus.LIVE)],
+            roles=[],
+            holders={},
+            agents={},
+        )
+        svc.room_store = _FakeRoomStore(None, None, exists=False)  # type: ignore[assignment]
+
+        with pytest.raises(ValueError, match="Room not found"):
+            await svc.send_targeted_message("sender", "no-such-room", ["alice"], "ping")
+
         assert bodies == []

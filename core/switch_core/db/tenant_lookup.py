@@ -274,9 +274,8 @@ workspace a plugin id belongs to; ids are random, and only the plugin and the
 workspace's admins are told one.
 
 **`tenant_of_room_item` is the twenty-ninth**, the same route's other way
-in. A plugin declared in the deployment's configuration
-(`plugins/declared.py`) is kept in every workspace under one slug and one
-secret, so its notice may name it by that slug, which names no workspace.
+in. A notice may name its plugin by slug, and a slug names a plugin in every
+workspace that has one by that name, so it names no workspace.
 The item the notice is about does: its workspace is read from the item's id,
 and the plugin with that slug is then read there, scoped, and its secret
 checked against the signature. It discloses which workspace a room item id
@@ -735,10 +734,10 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
         arguments=("item_id",),
         query="SELECT tenant_id FROM room_items WHERE id = p_item_id",
         purpose=(
-            "Which tenant a room item belongs to. A declared plugin's change "
-            "notice names the plugin by its slug, the same in every workspace, "
-            "so the workspace is the item's, and the secret that signed the "
-            "notice can only be read once it is bound."
+            "Which tenant a room item belongs to. A plugin's change notice may "
+            "name the plugin by its slug, which names no workspace, so the "
+            "workspace is the item's, and the secret that signed the notice "
+            "can only be read once it is bound."
         ),
     ),
     TenantLookup(

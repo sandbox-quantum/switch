@@ -111,13 +111,22 @@ async def test_anyone_in_the_workspace_sees_the_plugins_and_what_their_actions_t
             "baseUrl": manifest["items"]["baseUrl"],
             "itemTypes": manifest["items"]["types"],
             "relayUrl": None,
+            "kept": False,
             "openPaths": ["/publish.py"],
             "selfCheckedPaths": ["/v/"],
         },
         "urls": ["http://localhost:5174/"],
         "roomKinds": ["design"],
         "settings": {"designerAgent": "designer"},
-        "declared": True,
+        "declared": False,
+        "hosted": False,
+        "liveVersion": None,
+        "previewUrlTemplate": None,
+        "madeBy": None,
+        "canManage": False,
+        "about": {"howItWorks": [], "color": None, "cover": None},
+        "setup": [],
+        "needsSetup": 0,
     }
     assert plugin["agents"] == manifest["agents"]
     [action] = plugin["actions"]
@@ -143,7 +152,6 @@ async def test_anyone_in_the_workspace_sees_the_plugins_and_what_their_actions_t
 async def test_an_admin_installs_changes_and_removes_a_plugin(world: World) -> None:
     installed = await _install(world, _lab())
     assert installed.status_code == 201, installed.text
-    assert installed.json()["plugin"]["declared"] is False
     assert installed.json()["plugin"]["store"] is None
     assert installed.json()["secret"] is None
 
@@ -196,6 +204,7 @@ async def test_a_plugin_given_items_gets_a_secret_and_keeps_it_until_they_go(
         "baseUrl": "https://lab.example.com/store",
         "itemTypes": ITEM_TYPES,
         "relayUrl": None,
+        "kept": False,
         "openPaths": [],
         "selfCheckedPaths": [],
     }
@@ -216,50 +225,48 @@ async def test_a_plugin_given_items_gets_a_secret_and_keeps_it_until_they_go(
 
 
 async def test_only_an_admin_manages_plugins(world: World) -> None:
-    for response in (
-        await world.client.post(
-            "/plugins", json=_lab(), headers=world.as_user(world.bob)
-        ),
-        await world.client.put(
-            "/plugins/playground", json=_lab(), headers=world.as_user(world.bob)
-        ),
-        await world.client.delete(
-            "/plugins/playground", headers=world.as_user(world.bob)
-        ),
-        await world.client.get(
-            "/plugins/playground/manifest", headers=world.as_user(world.bob)
-        ),
-        await world.client.post(
-            "/plugins/playground/secret", headers=world.as_user(world.bob)
-        ),
-    ):
-        assert (response.status_code, _code(response)) == (403, "NOT_AN_ADMIN")
-
-
-async def test_the_plugin_the_configuration_installs_cannot_be_touched_here(
-    world: World,
-) -> None:
-    playground = (
-        await world.client.get("/plugins/playground", headers=world.as_user(world.bob))
-    ).json()
-    manifest = _with_kinds(_lab(slug="playground"), ["design"])
-    answers = [
-        await _install(world, manifest),
-        await _replace(world, manifest),
-        await world.client.delete(
-            "/plugins/playground", headers=world.as_user(world.admin)
-        ),
-        await world.client.post(
-            "/plugins/playground/secret", headers=world.as_user(world.admin)
+    bob = world.as_user(world.bob)
+    asks = [
+        await world.client.post("/plugins", json=_lab(), headers=bob),
+        await world.client.put("/plugins/playground", json=_lab(), headers=bob),
+        await world.client.post("/plugins/playground/secret", headers=bob),
+        await world.client.delete("/plugins/playground", headers=bob),
+        await world.client.get("/plugins/playground/manifest", headers=bob),
+        await world.client.patch(
+            "/plugins/playground",
+            json={"name": "Renamed", "description": None, "color": None},
+            headers=bob,
         ),
     ]
-    assert [(r.status_code, _code(r)) for r in answers] == [
-        (409, "PLUGIN_DECLARED")
-    ] * 4
-    after = await world.client.get(
-        "/plugins/playground", headers=world.as_user(world.bob)
-    )
-    assert after.json() == playground
+    assert [(ask.status_code, _code(ask)) for ask in asks] == [
+        (403, "NOT_AN_ADMIN"),
+        (403, "NOT_AN_ADMIN"),
+        (403, "NOT_AN_ADMIN"),
+        (403, "NOT_A_MANAGER"),
+        (403, "NOT_A_MANAGER"),
+        (403, "NOT_A_MANAGER"),
+    ]
+
+
+async def test_an_admin_manages_every_installed_plugin(world: World) -> None:
+    admin = world.as_user(world.admin)
+    listed = (await world.client.get("/plugins/playground", headers=admin)).json()
+    assert listed["canManage"] is True
+
+    rotated = await world.client.post("/plugins/playground/secret", headers=admin)
+    assert rotated.status_code == 200, rotated.text
+    assert rotated.json()["secret"] is not None
+
+    manifest = {**playground_manifest(), "name": "Playground, renamed"}
+    changed = await _replace(world, manifest)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["plugin"]["name"] == "Playground, renamed"
+    assert changed.json()["plugin"]["pluginId"] == listed["pluginId"]
+
+    removed = await world.client.delete("/plugins/playground", headers=admin)
+    assert removed.status_code == 204, removed.text
+    gone = await world.client.get("/plugins/playground", headers=admin)
+    assert (gone.status_code, _code(gone)) == (404, "NO_SUCH_PLUGIN")
 
 
 async def test_every_write_is_held_to_the_rules(world: World) -> None:
@@ -375,7 +382,7 @@ async def test_a_plugin_installed_through_one_process_counts_in_another_within_t
 ) -> None:
     clock = _Clock()
     elsewhere = InstalledAppUrls(
-        world.factory, enabled=True, ttl_seconds=30.0, clock=clock
+        world.factory, enabled=True, apps_url=None, ttl_seconds=30.0, clock=clock
     )
     assert await elsewhere.urls() == ("http://localhost:5174/",)
 

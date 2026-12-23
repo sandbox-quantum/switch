@@ -12,11 +12,10 @@ class ApiKeyStore:
         await session.flush()
 
     async def get(self, session: AsyncSession, key_id: str) -> ApiKey | None:
-        tenant_id = require_tenant_id()
         result = await session.execute(
             select(ApiKey).where(
                 ApiKey.id == key_id,
-                ApiKey.tenant_id == tenant_id,
+                ApiKey.tenant_id == require_tenant_id(),
             )
         )
         return result.scalar_one_or_none()

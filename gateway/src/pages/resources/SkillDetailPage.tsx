@@ -636,7 +636,7 @@ export default function SkillDetailPage() {
             {shared && !sharingOff && (
               <SkillCallout icon={Users}>
                 Everyone in the workspace can see this skill and attach it to their agents. Only you
-                can change it. <strong>Changes you save reach their agents too</strong>
+                and your agents can change it. <strong>Changes you save reach their agents too</strong>
                 {skill.has_scripts ? ", scripts included." : "."}
               </SkillCallout>
             )}
@@ -680,12 +680,15 @@ export default function SkillDetailPage() {
                   />
                 </Stack>
                 <TextField
-                  label="When should an agent use this skill?"
+                  label="Description"
                   value={description}
                   disabled={saving}
                   onChange={(e) => handleDescriptionChange(e.target.value)}
                   error={Boolean(descriptionError)}
-                  helperText={descriptionError ?? "Synced with frontmatter description (max 1024 chars)."}
+                  helperText={
+                    descriptionError ??
+                    "This is the only text an agent reads to decide whether to use this skill, so say when it should be used. Synced with frontmatter description (max 1024 chars)."
+                  }
                   required
                   fullWidth
                 />
