@@ -143,8 +143,11 @@ export class ChatProjector {
         if (this.session.status !== 'error') this.session.status = 'stopped';
         return [
           ...this.flush(now, true),
+          ...this.dropBackground(),
           { type: 'session.upsert', session: structuredClone(this.session) },
         ];
+      case 'session.started':
+        return this.dropBackground();
       case 'turn.started': {
         const bodies: HostBody[] = [];
         const previous = this.backgroundTurn;
@@ -313,6 +316,19 @@ export class ChatProjector {
       this.turnStates.set(turnId, state);
     }
     return state;
+  }
+
+  /**
+   * Background work belongs to the provider process: once it exits, or a new
+   * one starts, nothing will report that work finished, so the turn showing
+   * it lets go of it here.
+   */
+  private dropBackground(): HostBody[] {
+    if (this.background.length === 0) return [];
+    this.background = [];
+    const turnId = this.backgroundTurn;
+    const state = turnId === null ? undefined : this.turnStates.get(turnId);
+    return turnId !== null && state?.showedBackground ? [this.turnBody(turnId, state)] : [];
   }
 
   /** The turn's row as it stands, whole. */
