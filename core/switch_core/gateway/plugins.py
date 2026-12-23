@@ -61,9 +61,10 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import ConfigDict
+from python_multipart.exceptions import MultipartParseError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
@@ -527,7 +528,7 @@ async def _package_form(request: Request, max_bytes: int) -> tuple[bytes, str]:
         raise not_a_package
     try:
         form = await request.form()
-    except MultiPartException as error:
+    except (MultiPartException, MultipartParseError) as error:
         raise not_a_package from error
     except StarletteHTTPException as error:
         # A form that does not parse; a body over the limit is a 413 and
@@ -826,7 +827,7 @@ async def put_plugin_cover(
         raise not_an_image
     try:
         form = await request.form()
-    except MultiPartException as error:
+    except (MultiPartException, MultipartParseError) as error:
         raise not_an_image from error
     except StarletteHTTPException as error:
         if error.status_code != 400:
@@ -922,7 +923,7 @@ async def list_versions(
 @router.post("/{slug}/versions/{version}/live", response_model=InstalledPlugin)
 async def make_version_live(
     slug: str,
-    version: int,
+    version: Annotated[int, Path(ge=1, le=2_147_483_647)],
     user: CurrentUser,
     is_admin: IsAdmin,
     session: Session,
@@ -939,7 +940,7 @@ async def make_version_live(
 @router.delete("/{slug}/versions/{version}", status_code=204)
 async def delete_version(
     slug: str,
-    version: int,
+    version: Annotated[int, Path(ge=1, le=2_147_483_647)],
     user: CurrentUser,
     is_admin: IsAdmin,
     session: Session,

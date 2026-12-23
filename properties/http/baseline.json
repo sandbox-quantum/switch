@@ -379,6 +379,33 @@
       "signature": "x-bundled/schema000001/properties/detail/type",
       "first_seen": "2026-12-22",
       "last_seen": "2026-12-22"
+    },
+    {
+      "id": "a1b2c3",
+      "operation": "PATCH /plugins/{slug}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-23",
+      "last_seen": "2026-12-23"
+    },
+    {
+      "id": "b2c3d4",
+      "operation": "PUT /plugins/{slug}/setup",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-23",
+      "last_seen": "2026-12-23"
+    },
+    {
+      "id": "c3d4e5",
+      "operation": "POST /skills",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-23",
+      "last_seen": "2026-12-23"
     }
   ]
 }

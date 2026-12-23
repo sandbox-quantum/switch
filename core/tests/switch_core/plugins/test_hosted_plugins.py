@@ -1144,3 +1144,34 @@ async def test_a_plugin_says_what_it_needs_and_the_workspace_fills_it_in(
         ("channel", "#studio"),
         ("colour", "blue"),
     ]
+
+
+async def test_out_of_range_plugin_version_and_malformed_multipart_are_refused(
+    world: World,
+) -> None:
+    admin = world.as_user(world.admin)
+    for response in (
+        await world.client.delete(
+            "/plugins/studio/versions/9223372036854775808", headers=admin
+        ),
+        await world.client.post(
+            "/plugins/studio/versions/9223372036854775808/live", headers=admin
+        ),
+        await world.client.delete("/plugins/studio/versions/0", headers=admin),
+    ):
+        assert response.status_code == 422, response.text
+
+    boundary = "badboundary"
+    headers = {
+        **admin,
+        "content-type": f"multipart/form-data; boundary={boundary}",
+    }
+    malformed = f"--{boundary}\r\nFalse--{boundary}--\r\n".encode()
+    package_resp = await world.client.post(
+        "/plugins/packages", content=malformed, headers=headers
+    )
+    assert (package_resp.status_code, _code(package_resp)) == (415, "NOT_A_PACKAGE")
+    cover_resp = await world.client.put(
+        "/plugins/studio/cover", content=malformed, headers=headers
+    )
+    assert (cover_resp.status_code, _code(cover_resp)) == (415, "NOT_AN_IMAGE")

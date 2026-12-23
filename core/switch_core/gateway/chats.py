@@ -599,7 +599,14 @@ async def list_messages(
     room_id: str,
     user: CurrentUser,
     service: Service,
-    before_seq: Annotated[int | None, Query(alias="beforeSeq")] = None,
+    before_seq: Annotated[
+        int | None,
+        Query(
+            alias="beforeSeq",
+            ge=-9_223_372_036_854_775_808,
+            le=9_223_372_036_854_775_807,
+        ),
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 50,
 ) -> MessagePage:
     tenant_id = require_tenant_id()
@@ -621,7 +628,14 @@ async def list_thread_messages(
     root_id: str,
     user: CurrentUser,
     service: Service,
-    before_seq: Annotated[int | None, Query(alias="beforeSeq")] = None,
+    before_seq: Annotated[
+        int | None,
+        Query(
+            alias="beforeSeq",
+            ge=-9_223_372_036_854_775_808,
+            le=9_223_372_036_854_775_807,
+        ),
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 50,
 ) -> MessagePage:
     """The thread's replies, paged like `/messages`; the root is not one."""
