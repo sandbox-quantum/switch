@@ -389,6 +389,31 @@ describe('the Resources tab', () => {
     expect(dialog.textContent).not.toContain('Mallory');
   });
 
+  it("says when the room can't be read, rather than leaving its skills out", async () => {
+    getRoomDetail.mockReset();
+    getRoomDetail
+      .mockRejectedValueOnce(new Error('Switch is not reachable right now.'))
+      .mockResolvedValue({
+        id: 'room-1',
+        ownerId: 'u-2',
+        name: 'incidents',
+        bridgeType: 'slack',
+        archived: false,
+        canAttachSkills: true,
+      });
+    listRoomSkills.mockResolvedValue([]);
+    const el = await renderPanel();
+    for (let i = 0; i < 4; i++) await act(async () => await Promise.resolve());
+    const failed = el.querySelector('section[aria-label="Skills"]')!;
+    expect(failed.textContent).toContain('Switch is not reachable right now.');
+    const retry = [...failed.querySelectorAll('button')].find((b) => b.textContent === 'Retry')!;
+    await act(async () => retry.click());
+    for (let i = 0; i < 6; i++) await act(async () => await Promise.resolve());
+    expect(el.querySelector('section[aria-label="Skills"]')?.textContent).toContain(
+      'No skills attached.'
+    );
+  });
+
   it('starts each room afresh: a failure in one is not shown in the next', async () => {
     setRoomResourceAttached.mockRejectedValue(new Error('Could not detach it, said the server.'));
     const el = await renderPanel();

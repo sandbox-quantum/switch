@@ -146,7 +146,9 @@ export function RoomSkillsSection({
         <Loader2 className="size-4 animate-spin text-foreground-muted" />
       ) : listed.isError ? (
         <div className="flex items-center gap-2">
-          <p className="text-xs text-destructive">Could not list this room’s skills.</p>
+          <p className="text-xs text-destructive">
+            {describe(listed.error, 'Could not list this room’s skills.')}
+          </p>
           <Button variant="outline" size="sm" onClick={() => void listed.refetch()}>
             Retry
           </Button>
@@ -382,7 +384,9 @@ function AttachRoomSkillsDialog({
   } else if (library.isError) {
     body = (
       <div className="flex items-center gap-2 px-2.5 py-2">
-        <p className="text-sm text-destructive">Could not load skills.</p>
+        <p className="text-sm text-destructive">
+          {describe(library.error, 'Could not load skills.')}
+        </p>
         <Button variant="outline" size="sm" onClick={() => void library.refetch()}>
           Try again
         </Button>

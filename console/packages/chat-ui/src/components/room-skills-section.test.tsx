@@ -215,10 +215,11 @@ describe('RoomSkillsSection', () => {
   it('says when the list fails, and lists again on Retry', async () => {
     const list = vi
       .fn()
-      .mockRejectedValueOnce(new Error('down'))
+      .mockRejectedValueOnce(new Error('Your session ended. Sign in again.'))
       .mockResolvedValueOnce([skill({ title: 'Back again' })]);
     setup([], { list });
-    expect(await screen.findByText('Could not list this room’s skills.')).toBeInTheDocument();
+    // What the server said, as the sections below say it.
+    expect(await screen.findByText('Your session ended. Sign in again.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('Back again')).toBeInTheDocument();
   });
@@ -270,12 +271,12 @@ describe('RoomSkillsSection', () => {
   it("says when the Library can't be read, tries again, and says when nothing is left", async () => {
     const library = vi
       .fn()
-      .mockRejectedValueOnce(new Error('down'))
+      .mockRejectedValueOnce(new Error('Switch is not reachable right now.'))
       .mockResolvedValueOnce([choice({ id: 'sk-1', slug: 'postmortem' })]);
     setup([skill({ id: 'sk-1' })], { library });
     fireEvent.click(await screen.findByRole('button', { name: /Attach skill/ }));
     const dialog = within(await screen.findByRole('dialog'));
-    expect(await dialog.findByText('Could not load skills.')).toBeInTheDocument();
+    expect(await dialog.findByText('Switch is not reachable right now.')).toBeInTheDocument();
     fireEvent.click(dialog.getByRole('button', { name: 'Try again' }));
     expect(
       await dialog.findByText('Every skill you can use is already attached to this room.')

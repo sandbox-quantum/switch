@@ -360,6 +360,14 @@ export const RoomResourcesTab = observer(function RoomResourcesTab({ roomId }: {
             }
           : undefined
       }
+      skillsError={
+        query.isError
+          ? {
+              message: host.describe(query.error, "Could not read this room's skills."),
+              retry: () => void query.refetch(),
+            }
+          : undefined
+      }
     />
   );
 });

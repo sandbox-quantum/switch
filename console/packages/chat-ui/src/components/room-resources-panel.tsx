@@ -66,12 +66,15 @@ export function RoomResources({
   viewer,
   host,
   skills,
+  skillsError,
 }: {
   roomId: string;
   permissions: Pick<RoomPermissions, 'canWrite' | 'canAttach' | 'canUnlink'>;
   /** The room's skills, where the server has skills on rooms (its room
    * detail says `canAttachSkills`); absent hides the section. */
   skills?: { canAttach: boolean; roomName: string; readOnly: boolean };
+  /** The room couldn't be read to tell whether it takes skills: said, with a retry, in the section's place. */
+  skillsError?: { message: string; retry: () => void };
   /** Who is looking, to tell which attached items their Resources page opens for. */
   viewer: { id: string | null; isAdmin: boolean };
   host: RoomSettingsHost;
@@ -80,6 +83,17 @@ export function RoomResources({
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto flex w-full max-w-[880px] flex-col gap-8 px-4 py-5 sm:px-10 sm:py-8">
+        {!skills && skillsError && host.roomSkills && (
+          <section aria-label="Skills" className="flex flex-col gap-3">
+            <h2 className="text-sm font-semibold text-foreground">Skills</h2>
+            <div role="alert" className="flex items-center gap-2">
+              <p className="m-0 text-xs text-destructive">{skillsError.message}</p>
+              <Button variant="outline" size="sm" onClick={skillsError.retry}>
+                Retry
+              </Button>
+            </div>
+          </section>
+        )}
         {skills && host.roomSkills && (
           <RoomSkillsSection
             scope={host.scope}

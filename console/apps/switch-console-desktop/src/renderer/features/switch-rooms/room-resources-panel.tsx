@@ -61,6 +61,14 @@ export const RoomResourcesPanel = observer(function RoomResourcesPanel({
             }
           : undefined
       }
+      skillsError={
+        detail.isError
+          ? {
+              message: host.describe(detail.error, 'Could not read this room’s skills.'),
+              retry: () => void detail.refetch(),
+            }
+          : undefined
+      }
     />
   );
 });
